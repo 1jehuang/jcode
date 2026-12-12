@@ -730,7 +730,7 @@ fn run_auto_poke_followup_prioritizes_incomplete_todos() {
             assert_eq!(count, 1);
             assert_eq!(
                 message,
-                "You have 1 incomplete todo. Continue working, or update the todo tool."
+                "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 1 incomplete todo. Keep working on them.\n</system-reminder>"
             );
         }
         _ => panic!("expected incomplete-todo follow-up"),
@@ -1300,7 +1300,7 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
 }
 
 #[tokio::test]
-async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
+async fn incomplete_todo_followups_stop_after_budget_exhausted_in_all_output_modes() {
     check_followup_dispatch_all_modes(false).await;
 }
 
@@ -1318,8 +1318,9 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
     ]);
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
-    // A generous global cap must not override the per-state cap.
-    crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "10");
+    // A generous global cap must not override the per-state cap: the
+    // unchanged-work retry budget (10) must exhaust before the turn limit.
+    crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "12");
     for enabled in [true, false] {
         crate::env::set_var("JCODE_RUN_AUTO_POKE", if enabled { "1" } else { "0" });
         for mode in ["plain", "capture", "ndjson"] {
@@ -1366,7 +1367,7 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
                 match (enabled, goal_only) {
                     (false, _) => 0,
                     (true, true) => 1,
-                    (true, false) => 3,
+                    (true, false) => usize::from(crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS),
                 },
                 "{mode}, enabled={enabled}, goal_only={goal_only}"
             );

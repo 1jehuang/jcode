@@ -691,7 +691,8 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             let efforts = app.remote_available_efforts();
             let Some(&level) = efforts.iter().find(|e| e.eq_ignore_ascii_case(level)) else {
                 app.push_display_message(DisplayMessage::error(format!(
-                    "Unsupported effort '{level}'. Available: {}", efforts.join(", ")
+                    "Unsupported effort '{level}'. Available: {}",
+                    efforts.join(", ")
                 )));
                 return Ok(());
             };
@@ -1270,6 +1271,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.push_display_message(DisplayMessage::error(
                 "Usage: /swarm [on|off|status]".to_string(),
             ));
+            return Ok(());
+        }
+
+        // `/sessions <query>` (and aliases) opens the picker pre-filtered
+        // with the search bar active.
+        if let Some(query) = super::super::commands::parse_session_picker_query(trimmed) {
+            app.open_session_picker_with_query(Some(query));
+            app.record_keybinding_slow(crate::tui::app::shortcut_hints::LearnableAction::Resume);
             return Ok(());
         }
 

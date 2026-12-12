@@ -362,7 +362,14 @@ mod tests {
         let selected = configured_default_selection(Some("gpt-future-2099"), &keys, |keys| {
             let gpt = keys[0].starts_with("openai");
             build(keys, move |_| {
-                vec![if gpt { "gpt-future-2099" } else { "claude-future-2099" }.into()]
+                vec![
+                    if gpt {
+                        "gpt-future-2099"
+                    } else {
+                        "claude-future-2099"
+                    }
+                    .into(),
+                ]
             })
         })
         .expect("configured model is routable");
