@@ -35,7 +35,8 @@ mod text;
 mod tips;
 #[path = "info_widget_usage.rs"]
 mod usage_render;
-use super::info_widget_overview::{InfoPageKind, compute_page_layout, section_visibility};
+use super::info_widget_overview::{InfoPageKind, compact_overview_height, compute_page_layout};
+use super::info_widget_probe::calculate_placements_with_cloud_reflow;
 use super::workspace_map::VisibleWorkspaceRow;
 use crate::ambient::AmbientStatus;
 pub use crate::memory_types::{
@@ -266,10 +267,11 @@ pub(crate) fn is_overview_mergeable(kind: WidgetKind) -> bool {
 /// (Commits) are never covered, so they keep placing alongside it.
 pub(crate) fn overview_shows_section_of(
     kind: WidgetKind,
-    data: &InfoWidgetData,
+    _data: &InfoWidgetData,
     rect: Rect,
+    sections: &super::info_widget_overview::SectionHeights,
 ) -> bool {
-    let vis = section_visibility(data, rect);
+    let vis = sections.visibility(rect.height.saturating_sub(2));
     match kind {
         // The dock carries the live runtime facts (throughput footer, queue
         // mode, transport) that the identity-only Models section never
@@ -1172,6 +1174,10 @@ struct WidgetsState {
     /// so it counts as churn for a short grace period.
     last_scroll_top: Option<usize>,
     last_scroll_change: Option<Instant>,
+    /// Signatures of the last rejected placement retries (Overview reclaim,
+    /// cloud reflow). Identical later frames skip the retry pass until the
+    /// inputs move again.
+    retry_memo: super::info_widget_layout::RetryMemo,
 }
 
 impl Default for WidgetsState {
@@ -1186,6 +1192,7 @@ impl Default for WidgetsState {
             swarm_dock_last_engaged: None,
             last_scroll_top: None,
             last_scroll_change: None,
+            retry_memo: super::info_widget_layout::RetryMemo::default(),
         }
     }
 }
@@ -1299,6 +1306,7 @@ pub fn calculate_placements(
         data,
         state.enabled,
         &state.anchors,
+        Some(&mut state.retry_memo),
     );
     state.anchors = outcome.anchors;
     state.placements = outcome.visible.clone();
@@ -1306,60 +1314,6 @@ pub fn calculate_placements(
         state.swarm_dock_last_engaged = Some(Instant::now());
     }
     outcome.visible
-}
-
-/// Repack cloud details only when asynchronously loaded Overview rows cannot
-/// grow inside their original anchor. Keep the resident layout unless a fresh
-/// priority pass fits the full Overview without losing primary visible widgets.
-/// The supplemental directory inventory may yield when the viewport is short.
-pub(super) fn calculate_placements_with_cloud_reflow(
-    area: Rect,
-    margins: &Margins,
-    data: &InfoWidgetData,
-    enabled: bool,
-    anchors: &[super::info_widget_layout::WidgetAnchor],
-) -> super::info_widget_layout::PlacementOutcome {
-    use super::info_widget_layout::calculate_placements_anchored;
-    let resident = calculate_placements_anchored(area, margins, data, enabled, anchors);
-    if data.cloud_info.is_none() || anchors.is_empty() {
-        return resident;
-    }
-    let Some(overview) = resident
-        .visible
-        .iter()
-        .find(|p| p.kind == WidgetKind::Overview)
-    else {
-        return resident;
-    };
-    let needed =
-        calculate_widget_height(WidgetKind::Overview, data, overview.rect.width, area.height);
-    if overview.rect.height >= needed {
-        return resident;
-    }
-    let fresh = calculate_placements_anchored(area, margins, data, enabled, &[]);
-    let fits = fresh.visible.iter().any(|p| {
-        p.kind == WidgetKind::Overview
-            && p.rect.height
-                >= calculate_widget_height(WidgetKind::Overview, data, p.rect.width, area.height)
-    });
-    let fresh_overview_rect = fresh
-        .visible
-        .iter()
-        .find(|p| p.kind == WidgetKind::Overview)
-        .map(|p| p.rect);
-    // CloudDirectories is a standalone side widget, not an Overview section,
-    // so a resident one must survive the repack even though the fresh layout
-    // does not re-home it; everything else is preserved by kind or by
-    // folding back into a fresh Overview tall enough to show the section.
-    let preserves = resident.visible.iter().all(|old| {
-        old.kind == WidgetKind::CloudDirectories
-            || fresh.visible.iter().any(|new| new.kind == old.kind)
-            || (is_overview_mergeable(old.kind)
-                && fresh_overview_rect
-                    .map(|rect| overview_shows_section_of(old.kind, data, rect))
-                    .unwrap_or(false))
-    });
-    if fits && preserves { fresh } else { resident }
 }
 
 /// How long after a scroll the transcript still counts as moving for resident
@@ -1468,6 +1422,30 @@ pub(crate) fn calculate_widget_height(
     width: u16,
     max_height: u16,
 ) -> u16 {
+    calculate_widget_height_impl(kind, data, width, max_height, None)
+}
+
+/// Same height contract as [`calculate_widget_height`], reusing the
+/// pass-wide Overview section memo so hot-path callers stop rebuilding
+/// it per probe. Pass-threaded callers use this; the public entry point
+/// falls back to computing the heights inline.
+pub(crate) fn calculate_widget_height_with_sections(
+    kind: WidgetKind,
+    data: &InfoWidgetData,
+    width: u16,
+    max_height: u16,
+    sections: &super::info_widget_overview::SectionHeights,
+) -> u16 {
+    calculate_widget_height_impl(kind, data, width, max_height, Some(sections))
+}
+
+fn calculate_widget_height_impl(
+    kind: WidgetKind,
+    data: &InfoWidgetData,
+    width: u16,
+    max_height: u16,
+    sections: Option<&super::info_widget_overview::SectionHeights>,
+) -> u16 {
     let inner_width = width.saturating_sub(2) as usize;
     let border_height = 2u16;
 
@@ -1481,27 +1459,33 @@ pub(crate) fn calculate_widget_height(
             preferred_h.min(max_height.saturating_sub(border_height))
         }
         WidgetKind::Overview => {
-            let mut overview = data.clone();
-            // Keep memory in its own widget so graph rendering stays focused.
-            overview.memory_info = None;
-            let inner_h = max_height.saturating_sub(border_height);
-            let layout = compute_page_layout(&overview, inner_width, inner_h);
-            if layout.max_page_height == 0 {
-                // Taller than the pocket even compact: keep the Overview (it
-                // merges usage limits and changes) and let the renderer
-                // truncate; sections are importance-ordered, the tail goes.
-                let full = compute_page_layout(&overview, inner_width, u16::MAX);
-                if full.max_page_height == 0
-                    || inner_h
-                        < WidgetKind::Overview
-                            .min_height()
-                            .saturating_sub(border_height)
-                {
-                    return 0;
-                }
-                return max_height;
+            // No section height helper reads memory_info or diagrams (they
+            // live in their own widgets), so measuring `data` directly
+            // matches the memory-stripped render view without cloning it.
+            let compact = match sections {
+                // Pass-wide memo: the section heights only depend on
+                // (data, inner width), exactly this probe's inputs.
+                Some(sections) if sections.width() as usize == inner_width => sections.total(),
+                _ => compact_overview_height(data, inner_width as u16),
+            };
+            if compact == 0 {
+                return 0;
             }
-            layout.max_page_height
+            let inner_h = max_height.saturating_sub(border_height);
+            if compact <= inner_h {
+                return compact + border_height;
+            }
+            // Taller than the pocket even compact: keep the Overview (it
+            // merges usage limits and changes) and let the renderer
+            // truncate; sections are importance-ordered, the tail goes.
+            if inner_h
+                < WidgetKind::Overview
+                    .min_height()
+                    .saturating_sub(border_height)
+            {
+                return 0;
+            }
+            max_height
         }
         WidgetKind::Diagrams => {
             if data.diagrams.is_empty() {
@@ -2794,9 +2778,10 @@ pub(crate) fn render_todo_list(data: &InfoWidgetData, width: u16) -> Vec<Line<'s
     const MAX_ROWS: usize = 6;
     // Running/blocked first, then pending, completed last: when the list
     // overflows, the `+N more` row carries the completed items and the
-    // active ones stay visible.
-    let mut items = data.todos_items.clone();
-    items.sort_by_key(todo_sort_rank);
+    // active ones stay visible. Sorting borrowed rows avoids cloning the
+    // full list every render tick.
+    let mut items: Vec<&TodoRow> = data.todos_items.iter().collect();
+    items.sort_by_key(|item| todo_sort_rank(item));
     let shown = items.len().min(MAX_ROWS);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown + 1);
     for item in &items[..shown] {

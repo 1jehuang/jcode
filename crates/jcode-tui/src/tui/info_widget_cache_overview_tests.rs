@@ -99,11 +99,13 @@ fn overview_cache_height_and_fallback_match_all_miss_states() {
                     WidgetKind::KvCache,
                     &data,
                     Rect::new(0, 0, width + 2, height + 1),
+                    &crate::tui::info_widget_overview::section_heights(&data, width),
                 ));
                 assert!(!widget::overview_shows_section_of(
                     WidgetKind::KvCache,
                     &data,
                     Rect::new(0, 0, width + 2, height + 2),
+                    &crate::tui::info_widget_overview::section_heights(&data, width),
                 ));
             }
             let compact =

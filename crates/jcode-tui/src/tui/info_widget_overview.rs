@@ -2,6 +2,7 @@ use super::info_widget::model::overview_models_height;
 use super::info_widget::{
     AuthMethod, InfoWidgetData, TodosSummary, compact_usage_rows, short_tier_label,
 };
+#[cfg(test)]
 use ratatui::layout::Rect;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,68 +77,107 @@ enum Flag {
     KvCache,
 }
 
+/// Section heights of the compact Overview page in render order. One entry
+/// per rendered section, each height mirroring its renderer; computing them
+/// once per pass lets the layout reuse the numbers for both the visibility
+/// fold and the height probes instead of re-walking every section per call.
+#[derive(Clone, Copy)]
+pub(crate) struct SectionHeights {
+    /// Inner width the entries were computed at, so probes can tell a
+    /// matching memo from a stale one.
+    inner_width: u16,
+    /// (height, section flag) pairs in the same order `render_sections`
+    /// emits them. `front` walks the same truncating render, so a flag is
+    /// set only when the section and everything before it fits the rect.
+    entries: [(u16, Option<Flag>); 15],
+}
+
+/// Compute all section heights for one placement pass. The expensive parts
+/// (models rows) are frame-constant given (data, width), so callers memoize
+/// this per pass rather than per rect probe.
+pub(crate) fn section_heights(data: &InfoWidgetData, inner_width: u16) -> SectionHeights {
+    SectionHeights {
+        inner_width,
+        entries: [
+            (compact_project_height(data), None),
+            (
+                overview_models_height(data, inner_width),
+                Some(Flag::Models),
+            ),
+            (compact_session_usage_height(data), None),
+            (compact_kv_one_line_height(data), Some(Flag::KvCache)),
+            (compact_session_identity_height(data), None),
+            (compact_todos_summary_height(data), Some(Flag::Todos)),
+            (
+                compact_background_summary_height(data),
+                Some(Flag::Background),
+            ),
+            (compact_service_tier_height(data), None),
+            (compact_usage_height(data), Some(Flag::Usage)),
+            (compact_compaction_height(data), Some(Flag::Compaction)),
+            (compact_memory_list_height(data), None),
+            (compact_git_summary_height(data), Some(Flag::Changes)),
+            (compact_agent_names_height(data), None),
+            (compact_todo_list_height(data), None),
+            (u16::from(data.cloud_info.is_some()), None),
+        ],
+    }
+}
+
+impl SectionHeights {
+    /// Inner width the heights were computed for; a caller threading these
+    /// through per-pass height probes must recompute when the probe width
+    /// differs (wrapped model rows make heights width-dependent).
+    pub(crate) fn width(&self) -> u16 {
+        self.inner_width
+    }
+
+    pub(crate) fn total(&self) -> u16 {
+        self.entries.iter().fold(0u16, |acc, &(h, _)| acc + h)
+    }
+
+    pub(crate) fn visibility(&self, inner_height: u16) -> SectionVisibility {
+        let mut shown = [false; 7];
+        let mut front = 0u16;
+        for &(height, flag) in &self.entries {
+            if let Some(flag) = flag {
+                shown[flag as usize] = height > 0
+                    && front
+                        .checked_add(height)
+                        .is_some_and(|end| end <= inner_height);
+            }
+            front = front.saturating_add(height);
+        }
+        let [
+            models,
+            todos,
+            background,
+            usage,
+            compaction,
+            changes,
+            kv_cache,
+        ] = shown;
+        SectionVisibility {
+            model_info: models,
+            todos,
+            background,
+            usage,
+            compaction,
+            changes,
+            kv_cache,
+        }
+    }
+}
+
 /// Which sections a placed Overview rect (outer rect, borders included) can
 /// show. Sections that would only be partially visible count as not shown:
 /// the render truncates at inner height, and a half-drawn section row is
 /// worse than the standalone fallback that shows the content in full.
+// Tests pin the visibility fold through this entry point; production code
+// threads the pass-wide `SectionHeights` memo instead.
+#[cfg(test)]
 pub(crate) fn section_visibility(data: &InfoWidgetData, rect: Rect) -> SectionVisibility {
-    let inner_height = rect.height.saturating_sub(2);
-    let inner_width = rect.width.saturating_sub(2);
-    // One entry per rendered section, in render order, each height mirroring
-    // its renderer. `front` walks the same truncating render, so a flag is
-    // set only when the section and everything before it fits the rect.
-    let sections: [(u16, Option<Flag>); 15] = [
-        (compact_project_height(data), None),
-        (
-            overview_models_height(data, inner_width),
-            Some(Flag::Models),
-        ),
-        (compact_session_usage_height(data), None),
-        (compact_kv_one_line_height(data), Some(Flag::KvCache)),
-        (compact_session_identity_height(data), None),
-        (compact_todos_summary_height(data), Some(Flag::Todos)),
-        (
-            compact_background_summary_height(data),
-            Some(Flag::Background),
-        ),
-        (compact_service_tier_height(data), None),
-        (compact_usage_height(data), Some(Flag::Usage)),
-        (compact_compaction_height(data), Some(Flag::Compaction)),
-        (compact_memory_list_height(data), None),
-        (compact_git_summary_height(data), Some(Flag::Changes)),
-        (compact_agent_names_height(data), None),
-        (compact_todo_list_height(data), None),
-        (u16::from(data.cloud_info.is_some()), None),
-    ];
-    let mut shown = [false; 7];
-    let mut front = 0u16;
-    for (height, flag) in sections {
-        if let Some(flag) = flag {
-            shown[flag as usize] = height > 0
-                && front
-                    .checked_add(height)
-                    .is_some_and(|end| end <= inner_height);
-        }
-        front = front.saturating_add(height);
-    }
-    let [
-        models,
-        todos,
-        background,
-        usage,
-        compaction,
-        changes,
-        kv_cache,
-    ] = shown;
-    SectionVisibility {
-        model_info: models,
-        todos,
-        background,
-        usage,
-        compaction,
-        changes,
-        kv_cache,
-    }
+    section_heights(data, rect.width.saturating_sub(2)).visibility(rect.height.saturating_sub(2))
 }
 
 pub(crate) fn compute_page_layout(
@@ -392,21 +432,7 @@ pub(super) fn compact_todo_list_height(data: &InfoWidgetData) -> u16 {
 /// compaction, memory list, git summary, agent names, todo list, cloud.
 /// Width-aware because wrapped model rows occupy continuation lines.
 pub(super) fn compact_overview_height(data: &InfoWidgetData, width: u16) -> u16 {
-    compact_project_height(data)
-        + overview_models_height(data, width)
-        + compact_session_usage_height(data)
-        + compact_kv_one_line_height(data)
-        + compact_session_identity_height(data)
-        + compact_todos_summary_height(data)
-        + compact_background_summary_height(data)
-        + compact_service_tier_height(data)
-        + compact_usage_height(data)
-        + compact_compaction_height(data)
-        + compact_memory_list_height(data)
-        + compact_git_summary_height(data)
-        + compact_agent_names_height(data)
-        + compact_todo_list_height(data)
-        + u16::from(data.cloud_info.is_some())
+    section_heights(data, width).total()
 }
 
 #[cfg(test)]
