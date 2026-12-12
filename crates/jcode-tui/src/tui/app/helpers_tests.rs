@@ -286,7 +286,11 @@ fn fork_of_local_session_stays_local() {
 /// JCODE_HOME was restored, and whichever test acquired the lock next would
 /// run mid-restore with a foreign or missing home (that clobbered
 /// gather_ambient_info_* in parallel runs).
-fn pinned_resume_test_home() -> (EnvVarGuard, tempfile::TempDir, crate::storage::TestEnvGuard) {
+fn pinned_resume_test_home() -> (
+    EnvVarGuard,
+    tempfile::TempDir,
+    std::sync::MutexGuard<'static, ()>,
+) {
     let env_lock = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let current = temp.path().join("builds").join("current");
