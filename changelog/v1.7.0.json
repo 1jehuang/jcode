@@ -14,7 +14,8 @@
     "The todo nudge summary updates live in the transcript",
     "Transcript notices show when a sync-wait flag was injected",
     "The serverless dashboard refreshes live transcripts, shows a spinner during turns and reports peak memory per session",
-    "A dedicated onboarding dashboard helps operators spot stalled sign-ins"
+    "A dedicated onboarding dashboard helps operators spot stalled sign-ins",
+    "Serverless todo cards and worker replies appear in the swarm view, and the dashboard distinguishes the gateway from local workers"
   ],
   "improvements": [
     "The effort picker and commands only offer levels the selected model supports",
@@ -34,6 +35,8 @@
     "Sync-wait flags no longer interfere with todo follow-ups",
     "Switching workspaces no longer redirects an active request to a different worker",
     "Cancelled serverless turns and turns already running elsewhere no longer trigger unwanted retries",
-    "Serverless sessions explain when you need to log in before starting a turn"
+    "Serverless sessions explain when you need to log in before starting a turn",
+    "Automatic provider selection prefers configured Gemini credentials over an installed ACP executable",
+    "Hosted sessions restore provider history when resuming from a handoff"
   ]
 }
