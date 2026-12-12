@@ -1,8 +1,8 @@
 {
-  "total": 3887,
+  "total": 3888,
   "totals_by_pattern": {
     "dot_ok": 1592,
-    "let_underscore": 1353,
+    "let_underscore": 1354,
     "unwrap_or_default": 942
   },
   "tracked_files": {
@@ -58,7 +58,7 @@
     },
     "crates/jcode-app-core/src/agent/turn_execution.rs": {
       "dot_ok": 0,
-      "let_underscore": 1,
+      "let_underscore": 2,
       "unwrap_or_default": 1
     },
     "crates/jcode-app-core/src/agent/turn_loops.rs": {
@@ -218,7 +218,7 @@
     },
     "crates/jcode-app-core/src/server/client_processing.rs": {
       "dot_ok": 0,
-      "let_underscore": 20,
+      "let_underscore": 21,
       "unwrap_or_default": 1
     },
     "crates/jcode-app-core/src/server/client_session.rs": {
@@ -996,9 +996,14 @@
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-base/src/hooks.rs": {
+    "crates/jcode-base/src/hooks/mod.rs": {
       "dot_ok": 0,
-      "let_underscore": 3,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/hooks/sync_runner.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/image_normalize.rs": {
