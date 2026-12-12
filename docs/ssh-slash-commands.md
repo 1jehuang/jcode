@@ -100,6 +100,7 @@ A blocked command must not silently execute against the laptop.
 | `/memory`, `/swarm` | Wire | Session feature toggles go to the daemon. |
 | `/test` | Prompt | Verification instruction is staged for the remote tick loop, not a laptop test process. |
 | `/initiatives`, `/goals` | Runtime | Explicit retired-feature notice, preserving old records. Does not resurrect obsolete tracking. |
+| `/loop` | UI + Wire | The client schedules follow-up turns for the attached session. Keep the TUI open and use `/loop status` or `/loop stop` to manage the timer. |
 | `/overnight` | Runtime | Daemon-owned coordinator, status, log, review and cancellation scoped to the attached session. |
 | `/context`, `/skills`, `/info` | Runtime | Server-owned context, skills and session data. Remote skill invocation also remains available. |
 | `/id` | Client UI | Show and copy the attached session ID plus cached server/client identity and version metadata. Uses the displaying client's clipboard, with no host filesystem access. |

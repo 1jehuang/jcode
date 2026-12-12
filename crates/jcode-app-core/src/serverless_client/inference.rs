@@ -4,8 +4,9 @@ use super::*;
 use crate::provider::Provider;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-static ACTIVE: LazyLock<Mutex<HashMap<String, (String, Weak<dyn Provider>)>>> =
-    LazyLock::new(Default::default);
+type ActiveBindings = HashMap<String, (String, Weak<dyn Provider>)>;
+
+static ACTIVE: LazyLock<Mutex<ActiveBindings>> = LazyLock::new(Default::default);
 
 /// Single-turn capability, never a provider name or a credential lookup.
 pub(super) struct Binding(pub String);
