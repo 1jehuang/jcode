@@ -1,0 +1,10 @@
+{
+  "changelog_sha256": "aca141cebeb1d9f82b7fbd4e936553a5a3600562faeb04d155441a84ba99a808",
+  "messages": [
+    "# jcode v1.7.0: Smoother serverless turns and mobile sync\n\n### Highlights\n- Serverless sessions on a ChatGPT plan fall back to an older model instead of failing the turn when the requested model is rejected\n- Completed tool rounds from serverless sessions stay in your local transcript\n- The mobile app sidebar shows each session's todo progress, transcript size, and edit counts\n\n### Visual & UI\n- The Ctrl/Cmd+Enter queue hint sits inline on the composer row instead of taking an extra line\n- The header shows 'login expired' instead of stale quota bars for expired OAuth accounts\n- The todo nudge summary updates live in the transcript\n- Transcript notices show when a sync-wait flag was injected",
+    "### Improvements\n- Long-running background tasks get repeated elapsed-time reviews with backoff\n- Agents keep their todo list more up to date\n\n### Fixes\n- Replays show the final reply after tool rounds\n- Sync-wait flags no longer interfere with todo follow-ups\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.7.0>"
+  ],
+  "attachments": [
+    "v1.7.0-before-after.png"
+  ]
+}

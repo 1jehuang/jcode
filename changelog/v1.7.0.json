@@ -1,0 +1,24 @@
+{
+  "version": "1.7.0",
+  "date": "2026-12-11",
+  "title": "Smoother serverless turns and mobile sync",
+  "highlights": [
+    "Serverless sessions on a ChatGPT plan fall back to an older model instead of failing the turn when the requested model is rejected",
+    "Completed tool rounds from serverless sessions stay in your local transcript",
+    "The mobile app sidebar shows each session's todo progress, transcript size, and edit counts"
+  ],
+  "visual_ui": [
+    "The Ctrl/Cmd+Enter queue hint sits inline on the composer row instead of taking an extra line",
+    "The header shows 'login expired' instead of stale quota bars for expired OAuth accounts",
+    "The todo nudge summary updates live in the transcript",
+    "Transcript notices show when a sync-wait flag was injected"
+  ],
+  "improvements": [
+    "Long-running background tasks get repeated elapsed-time reviews with backoff",
+    "Agents keep their todo list more up to date"
+  ],
+  "fixes": [
+    "Replays show the final reply after tool rounds",
+    "Sync-wait flags no longer interfere with todo follow-ups"
+  ]
+}
