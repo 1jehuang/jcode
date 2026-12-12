@@ -1,5 +1,7 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
 mod tool_duration;
+include!("tests/project_model_picker.rs");
+
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
 include!("tests/cache_diagnostics.rs");

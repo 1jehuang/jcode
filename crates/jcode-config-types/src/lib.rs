@@ -1240,6 +1240,8 @@ pub struct ProviderConfig {
     /// "openrouter", ...), api methods ("claude-oauth",
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
+    /// A session-local `.jcode.toml` may override this picker-only filter.
+    /// See docs/PROJECT_MODEL_PICKER.md. This is not provider authorization.
     pub model_picker_providers: Option<Vec<String>>,
     /// Providers to hide entirely, e.g. `["cursor"]`. A hidden provider is
     /// reported as not configured even when credentials exist on disk, so it

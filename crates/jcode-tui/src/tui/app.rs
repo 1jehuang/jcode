@@ -358,6 +358,7 @@ struct PendingModelPickerLoad {
 /// App-state snapshot the picker entry builder needs off the UI thread.
 #[derive(Debug, Clone)]
 struct ModelPickerBuildContext {
+    provider_allowlist: Option<Vec<String>>,
     is_remote: bool,
     current_model: String,
     current_provider: String,
@@ -378,6 +379,7 @@ enum ModelPickerBuildOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ModelPickerCacheSignature {
+    provider_allowlist: Option<Vec<String>>,
     is_remote: bool,
     provider_name: String,
     current_model: String,
