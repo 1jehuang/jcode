@@ -230,7 +230,11 @@ pub fn save_memory_model_store(store: &MemoryModelStore) -> std::io::Result<()> 
     let mut store = store.clone();
     store.version = MEMORY_MODEL_VERSION;
     let json = serde_json::to_string_pretty(&store).map_err(std::io::Error::other)?;
-    std::fs::write(&path, json)
+    let result = std::fs::write(&path, json);
+    // A fresh marker changes the dormant decision: drop the gate's TTL cache
+    // so the next availability check sees the new state immediately.
+    crate::sidecar::invalidate_memory_sidecar_dormant_cache();
+    result
 }
 
 /// Recall requires a Jev credential route. Subscription entitlement is checked
