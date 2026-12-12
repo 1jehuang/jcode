@@ -1024,9 +1024,7 @@ impl Provider for OpenAIProvider {
         } else {
             jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
         };
-        if Self::supports_persistent(&model) {
-            efforts.push("persistent");
-        }
+        jcode_provider_core::reasoning::add_openai_persistent(&model, &mut efforts);
         efforts
     }
 

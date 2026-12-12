@@ -9,6 +9,23 @@ pub const OPENAI_SELECTABLE_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
 ];
 
+pub fn supports_openai_persistent(model: &str) -> bool {
+    let model = crate::model_id::strip_long_context_suffix(model);
+    model == "gpt-6.3-astra" || model.starts_with("gpt-6.3-astra-")
+}
+
+pub fn add_openai_persistent(model: &str, efforts: &mut Vec<&'static str>) {
+    if supports_openai_persistent(model) && !efforts.contains(&"persistent") {
+        let index = efforts
+            .iter()
+            .position(|&e| e == "max")
+            .map(|i| i + 1)
+            .or_else(|| efforts.iter().position(|&e| e == "swarm"))
+            .unwrap_or(efforts.len());
+        efforts.insert(index, "persistent");
+    }
+}
+
 /// OpenRouter's unified reasoning effort levels.
 ///
 /// OpenRouter currently treats `max` as an alias for `xhigh`, so it is not a
@@ -244,7 +261,12 @@ pub fn inferred_reasoning_efforts(
 
     let is_openai = provider.contains("openai") || provider.contains("codex") || is_openai_model;
     if is_openai {
-        return OPENAI_SELECTABLE_EFFORTS.to_vec();
+        let mut efforts = OPENAI_SELECTABLE_EFFORTS.to_vec();
+        add_openai_persistent(
+            model.rsplit([':', '/']).next().unwrap_or(&model),
+            &mut efforts,
+        );
+        return efforts;
     }
 
     Vec::new()
@@ -403,4 +425,10 @@ mod tests {
         );
         assert!(inferred_reasoning_efforts(Some("antigravity"), Some("gemini-3-flash")).is_empty());
     }
+}
+
+#[test]
+fn persistent_after_max() {
+    let levels = inferred_reasoning_efforts(Some("openai"), Some("gpt-6.3-astra"));
+    assert!(levels.ends_with(&["max", "persistent", "swarm"]));
 }
