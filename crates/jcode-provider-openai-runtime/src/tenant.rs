@@ -126,14 +126,14 @@ impl TenantOpenAIProvider {
                 self.available_efforts()
                     .into_iter()
                     .rev()
-                    .find(|effort| *effort != "swarm")
+                    .find(|effort| !matches!(*effort, "swarm" | "persistent"))
                     .unwrap_or("high")
                     .to_owned()
             } else {
                 effort.to_owned()
             }
         });
-        OpenAIProvider::build_response_request(
+        let mut request = OpenAIProvider::build_response_request(
             model,
             system.to_owned(),
             input,
@@ -145,7 +145,9 @@ impl TenantOpenAIProvider {
             None,
             None,
             None,
-        )
+        );
+        OpenAIProvider::apply_codex_budget(&mut request, messages);
+        request
     }
 }
 

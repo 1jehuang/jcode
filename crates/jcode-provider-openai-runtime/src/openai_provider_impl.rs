@@ -182,7 +182,8 @@ impl Provider for OpenAIProvider {
                 native_web_search::downgrade_web_search_calls(&mut input);
             }
         }
-        let request = self.response_request(input, tools, system).await;
+        let mut request = self.response_request(input, tools, system).await;
+        Self::apply_codex_budget(&mut request, messages);
         let input = request["input"]
             .as_array()
             .context("OpenAI request input is not an array")?;

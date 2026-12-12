@@ -30,6 +30,7 @@ pub mod applet;
 mod goal;
 pub mod inflight;
 mod jcode_docs;
+pub(crate) mod clock;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
@@ -573,6 +574,7 @@ impl Registry {
                 "calendar",
                 calendar::CalendarTool::new,
             );
+            Self::insert_tool_timed(&mut m, &mut timings, "clock", || clock::Clock);
             Self::insert_tool_timed(&mut m, &mut timings, "schedule", ambient::ScheduleTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "selfdev", selfdev::SelfDevTool::new);
             Self::insert_tool_timed(

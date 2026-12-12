@@ -370,10 +370,43 @@ async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed(
 }
 
 #[tokio::test]
-async fn byok_astra_persistent_retries_at_max_on_clock_rejection() {
+async fn byok_astra_oauth_persistent_uses_codex_effort() {
     use futures::StreamExt;
     let (provider, server) = openai_mock(vec![
         ("get /v1/vault/routing ", 200, openai_routing_response()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|effort|disabled",
+            200,
+            responses_sse("ok"),
+        ),
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-6.1-sol").unwrap();
+    assert!(provider.set_reasoning_effort("persistent").is_err());
+    provider.set_model("openai-oauth@a:gpt-6.3-astra").unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let stream = provider.complete(&[], &[], "", None).await.unwrap();
+    let events: Vec<_> = stream.collect().await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
+    );
+}
+
+#[tokio::test]
+async fn byok_astra_api_persistent_retries_at_max_on_clock_rejection() {
+    use futures::StreamExt;
+    let mut routing: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
+    routing["routing"]["routes"][0]["account_key"] = "openai-api".into();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, routing.to_string()),
         (
             "x-jcode-provider: openai\r\n",
             200,
@@ -391,17 +424,19 @@ async fn byok_astra_persistent_retries_at_max_on_clock_rejection() {
         ),
     ])
     .await;
-    provider.set_model("openai-oauth@a:gpt-6.1-sol").unwrap();
-    assert!(provider.set_reasoning_effort("persistent").is_err());
-    provider.set_model("openai-oauth@a:gpt-6.3-astra").unwrap();
+    provider.set_model("openai-api-key:gpt-6.3-astra").unwrap();
     provider.set_reasoning_effort("persistent").unwrap();
-    let stream = provider.complete(&[], &[], "", None).await.unwrap();
-    let events: Vec<_> = stream.collect().await;
+    let events: Vec<_> = provider
+        .complete(&[], &[], "", None)
+        .await
+        .unwrap()
+        .collect()
+        .await;
     server.await.unwrap();
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
+            .any(|e| matches!(e, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
     );
 }
 

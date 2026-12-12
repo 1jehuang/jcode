@@ -539,6 +539,21 @@ impl Agent {
     }
 
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+        use crate::tool::Tool;
+        let mut tools = self.cached_tool_definitions().await;
+        // Effort can change without resetting the locked tool prefix.
+        if self.provider.reasoning_effort().as_deref() == Some("persistent")
+            && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
+            && self.provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
+            && self.validate_tool_allowed("clock").is_ok()
+            && !tools.iter().any(|tool| tool.name == "clock")
+        {
+            tools.push(crate::tool::clock::Clock.to_definition());
+        }
+        tools
+    }
+
+    async fn cached_tool_definitions(&mut self) -> Vec<ToolDefinition> {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }

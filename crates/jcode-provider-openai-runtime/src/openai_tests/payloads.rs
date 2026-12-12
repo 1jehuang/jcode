@@ -736,7 +736,29 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
     provider.set_model(model).unwrap();
     provider.set_reasoning_effort("persistent").unwrap();
     for oauth in [false, true] {
-        let req = provider.response_request_for_model(model, &[], &[], "", oauth);
+        let mut req = provider.response_request_for_model(model, &[], &[], "", oauth);
+        if oauth {
+            assert_eq!(req["reasoning"]["effort"], "disabled");
+            assert!(req["reasoning"].get("experimental").is_none());
+            assert!(
+                req["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["type"] != "clock")
+            );
+            let mut user = ChatMessage::user("start");
+            user.timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
+            let result = ChatMessage::tool_result("call_time", "noon", false);
+            OpenAIProvider::apply_codex_budget(&mut req, &[user, result]);
+            assert!(
+                req["input"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("2026-01-02T00:00:00")
+            );
+            continue;
+        }
         for mode in [
             OpenAITransportMode::Auto,
             OpenAITransportMode::WebSocket,

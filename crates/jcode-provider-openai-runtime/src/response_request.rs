@@ -1,6 +1,37 @@
 use super::*;
 
 impl OpenAIProvider {
+    // Codex Persistent removes the fixed effort cap and supplies a client-side
+    // time budget. Tool results are user-role messages, not new turns.
+    pub(super) fn apply_codex_budget(request: &mut Value, messages: &[ChatMessage]) {
+        if request["reasoning"]["effort"] != "disabled" {
+            return;
+        }
+        let start = messages
+            .iter()
+            .rev()
+            .find(|m| {
+                m.role == jcode_message_types::Role::User
+                    && !m
+                        .content
+                        .iter()
+                        .any(|b| matches!(b, jcode_message_types::ContentBlock::ToolResult { .. }))
+            })
+            .and_then(|m| m.timestamp)
+            .unwrap_or_else(chrono::Utc::now);
+        let deadline = start + chrono::Duration::hours(24);
+        let input = request["input"]
+            .as_array_mut()
+            .expect("Responses input array");
+        let pos = input
+            .iter()
+            .rposition(|item| item["role"] == "user")
+            .unwrap_or(0);
+        input.insert(pos, serde_json::json!({"role":"developer", "content":format!(
+            "<persistent_mode>\nKeep working on the requested task until complete. Verify the result and follow through on useful in-scope next steps. Respect user boundaries. The task deadline is {}. Use the clock if available to check time. Finish promptly once done, without waiting out the budget.\n</persistent_mode>", deadline.to_rfc3339()
+        )}));
+    }
+
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
     pub(super) async fn response_request<'a>(
@@ -76,7 +107,8 @@ impl OpenAIProvider {
         let mut tools = api_tools.to_vec();
         let persistent = reasoning_effort == Some("persistent")
             && jcode_provider_core::reasoning::supports_openai_persistent(model_id);
-        if persistent {
+        if persistent && !is_chatgpt_mode {
+            tools.retain(|t| t["type"] != "function" || t["name"] != "clock");
             tools.push(serde_json::json!({"type":"clock"}));
         }
         // The hosted `image_generation` tool is only available to general
@@ -134,7 +166,11 @@ impl OpenAIProvider {
         }
 
         // Persistent is a Jcode mode, never a wire effort, even during model switches.
-        if persistent {
+        if persistent && is_chatgpt_mode {
+            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
+            // "disabled". The ChatGPT gateway rejects a hosted clock.
+            request["reasoning"] = openai_stream_runtime::reasoning_payload("disabled");
+        } else if persistent {
             request["reasoning"] = serde_json::json!({
                 "experimental": {"persistent": {"deadline": "24h"}}
             });
