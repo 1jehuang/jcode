@@ -219,6 +219,39 @@ fn injected_swarm_dm_adds_delivery_entry_after_its_notification_card() {
 }
 
 #[test]
+fn injected_late_mcp_announcement_reaches_the_tool_card() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    let body = "New MCP tools are available. Not in your tool list: mcp action=search.\n\
+        - mcp__agentcard__add_funds\n- mcp__agentcard__buy\n\
+        ... and 542 more; use mcp action=search to find them.";
+    let content = format!("<system-reminder>\n{body}\n</system-reminder>");
+    handle_server_event(
+        &mut app,
+        soft_interrupt_injected(&content, Some("system")),
+        &mut remote,
+    );
+    let msg = app.display_messages().last().unwrap();
+    assert_eq!(msg.role, "system");
+    assert!(!msg.content.contains("system-reminder"));
+    let lines =
+        crate::tui::ui::render_system_message(msg, 100, crate::config::DiffDisplayMode::Off);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let header = lines[0].to_string();
+    assert!(header.starts_with("⊕ 544 new MCP tools"), "{header}");
+    let tokens = crate::util::format_approx_token_count(crate::util::estimate_tokens(body));
+    assert!(header.ends_with(&format!("~{tokens}")), "{header}");
+    assert!(
+        lines[1]
+            .to_string()
+            .contains("agentcard add_funds, buy +542 more")
+    );
+}
+
+#[test]
 fn injected_system_reminder_never_shows_raw_tags() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
