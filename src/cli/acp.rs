@@ -5,6 +5,7 @@ use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -93,6 +94,28 @@ impl JsonRpcMessage {
     }
 }
 
+/// The daemon socket reached EOF, for example because the shared daemon exited
+/// or reloaded. Kept distinct from request-level errors reported by a live
+/// daemon so callers can reattach the session instead of failing for good.
+#[derive(Debug)]
+struct DaemonDisconnected;
+
+impl std::fmt::Display for DaemonDisconnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Jcode daemon disconnected")
+    }
+}
+
+impl std::error::Error for DaemonDisconnected {}
+
+/// Whether `err` means the daemon connection itself is gone (EOF, broken pipe,
+/// reset) rather than a request-level failure reported by a live daemon.
+fn is_daemon_disconnect(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<DaemonDisconnected>() || cause.downcast_ref::<std::io::Error>().is_some()
+    })
+}
+
 struct DaemonSession {
     session_id: String,
     reader: Mutex<BufReader<ReadHalf>>,
@@ -109,6 +132,8 @@ struct DaemonSession {
     /// Sticky skill selection, resent with every prompt. The daemon treats a
     /// missing `active_skill` as "clear the selection", mirroring the TUI.
     active_skill: Mutex<Option<String>>,
+    /// Drains daemon events between requests and keeps cross-prompt state.
+    idle: IdleDrain,
 }
 
 /// Session-scoped provider/model state used to surface ACP `configOptions`
@@ -339,6 +364,7 @@ impl DaemonSession {
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,
             active_skill: Mutex::new(None),
+            idle: IdleDrain::default(),
         }
     }
 
@@ -368,9 +394,36 @@ impl DaemonSession {
     }
 
     async fn send(&self, request: &Request) -> Result<()> {
+        let mut writer = self.writer.lock().await;
+        Self::write_request(&mut writer, request).await
+    }
+
+    /// Send a prompt unless `session/cancel` already won the writer lock.
+    /// Serializing the check with sends and connection replacement means a
+    /// prompt cancelled while the session was reattaching never reaches the
+    /// restored daemon, and a later cancel always follows the prompt on the
+    /// same connection. Returns whether the prompt was sent.
+    async fn send_prompt(&self, request: &Request) -> Result<bool> {
+        let mut writer = self.writer.lock().await;
+        if self.cancel_requested.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        Self::write_request(&mut writer, request).await?;
+        Ok(true)
+    }
+
+    async fn cancel_prompt(&self) -> Result<()> {
+        let mut writer = self.writer.lock().await;
+        if !self.prompt_running.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.cancel_requested.store(true, Ordering::SeqCst);
+        Self::write_request(&mut writer, &Request::Cancel { id: self.next_id() }).await
+    }
+
+    async fn write_request(writer: &mut WriteHalf, request: &Request) -> Result<()> {
         let mut json = serde_json::to_string(request)?;
         json.push('\n');
-        let mut writer = self.writer.lock().await;
         writer.write_all(json.as_bytes()).await?;
         writer.flush().await?;
         Ok(())
@@ -381,22 +434,39 @@ impl DaemonSession {
         let mut reader = self.reader.lock().await;
         let n = reader.read_line(&mut line).await?;
         if n == 0 {
-            anyhow::bail!("Jcode daemon disconnected");
+            return Err(DaemonDisconnected.into());
         }
         let event = serde_json::from_str(&line)
             .with_context(|| format!("failed to decode Jcode daemon event: {}", line.trim_end()))?;
         Ok(super::commands::unwrap_turn_event(event))
     }
+
+    /// Swap in a fresh daemon connection while keeping the session's identity,
+    /// request ids and UI state. Events buffered on the dead socket go with it.
+    async fn replace_connection(&self, reader: ReadHalf, writer: WriteHalf) {
+        let mut current_reader = self.reader.lock().await;
+        let mut current_writer = self.writer.lock().await;
+        *current_reader = BufReader::new(reader);
+        *current_writer = writer;
+    }
 }
+
+type AcpOutput = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
 
 #[derive(Clone)]
 struct AcpRuntime {
-    stdout: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
+    /// ACP output channel: stdout in production, an in-memory pipe in tests.
+    stdout: Arc<Mutex<AcpOutput>>,
     sessions: Arc<Mutex<HashMap<String, Arc<DaemonSession>>>>,
     profile: AcpProfile,
     provider_choice: ProviderChoice,
     model: Option<String>,
     provider_profile: Option<String>,
+    /// Optional capabilities the client advertised in `initialize`.
+    client_capabilities: Arc<std::sync::Mutex<AcpClientCapabilities>>,
+    /// Dial this socket instead of the shared daemon, without spawning one.
+    /// Lets tests stand in a daemon that restarts.
+    socket_override: Option<PathBuf>,
     /// Whether the client advertised `clientCapabilities.elicitation.form`,
     /// gating `elicitation/create` forwarding of daemon decisions.
     elicitation_form: Arc<AtomicBool>,
@@ -413,12 +483,14 @@ impl AcpRuntime {
         provider_profile: Option<String>,
     ) -> Self {
         Self {
-            stdout: Arc::new(Mutex::new(Box::new(tokio::io::stdout()) as _)),
+            stdout: Arc::new(Mutex::new(Box::new(tokio::io::stdout()))),
             sessions: Arc::new(Mutex::new(HashMap::new())),
             profile,
             provider_choice,
             model,
             provider_profile,
+            client_capabilities: Arc::default(),
+            socket_override: None,
             elicitation_form: Arc::new(AtomicBool::new(false)),
             pending_requests: Arc::new(Mutex::new(HashMap::new())),
             next_request_id: Arc::new(AtomicU64::new(1)),
@@ -474,6 +546,11 @@ impl AcpRuntime {
 
         match method {
             "initialize" => {
+                *self
+                    .client_capabilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    AcpClientCapabilities::from_initialize_params(&message.params);
                 self.elicitation_form
                     .store(parse_elicitation_form(&message.params), Ordering::SeqCst);
                 if let Some(id) = message.id {
@@ -554,10 +631,7 @@ impl AcpRuntime {
             Ok(session) => {
                 let session_id = session.session_id.clone();
                 let state = session.ui_state.lock().await.clone();
-                self.sessions
-                    .lock()
-                    .await
-                    .insert(session_id.clone(), Arc::new(session));
+                self.register_session(session).await;
                 let mut result = json!({ "sessionId": session_id });
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
@@ -611,10 +685,7 @@ impl AcpRuntime {
         {
             Ok(session) => {
                 let state = session.ui_state.lock().await.clone();
-                self.sessions
-                    .lock()
-                    .await
-                    .insert(session.session_id.clone(), Arc::new(session));
+                self.register_session(session).await;
                 let mut result = json!({});
                 insert_session_configuration(&mut result, &state);
                 self.write_result(id, result).await?;
@@ -683,9 +754,12 @@ impl AcpRuntime {
 
         let runtime = self.clone();
         tokio::spawn(async move {
+            let foreground_session = session.clone();
+            let foreground = foreground_session.foreground().await;
             let result = runtime
                 .run_prompt(id.clone(), session, text, images, explicit_skill)
                 .await;
+            drop(foreground);
             if let Err(err) = result
                 && let Err(error) = runtime
                     .write_error_value(
@@ -721,10 +795,8 @@ impl AcpRuntime {
             // daemon cancel can emit a stray interrupt that the next prompt
             // would otherwise misattribute to itself.
             if session.prompt_running.load(Ordering::SeqCst) {
-                session.cancel_requested.store(true, Ordering::SeqCst);
                 self.cancel_pending_requests(&session.session_id).await;
-                let cancel_id = session.next_id();
-                let _ = session.send(&Request::Cancel { id: cancel_id }).await;
+                let _ = session.cancel_prompt().await;
             }
         }
         if let Some(id) = message.id {
@@ -746,6 +818,7 @@ impl AcpRuntime {
             }
         };
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
+            session.idle.close();
             self.cancel_pending_requests(&session_id).await;
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
@@ -818,10 +891,7 @@ impl AcpRuntime {
                             return Ok(());
                         }
                         let state = session.ui_state.lock().await.clone();
-                        self.sessions
-                            .lock()
-                            .await
-                            .insert(child_id.clone(), Arc::new(session));
+                        self.register_session(session).await;
                         let mut result = json!({ "sessionId": child_id });
                         insert_session_configuration(&mut result, &state);
                         self.write_result(id, result).await?;
@@ -903,30 +973,16 @@ impl AcpRuntime {
             .await?;
             return Ok(());
         }
+        let _foreground = session.foreground().await;
 
-        let request_id = session.next_id();
-        let apply_result = match config_id.as_str() {
-            CONFIG_ID_MODEL => {
-                session
-                    .send(&Request::SetModel {
-                        id: request_id,
-                        model: value.clone(),
-                    })
-                    .await?;
-                wait_for_model_changed(&session, request_id).await
-            }
-            CONFIG_ID_EFFORT => {
-                session
-                    .send(&Request::SetReasoningEffort {
-                        id: request_id,
-                        effort: value.clone(),
-                        target_session_id: None,
-                    })
-                    .await?;
-                wait_for_effort_changed(&session, request_id).await
-            }
-            other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
-        };
+        // Model and effort changes are idempotent, so a dead connection is
+        // reattached and the change retried. Any failure becomes a JSON-RPC
+        // error rather than ending the ACP process.
+        let apply_result = self
+            .with_reconnect(&session, || {
+                apply_config_option(&session, &config_id, &value)
+            })
+            .await;
 
         match apply_result {
             Ok(()) => {
@@ -1028,9 +1084,86 @@ impl AcpRuntime {
     }
 
     async fn connect_daemon(&self) -> Result<(ReadHalf, WriteHalf)> {
-        self.ensure_daemon().await?;
-        let stream = crate::server::connect_socket(&crate::server::socket_path()).await?;
+        let socket = match &self.socket_override {
+            Some(socket) => socket.clone(),
+            None => {
+                // `spawn_server` waits out an in-progress reload handoff.
+                self.ensure_daemon().await?;
+                crate::server::socket_path()
+            }
+        };
+        let stream = crate::server::connect_socket(&socket).await?;
         Ok(stream.into_split())
+    }
+
+    /// Reattach `session` after its daemon connection dropped, for example
+    /// because the shared daemon restarted. The daemon persists sessions
+    /// across restarts, so this resubscribes to the same session id on a new
+    /// socket, the way a TUI client reconnects, and swaps the socket in place.
+    async fn reconnect_session(&self, session: &DaemonSession) -> Result<()> {
+        let cwd = session
+            .working_dir
+            .clone()
+            .context("ACP session has no working directory to reattach with")?;
+        crate::logging::warn(&format!(
+            "ACP: daemon connection lost for session {}; reattaching",
+            session.session_id
+        ));
+        let (reader, writer) = self.connect_daemon().await?;
+        let fresh = self
+            .attach_existing_session_connected(
+                session.session_id.clone(),
+                cwd,
+                false,
+                reader,
+                writer,
+            )
+            .await?;
+        if fresh.session_id != session.session_id {
+            anyhow::bail!(
+                "daemon reattached session {} instead of {}",
+                fresh.session_id,
+                session.session_id
+            );
+        }
+        let DaemonSession {
+            reader,
+            writer,
+            ui_state,
+            ..
+        } = fresh;
+        session
+            .replace_connection(reader.into_inner().into_inner(), writer.into_inner())
+            .await;
+        // Keep the previous model state if the reattach did not report one.
+        let fresh_state = ui_state.into_inner();
+        if fresh_state.model.is_some() {
+            *session.ui_state.lock().await = fresh_state;
+            self.write_config_option_update(session).await?;
+        }
+        crate::logging::info(&format!(
+            "ACP: reattached session {} to the daemon",
+            session.session_id
+        ));
+        Ok(())
+    }
+
+    /// Run a daemon request, reattaching and retrying once if the connection
+    /// turned out to be dead. Only for requests that are safe to repeat.
+    async fn with_reconnect<T, F, Fut>(&self, session: &DaemonSession, mut op: F) -> Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T>>,
+    {
+        match op().await {
+            Err(err) if is_daemon_disconnect(&err) => {
+                self.reconnect_session(session).await.with_context(|| {
+                    format!("{err:#}; reattaching to the restarted daemon failed")
+                })?;
+                op().await
+            }
+            other => other,
+        }
     }
 
     async fn create_new_session(&self, cwd: PathBuf) -> Result<DaemonSession> {
@@ -1047,29 +1180,7 @@ impl AcpRuntime {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         let subscribe_id = 1;
         session
-            .send(&Request::Subscribe {
-                system_prompt: None,
-                tool_allowlist: None,
-                supports_pdf_panels: false,
-                supports_user_response: false,
-                supports_server_failover: true,
-                supports_turn_identity: false,
-                // Only with an elicitation-capable client can the chooser
-                // reach the user; otherwise the daemon should not ask.
-                supports_decisions: self.elicitation_form(),
-                crash_on_disconnect: false,
-                continue_on_disconnect: false,
-                id: subscribe_id,
-                working_dir: Some(cwd.display().to_string()),
-                selfdev: None,
-                target_session_id: None,
-                client_instance_id: Some("acp".to_string()),
-                client_has_local_history: false,
-                history_base: None,
-                allow_session_takeover: false,
-                terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
-                client_name: None,
-            })
+            .send(&acp_subscription(self, subscribe_id, &cwd, None))
             .await?;
         wait_for_done(&session, subscribe_id).await?;
         let history = request_history(&session).await?;
@@ -1130,29 +1241,12 @@ impl AcpRuntime {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         let resume_id = 1;
         session
-            .send(&Request::Subscribe {
-                system_prompt: None,
-                tool_allowlist: None,
-                supports_pdf_panels: false,
-                supports_user_response: false,
-                supports_server_failover: true,
-                supports_turn_identity: false,
-                // Only with an elicitation-capable client can the chooser
-                // reach the user; otherwise the daemon should not ask.
-                supports_decisions: self.elicitation_form(),
-                crash_on_disconnect: false,
-                continue_on_disconnect: false,
-                id: resume_id,
-                working_dir: Some(cwd.display().to_string()),
-                selfdev: None,
-                target_session_id: Some(target_session_id.clone()),
-                client_instance_id: Some("acp".to_string()),
-                client_has_local_history: false,
-                history_base: None,
-                allow_session_takeover: false,
-                terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
-                client_name: None,
-            })
+            .send(&acp_subscription(
+                self,
+                resume_id,
+                &cwd,
+                Some(target_session_id.clone()),
+            ))
             .await?;
 
         let mut attached_id = target_session_id;
@@ -1243,7 +1337,12 @@ impl AcpRuntime {
     ) -> Result<()> {
         if let Some(command) = parse_acp_slash_command(&text) {
             let response = match command {
-                Ok(command) => self.run_session_command(&session, command).await,
+                Ok(command) => {
+                    self.with_reconnect(&session, || {
+                        self.run_session_command(&session, command.clone())
+                    })
+                    .await
+                }
                 Err(err) => Err(err),
             };
             cleanup_prompt_state(&session).await;
@@ -1312,30 +1411,60 @@ impl AcpRuntime {
         session.cancel_requested.store(false, Ordering::SeqCst);
         *session.active_prompt_id.lock().await = Some(prompt_id);
 
-        let send_result = session
-            .send(&Request::Message {
-                id: prompt_id,
-                jarvis_voice: false,
-                content: text,
-                images,
-                system_reminder: None,
-                active_skill,
-                no_reply: false,
-            })
+        let request = Request::Message {
+            id: prompt_id,
+            jarvis_voice: false,
+            content: text,
+            images,
+            system_reminder: None,
+            active_skill,
+            no_reply: false,
+        };
+        // An idle session's socket may have died with a daemon restart. A write
+        // to the closed socket fails (EPIPE) without reaching any daemon, so it
+        // is safe to reattach and send once more.
+        let send_result = self
+            .with_reconnect(&session, || session.send_prompt(&request))
             .await;
-        if let Err(err) = send_result {
-            cleanup_prompt_state(&session).await;
-            return Err(err);
+        match send_result {
+            Ok(true) => {}
+            Ok(false) => {
+                cleanup_prompt_state(&session).await;
+                self.write_result(rpc_id, prompt_response("cancelled", &TurnUsage::default()))
+                    .await?;
+                return Ok(());
+            }
+            Err(err) => {
+                cleanup_prompt_state(&session).await;
+                return Err(err);
+            }
         }
 
-        let mut mapper = EventMapper::new(session.session_id.clone(), self.profile);
+        let mut mapper = self.event_mapper(&session);
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
             let event = match session.read_event().await {
                 Ok(event) => event,
+                Err(err) if is_daemon_disconnect(&err) => {
+                    // The daemon took the prompt, then went away. Whether the
+                    // turn ran or its user message was persisted is unknown,
+                    // so never resend it. Reattach so the session keeps
+                    // working, and let the client decide whether to resend.
+                    let reattach = self.reconnect_session(&session).await;
+                    cleanup_prompt_state(&session).await;
+                    return Err(match reattach {
+                        Ok(()) => err.context(
+                            "Jcode daemon restarted during this turn; the session was \
+                             reattached, resend the prompt to continue",
+                        ),
+                        Err(reattach_err) => err.context(format!(
+                            "Jcode daemon restarted during this turn and reattaching \
+                             failed: {reattach_err:#}"
+                        )),
+                    });
+                }
                 Err(err) => {
-                    self.cancel_pending_requests(&session.session_id).await;
                     cleanup_prompt_state(&session).await;
                     return Err(err);
                 }
@@ -1426,6 +1555,7 @@ impl AcpRuntime {
                     model,
                     provider_name,
                     error,
+                    reasoning_effort,
                     ..
                 } => {
                     // Mid-prompt model changes happen on provider failover;
@@ -1433,10 +1563,7 @@ impl AcpRuntime {
                     if error.is_none() {
                         let config_options = {
                             let mut state = session.ui_state.lock().await;
-                            state.model = Some(model);
-                            if provider_name.is_some() {
-                                state.provider_name = provider_name;
-                            }
+                            state.apply_model_changed(model, provider_name, reasoning_effort);
                             session_config_options(&state)
                         };
                         if !config_options.is_empty() {
@@ -1455,16 +1582,9 @@ impl AcpRuntime {
                     }
                 }
                 other => {
-                    for update in mapper.map_event(other) {
-                        self.write_notification(
-                            "session/update",
-                            json!({
-                                "sessionId": session.session_id,
-                                "update": update,
-                            }),
-                        )
+                    let updates = mapper.map_event_routed(other);
+                    self.write_routed_updates(&session.session_id, updates)
                         .await?;
-                    }
                 }
             }
         }
@@ -1530,11 +1650,10 @@ impl AcpRuntime {
             }
             AcpSlashCommand::Effort(None) => {
                 let state = session.ui_state.lock().await;
-                let current = state
-                    .reasoning_effort
-                    .as_deref()
-                    .unwrap_or("provider default");
                 let available = available_efforts(&state);
+                let current = effective_effort(&state, &available)
+                    .or(state.reasoning_effort.as_deref())
+                    .unwrap_or("provider default");
                 if available.is_empty() {
                     Ok(format!("Current reasoning effort: `{current}`."))
                 } else {
@@ -1641,6 +1760,71 @@ impl AcpRuntime {
     }
 }
 
+/// The one subscription every ACP daemon connection sends: new sessions,
+/// `session/load`/`session/resume`, forks, and reattaches after a daemon
+/// restart. The daemon resets connection capabilities per socket, so each
+/// connection must re-advertise them. ACP hosts cannot run the TUI's
+/// client-side account countdown, so ACP always delegates usage/rate-limit
+/// account failover to the daemon (`supports_server_failover`), which applies
+/// the configured pool rules and retries the same turn.
+fn acp_subscription(
+    runtime: &AcpRuntime,
+    id: u64,
+    cwd: &std::path::Path,
+    target_session_id: Option<String>,
+) -> Request {
+    Request::Subscribe {
+        // Only with an elicitation-capable client can the chooser reach the
+        // user; otherwise the daemon should not ask.
+        supports_decisions: runtime.elicitation_form(),
+        system_prompt: None,
+        tool_allowlist: None,
+        supports_pdf_panels: false,
+        supports_user_response: false,
+        supports_server_failover: true,
+        supports_turn_identity: false,
+        crash_on_disconnect: false,
+        continue_on_disconnect: false,
+        id,
+        working_dir: Some(cwd.display().to_string()),
+        selfdev: None,
+        target_session_id,
+        client_instance_id: Some("acp".to_string()),
+        client_has_local_history: false,
+        history_base: None,
+        allow_session_takeover: false,
+        terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
+        client_name: None,
+    }
+}
+
+/// Apply one `session/set_config_option` change on the daemon.
+async fn apply_config_option(session: &DaemonSession, config_id: &str, value: &str) -> Result<()> {
+    let request_id = session.next_id();
+    match config_id {
+        CONFIG_ID_MODEL => {
+            session
+                .send(&Request::SetModel {
+                    id: request_id,
+                    model: value.to_string(),
+                })
+                .await?;
+            wait_for_model_changed(session, request_id).await
+        }
+        CONFIG_ID_EFFORT => {
+            session
+                .send(&Request::SetReasoningEffort {
+                    id: request_id,
+                    effort: value.to_string(),
+                    target_session_id: None,
+                })
+                .await?;
+            wait_for_effort_changed(session, request_id).await
+        }
+        other => Err(anyhow::anyhow!("Unknown config option id: {other}")),
+    }
+}
+
 async fn cleanup_prompt_state(session: &DaemonSession) {
     {
         let mut active = session.active_prompt_id.lock().await;
@@ -1716,16 +1900,17 @@ async fn wait_for_model_changed(session: &DaemonSession, request_id: u64) -> Res
                 model,
                 provider_name,
                 error,
+                reasoning_effort,
                 ..
             } if id == request_id => {
                 if let Some(error) = error {
                     anyhow::bail!(error);
                 }
-                let mut state = session.ui_state.lock().await;
-                state.model = Some(model);
-                if provider_name.is_some() {
-                    state.provider_name = provider_name;
-                }
+                session.ui_state.lock().await.apply_model_changed(
+                    model,
+                    provider_name,
+                    reasoning_effort,
+                );
                 return Ok(());
             }
             ServerEvent::Error { id, message, .. } if id == request_id => {
@@ -1765,13 +1950,23 @@ async fn wait_for_effort_changed(session: &DaemonSession, request_id: u64) -> Re
 }
 
 struct EventMapper {
-    _session_id: String,
+    session_id: String,
     profile: AcpProfile,
+    client: AcpClientCapabilities,
+    /// Cross-prompt session state, shared with the idle drain.
+    activity: Arc<std::sync::Mutex<SessionActivity>>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Last content sent per tool call, so later images keep its text.
+    tool_contents: HashMap<String, Vec<Value>>,
 }
 
 mod event_mapper;
+mod idle_drain;
+use idle_drain::*;
+mod notices;
+mod subagents;
+use subagents::*;
 
 fn parse_json_object(input: &str) -> Option<Value> {
     let value: Value = serde_json::from_str(input).ok()?;
@@ -1903,7 +2098,7 @@ fn acp_skill_commands(skills: &crate::skill::SkillRegistry) -> Vec<Value> {
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum AcpSlashCommand {
     Model(Option<String>),
     Models,
@@ -1983,12 +2178,17 @@ pub(crate) async fn run_acp_command(
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod turn_envelope_tests;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 #[path = "acp/tests_elicitation.rs"]
 mod tests_elicitation;
 
 #[cfg(test)]
-mod tests;
+mod subagent_tests;
+
+#[cfg(test)]
+mod notice_tests;
