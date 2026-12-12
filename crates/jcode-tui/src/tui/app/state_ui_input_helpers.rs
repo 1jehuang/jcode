@@ -843,7 +843,7 @@ impl App {
 
         if prefix.starts_with("/effort ") {
             let efforts = [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
+                "none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent", "swarm",
             ];
             return self.rank_suggestions(
                 input,

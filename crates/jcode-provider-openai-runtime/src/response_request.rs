@@ -1,6 +1,10 @@
 use super::*;
 
 impl OpenAIProvider {
+    pub(super) fn supports_persistent(model: &str) -> bool {
+        model == "gpt-6.3-astra" || model.starts_with("gpt-6.3-astra-")
+    }
+
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
     pub(super) async fn response_request<'a>(
@@ -74,6 +78,11 @@ impl OpenAIProvider {
         native_compaction_threshold: Option<usize>,
     ) -> Value {
         let mut tools = api_tools.to_vec();
+        let persistent =
+            reasoning_effort == Some("persistent") && Self::supports_persistent(model_id);
+        if persistent {
+            tools.push(serde_json::json!({"type":"clock"}));
+        }
         // The hosted `image_generation` tool is only available to general
         // ChatGPT/GPT models on the Responses backend. Codex models
         // (`*-codex*`) reject unknown hosted tools, so don't attach it for them.
@@ -126,7 +135,12 @@ impl OpenAIProvider {
             request["max_output_tokens"] = serde_json::json!(max_output_tokens);
         }
 
-        if let Some(effort) = reasoning_effort {
+        // Persistent is a Jcode mode, never a wire effort, even during model switches.
+        if persistent {
+            request["reasoning"] = serde_json::json!({
+                "experimental": {"persistent": {"deadline": "24h"}}
+            });
+        } else if let Some(effort) = reasoning_effort.filter(|e| *e != "persistent") {
             request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
         }
 

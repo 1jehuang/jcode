@@ -1119,12 +1119,11 @@ impl OpenAIProvider {
             // We keep it stored so the UI/session reflect it and the agent appends
             // the swarm reminder to user messages; it is translated to a real
             // effort at request time by `api_reasoning_effort`.
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "swarm" => {
-                Some(value)
-            }
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
+            | "swarm" => Some(value),
             other => {
                 jcode_base::logging::info(&format!(
-                    "Warning: Ignoring unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max.",
+                    "Warning: Ignoring unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm.",
                     other
                 ));
                 None

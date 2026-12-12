@@ -718,3 +718,34 @@ fn configured_swarm_root_effort_reads_real_config() {
         assert_eq!(provider.reasoning_effort().as_deref(), Some(mode));
     }
 }
+
+#[test]
+fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let provider = OpenAIProvider::new(CodexCredentials {
+        access_token: "test".into(),
+        refresh_token: String::new(),
+        id_token: None,
+        account_id: None,
+        expires_at: None,
+    });
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    for oauth in [false, true] {
+        let req = provider.response_request_for_model(model, &[], &[], "", oauth);
+        assert_eq!(
+            req["reasoning"],
+            serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})
+        );
+        assert!(
+            req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["type"] == "clock")
+        );
+    }
+    provider.set_model("gpt-6-astra").unwrap();
+    assert!(provider.set_reasoning_effort("persistent").is_err());
+}

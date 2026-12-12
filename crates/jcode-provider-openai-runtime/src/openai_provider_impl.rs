@@ -957,11 +957,12 @@ impl Provider for OpenAIProvider {
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let requested = effort.trim().to_ascii_lowercase();
         if !requested.is_empty()
+            && requested != "persistent"
             && jcode_provider_core::canonical_reasoning_effort(&requested).is_none()
             && !jcode_base::prompt::is_swarm_effort(&requested)
         {
             anyhow::bail!(
-                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|swarm",
+                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm",
                 effort
             );
         }
@@ -1013,15 +1014,20 @@ impl Provider for OpenAIProvider {
             .read()
             .map(|efforts| efforts.get(&model).cloned())
             .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
-        if let Some(advertised) = advertised {
-            let mut efforts: Vec<&'static str> = advertised
+        let mut efforts = if let Some(advertised) = advertised {
+            let mut efforts: Vec<_> = advertised
                 .iter()
                 .filter_map(|effort| jcode_provider_core::canonical_reasoning_effort(effort))
                 .collect();
             efforts.push("swarm");
-            return efforts;
+            efforts
+        } else {
+            jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
+        };
+        if Self::supports_persistent(&model) {
+            efforts.push("persistent");
         }
-        jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
+        efforts
     }
 
     fn service_tier(&self) -> Option<String> {
