@@ -218,6 +218,7 @@ impl McpClient {
         }
 
         let mut command = jcode_env::tokio_command(&config.command);
+        command.env_clear();
         if !interactive {
             command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         }
@@ -684,6 +685,10 @@ fn kill_process_group(child: &Child) {
     #[cfg(not(unix))]
     let _ = child;
 }
+
+#[cfg(all(test, unix))]
+#[path = "client_child_env_tests.rs"]
+mod child_env_tests;
 
 #[cfg(all(test, unix))]
 mod tests {
