@@ -16,7 +16,7 @@ use crate::agent::Agent;
 use crate::message::ContentBlock;
 use crate::protocol::{NotificationType, ServerEvent};
 use crate::provider::Provider;
-use crate::tool::Registry;
+use crate::tool::{Registry, sdk::ConnectionGuard};
 use crate::transport::WriteHalf;
 use anyhow::Result;
 use futures::FutureExt;
@@ -323,6 +323,7 @@ pub(super) async fn handle_clear_session(
     )
     .await;
 
+    drop(ConnectionGuard(client_connection_id.to_string()));
     *client_session_id = new_id.clone();
     {
         let mut connections = client_connections.write().await;
@@ -1233,6 +1234,10 @@ async fn claim_live_target_agent(
     let target = sessions_guard.get(session_id).cloned()?;
     let info = connections.get_mut(client_connection_id)?;
     crate::session::clear_window_closed(session_id);
+    // Revoke source callbacks before the new binding becomes visible.
+    if info.session_id != session_id {
+        drop(ConnectionGuard(client_connection_id.to_string()));
+    }
     info.session_id = session_id.to_string();
     info.client_instance_id = client_instance_id.map(str::to_string);
     info.last_seen = Instant::now();
@@ -1728,6 +1733,9 @@ pub(super) async fn handle_resume_session(
                 )
             };
             let old_session_id = client_session_id.clone();
+            if old_session_id != session_id {
+                drop(ConnectionGuard(client_connection_id.to_string()));
+            }
             *client_session_id = session_id.clone();
             let attach_start = Instant::now();
             let mut attach_laps: Vec<(&'static str, u128)> = Vec::new();
