@@ -675,7 +675,7 @@ async fn text_only_provider_persists_tool_images_for_history() {
 
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
 

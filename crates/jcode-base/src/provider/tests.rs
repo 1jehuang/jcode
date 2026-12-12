@@ -1476,7 +1476,7 @@ fn image_modality_rejection_is_retried_with_filtered_messages() {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
             Some(stub.clone() as Arc<dyn Provider>);
         let claude_key = jcode_provider_core::provider_key(ActiveProvider::Claude);
-        super::image_capability::clear_image_input_override_for_model(&claude_key, &stub.model());
+        super::image_capability::clear_image_input_override_for_model(claude_key, &stub.model());
         let messages = vec![Message {
             role: Role::User,
             content: vec![

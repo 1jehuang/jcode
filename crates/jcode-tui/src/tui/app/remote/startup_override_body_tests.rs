@@ -53,20 +53,20 @@ fn handle_post_connect_startup_model_override_does_not_persist_default() {
                 Ok(Err(error)) => panic!("failed reading peer request: {error}"),
                 Err(_) => panic!("timed out waiting for the SetModel frame"),
             }
-            if let Ok(request) = serde_json::from_str::<crate::protocol::Request>(&line) {
-                if let crate::protocol::Request::SetModel {
+            if let Ok(
+                crate::protocol::Request::SetModel {
                     persist_default,
                     model,
                     ..
-                } = request
-                {
-                    assert_eq!(model, "gpt-5.6-sol");
-                    assert!(
-                        !persist_default,
-                        "startup overrides must not rewrite the saved config default"
-                    );
-                    return;
-                }
+                },
+            ) = serde_json::from_str::<crate::protocol::Request>(&line)
+            {
+                assert_eq!(model, "gpt-5.6-sol");
+                assert!(
+                    !persist_default,
+                    "startup overrides must not rewrite the saved config default"
+                );
+                return;
             }
         }
     });

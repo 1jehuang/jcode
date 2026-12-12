@@ -1024,9 +1024,15 @@ mod reconnect {
 
         let daemon = async {
             let mut conn = FakeConn::accept_reattach(&harness.listener).await;
-            let Request::SetModel { id, model } = conn.read().await else {
+            let Request::SetModel {
+                id,
+                model,
+                persist_default,
+            } = conn.read().await
+            else {
                 panic!("expected the retried model change");
             };
+            assert!(persist_default);
             conn.write(json!({
                 "type": "model_changed", "id": id, "model": model,
             }))
