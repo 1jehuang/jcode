@@ -255,3 +255,20 @@ workspace operations. Active agents receive queue notifications. An offline
 coordinator receives queued notices on its next turn, not an unsolicited billable
 model call. Stopping a worker cancels its agent future, not already dispatched
 external side effects.
+
+### Worker-backed model inference
+
+The agent gateway supports `worker_inference.v1`. Anthropic and OpenAI keep
+native vault routing. For other explicit providers, or auto selection without
+an Anthropic/OpenAI credential, the CLI exchanges an empty grant request and
+uses the same provider factory as local mode. The agent runs on the gateway
+and streams inference through the submitting worker. Agent-native providers
+keep ownership of their own loop. Provider secrets and private endpoint
+configuration stay on that client, which must remain connected. Changing the
+active tool workspace does not move inference to that workspace.
+
+Upgrade the gateway before the client. Old clients cannot delegate inference.
+A Gemini-only upload from a legacy client is rejected at exchange rather than
+issuing an unusable Anthropic grant. Run `python scripts/serverless_inference_canary.py
+target/selfdev/jcode` to exercise the real CLI, gateway and reverse worker with
+fixture account, Gemini and OpenAI-compatible HTTP endpoints.

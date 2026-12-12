@@ -4,18 +4,18 @@ use super::*;
 use crate::provider::Provider;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-static ACTIVE: LazyLock<Mutex<HashMap<String, Weak<dyn Provider>>>> =
+static ACTIVE: LazyLock<Mutex<HashMap<String, (String, Weak<dyn Provider>)>>> =
     LazyLock::new(Default::default);
 
 /// Single-turn capability, never a provider name or a credential lookup.
 pub(super) struct Binding(pub String);
 impl Binding {
-    pub fn new(provider: &Arc<dyn Provider>) -> Self {
+    pub fn new(session: &str, provider: &Arc<dyn Provider>) -> Self {
         let key = uuid::Uuid::new_v4().to_string();
         ACTIVE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(key.clone(), Arc::downgrade(provider));
+            .insert(key.clone(), (session.into(), Arc::downgrade(provider)));
         Self(key)
     }
 }
@@ -28,20 +28,21 @@ impl Drop for Binding {
     }
 }
 
-pub(crate) fn bound_inference_provider(binding: &str) -> Result<Arc<dyn Provider>> {
+pub(crate) fn bound_inference_provider(binding: &str, session: &str) -> Result<Arc<dyn Provider>> {
     ACTIVE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(binding)
-        .and_then(Weak::upgrade)
+        .filter(|(owner, _)| owner == session)
+        .and_then(|(_, provider)| provider.upgrade())
         .context("No active provider for this worker inference request")
 }
 
 impl ServerlessGatewayProvider {
     pub fn from_env_with_inference(local: Arc<dyn Provider>) -> Result<Self> {
         anyhow::ensure!(
-            !local.owns_agent_loop(),
-            "Expected a local inference provider, not another agent loop"
+            local.name() != "serverless",
+            "Cannot delegate serverless inference to itself"
         );
         let mut gateway = Self::from_env()?;
         gateway.inference = Some(local);
@@ -49,10 +50,10 @@ impl ServerlessGatewayProvider {
     }
 }
 
-pub(super) fn bootstrap_provider<'a>(
-    requested: &'a str,
+pub(super) fn bootstrap_provider(
+    requested: &str,
     credentials: &HashMap<String, String>,
-) -> &'a str {
+) -> &'static str {
     match requested {
         "" | "auto" => {
             if credentials.contains_key("anthropic") {
@@ -66,5 +67,31 @@ pub(super) fn bootstrap_provider<'a>(
         "claude" | "anthropic" | "anthropic-api" => "anthropic",
         "openai" | "openai-api" => "openai",
         _ => "worker",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_vault_slots_do_not_select_anthropic() {
+        let mut credentials = HashMap::from([("gemini".into(), "key".into())]);
+        assert_eq!(bootstrap_provider("auto", &credentials), "worker");
+        credentials.insert("gemini#2".into(), "second".into());
+        assert_eq!(bootstrap_provider("auto", &credentials), "worker");
+        credentials.insert("openai".into(), "native".into());
+        assert_eq!(bootstrap_provider("auto", &credentials), "openai");
+        for requested in [
+            "gemini",
+            "gemini-api",
+            "ollama",
+            "openrouter",
+            "bedrock",
+            "copilot",
+            "antigravity",
+        ] {
+            assert_eq!(bootstrap_provider(requested, &credentials), "worker");
+        }
     }
 }

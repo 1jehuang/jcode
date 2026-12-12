@@ -274,7 +274,10 @@ pub struct TurnContext {
     /// Ephemeral handle on the submitting worker, never a vault credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_binding: Option<String>,
-    /// Self-reported client environment identity, for locality telemetry only.
+    /// Agent-native providers expect user messages, not a second tool loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_owns_loop: bool,
+    /// Session-local worker affinity and telemetry. Never an authorization token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitting_client_env: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -382,7 +385,7 @@ pub fn validate_byok_snapshot(credentials: &HashMap<String, String>) -> Result<(
                     .get(*slot)
                     .is_some_and(|key| !key.trim().is_empty())
             }),
-        "Serverless requires a Claude or OpenAI account. Run `jcode --no-serverless` to use Gemini or other local providers."
+        "This vault has no Claude or OpenAI account. Update Jcode for worker-backed inference or run `jcode --no-serverless`."
     );
     Ok(())
 }

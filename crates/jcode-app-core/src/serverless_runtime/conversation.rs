@@ -297,6 +297,7 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         served_account: None,
         response,
         context: Some(TurnContext {
+            worker_owns_loop: false,
             inference_binding: None,
             submitting_client_env: None,
             route: None,
@@ -584,6 +585,7 @@ mod tests {
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(session.messages.len(), 3);
         req.context = Some(TurnContext {
+            worker_owns_loop: false,
             inference_binding: None,
             submitting_client_env: None,
             route: None,
@@ -624,6 +626,7 @@ mod tests {
             )
             .unwrap();
         req.context = Some(TurnContext {
+            worker_owns_loop: false,
             inference_binding: None,
             submitting_client_env: None,
             route: None,

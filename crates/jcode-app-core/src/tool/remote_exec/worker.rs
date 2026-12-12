@@ -223,15 +223,17 @@ where
                 system,
             }) => {
                 let results = results.clone();
-                let attached = binding.is_some();
+                let session = binding.as_ref().map(|(session, _)| session.clone());
                 let task = tokio::spawn(async move {
                     let result = async {
                         anyhow::ensure!(
-                            attached && !capability.trim().is_empty(),
+                            session.is_some() && !capability.trim().is_empty(),
                             "inference requires a bound reverse worker"
                         );
-                        let provider =
-                            crate::serverless_client::bound_inference_provider(&capability)?;
+                        let provider = crate::serverless_client::bound_inference_provider(
+                            &capability,
+                            session.as_deref().context("missing worker session")?,
+                        )?;
                         let mut stream =
                             provider.complete(&messages, &tools, &system, None).await?;
                         use futures::StreamExt;

@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct WorkerInference {
     session: String,
     binding: String,
+    client_env: String,
+    owns_loop: bool,
     model: String,
 }
 
@@ -19,6 +21,11 @@ impl WorkerInference {
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("Missing worker inference binding"))?;
         uuid::Uuid::parse_str(binding)?;
+        let client_env = context
+            .submitting_client_env
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("Missing submitting worker"))?;
+        uuid::Uuid::parse_str(client_env)?;
         let model = context
             .route
             .as_ref()
@@ -28,6 +35,8 @@ impl WorkerInference {
         Ok(Arc::new(Self {
             session: session.into(),
             binding: binding.into(),
+            client_env: client_env.into(),
+            owns_loop: context.worker_owns_loop,
             model,
         }))
     }
@@ -42,7 +51,18 @@ impl Provider for WorkerInference {
         system: &str,
         _: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
-        remote_exec::infer(&self.session, &self.binding, messages, tools, system).await
+        remote_exec::infer(
+            &self.session,
+            &self.client_env,
+            &self.binding,
+            messages,
+            tools,
+            system,
+        )
+        .await
+    }
+    fn owns_agent_loop(&self) -> bool {
+        self.owns_loop
     }
     fn name(&self) -> &str {
         "worker"

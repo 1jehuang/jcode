@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real CLI, gateway, worker and Gemini transport. Only external HTTP APIs are fixtures."""
+"""Real CLI, gateway, worker and provider transports. Only external HTTP APIs are fixtures."""
 import http.server
 import json
 import os
@@ -32,6 +32,10 @@ class APIs(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
+        if self.path == '/v1/chat/completions' and self.headers.get('Authorization') == 'Bearer ' + key:
+            calls.append(json.loads(body))
+            self.reply('data: {"choices":[{"delta":{"content":"ROUTER_OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', 'text/event-stream')
+            return
         if ':streamGenerateContent' not in self.path or self.headers.get('x-goog-api-key') != key:
             self.send_error(400)
             return
@@ -50,7 +54,7 @@ def run(root, binary):
         home = root / name
         home.mkdir()
         return dict(PATH=os.defpath, HOME=str(home), JCODE_HOME=str(home / '.jcode'),
-                    JCODE_TEST_SESSION='1', JCODE_API_BASE=base + '/v1', JCODE_SOCKET=str(home / 'sock'))
+                    JCODE_TEST_SESSION='1', JCODE_NO_TELEMETRY='1', HTTPS_PROXY='http://127.0.0.1:1', NO_PROXY='127.0.0.1', JCODE_API_BASE=base + '/v1', JCODE_SOCKET=str(home / 'sock'))
 
     admin = secrets.token_hex(24)
     env = dict(isolated('host'), JCODE_PROXY_SIGNING_KEY=secrets.token_hex(32), JCODE_ADMIN_TOKEN=admin)
@@ -80,6 +84,17 @@ def run(root, binary):
         assert status['recent_turns'][0]['ok'] and status['recent_turns'][0]['provider'] == 'worker'
         assert not any(key.encode() in p.read_bytes() for p in (root / 'store').rglob('*') if p.is_file())
         print('PASS: automatic Gemini selection, remote agent, worker file read, streamed answer')
+        calls.clear()
+        router = dict(isolated('router'), JCODE_API_KEY='test-account-token',
+                      JCODE_OPENAI_COMPAT_API_BASE=base + '/v1', JCODE_OPENAI_COMPAT_API_KEY_NAME='CANARY_API_KEY', CANARY_API_KEY=key)
+        result = subprocess.run([binary, '--serverless', '--serverless-url', url, 'run',
+                                 '--provider', 'openai-compatible', '--model', 'canary-model', 'Confirm this turn.'],
+                                env=router, cwd=root / 'router', capture_output=True, text=True, timeout=40)
+        assert result.returncode == 0 and 'ROUTER_OK' in result.stdout, (result.stdout, result.stderr)
+        assert len(calls) == 1 and calls[0]['model'] == 'canary-model'
+        status = json.load(urllib.request.urlopen(request, timeout=5))
+        assert len(status['recent_turns']) == 2 and all(t['ok'] for t in status['recent_turns'])
+        print('PASS: explicit OpenAI-compatible model, separate client, second gateway turn')
     finally:
         gateway.terminate()
         gateway.wait(timeout=5)

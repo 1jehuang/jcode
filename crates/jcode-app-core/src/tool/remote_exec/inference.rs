@@ -51,6 +51,7 @@ impl Drop for CancelInference {
 
 pub(crate) async fn infer(
     session_id: &str,
+    client_env: &str,
     binding: &str,
     messages: &[Message],
     tools: &[ToolDefinition],
@@ -60,9 +61,12 @@ pub(crate) async fn infer(
     let client = {
         let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
         envs.get(session_id)
-            .and_then(|entry| entry.envs.get(entry.active.as_ref()?))
+            .into_iter()
+            .flat_map(|entry| entry.envs.values())
             .filter(|slot| slot.online())
-            .and_then(|slot| slot.client.clone())
+            .filter_map(|slot| slot.client.as_ref())
+            .find(|client| client.client_env.as_deref() == Some(client_env))
+            .cloned()
             .context("no attached inference worker for session")?
     };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -116,14 +120,34 @@ mod tests {
         let session = "infer-multiplex";
         let binding = uuid::Uuid::new_v4().to_string();
         register_session_worker(session, "exit 1", None);
-        assert!(infer(session, &binding, &[], &[], "").await.is_err());
+        assert!(
+            infer(session, "submitter", &binding, &[], &[], "")
+                .await
+                .is_err()
+        );
         let (local, remote) = duplex(8192);
         let (r, w) = split(local);
-        attach_session_worker_stream(session, r, w, None).await;
+        let _closed =
+            attach_named_session_worker_stream(session, None, Some("submitter".into()), r, w, None)
+                .await;
+        // Switching execution workspaces must not send model context to them.
+        let (other, _peer) = duplex(8192);
+        let (r, w) = split(other);
+        let _other = attach_named_session_worker_stream(
+            session,
+            Some("other".into()),
+            Some("other".into()),
+            r,
+            w,
+            None,
+        )
+        .await;
+        switch_env(session, "other").await.unwrap();
         let mut peer = BufReader::new(remote);
-        assert!(infer(session, "", &[], &[], "").await.is_err());
+        assert!(infer(session, "submitter", "", &[], &[], "").await.is_err());
         let mut first = infer(
             session,
+            "submitter",
             &binding,
             &[Message::user("hello")],
             &[ToolDefinition::new("read", "test", serde_json::json!({}))],
@@ -145,7 +169,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(tools[0].name, "read");
         assert_eq!(system, "prompt");
-        let request = || infer(session, &binding, &[], &[], "");
+        let request = || infer(session, "submitter", &binding, &[], &[], "");
         drop(request().await.unwrap());
         let Frame::Infer { id: second, .. } = read(&mut peer).await else {
             panic!()
@@ -186,10 +210,14 @@ mod tests {
         let session = "infer-unbound";
         let (local, remote) = duplex(8192);
         let (r, w) = split(local);
-        attach_session_worker_stream(session, r, w, None).await;
+        let _closed =
+            attach_named_session_worker_stream(session, None, Some("submitter".into()), r, w, None)
+                .await;
         let (r, w) = split(remote);
         let task = tokio::spawn(worker::run_worker_inner(r, w, false));
-        let mut stream = infer(session, "unknown", &[], &[], "").await.unwrap();
+        let mut stream = infer(session, "submitter", "unknown", &[], &[], "")
+            .await
+            .unwrap();
         let error = timeout(Duration::from_secs(10), stream.next())
             .await
             .unwrap()

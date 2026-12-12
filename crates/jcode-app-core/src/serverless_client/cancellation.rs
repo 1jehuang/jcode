@@ -142,6 +142,7 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    worker_owns_loop: false,
                     inference_binding: None,
                     submitting_client_env: None,
                     route: None,

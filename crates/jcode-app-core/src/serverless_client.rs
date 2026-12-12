@@ -420,8 +420,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
         context.submitting_client_env = Some(self.execution.client_env.to_string());
-        let binding = self.inference.as_ref().map(inference::Binding::new);
-        context.inference_binding = binding.as_ref().map(|b| b.0.clone());
+        context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
         context.route = match &self.inference {
             Some(local) => Some(jcode_serverless::gateway::TurnRoute {
                 model: local.model(),
@@ -441,6 +440,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
+        let binding = self
+            .inference
+            .as_ref()
+            .map(|local| inference::Binding::new(&sid, local));
+        context.inference_binding = binding.as_ref().map(|b| b.0.clone());
         // The gateway replies once the whole turn finishes. Stream live token
         // counters polled from the gateway meanwhile, then the final reply.
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent>>();

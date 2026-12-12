@@ -30,9 +30,9 @@ mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
 pub(crate) mod swarm;
-mod worker_inference;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
+mod worker_inference;
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -930,14 +930,15 @@ pub async fn start_agent_gateway(
             } else {
                 provider_factory(&ctx, &req.provider)?
             };
-            if req.provider != "worker" && let Some(route) = req
-                .context
-                .as_ref()
-                .and_then(|context| context.route.as_ref())
-                // Older clients (<=1.5.0) could default to internal Codex
-                // catalog models such as `codex-auto-review`. Serve those
-                // turns with the account's normal default model instead.
-                .filter(|route| !is_internal_codex_model(&route.model))
+            if req.provider != "worker"
+                && let Some(route) = req
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.route.as_ref())
+                    // Older clients (<=1.5.0) could default to internal Codex
+                    // catalog models such as `codex-auto-review`. Serve those
+                    // turns with the account's normal default model instead.
+                    .filter(|route| !is_internal_codex_model(&route.model))
             {
                 let selection = jcode_provider_core::RouteSelection::from_model_route(
                     &jcode_provider_core::ModelRoute {
