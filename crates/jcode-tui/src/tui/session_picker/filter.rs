@@ -299,7 +299,10 @@ impl SessionPicker {
         };
 
         self.cached_search_query = normalized;
-        self.cached_search_refs = matches.clone();
+        // Clear-then-extend keeps the cache Vec's capacity across keystrokes
+        // instead of allocating a fresh clone each rebuild.
+        self.cached_search_refs.clear();
+        self.cached_search_refs.extend_from_slice(&matches);
         matches
     }
 
@@ -434,11 +437,11 @@ impl SessionPicker {
             .count()
     }
 
-    fn visible_session_ids(&self) -> std::collections::HashSet<String> {
+    fn visible_session_ids(&self) -> std::collections::HashSet<&str> {
         self.visible_sessions
             .iter()
             .filter_map(|session_ref| self.session_by_ref(*session_ref))
-            .map(|session| session.id.clone())
+            .map(|session| session.id.as_str())
             .collect()
     }
 
@@ -591,9 +594,10 @@ impl SessionPicker {
             self.hidden_test_count =
                 self.hidden_test_count_for_refs(&search_matches, show_test, filter_mode);
 
+            let mut selected_ids = std::mem::take(&mut self.selected_session_ids);
             let visible_ids = self.visible_session_ids();
-            self.selected_session_ids
-                .retain(|id| visible_ids.contains(id));
+            selected_ids.retain(|id| visible_ids.contains(id.as_str()));
+            self.selected_session_ids = selected_ids;
 
             let selected = current_selected_id
                 .as_deref()
@@ -808,9 +812,10 @@ impl SessionPicker {
         self.hidden_test_count =
             self.hidden_test_count_for_refs(&search_matches, show_test, filter_mode);
 
+        let mut selected_ids = std::mem::take(&mut self.selected_session_ids);
         let visible_ids = self.visible_session_ids();
-        self.selected_session_ids
-            .retain(|id| visible_ids.contains(id));
+        selected_ids.retain(|id| visible_ids.contains(id.as_str()));
+        self.selected_session_ids = selected_ids;
 
         let selected = current_selected_id
             .as_deref()

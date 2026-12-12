@@ -521,8 +521,8 @@ pub(super) fn session_matches_query(session: &SessionInfo, query: &str) -> bool 
 /// the search index, mirroring the `session_search` tool's filter options so the
 /// session list can express every filter the search exposes. Time qualifiers
 /// additionally accept relative offsets (`30m`, `2h`) beyond the tool's
-/// RFC3339/`YYYY-MM-DD` forms, since the search bar is typed character by
-/// character and fixed dates are awkward to compose live.
+/// RFC3339/`YYYY-MM-DD` forms, which are awkward to compose live.
+#[cfg(test)]
 pub(super) fn session_matches_picker_query(session: &SessionInfo, query: &str) -> bool {
     let parsed = parse_search_query(query);
     parsed.matches(session)
@@ -571,6 +571,10 @@ pub(super) struct ParsedSearchQuery {
 
 impl ParsedSearchQuery {
     /// True when there is nothing to match on: every session qualifies.
+    /// Only the test helper `session_matches_picker_query` uses the full
+    /// `matches` path; the picker itself always splits free text (worker) from
+    /// qualifiers (`qualifiers_match`), so this is test-only surface.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         self.free_tokens.is_empty()
             && self.model.is_none()
@@ -606,6 +610,7 @@ impl ParsedSearchQuery {
         }
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn matches(&self, session: &SessionInfo) -> bool {
         if self.is_empty() {
             return true;
@@ -618,6 +623,10 @@ impl ParsedSearchQuery {
         {
             return false;
         }
+        self.qualifier_fields_match(session)
+    }
+
+    fn qualifier_fields_match(&self, session: &SessionInfo) -> bool {
         if let Some(model) = &self.model
             && !session
                 .model
@@ -687,12 +696,9 @@ impl ParsedSearchQuery {
 
     /// Match only the structured qualifiers, ignoring free-text tokens:
     /// the picker's worker path ANDs these on top of transcript evidence.
+    /// Takes `&self` so per-session calls never clone the query.
     pub fn qualifiers_match(&self, session: &SessionInfo) -> bool {
-        ParsedSearchQuery {
-            free_tokens: Vec::new(),
-            ..self.clone()
-        }
-        .matches(session)
+        self.qualifier_fields_match(session)
     }
 }
 
@@ -1174,7 +1180,9 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs())
+            // Milliseconds, not seconds: same-second edits must not tie and
+            // fall back to path-byte ordering.
+            .map(|duration| duration.as_millis() as u64)
             .unwrap_or(0)
     }
 
@@ -1206,7 +1214,9 @@ fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) ->
         return Vec::new();
     }
     let mut entries = Newest::new();
-    let mut budget = VISIT_BUDGET * limit.max(1);
+    // Fixed ceiling: the budget guards the walk cost, so it must not grow
+    // with the result limit. It only needs to cover `limit` matches.
+    let mut budget = VISIT_BUDGET.max(limit);
     walk(root, extension, &mut budget, &mut entries, limit);
     // into_sorted_vec() already yields newest-first here; keep that order for
     // first-wins consumers like scan_opencode_model_provider. (4838153818)
@@ -2899,8 +2909,6 @@ pub(super) fn load_codex_external_preview_by_id(session_id: &str) -> Option<Exte
 
 #[path = "loading/pi_sessions.rs"]
 mod pi_sessions;
-#[cfg(test)]
-pub(crate) use pi_sessions::PI_STUB_SCAN_LINES;
 use pi_sessions::load_external_pi_sessions;
 pub(super) use pi_sessions::load_pi_external_preview;
 
