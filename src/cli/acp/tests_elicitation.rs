@@ -1,8 +1,8 @@
 //! ACP elicitation/create forwarding of daemon `ask_user` decisions.
 
-use super::session::DaemonSession;
 use super::*;
 use crate::protocol::{DecisionChoice, DecisionOption};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 struct CaptureWriter {
@@ -45,7 +45,9 @@ fn rig() -> ElicitationRig {
     let (buffer_tx, buffer_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
     let captured = tokio::io::BufWriter::new(CaptureWriter { tx: buffer_tx });
     let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
-    runtime.stdout = Arc::new(Mutex::new(Box::new(captured) as _));
+    // Swap the typed Stdout for the capturing writer after construction.
+    let stdout_ptr = Arc::get_mut(&mut runtime.stdout).expect("rig owns the runtime");
+    *stdout_ptr = Mutex::new(Box::new(captured));
     ElicitationRig {
         runtime,
         buffer_rx,
@@ -422,25 +424,16 @@ async fn session_cancel_dismisses_pending_elicitation() {
 
 #[test]
 fn elicitation_capability_requires_explicit_non_null_form() {
-    assert!(
-        ClientCapabilities::from_params(&json!({
-            "clientCapabilities": {"elicitation": {"form": {}}}
-        }))
-        .elicitation_form
-    );
-    assert!(!ClientCapabilities::from_params(&json!({})).elicitation_form);
-    assert!(
-        !ClientCapabilities::from_params(&json!({
-            "clientCapabilities": {"elicitation": null}
-        }))
-        .elicitation_form
-    );
-    assert!(
-        !ClientCapabilities::from_params(&json!({
-            "clientCapabilities": {"elicitation": {"form": null}}
-        }))
-        .elicitation_form
-    );
+    assert!(parse_elicitation_form(&json!({
+        "clientCapabilities": {"elicitation": {"form": {}}}
+    })));
+    assert!(!parse_elicitation_form(&json!({})));
+    assert!(!parse_elicitation_form(&json!({
+        "clientCapabilities": {"elicitation": null}
+    })));
+    assert!(!parse_elicitation_form(&json!({
+        "clientCapabilities": {"elicitation": {"form": null}}
+    })));
 }
 
 #[tokio::test]
