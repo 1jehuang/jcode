@@ -156,53 +156,7 @@ pub const CAPABILITIES_HEADER: &str = "x-jcode-capabilities";
 pub const CLIENT_VERSION_HEADER: &str = "x-jcode-client-version";
 /// Optional worker handshake identity for locality telemetry, not authentication.
 pub const CLIENT_ENV_HEADER: &str = "x-jcode-client-env";
-fn client_env(value: &str) -> Option<String> {
-    (value.len() == 36
-        && value.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        }))
-    .then(|| value.to_ascii_lowercase())
-}
-const CLIENT_OS_HEADER: &str = "x-jcode-client-os";
-fn client_os(value: &str) -> Option<&'static str> {
-    const SYSTEMS: &[&str] = &[
-        "linux",
-        "macos",
-        "windows",
-        "android",
-        "ios",
-        "freebsd",
-        "openbsd",
-        "netbsd",
-        "dragonfly",
-        "illumos",
-        "solaris",
-        "aix",
-        "haiku",
-        "hurd",
-        "redox",
-        "fuchsia",
-        "visionos",
-        "tvos",
-        "watchos",
-    ];
-    if value.len() > 16 {
-        return None;
-    }
-    SYSTEMS
-        .iter()
-        .copied()
-        .find(|os| value.eq_ignore_ascii_case(os))
-}
-fn client_version(value: &str) -> Option<&str> {
-    (!value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
-    .then_some(value)
-}
+use client_identity::{CLIENT_OS_HEADER, client_env, client_os, client_version};
 pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
 /// Set by a client that has no turn of its own in flight for the session, so
 /// any turn the gateway still runs for it is orphaned (e.g. the client's local
@@ -273,70 +227,8 @@ pub fn check_capabilities(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-pub struct TurnRoute {
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_method: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct TurnContext {
-    /// Ephemeral handle on the submitting worker, never a vault credential.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inference_binding: Option<String>,
-    /// Agent-native providers expect user messages, not a second tool loop.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub worker_owns_loop: bool,
-    /// Session-local worker affinity and telemetry. Never an authorization token.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub submitting_client_env: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<TurnRoute>,
-    /// A default source account may use its existing consented same-provider
-    /// pool. Explicit/manual routes and old clients remain exact by default.
-    #[serde(default)]
-    pub allow_account_failover: bool,
-    /// Per-session requested effort, applied by the native tenant provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
-    /// Native application Message values. An explicit empty list starts fresh.
-    #[serde(default)]
-    pub history: Vec<serde_json::Value>,
-    /// A per-conversation override, never a process-global environment change.
-    #[serde(default)]
-    pub system: Option<String>,
-    /// Native current Message, including images and provider/tool content.
-    /// Kept separate from history so the current turn is appended exactly once.
-    #[serde(default)]
-    pub current_message: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct TurnRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_title: Option<String>,
-    pub prompt: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<TurnContext>,
-    #[serde(default = "default_provider")]
-    pub provider: String,
-}
-
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
-pub struct TurnResult {
-    /// Provider measurements supplied by the trusted turn executor only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<TurnUsage>,
-    pub response: String,
-    /// Complete post-turn native history, committed with the transcript.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<TurnContext>,
-    /// Stable vault account key (e.g. `claude:work`, `anthropic-api`) that
-    /// actually served this turn after any automatic failover. Display only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub served_account: Option<String>,
-}
+mod turn_types;
+pub use turn_types::{TurnContext, TurnRequest, TurnResult, TurnRoute};
 
 pub type TurnExecutor = Arc<
     dyn Fn(

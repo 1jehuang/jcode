@@ -49,37 +49,8 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
 
 Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    Workers,
-    Runtime,
-}
-
-impl Panel {
-    pub const ALL: [Self; 2] = [Self::Workers, Self::Runtime];
-
-    pub fn tabs(self) -> &'static [&'static str] {
-        match self {
-            Self::Workers => &[
-                "Sessions",
-                "Clients",
-                "Workers",
-                "Tenants",
-                "Accounts",
-                "Environments",
-                "History",
-            ],
-            Self::Runtime => &[
-                "AWS Host",
-                "Vault",
-                "Auth Proxy",
-                "Endpoints",
-                "Cost",
-                "Onboarding",
-            ],
-        }
-    }
-}
+mod panel;
+pub use panel::Panel;
 
 pub struct View {
     pub focus: Panel,

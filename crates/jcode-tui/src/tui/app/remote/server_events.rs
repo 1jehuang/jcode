@@ -1,9 +1,9 @@
 #[path = "server_events_reload_guard.rs"]
 mod reload_guard;
-use reload_guard::{
-    auto_reload_loop_guard_tripped_at, clear_auto_reload_loop_guard,
-    format_next_auto_reload_loop_guard,
-};
+pub(super) use reload_guard::record_auto_reload_attempt;
+use reload_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
+#[cfg(test)]
+use reload_guard::{auto_reload_loop_guard_tripped_at, format_next_auto_reload_loop_guard};
 
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
@@ -25,34 +25,6 @@ use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
 fn allow_runtime_identity_mismatch() -> bool {
     jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
-}
-
-const AUTO_RELOAD_LOOP_GUARD_ENV: &str = "JCODE_AUTO_RELOAD_LOOP_GUARD";
-const AUTO_RELOAD_LOOP_WINDOW_SECS: u64 = 30;
-const AUTO_RELOAD_LOOP_MAX_ATTEMPTS: u32 = 2;
-
-fn parse_auto_reload_loop_guard(raw: &str) -> Option<(u64, u32)> {
-    let (ts, count) = raw.split_once(':')?;
-    Some((ts.parse().ok()?, count.parse().ok()?))
-}
-
-pub(super) fn record_auto_reload_attempt() {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let prev = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
-    let next = format_next_auto_reload_loop_guard(prev.as_deref(), now_secs);
-    crate::env::set_var(AUTO_RELOAD_LOOP_GUARD_ENV, next);
-}
-
-fn auto_reload_loop_guard_tripped() -> bool {
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let raw = jcode_env::var(AUTO_RELOAD_LOOP_GUARD_ENV).ok();
-    auto_reload_loop_guard_tripped_at(raw.as_deref(), now_secs)
 }
 
 #[path = "release_comparison.rs"]
