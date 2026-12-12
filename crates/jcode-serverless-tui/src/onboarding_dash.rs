@@ -433,10 +433,7 @@ mod tests {
         let out = dump(&View::default(), &demo_state(), 140, 20).unwrap();
         assert!(out.contains("Jcode Onboarding"), "{out}");
         assert!(out.contains("STUCK"), "{out}");
-        assert!(
-            out.contains("409 Conflict"),
-            "{out}"
-        );
+        assert!(out.contains("409 Conflict"), "{out}");
     }
 
     #[test]

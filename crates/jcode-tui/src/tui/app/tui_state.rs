@@ -219,7 +219,10 @@ impl App {
         }
         if !crate::tui::is_ssh_remote()
             && let Some(provider) = provider_name.as_deref()
-            && matches!(provider.to_ascii_lowercase().as_str(), "openai" | "codex" | "openai-oauth")
+            && matches!(
+                provider.to_ascii_lowercase().as_str(),
+                "openai" | "codex" | "openai-oauth"
+            )
             && let Some(model) = provider_model.as_deref()
         {
             let key = jcode_provider_core::model_id::canonical(model);

@@ -734,7 +734,7 @@ fn test_anthropic_api_discovery_does_not_advertise_unverified_oauth_model() {
 }
 
 fn configure_catalog_pro_account() {
-    let label = "claude-otter";
+    let label = "claude-1";
     let mut auth = crate::auth::claude::JcodeAuthFile::default();
     auth.anthropic_accounts = vec![crate::auth::claude::AnthropicAccount {
         label: label.into(),

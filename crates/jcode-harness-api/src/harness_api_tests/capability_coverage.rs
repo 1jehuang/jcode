@@ -50,6 +50,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("CancelSoftInterrupts", Covered),
     ("Clear", Covered),
     ("ClientDebugResponse", ClientInternal),
+    // Window-focus/visibility hint so the daemon can batch streamed text for
+    // sessions nobody is looking at. It is presentation advice from the TUI's
+    // own windows; a third-party client has no window to report focus for.
+    ("ClientFocus", ClientInternal),
     ("Compact", Covered),
     ("ConfigureTools", Covered),
     ("CycleModel", ClientInternal),
@@ -77,6 +81,10 @@ const LEDGER: &[(&str, Disposition)] = &[
     ("RunSubagent", ClientInternal),
     // The same typed runtime-command gateway is exposed by ApiRequest.
     ("RuntimeCommand", Covered),
+    // Compositor screen snapshots feeding the TUI's Jarvis voice feature.
+    // The feed observes the machine the TUI renders on; it is not a session
+    // capability a headless API client could use.
+    ("ScreenContext", ClientInternal),
     ("SetAgentModel", Covered),
     ("SetCompactionMode", ClientInternal),
     ("SetFeature", ClientInternal),
