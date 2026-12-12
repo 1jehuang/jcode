@@ -522,7 +522,7 @@ mod tests {
     fn theme_dirs_prefer_the_advertised_jcode_home_location() {
         let _lock = lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
 
         let dirs = configured_theme_dirs();
@@ -549,7 +549,7 @@ mod tests {
     fn custom_theme_loads_from_the_advertised_jcode_home_dir() {
         let _lock = lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         std::fs::create_dir_all(temp.path().join("themes")).expect("themes dir");
         std::fs::write(
@@ -572,7 +572,7 @@ mod tests {
     fn custom_theme_still_loads_from_the_legacy_config_dir() {
         let _lock = lock_test_env();
         let temp = tempfile::tempdir().expect("tempdir");
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp.path());
         std::fs::create_dir_all(temp.path().join("config").join("jcode").join("themes"))
             .expect("legacy themes dir");
