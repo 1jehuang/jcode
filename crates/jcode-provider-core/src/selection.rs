@@ -707,7 +707,10 @@ mod tests {
             antigravity: true,
             ..ProviderAvailability::default()
         };
-        assert_eq!(auto_default_provider(available), ActiveProvider::Antigravity);
+        assert_eq!(
+            auto_default_provider(available),
+            ActiveProvider::Antigravity
+        );
         available.gemini = true;
         assert_eq!(auto_default_provider(available), ActiveProvider::Gemini);
     }

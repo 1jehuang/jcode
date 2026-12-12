@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use std::io::{self, Write};
 use std::sync::{Arc, OnceLock};
 
 use crate::auth;
@@ -8,7 +7,7 @@ use crate::provider::Provider;
 use crate::provider_catalog::{
     LoginProviderDescriptor, LoginProviderTarget, OpenAiCompatibleProfile,
     apply_openai_compatible_profile_env, force_apply_openai_compatible_profile_env,
-    resolve_login_selection, resolve_openai_compatible_profile,
+    resolve_openai_compatible_profile,
 };
 use crate::tool;
 
@@ -511,66 +510,12 @@ pub fn choice_for_login_provider(provider: LoginProviderDescriptor) -> Option<Pr
         .map(|(choice, _)| *choice)
 }
 
-pub fn prompt_login_provider_selection(
-    providers: &[LoginProviderDescriptor],
-    heading: &str,
-) -> Result<LoginProviderDescriptor> {
-    prompt_login_provider_selection_optional(providers, heading)?.ok_or_else(|| {
-        anyhow::anyhow!("Login skipped. Run `jcode login` when you're ready to authenticate.")
-    })
-}
-
-pub fn prompt_login_provider_selection_optional(
-    providers: &[LoginProviderDescriptor],
-    heading: &str,
-) -> Result<Option<LoginProviderDescriptor>> {
-    let status = auth::AuthStatus::check_fast();
-    eprint!(
-        "{}",
-        render_login_provider_selection_menu(heading, providers, &status)
-    );
-    eprint!(
-        "\nEnter 1-{}, provider name, or Enter=skip: ",
-        providers.len()
-    );
-    io::stderr().flush()?;
-
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    parse_login_provider_selection_input(&input, providers)
-}
-
-pub fn parse_login_provider_selection_input(
-    input: &str,
-    providers: &[LoginProviderDescriptor],
-) -> Result<Option<LoginProviderDescriptor>> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-
-    let normalized = trimmed.to_ascii_lowercase();
-    if matches!(
-        normalized.as_str(),
-        "s" | "skip" | "q" | "quit" | "cancel" | "none"
-    ) {
-        return Ok(None);
-    }
-
-    resolve_login_selection(trimmed, providers)
-        .map(Some)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Invalid choice '{}'. Enter 1-{}, a provider name, or 'skip'.",
-                trimmed,
-                providers.len()
-            )
-        })
-}
-
 #[path = "login_provider_menu.rs"]
 mod login_provider_menu;
-pub use login_provider_menu::render_login_provider_selection_menu;
+pub use login_provider_menu::{
+    parse_login_provider_selection_input, prompt_login_provider_selection,
+    prompt_login_provider_selection_optional, render_login_provider_selection_menu,
+};
 
 struct AutoProviderAvailability {
     auth_status: auth::AuthStatus,

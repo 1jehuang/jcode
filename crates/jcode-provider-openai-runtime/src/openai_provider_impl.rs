@@ -3,29 +3,11 @@ use super::openai_stream_runtime::{
     recover_opaque_ws_rejection, stream_response, stream_response_websocket_persistent,
     try_persistent_ws_continuation,
 };
+use super::response_request::canonical_request_fields;
 use super::*;
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
-
-/// Historical canonical selection, sorted exactly like serde_json's object map.
-fn canonical_request_fields(request: &Value) -> [(&'static str, &Value); 12] {
-    [
-        "context_management",
-        "include",
-        "input",
-        "instructions",
-        "model",
-        "parallel_tool_calls",
-        "prompt_cache_key",
-        "prompt_cache_retention",
-        "reasoning",
-        "service_tier",
-        "tool_choice",
-        "tools",
-    ]
-    .map(|key| (key, request.get(key).unwrap_or(&Value::Null)))
-}
 
 #[cfg(test)]
 #[path = "openai_canonical_logging_tests.rs"]

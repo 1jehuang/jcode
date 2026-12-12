@@ -1,4 +1,63 @@
 use super::*;
+use crate::provider_catalog::resolve_login_selection;
+use std::io::{self, Write};
+
+pub fn prompt_login_provider_selection(
+    providers: &[LoginProviderDescriptor],
+    heading: &str,
+) -> Result<LoginProviderDescriptor> {
+    prompt_login_provider_selection_optional(providers, heading)?.ok_or_else(|| {
+        anyhow::anyhow!("Login skipped. Run `jcode login` when you're ready to authenticate.")
+    })
+}
+
+pub fn prompt_login_provider_selection_optional(
+    providers: &[LoginProviderDescriptor],
+    heading: &str,
+) -> Result<Option<LoginProviderDescriptor>> {
+    let status = auth::AuthStatus::check_fast();
+    eprint!(
+        "{}",
+        render_login_provider_selection_menu(heading, providers, &status)
+    );
+    eprint!(
+        "\nEnter 1-{}, provider name, or Enter=skip: ",
+        providers.len()
+    );
+    io::stderr().flush()?;
+
+    let mut input = String::new();
+    io::stdin().read_line(&mut input)?;
+    parse_login_provider_selection_input(&input, providers)
+}
+
+pub fn parse_login_provider_selection_input(
+    input: &str,
+    providers: &[LoginProviderDescriptor],
+) -> Result<Option<LoginProviderDescriptor>> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let normalized = trimmed.to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "s" | "skip" | "q" | "quit" | "cancel" | "none"
+    ) {
+        return Ok(None);
+    }
+
+    resolve_login_selection(trimmed, providers)
+        .map(Some)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Invalid choice '{}'. Enter 1-{}, a provider name, or 'skip'.",
+                trimmed,
+                providers.len()
+            )
+        })
+}
 
 pub fn render_login_provider_selection_menu(
     heading: &str,

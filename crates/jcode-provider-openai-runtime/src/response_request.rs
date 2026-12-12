@@ -1,5 +1,24 @@
 use super::*;
 
+/// Historical canonical selection, sorted exactly like serde_json's object map.
+pub(super) fn canonical_request_fields(request: &Value) -> [(&'static str, &Value); 12] {
+    [
+        "context_management",
+        "include",
+        "input",
+        "instructions",
+        "model",
+        "parallel_tool_calls",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "reasoning",
+        "service_tier",
+        "tool_choice",
+        "tools",
+    ]
+    .map(|key| (key, request.get(key).unwrap_or(&Value::Null)))
+}
+
 impl OpenAIProvider {
     // Codex Persistent removes the fixed effort cap and supplies a client-side
     // time budget. Tool results are user-role messages, not new turns.
