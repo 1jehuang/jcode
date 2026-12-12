@@ -37,7 +37,7 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
         right_widths: vec![40; 28],
         ..Default::default()
     };
-    let initial = calculate_placements_with_cloud_reflow(area, &margins, &data, true, &[]);
+    let initial = calculate_placements_with_cloud_reflow(area, &margins, &data, true, &[], None);
     let before = initial
         .visible
         .iter()
@@ -84,7 +84,7 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
             .any(|p| p.kind == WidgetKind::CloudVm)
     );
     let repaired =
-        calculate_placements_with_cloud_reflow(area, &margins, &data, true, &initial.anchors);
+        calculate_placements_with_cloud_reflow(area, &margins, &data, true, &initial.anchors, None);
     let overview = repaired
         .visible
         .iter()
@@ -119,8 +119,14 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
         assert!(visible.contains(expected), "missing {expected}: {visible}");
     }
     // Once sized, the next frame keeps stable resident positions.
-    let stable =
-        calculate_placements_with_cloud_reflow(area, &margins, &data, true, &repaired.anchors);
+    let stable = calculate_placements_with_cloud_reflow(
+        area,
+        &margins,
+        &data,
+        true,
+        &repaired.anchors,
+        None,
+    );
     for p in &repaired.visible {
         assert_eq!(
             stable
@@ -134,8 +140,14 @@ fn cloud_overview_reflows_when_memory_rows_arrive_in_short_viewport() {
     }
     data.cloud_info = None;
     let ordinary = calculate_placements_anchored(area, &margins, &data, true, &repaired.anchors);
-    let local =
-        calculate_placements_with_cloud_reflow(area, &margins, &data, true, &repaired.anchors);
+    let local = calculate_placements_with_cloud_reflow(
+        area,
+        &margins,
+        &data,
+        true,
+        &repaired.anchors,
+        None,
+    );
     assert_eq!(local.visible.len(), ordinary.visible.len());
     for (actual, expected) in local.visible.iter().zip(&ordinary.visible) {
         assert_eq!(actual.kind, expected.kind);

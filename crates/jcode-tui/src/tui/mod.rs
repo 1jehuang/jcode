@@ -50,13 +50,11 @@ mod info_widget_cloud_directories;
 // `jcode-terminal-image` crate (shared with the `read` tool). Re-exported here
 // so existing `crate::tui::image` paths keep working.
 pub use jcode_terminal_image::display as image;
-#[path = "tui_text_filter.rs"]
-mod text_filter;
-
 mod focus_carryover;
 pub mod info_widget;
 mod info_widget_layout;
 pub(crate) mod info_widget_overview;
+mod info_widget_probe;
 mod info_widget_settle;
 pub mod info_widget_stability;
 pub mod keybind;
@@ -65,6 +63,8 @@ pub mod login_picker;
 pub mod markdown;
 mod memory_profile;
 pub mod mermaid;
+#[path = "tui_text_filter.rs"]
+mod text_filter;
 pub mod permissions {
     pub use jcode_tui_permissions::*;
 }

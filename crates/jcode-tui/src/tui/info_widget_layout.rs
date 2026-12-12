@@ -1,11 +1,28 @@
 use super::info_widget::{
-    InfoWidgetData, Side, WidgetKind, WidgetPlacement, calculate_widget_height,
-    is_overview_mergeable,
+    InfoWidgetData, Side, WidgetKind, WidgetPlacement, is_overview_mergeable,
 };
 use ratatui::layout::Rect;
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+pub(crate) use super::info_widget_probe::RetryMemo;
+use super::info_widget_probe::reclaim_retry_signature;
+
+/// Per-pass height probe context: the Overview section memo shared by every
+/// probe at the same inner width, and an unclamped-height cache keyed by
+/// (kind, width) for Phase 2's per-candidate scoring. The lookup and cache
+/// logic lives in `info_widget_probe.rs`; the fields are declared here so
+/// both modules share the same type.
+#[derive(Default)]
+pub(crate) struct ProbeCache {
+    /// None until the first Overview-height probe at a given inner width.
+    pub(crate) overview: Option<(u16, super::info_widget_overview::SectionHeights)>,
+    /// Unclamped content heights per (kind, width), keyed by the rect's
+    /// outer width. Phase 2 probes every candidate rect, but the height
+    /// only depends on the width.
+    pub(crate) unclamped: HashMap<(WidgetKind, u16), u16>,
+}
 
 /// Minimum width needed to show the widget.
 const MIN_WIDGET_WIDTH: u16 = 24;
@@ -66,11 +83,12 @@ pub(crate) fn pinned_overview_width(messages_area: Rect) -> Option<u16> {
 /// widget's content (clamped to the viewport height). Only the width is fixed
 /// per viewport: the transcript reserves a column, not a band, so rows below a
 /// short panel stay fully usable by the transcript and other widgets.
-fn pinned_overview_placement(
+fn pinned_overview_placement_with_probe(
     messages_area: Rect,
     data: &InfoWidgetData,
+    probes: &mut ProbeCache,
 ) -> Option<WidgetPlacement> {
-    let (width, height) = pinned_overview_band(messages_area, data)?;
+    let (width, height) = pinned_overview_band_with_probe(messages_area, data, probes)?;
     let x = messages_area
         .x
         .saturating_add(messages_area.width)
@@ -92,11 +110,19 @@ pub(crate) fn pinned_overview_band(
     messages_area: Rect,
     data: &InfoWidgetData,
 ) -> Option<(u16, u16)> {
+    pinned_overview_band_with_probe(messages_area, data, &mut ProbeCache::default())
+}
+
+fn pinned_overview_band_with_probe(
+    messages_area: Rect,
+    data: &InfoWidgetData,
+    probes: &mut ProbeCache,
+) -> Option<(u16, u16)> {
     if !data.overview_pinned || !data.has_data_for(WidgetKind::Overview) {
         return None;
     }
     let width = pinned_overview_width(messages_area)?;
-    let height = calculate_widget_height(WidgetKind::Overview, data, width, messages_area.height);
+    let height = probes.overview_height(data, width, messages_area.height);
     (height > 0).then_some((width, height))
 }
 
@@ -246,8 +272,36 @@ pub(crate) fn calculate_placements_anchored(
     enabled: bool,
     prev_anchors: &[WidgetAnchor],
 ) -> PlacementOutcome {
-    let outcome =
-        calculate_placements_anchored_inner(messages_area, margins, data, enabled, prev_anchors);
+    // No persistent memo: standalone callers (tests) always get the retry.
+    calculate_placements_anchored_with_retry_memo(
+        messages_area,
+        margins,
+        data,
+        enabled,
+        prev_anchors,
+        None,
+    )
+}
+
+pub(crate) fn calculate_placements_anchored_with_retry_memo(
+    messages_area: Rect,
+    margins: &Margins,
+    data: &InfoWidgetData,
+    enabled: bool,
+    prev_anchors: &[WidgetAnchor],
+    mut memo: Option<&mut RetryMemo>,
+) -> PlacementOutcome {
+    // One probe cache per pass: heights only depend on (data, width), so the
+    // resident pass and any retry share the memoized probes.
+    let mut probes = ProbeCache::default();
+    let outcome = calculate_placements_anchored_inner(
+        messages_area,
+        margins,
+        data,
+        enabled,
+        prev_anchors,
+        &mut probes,
+    );
     // Overview reclaim: if the Overview is available but could not place
     // while an anchored *mergeable* widget holds a slot, that widget was
     // anchored before the Overview had data and its content now folds into
@@ -269,6 +323,15 @@ pub(crate) fn calculate_placements_anchored(
             .cloned()
             .collect();
         if !mergeable_only.is_empty() {
+            let signature = reclaim_retry_signature(messages_area, &mergeable_only);
+            let already_rejected = memo
+                .as_ref()
+                .and_then(|m| m.reclaim_rejected.as_ref())
+                .map(|prev| *prev == signature)
+                .unwrap_or(false);
+            if already_rejected {
+                return outcome;
+            }
             let non_mergeable: Vec<WidgetAnchor> = prev_anchors
                 .iter()
                 .filter(|a| {
@@ -283,9 +346,16 @@ pub(crate) fn calculate_placements_anchored(
                 data,
                 enabled,
                 &non_mergeable,
+                &mut probes,
             );
             if retry.visible.iter().any(|p| p.kind == WidgetKind::Overview) {
+                if let Some(memo) = memo.as_mut() {
+                    memo.reclaim_rejected = None;
+                }
                 return retry;
+            }
+            if let Some(memo) = memo.as_mut() {
+                memo.reclaim_rejected = Some(signature);
             }
         }
     }
@@ -298,6 +368,7 @@ fn calculate_placements_anchored_inner(
     data: &InfoWidgetData,
     enabled: bool,
     prev_anchors: &[WidgetAnchor],
+    probes: &mut ProbeCache,
 ) -> PlacementOutcome {
     if !enabled || messages_area.height == 0 || messages_area.width == 0 {
         return PlacementOutcome {
@@ -327,7 +398,7 @@ fn calculate_placements_anchored_inner(
         .then(|| {
             available
                 .contains(&WidgetKind::Overview)
-                .then(|| pinned_overview_placement(messages_area, data))
+                .then(|| pinned_overview_placement_with_probe(messages_area, data, probes))
                 .flatten()
         })
         .flatten();
@@ -486,7 +557,12 @@ fn calculate_placements_anchored_inner(
             // rect: it pops back into its own slot, and anchored docks
             // staying put is the stable frame, not churn.
             let covered = overview_shown_rect.is_some_and(|rect| {
-                super::info_widget::overview_shows_section_of(prev.kind, data, rect)
+                super::info_widget::overview_shows_section_of(
+                    prev.kind,
+                    data,
+                    rect,
+                    &probes.overview_sections(data, rect.width.saturating_sub(2)),
+                )
             });
             if covered {
                 continue;
@@ -631,12 +707,8 @@ fn calculate_placements_anchored_inner(
         // its full new height - a stale-height slot must never hold space the
         // body can no longer fill.
         let (row_start, row_end, target_y, content_top) = {
-            let needed = super::info_widget::calculate_widget_height(
-                prev.kind,
-                data,
-                kept_width,
-                messages_area.height,
-            ) as usize;
+            let needed =
+                probes.widget_height(prev.kind, data, kept_width, messages_area.height) as usize;
             if needed > height {
                 let extra = needed - height;
                 let limit = widths.len().min(messages_area.height as usize);
@@ -771,17 +843,20 @@ fn calculate_placements_anchored_inner(
             .map(|p| p.rect)
             .or(overview_shown_rect),
     );
-    let overview_shows_section = |kind: WidgetKind| -> bool {
+    let overview_shows_section = |kind: WidgetKind, probes: &mut ProbeCache| -> bool {
         let Some(rect) = overview_rect.get() else {
             return true;
         };
-        super::info_widget::overview_shows_section_of(kind, data, rect)
+        let sections = probes.overview_sections(data, rect.width.saturating_sub(2));
+        super::info_widget::overview_shows_section_of(kind, data, rect, &sections)
     };
     let mut overview_placed = overview_active;
     for &kind in &available {
         if kept.contains(&kind)
             || anchored.contains(&kind)
-            || (overview_placed && is_overview_mergeable(kind) && overview_shows_section(kind))
+            || (overview_placed
+                && is_overview_mergeable(kind)
+                && overview_shows_section(kind, probes))
         {
             continue;
         }
@@ -807,7 +882,10 @@ fn calculate_placements_anchored_inner(
             // and the plain smallest-area preference would truncate there
             // even with a full-height pocket free. `calculate_widget_height`
             // clamps to the pocket, so probe the unclamped content height.
-            let needed = calculate_widget_height(kind, data, width, u16::MAX);
+            // The height only depends on the width, so cache per (kind,
+            // width) instead of re-rendering the content for each candidate
+            // rect in this frame.
+            let needed = probes.unclamped_height(kind, data, width);
             if needed <= height {
                 score += 1_000_000;
             }
@@ -838,7 +916,7 @@ fn calculate_placements_anchored_inner(
                 .any(|p| p.kind == WidgetKind::CloudDirectories)
         {
             let directories_need =
-                calculate_widget_height(WidgetKind::CloudDirectories, data, width, height);
+                probes.widget_height(WidgetKind::CloudDirectories, data, width, height);
             let directories_floor =
                 directories_need.max(WidgetKind::CloudDirectories.min_height() + 2);
             match height.checked_sub(directories_floor) {
@@ -848,7 +926,7 @@ fn calculate_placements_anchored_inner(
         } else {
             height
         };
-        let widget_height = calculate_widget_height(kind, data, width, height_budget);
+        let widget_height = probes.widget_height(kind, data, width, height_budget);
         if widget_height <= 2 {
             continue;
         }
@@ -921,8 +999,10 @@ fn calculate_placements_anchored_inner(
     // suppressed fresh mergeables, and anchored docks it does not cover
     // keep their slots, so there is nothing to sweep here.
     if overview_placed && let Some(rect) = overview_rect.get() {
-        let uncovered =
-            |kind: WidgetKind| !super::info_widget::overview_shows_section_of(kind, data, rect);
+        let sections = probes.overview_sections(data, rect.width.saturating_sub(2));
+        let uncovered = |kind: WidgetKind| {
+            !super::info_widget::overview_shows_section_of(kind, data, rect, &sections)
+        };
         placements.retain(|p| !is_overview_mergeable(p.kind) || uncovered(p.kind));
         next_anchors
             .retain(|a| !is_overview_mergeable(a.placement.kind) || uncovered(a.placement.kind));
@@ -933,13 +1013,12 @@ fn calculate_placements_anchored_inner(
     // the vec order otherwise depends on which widgets were anchored last
     // frame. Consumers read by kind, but tests and visual debug compare the
     // sequence, so a stable contract beats incidental insertion order.
-    let priority = |kind: WidgetKind| {
-        WidgetKind::all_by_priority()
-            .iter()
-            .position(|k| *k == kind)
-            .unwrap_or(usize::MAX)
-    };
-    placements.sort_by_key(|p| priority(p.kind));
+    let priority_of: HashMap<WidgetKind, usize> = WidgetKind::all_by_priority()
+        .iter()
+        .enumerate()
+        .map(|(rank, &kind)| (kind, rank))
+        .collect();
+    placements.sort_by_key(|p| priority_of.get(&p.kind).copied().unwrap_or(usize::MAX));
 
     PlacementOutcome {
         visible: placements,
