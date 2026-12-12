@@ -140,6 +140,9 @@ pub(crate) fn last_idle_animation_area() -> Option<Rect> {
 /// everything back; the animation writes plain box/shade glyphs and a
 /// foreground color, so per-cell adaptation is the complete equivalent here).
 pub(crate) fn render_idle_animation_into(buf: &mut Buffer, area: Rect, elapsed: f32) {
+    // Pin the theme for the patch pass so the animation rows cannot pick up
+    // a theme that just switched under the reused buffer.
+    let _theme_pin = jcode_tui_style::theme::pin_theme_for_frame();
     let area = area.intersection(*buf.area());
     // A full frame clears the whole surface before drawing, so the animation
     // blits over reset cells and leaves its blank cells styleless. Here the rows

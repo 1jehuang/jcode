@@ -2,6 +2,7 @@ use crate::color;
 use crate::color::rgb;
 use ratatui::prelude::*;
 use serde::Deserialize;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -113,9 +114,26 @@ fn active_theme() -> &'static AtomicPtr<ThemeSnapshot> {
     ACTIVE_THEME.get_or_init(|| AtomicPtr::new(std::ptr::null_mut()))
 }
 
+thread_local! {
+    /// Snapshot pinned for the duration of one render pass. `active_theme_snapshot()`
+    /// reloads the atomic on every accessor call, so a `/theme` switch landing
+    /// mid-frame could tear the frame (half old, half new colors). A frame pins
+    /// the snapshot once via [`pin_theme_for_frame`] and every accessor in
+    /// that pass reads the same one; the TLS pointer is a leaked snapshot, so
+    /// it stays valid after the guard drops.
+    static PINNED_FRAME_SNAPSHOT: Cell<*const ThemeSnapshot> = const { Cell::new(std::ptr::null()) };
+}
+
 #[allow(unsafe_code)] // leaked-snapshot publication: snapshots are intentionally never freed so
 // lock-free render reads can dereference the published pointer; see SAFETY notes.
 fn active_theme_snapshot() -> &'static ThemeSnapshot {
+    let pinned = PINNED_FRAME_SNAPSHOT.with(Cell::get);
+    if !pinned.is_null() {
+        // SAFETY: set only by `pin_theme_for_frame` from a leaked, published
+        // snapshot, and only cleared after the pass ends with no accessor
+        // able to run on this thread in between.
+        return unsafe { &*pinned };
+    }
     let slot = active_theme();
     let current = slot.load(Ordering::Acquire);
     if !current.is_null() {
@@ -148,6 +166,47 @@ fn active_theme_snapshot() -> &'static ThemeSnapshot {
 
 pub fn active_theme_name() -> String {
     active_theme_snapshot().name.clone()
+}
+
+/// Pin the active theme snapshot for the rest of this render pass.
+///
+/// Every theme accessor inside one frame must see the same snapshot: without
+/// pinning, each accessor reloads the global pointer and a `/theme` switch
+/// landing mid-frame tears the frame (half old, half new colors). The owning
+/// guard pins the snapshot in TLS for the pass; dropping it un-pins. Nested
+/// pins are non-owning so the outermost pin survives.
+pub struct FrameThemePin {
+    owns: bool,
+}
+
+impl Drop for FrameThemePin {
+    fn drop(&mut self) {
+        if self.owns {
+            PINNED_FRAME_SNAPSHOT.with(|slot| slot.set(std::ptr::null()));
+        }
+    }
+}
+
+/// Call once at frame start, before any theme accessor runs. The returned
+/// guard pins the snapshot for the pass; dropping it restores per-accessor
+/// loads (used by everything outside a frame, e.g. `/theme` handling).
+/// A nested pin (e.g. a repaint inside a frame) is non-owning and leaves the
+/// outermost pin in place until it drops.
+#[allow(unsafe_code)] // reuses the leaked-snapshot publication; see SAFETY notes above.
+pub fn pin_theme_for_frame() -> FrameThemePin {
+    let snapshot = active_theme_snapshot() as *const ThemeSnapshot;
+    let owns = PINNED_FRAME_SNAPSHOT.with(|slot| {
+        let pinned = slot.get();
+        if pinned.is_null() {
+            // SAFETY: `snapshot` is a leaked, published snapshot (see
+            // active_theme_snapshot); the raw pointer stays valid forever.
+            slot.set(snapshot);
+            true
+        } else {
+            false
+        }
+    });
+    FrameThemePin { owns }
 }
 
 /// Whether the active palette should be post-processed by the terminal
