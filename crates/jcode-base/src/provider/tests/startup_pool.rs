@@ -57,10 +57,7 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
             let router = MultiProvider::new_fast();
             assert!(crate::usage::account_known_exhausted(kind, "claude-2"));
             assert!(!crate::usage::account_known_exhausted(kind, "claude-1"));
-            assert_eq!(
-                router.oauth_account_label().as_deref(),
-                Some("claude-1")
-            );
+            assert_eq!(router.oauth_account_label().as_deref(), Some("claude-1"));
             assert_eq!(
                 auth::claude::active_account_label().as_deref(),
                 Some("claude-2")
@@ -109,10 +106,7 @@ fn startup_pool_tiers_override_last_account_then_fall_back_when_exhausted() {
         .unwrap();
         pool.save().unwrap();
         let router = MultiProvider::new_fast();
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(router.model(), "gpt-5.5");
         models::record_provider_unavailable_for_account_label(
             "openai",
@@ -196,16 +190,10 @@ fn startup_pool_saved_account_does_not_pin_new_sessions() {
         let router = MultiProvider::new_fast();
         for provider in [router.fork(), router.fork_for_new_session()] {
             assert_eq!(provider.model(), "gpt-5.5");
-            assert_eq!(
-                provider.oauth_account_label().as_deref(),
-                Some("openai-1")
-            );
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("openai-1"));
             assert_eq!(provider.credential_mode(), CredentialMode::OAuth);
         }
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         let config_after = crate::config::Config::load().provider;
         assert_eq!(config_after.default_model, config_before.default_model);
@@ -271,10 +259,7 @@ fn startup_pool_head_binds_when_config_default_fails_to_apply() {
         )
         .unwrap();
         let router = MultiProvider::new_fast();
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(router.credential_mode(), CredentialMode::OAuth);
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
     });
@@ -313,10 +298,7 @@ fn startup_pool_all_exhausted_never_falls_through_to_manual_api_default() {
         }
         let router = MultiProvider::new_fast();
         assert_eq!(router.credential_mode(), CredentialMode::OAuth);
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
         for label in ["openai-1", "openai-2"] {
             models::clear_openai_provider_unavailability_for_account_label(Some(label));
@@ -333,10 +315,7 @@ fn startup_pool_priority_skips_cooldown_and_returns_after_reset_without_saving_f
         crate::config::Config::set_default_model(None, None).unwrap();
         let config_before = crate::config::Config::load().provider;
         let router = MultiProvider::new_fast();
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         router.set_session_id("existing-session");
         models::record_provider_unavailable_for_account_label(
             "openai",
@@ -396,10 +375,7 @@ fn startup_pool_never_uses_excluded_or_unenrolled_metered_keys() {
         pool.members.insert(0, "openai:openai-3".into());
         pool.save().unwrap();
         let router = MultiProvider::new_fast();
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(router.credential_mode(), CredentialMode::OAuth);
     });
 }
@@ -528,10 +504,7 @@ fn startup_pool_bare_default_rotates_ready_accounts_without_changing_saved_login
             pool.save().unwrap();
             let before = crate::config::Config::load().provider;
             let router = MultiProvider::new_fast();
-            assert_eq!(
-                router.oauth_account_label().as_deref(),
-                Some("openai-1")
-            );
+            assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
             models::record_provider_unavailable_for_account_label(
                 "openai",
                 Some("openai-1"),
@@ -577,10 +550,7 @@ fn startup_pool_excluded_oauth_default_is_not_a_pool_identity() {
         .unwrap();
         pool.save().unwrap();
         let router = MultiProvider::new_fast();
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-3")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-3"));
         assert_eq!(
             router
                 .fork_for_new_session()
@@ -623,10 +593,7 @@ fn startup_pool_claude_default_distinguishes_api_only_auto_from_oauth_alias() {
             let router = MultiProvider::new_fast();
             for provider in [router.fork(), router.fork_for_new_session()] {
                 if oauth {
-                    assert_eq!(
-                        provider.oauth_account_label().as_deref(),
-                        Some("openai-1")
-                    );
+                    assert_eq!(provider.oauth_account_label().as_deref(), Some("openai-1"));
                 } else {
                     assert_eq!(provider.name(), "Claude");
                     assert_eq!(provider.model(), "claude-opus-4-6");
@@ -718,10 +685,7 @@ fn startup_pool_selects_newest_named_flagship_without_overwriting_explicit_defau
         }
         crate::config::Config::set_default_model(None, None).unwrap();
         let router = MultiProvider::new_fast();
-        assert_eq!(
-            router.oauth_account_label().as_deref(),
-            Some("openai-1")
-        );
+        assert_eq!(router.oauth_account_label().as_deref(), Some("openai-1"));
         assert_eq!(router.model(), "gpt-6.2-astra");
         crate::config::Config::set_default_model(Some("gpt-6.1-sol"), Some("openai")).unwrap();
         let explicit = MultiProvider::new_fast();

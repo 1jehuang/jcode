@@ -71,9 +71,7 @@ pub(super) fn inventory_lines(
                 format!("login expired, /login {}", account.provider),
                 Style::default().fg(auth_dot_color(AuthState::Expired)),
             ));
-        } else if quotas.is_empty()
-            || usage.as_ref().is_some_and(|usage| usage.error.is_some())
-        {
+        } else if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
             row.spans
                 .push(Span::styled(" · ", Style::default().fg(dim_color())));
             row.spans.push(Span::styled(

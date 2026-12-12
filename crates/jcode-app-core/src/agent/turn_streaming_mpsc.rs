@@ -1418,11 +1418,9 @@ impl Agent {
             }
 
             if relays_remote {
-                if let Some(round) = take_relayed_round(
-                    &mut text_content,
-                    &mut tool_calls,
-                    &mut sdk_tool_results,
-                ) {
+                if let Some(round) =
+                    take_relayed_round(&mut text_content, &mut tool_calls, &mut sdk_tool_results)
+                {
                     relayed_rounds.push(round);
                 }
                 for (assistant, results) in relayed_rounds.drain(..) {

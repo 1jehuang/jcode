@@ -647,12 +647,7 @@ pub(in super::super) fn draw_input(
         let reserved = send_mode_reserved_width(app);
         let total = area.width as usize;
         if row == area.height as usize - 1 && used + hint_w + reserved <= total {
-            let hint_area = Rect::new(
-                area.x,
-                area.y + row as u16,
-                (total - reserved) as u16,
-                1,
-            );
+            let hint_area = Rect::new(area.x, area.y + row as u16, (total - reserved) as u16, 1);
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     format!("{hint} "),

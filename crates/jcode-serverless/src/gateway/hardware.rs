@@ -52,7 +52,10 @@ impl Ram {
         let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         if !map.contains_key(key) {
             if map.len() >= MAX_TENANTS * 4 {
-                let idle = map.iter().find(|(_, e)| e.live == 0).map(|(k, _)| k.clone());
+                let idle = map
+                    .iter()
+                    .find(|(_, e)| e.live == 0)
+                    .map(|(k, _)| k.clone());
                 match idle {
                     Some(k) => {
                         map.remove(&k);
