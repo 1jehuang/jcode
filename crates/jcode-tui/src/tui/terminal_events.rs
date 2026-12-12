@@ -63,6 +63,69 @@ impl ColorReports {
         self.body.starts_with("11;rgb:") || self.body.starts_with("11;rgba:")
     }
 
+    /// Once the prefix is recognized, only color components can follow.
+    /// Windows may discard a BEL terminator entirely, so the first event that
+    /// cannot extend the color must be returned to the user, not swallowed.
+    fn accepts_color_character(&self, ch: char) -> bool {
+        let (rgb, count) = if let Some(rgb) = self.body.strip_prefix("11;rgb:") {
+            (rgb, 3)
+        } else if let Some(rgb) = self.body.strip_prefix("11;rgba:") {
+            (rgb, 4)
+        } else {
+            return true;
+        };
+        let component = rgb.rsplit('/').next().unwrap_or("");
+        if ch.is_ascii_hexdigit() {
+            component.len() < 4
+        } else {
+            ch == '/'
+                && !component.is_empty()
+                && rgb.bytes().filter(|b| *b == b'/').count() < count - 1
+        }
+    }
+
+    /// A missing terminator makes trailing hex keys ambiguous. Terminal
+    /// replies normally use the same precision for every channel, so keep
+    /// that complete prefix and replay any extra keys if no terminator arrives.
+    /// Explicitly terminated replies may still use mixed channel widths.
+    fn completed_uniform_color_len(&self) -> Option<usize> {
+        let (rgb, count) = if let Some(rgb) = self.body.strip_prefix("11;rgb:") {
+            (rgb, 3)
+        } else {
+            (self.body.strip_prefix("11;rgba:")?, 4)
+        };
+        let mut components = rgb.split('/');
+        let width = components.next()?.len();
+        if width == 0
+            || !(1..count - 1).all(|_| components.next().is_some_and(|c| c.len() == width))
+        {
+            return None;
+        }
+        let last = components.next()?;
+        if components.next().is_some() || last.len() < width {
+            return None;
+        }
+        Some(self.body.len() - (last.len() - width))
+    }
+
+    fn finish_unterminated(&mut self) {
+        let body_end = self
+            .completed_uniform_color_len()
+            .unwrap_or(self.body.len());
+        if let Some(mode) = parse_background_report(&self.body[..body_end]) {
+            self.mode = Some(mode);
+        }
+        let extra = self.body.len() - body_end;
+        if extra > 0 {
+            // held contains one event per ASCII body character, possibly
+            // followed by a split ESC that is not part of the color body.
+            let end = self.held.len() - usize::from(self.split_escape);
+            self.ready.extend(self.held.drain(end - extra..end));
+        }
+        self.expecting_until = None;
+        self.reset(false);
+    }
+
     fn reset(&mut self, replay: bool) {
         if replay {
             self.ready.extend(self.held.drain(..));
@@ -87,14 +150,20 @@ impl ColorReports {
     fn expire(&mut self, now: Instant) {
         if self.deadline().is_some_and(|deadline| now >= deadline) {
             // Replay an ordinary Alt+] chord, but never replay half a report.
-            self.reset(!self.recognized());
+            if self.recognized() {
+                self.finish_unterminated();
+            } else {
+                self.reset(true);
+            }
         }
     }
 
     fn push(&mut self, event: Event, now: Instant) {
         self.expire(now);
         let Event::Key(key) = &event else {
-            if !self.recognized() {
+            if self.recognized() && matches!(event, Event::Paste(_)) {
+                self.finish_unterminated();
+            } else if !self.recognized() {
                 self.reset(true);
             }
             self.ready.push_back(event);
@@ -122,7 +191,8 @@ impl ColorReports {
             }
             if self.recognized() {
                 let escape = self.held.pop();
-                self.reset(false);
+                self.split_escape = false;
+                self.finish_unterminated();
                 if let Some(escape) = escape {
                     self.ready.push_back(escape);
                 }
@@ -141,8 +211,22 @@ impl ColorReports {
             self.held.push(event);
             return;
         }
-        if key.code == KeyCode::Char(']') && key.modifiers == KeyModifiers::ALT {
-            self.reset(!self.recognized());
+        // Native Windows console input is decoded from KEY_EVENT_RECORDs,
+        // not a VT byte stream. An ESC with no virtual key can disappear,
+        // leaving the OSC introducer as a plain `]` (#2221, #2545). Only
+        // reassemble it while a query is outstanding, so report-shaped text
+        // typed at other times remains ordinary input. Non-report text is
+        // replayed unchanged by the existing prefix mismatch/timeout paths.
+        let plain = key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT;
+        let console_introducer = plain && self.expecting_until.is_some_and(|until| now < until);
+        if key.code == KeyCode::Char(']')
+            && (key.modifiers == KeyModifiers::ALT || console_introducer)
+        {
+            if self.recognized() {
+                self.finish_unterminated();
+            } else {
+                self.reset(true);
+            }
             self.started = Some(now);
             self.held.push(event);
             return;
@@ -151,7 +235,12 @@ impl ColorReports {
             self.ready.push_back(event);
             return;
         }
-        let terminator = (key.code == KeyCode::Char('\\') && key.modifiers == KeyModifiers::ALT)
+        // The same discarded ESC can turn ST into an ordinary backslash.
+        // Only consume it inside a recognized report, never a user's path or
+        // slash command. Waiting for ST keeps the app-side scrubber from
+        // removing the body first and stranding its separately-delivered tail.
+        let terminator = (key.code == KeyCode::Char('\\')
+            && (key.modifiers == KeyModifiers::ALT || plain))
             || (key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL);
         if terminator && self.recognized() {
             self.mode = parse_background_report(&self.body);
@@ -163,6 +252,11 @@ impl ColorReports {
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
             && ch.is_ascii()
         {
+            if self.recognized() && !self.accepts_color_character(ch) {
+                self.finish_unterminated();
+                self.ready.push_back(event);
+                return;
+            }
             self.body.push(ch);
             self.held.push(event);
             let prefix = "11;rgb:".starts_with(&self.body) || "11;rgba:".starts_with(&self.body);
@@ -170,7 +264,11 @@ impl ColorReports {
                 self.reset(!self.recognized());
             }
         } else {
-            self.reset(!self.recognized());
+            if self.recognized() {
+                self.finish_unterminated();
+            } else {
+                self.reset(true);
+            }
             self.ready.push_back(event);
         }
     }
@@ -754,3 +852,7 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "terminal_events_pty_tests.rs"]
 mod pty_tests;
+
+#[cfg(test)]
+#[path = "terminal_events_windows_tests.rs"]
+mod windows_tests;
