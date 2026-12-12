@@ -20,9 +20,9 @@ impl OpenAIProvider {
             .and_then(|m| m.timestamp)
             .unwrap_or_else(chrono::Utc::now);
         let deadline = start + chrono::Duration::hours(24);
-        let input = request["input"]
-            .as_array_mut()
-            .expect("Responses input array");
+        let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
+            return;
+        };
         let pos = input
             .iter()
             .rposition(|item| item["role"] == "user")

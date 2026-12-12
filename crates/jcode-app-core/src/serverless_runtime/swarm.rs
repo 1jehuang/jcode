@@ -89,7 +89,10 @@ impl Hub {
             !root.starts_with("gateway-swarm:::"),
             "reserved swarm namespace"
         );
-        let mut rooms = self.rooms.lock().unwrap();
+        let mut rooms = self
+            .rooms
+            .lock()
+            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         if let Some(room) = rooms.get(&root).and_then(Weak::upgrade) {
             return Ok(room);
         }
@@ -97,7 +100,7 @@ impl Hub {
         let path = ctx.store.resolve(format!("swarms/{session}.json"))?;
         // During rolling deployments an old generation may still own workers.
         // Never mark them interrupted or overwrite their journal while it is live.
-        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::create_dir_all(path.parent().context("swarm path has no parent")?)?;
         let lease = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -130,7 +133,10 @@ impl Hub {
                 ));
             }
         }
-        let mut limits = self.limits.lock().unwrap();
+        let mut limits = self
+            .limits
+            .lock()
+            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         limits.retain(|_, v| v.strong_count() > 0);
         let limit = limits
             .get(&ctx.tenant_id)
@@ -206,14 +212,17 @@ fn deliver(queue: &SoftInterruptQueue, content: String) {
 }
 impl Room {
     fn save(&self, state: &State) -> Result<()> {
-        std::fs::create_dir_all(self.path.parent().unwrap())?;
+        std::fs::create_dir_all(self.path.parent().context("swarm path has no parent")?)?;
         let tmp = self.path.with_extension("new");
         std::fs::write(&tmp, serde_json::to_vec(&state.saved)?)?;
         std::fs::rename(tmp, &self.path)?;
         Ok(())
     }
     fn attach(&self, id: &str, queue: SoftInterruptQueue) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         state.queues.insert(id.into(), Arc::downgrade(&queue));
         if id == self.root && !state.saved.notices.is_empty() {
             for notice in state.saved.notices.drain(..) {
@@ -234,7 +243,10 @@ impl Room {
         }
     }
     fn finish(&self, worker: &str, status: &str, report: String) -> Result<()> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         let Some(cancel) = state.active.remove(worker) else {
             return Ok(());
         };
@@ -349,7 +361,14 @@ impl Endpoint {
         ensure!(
             self.caller == caller
                 && (caller == self.room.root
-                    || (!root && self.room.state.lock().unwrap().active.contains_key(caller))),
+                    || (!root
+                        && self
+                            .room
+                            .state
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?
+                            .active
+                            .contains_key(caller))),
             "unauthorized swarm request"
         );
         Ok(())
@@ -390,7 +409,15 @@ impl Endpoint {
                     role: Some("coordinator".into()),
                     ..Default::default()
                 }];
-                members.extend(room.state.lock().unwrap().saved.members.values().cloned());
+                members.extend(
+                    room.state
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?
+                        .saved
+                        .members
+                        .values()
+                        .cloned(),
+                );
                 Ok(ServerEvent::CommMembers { id, members })
             }
             Request::CommStatus {
@@ -399,7 +426,10 @@ impl Endpoint {
                 ..
             } => {
                 self.check(&session_id, false)?;
-                let state = room.state.lock().unwrap();
+                let state = room
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
                 let m = state
                     .saved
                     .members
@@ -419,7 +449,10 @@ impl Endpoint {
                 ..
             } => {
                 self.check(&session_id, true)?;
-                let state = room.state.lock().unwrap();
+                let state = room
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
                 state
                     .active
                     .get(&target_session)
@@ -441,7 +474,10 @@ impl Endpoint {
                     "only bounded direct messages supported"
                 );
                 let target = to_session.context("to_session required")?;
-                let mut state = room.state.lock().unwrap();
+                let mut state = room
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
                 let sender = if from_session == room.root {
                     "coordinator".to_owned()
                 } else {
@@ -480,7 +516,10 @@ impl Endpoint {
                 ..
             } => {
                 self.check(&session_id, true)?;
-                let mut state = room.state.lock().unwrap();
+                let mut state = room
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
                 let map = &state.saved.members;
                 ensure!(
                     session_ids.iter().all(|key| map.contains_key(key)),
@@ -522,7 +561,12 @@ impl Endpoint {
                         ))
                         .await;
                         if let Some(room) = weak.upgrade() {
-                            let mut state = room.state.lock().unwrap();
+                            let Ok(mut state) = room.state.lock() else {
+                                crate::logging::warn(
+                                    "cannot expire swarm wait: state lock poisoned",
+                                );
+                                return;
+                            };
                             if let Some(wait) = state.saved.waits.remove(&key) {
                                 if wait.wake {
                                     room.notify(&mut state, format!("Swarm wait {key} timed out"));
@@ -561,7 +605,10 @@ impl Endpoint {
         let child = format!("gateway-swarm:::{}", uuid::Uuid::new_v4());
         let binding = remote_exec::bind_swarm_child(&room.root, &child)?;
         let token = CancellationToken::new();
-        let mut state = room.state.lock().unwrap();
+        let mut state = room
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         ensure!(
             !state
                 .active

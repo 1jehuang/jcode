@@ -113,7 +113,9 @@ impl Lease {
             state,
             usage,
         };
-        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(
+            self.path.parent().context("handoff path has no parent")?,
+        )?;
         serde_json::to_writer(&mut tmp, &pending)?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
