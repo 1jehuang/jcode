@@ -39,14 +39,14 @@ static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Register (or replace) the background-tool signal for a session.
-pub(crate) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
+pub(super) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock() {
         map.insert(session_id.to_string(), signal);
     }
 }
 
 /// Look up the registered background-tool signal for a session, if any.
-pub(crate) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
+pub(super) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
     BACKGROUND_TOOL_SIGNALS
         .lock()
         .ok()
@@ -1065,16 +1065,19 @@ pub(super) async fn queue_soft_interrupt_for_session(
     queues: &SessionInterruptQueues,
     sessions: &super::SessionAgents,
 ) -> bool {
-    queue_soft_interrupt_with_images_for_session(
-        session_id,
-        content,
-        Vec::new(),
-        urgent,
-        source,
-        queues,
-        sessions,
+    matches!(
+        queue_soft_interrupt_with_images_for_session(
+            session_id,
+            content,
+            Vec::new(),
+            urgent,
+            source,
+            queues,
+            sessions,
+        )
+        .await,
+        QueueOutcome::Delivered | QueueOutcome::PersistedOnly
     )
-    .await
 }
 
 /// Rewrite a still-queued file-activity notice in place. Returns `false` once the
@@ -1111,9 +1114,10 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     source: SoftInterruptSource,
     queues: &SessionInterruptQueues,
     sessions: &super::SessionAgents,
-) -> bool {
+) -> QueueOutcome {
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        return enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        return QueueOutcome::Delivered;
     }
 
     let queue = {
@@ -1128,7 +1132,8 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
 
     if let Some(queue) = queue {
         register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-        enqueue_soft_interrupt(&queue, content, images, urgent, source)
+        enqueue_soft_interrupt(&queue, content, images, urgent, source);
+        QueueOutcome::Delivered
     } else {
         let session_exists = {
             let guard = sessions.read().await;
@@ -1136,10 +1141,10 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
         } || crate::session::session_exists(session_id);
 
         if !session_exists {
-            return false;
+            return QueueOutcome::NotFound;
         }
 
-        crate::soft_interrupt_store::append(
+        match crate::soft_interrupt_store::append(
             session_id,
             SoftInterruptMessage {
                 content,
@@ -1148,14 +1153,27 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
                 source,
                 client_id: None,
             },
-        )
-        .map(|_| true)
-        .unwrap_or_else(|err| {
-            crate::logging::warn(&format!(
-                "Failed to persist deferred soft interrupt for session {}: {}",
-                session_id, err
-            ));
-            false
-        })
+        ) {
+            Ok(()) => QueueOutcome::PersistedOnly,
+            Err(err) => {
+                crate::logging::warn(&format!(
+                    "Failed to persist deferred soft interrupt for session {}: {}",
+                    session_id, err
+                ));
+                QueueOutcome::NotFound
+            }
+        }
     }
+}
+
+/// Whether a queued soft interrupt reached a live consumer or was merely
+/// persisted to disk for a session with no live agent.
+pub(super) enum QueueOutcome {
+    /// The interrupt landed in a live queue (registered or agent-held).
+    Delivered,
+    /// The interrupt was persisted to disk for a session with no live agent,
+    /// e.g. while the owning client is disconnected.
+    PersistedOnly,
+    /// The session is unknown: nothing was queued or persisted.
+    NotFound,
 }
