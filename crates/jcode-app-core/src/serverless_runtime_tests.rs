@@ -160,7 +160,24 @@ async fn byok_mock(
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
                                     .unwrap();
-                            assert_eq!(body["reasoning"]["effort"].as_str(), Some(expected_effort));
+                            if expected_effort == "persistent" {
+                                assert_eq!(
+                                    body["reasoning"],
+                                    serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})
+                                );
+                                assert!(
+                                    body["tools"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .any(|tool| tool["type"] == "clock")
+                                );
+                            } else {
+                                assert_eq!(
+                                    body["reasoning"]["effort"].as_str(),
+                                    Some(expected_effort)
+                                );
+                            }
                         }
                         if let Some(rejected_secret) = rejected_secret {
                             let body: serde_json::Value =
@@ -342,6 +359,37 @@ async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed(
     assert!(error.to_string().contains("routing metadata"));
     assert!(!error.to_string().contains("opaque-ambiguous-token"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn byok_astra_persistent_reaches_native_responses() {
+    use futures::StreamExt;
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, openai_routing_response()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|effort|persistent",
+            200,
+            responses_sse("ok"),
+        ),
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-6.1-sol").unwrap();
+    assert!(provider.set_reasoning_effort("persistent").is_err());
+    provider.set_model("openai-oauth@a:gpt-6.3-astra").unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let stream = provider.complete(&[], &[], "", None).await.unwrap();
+    let events: Vec<_> = stream.collect().await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
+    );
 }
 
 #[tokio::test]
