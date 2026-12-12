@@ -106,6 +106,8 @@ fn is_daemon_disconnect(err: &anyhow::Error) -> bool {
     })
 }
 
+const POKE_QUEUE_CAP: usize = 8;
+
 struct DaemonSession {
     session_id: String,
     reader: Mutex<BufReader<ReadHalf>>,
@@ -684,6 +686,48 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// While a turn owns the reader, poke controls cannot be exchanged
+    /// concurrently; queue them for replay when the turn finishes. The check
+    /// sits inside the queue lock: a drain that has already seen an empty
+    /// queue cannot leave a late enqueue behind. The queue is bounded and
+    /// duplicate controls coalesce to the newest rpc id: repeated /poke spam
+    /// should not replay into N back-to-back model turns. Returns true when
+    /// the control was queued.
+    async fn enqueue_poke_control(
+        &self,
+        session: &DaemonSession,
+        id: Value,
+        arg: Option<String>,
+    ) -> Result<bool> {
+        let mut queue = session.queued_poke_commands.lock().await;
+        if !session.prompt_running.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        if let Some(position) = queue.iter().position(|(_, queued)| *queued == arg) {
+            let Some((old_id, _)) = queue.remove(position) else {
+                return Ok(true);
+            };
+            queue.push_back((id, arg));
+            drop(queue);
+            // Resolve superseded requests immediately instead of replaying
+            // them later: their intent is already covered by the newer
+            // control, and a late reply would hit a timed-out request.
+            self.write_error_value(
+                old_id,
+                JSONRPC_SERVER_ERROR,
+                "poke superseded by a newer queued poke".to_string(),
+            )
+            .await?;
+        } else if queue.len() >= POKE_QUEUE_CAP {
+            drop(queue);
+            self.write_error_value(id, JSONRPC_SERVER_ERROR, "poke queue full".to_string())
+                .await?;
+        } else {
+            queue.push_back((id, arg));
+        }
+        Ok(true)
+    }
+
     async fn handle_session_prompt(&self, message: JsonRpcMessage) -> Result<()> {
         let Some(id) = message.id else {
             return Ok(());
@@ -719,16 +763,10 @@ impl AcpRuntime {
             return Ok(());
         };
 
-        // While a turn owns the reader, poke controls cannot be exchanged
-        // concurrently; queue them for replay when the turn finishes. The
-        // check sits inside the queue lock: a drain that has already seen an
-        // empty queue cannot leave a late enqueue behind.
-        if let Some(Ok(AcpSlashCommand::Poke(arg))) = parse_acp_slash_command(&text) {
-            let mut queue = session.queued_poke_commands.lock().await;
-            if session.prompt_running.load(Ordering::SeqCst) {
-                queue.push_back((id, arg));
-                return Ok(());
-            }
+        if let Some(Ok(AcpSlashCommand::Poke(arg))) = parse_acp_slash_command(&text)
+            && self.enqueue_poke_control(&session, id.clone(), arg).await?
+        {
+            return Ok(());
         }
 
         if session
@@ -1955,7 +1993,17 @@ async fn exchange_poke_control(
                 message,
                 ..
             } if event_id == id => anyhow::bail!(message),
-            _ => {}
+            // This reader-owner window spans the whole poke exchange, so any
+            // event not addressed to our request id would otherwise vanish
+            // silently (e.g. bg-task notifications between turns).
+            ServerEvent::Notification { message, .. } => {
+                crate::logging::warn(&format!(
+                    "ACP poke exchange dropped notification: {message}"
+                ));
+            }
+            other => {
+                crate::logging::warn(&format!("ACP poke exchange dropped event: {other:?}"));
+            }
         }
     }
 }
@@ -1966,7 +2014,9 @@ async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
             ServerEvent::Ack { .. } => {}
             ServerEvent::Done { id } if id == request_id => return Ok(()),
             ServerEvent::Error { id, message, .. } if id == request_id => anyhow::bail!(message),
-            _ => {}
+            other => {
+                crate::logging::warn(&format!("ACP wait_for_done dropped event: {other:?}"));
+            }
         }
     }
 }

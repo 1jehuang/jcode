@@ -1372,3 +1372,106 @@ async fn drain_queued_poke_commands_leaves_foreign_claims_alone() {
     // The drain saw an empty queue; it must not release the other prompt's claim.
     assert!(session.prompt_running.load(Ordering::SeqCst));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enqueue_poke_control_coalesces_duplicate_args() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let (sink, output) = tokio::io::duplex(1 << 16);
+    let mut output = BufReader::new(output);
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(sink)));
+    session.prompt_running.store(true, Ordering::SeqCst);
+
+    assert!(
+        runtime
+            .enqueue_poke_control(&session, json!(1), Some("on".into()))
+            .await
+            .unwrap()
+    );
+    assert!(
+        runtime
+            .enqueue_poke_control(&session, json!(2), Some("on".into()))
+            .await
+            .unwrap()
+    );
+
+    let queue = session.queued_poke_commands.lock().await;
+    assert_eq!(
+        queue.len(),
+        1,
+        "duplicate poke args must coalesce to one entry"
+    );
+    assert_eq!(
+        queue[0],
+        (json!(2), Some("on".into())),
+        "newest rpc id wins"
+    );
+    drop(queue);
+
+    // The superseded request must get an immediate error response.
+    let mut line = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        use tokio::io::AsyncBufReadExt;
+        output.read_line(&mut line).await.unwrap();
+    })
+    .await
+    .expect("superseded poke must get a response");
+    let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(response["id"], json!(1));
+    assert!(response.get("error").is_some());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn enqueue_poke_control_caps_queue_size() {
+    let (client, _peer) = tokio::net::UnixStream::pair().unwrap();
+    let (reader, writer) = client.into_split();
+    let session = Arc::new(DaemonSession::new("session".into(), reader, writer, 1));
+    let (sink, output) = tokio::io::duplex(1 << 16);
+    let mut output = BufReader::new(output);
+    let mut runtime = AcpRuntime::new(AcpProfile::Standard, ProviderChoice::Claude, None, None);
+    runtime.stdout = Arc::new(Mutex::new(Box::new(sink)));
+    session.prompt_running.store(true, Ordering::SeqCst);
+
+    for id in 1..=(POKE_QUEUE_CAP as u64 + 2) {
+        let arg = Some(format!("arg{id}"));
+        assert!(
+            runtime
+                .enqueue_poke_control(&session, json!(id), arg)
+                .await
+                .unwrap()
+        );
+    }
+
+    let queue = session.queued_poke_commands.lock().await;
+    assert_eq!(
+        queue.len(),
+        POKE_QUEUE_CAP,
+        "queue must be capped instead of growing per poke"
+    );
+    assert_eq!(queue.front().unwrap().0, json!(1));
+    drop(queue);
+
+    // Overflow requests must get an immediate error response.
+    let mut lines = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        use tokio::io::AsyncBufReadExt;
+        for _ in 0..2 {
+            let mut line = String::new();
+            output.read_line(&mut line).await.unwrap();
+            lines.push_str(&line);
+        }
+    })
+    .await
+    .expect("overflowed pokes must get responses");
+    for id in [POKE_QUEUE_CAP as u64 + 1, POKE_QUEUE_CAP as u64 + 2] {
+        let found = lines
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .any(|response| response["id"] == json!(id) && response.get("error").is_some());
+        assert!(found, "overflow poke {id} must get an error response");
+    }
+}
