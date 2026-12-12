@@ -1,5 +1,14 @@
 use super::*;
 
+/// Re-seed the deterministic changelog entries; rendering marks them seen, so
+/// callers seed fresh before every draw whose layout the test compares. The
+/// returned guard clears the override when dropped.
+fn seed_changelog_fixture() -> crate::tui::ui::header::ChangelogEntriesOverrideGuard {
+    crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(vec![
+        "Deterministic preview changelog fixture".to_string(),
+    ])
+}
+
 #[test]
 fn resume_canvas_reserves_compact_right_card_with_spatial_focus_and_mouse_regions() {
     for width in [20, 80, 120] {
@@ -60,9 +69,12 @@ fn resume_card_does_not_rewrap_or_scroll_the_underlying_session() {
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 45)).unwrap();
         let mut rendered =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 45)).unwrap();
+        let _baseline_changelog = seed_changelog_fixture();
         expected
             .draw(|frame| baseline.render_preview(frame, area))
             .unwrap();
+        drop(_baseline_changelog);
+        let _actual_changelog = seed_changelog_fixture();
         rendered.draw(|frame| actual.render(frame)).unwrap();
         let card = actual.reserved_panel_area.unwrap();
         assert_eq!(actual.scroll_offset, baseline.scroll_offset);
@@ -98,6 +110,7 @@ fn resume_card_stays_anchored_when_preview_bands_change() {
     let selected = picker.find_item_index_for_session_id(&id).unwrap();
     picker.list_state.select(Some(selected));
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 50)).unwrap();
+    let _initial_changelog = seed_changelog_fixture();
     terminal.draw(|frame| picker.render(frame)).unwrap();
     let initial_card = picker.reserved_panel_area.unwrap();
     let initial_list = picker.last_list_area.unwrap();
@@ -130,10 +143,12 @@ fn resume_card_stays_anchored_when_preview_bands_change() {
     assert_eq!(card.right(), 118);
     for _ in 0..3 {
         picker.next();
+        let _next_changelog = seed_changelog_fixture();
         terminal.draw(|frame| picker.render(frame)).unwrap();
         assert_eq!(picker.reserved_panel_area, Some(initial_card));
         assert_eq!(picker.last_list_area, Some(initial_list));
         picker.previous();
+        let _prev_changelog = seed_changelog_fixture();
         terminal.draw(|frame| picker.render(frame)).unwrap();
         assert_eq!(picker.reserved_panel_area, Some(initial_card));
         assert_eq!(picker.last_list_area, Some(initial_list));
