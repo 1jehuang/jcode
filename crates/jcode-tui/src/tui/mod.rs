@@ -409,19 +409,22 @@ pub(crate) fn reapply_terminal_modes_to(
     focus_change: bool,
 ) -> std::io::Result<()> {
     use crossterm::QueueableCommand;
-    use crossterm::event::{EnableBracketedPaste, EnableFocusChange, EnableMouseCapture};
+    use crossterm::event::{EnableBracketedPaste, EnableFocusChange};
 
     writer.queue(EnableBracketedPaste)?;
     if focus_change {
         writer.queue(EnableFocusChange)?;
     }
     if mouse_capture {
-        writer.queue(EnableMouseCapture)?;
-        // Crossterm toggles Win32 console mouse input on Windows, but ConPTY
-        // hosts such as VS Code also need the VT tracking modes reasserted.
+        // Never crossterm's EnableMouseCapture on Windows: it replaces
+        // the whole stdin console mode and drops VT input. terminal_modes
+        // toggles the mouse bit in place and emits the VT tracking modes.
+        // (Queues nothing into `writer` on Windows; the test-pinned byte
+        // stream there is covered by terminal_modes' own sequences.)
+        #[cfg(not(windows))]
+        writer.queue(crossterm::event::EnableMouseCapture)?;
         #[cfg(windows)]
-        // SGR (1006) only: urxvt 1015 reports are not decoded by ConPTY.
-        writer.write_all(b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h")?;
+        jcode_tui_style::terminal_modes::enable_mouse_capture()?;
     }
     if keyboard_enhanced {
         reapply_keyboard_enhancement_to(writer, inside_tmux())?;
@@ -628,6 +631,9 @@ mod terminal_mode_tests {
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("\x1b[?2004h"));
         assert!(output.contains("\x1b[?1004h"));
+        // On Windows the mouse sequences bypass `writer` (terminal_modes
+        // owns them; crossterm's whole-mode replace would drop VT input).
+        #[cfg(not(windows))]
         assert!(output.contains("\x1b[?1000h"));
         assert!(output.contains("\x1b[="), "must set Kitty keyboard flags");
         assert!(
@@ -658,6 +664,7 @@ mod terminal_mode_tests {
                     !output.contains("\x1b[?1004l"),
                     "must keep focus reporting enabled"
                 );
+                #[cfg(not(windows))]
                 assert_eq!(output.contains("\x1b[?1000h"), mouse_capture);
                 assert_eq!(output.contains("\x1b[=7u"), keyboard_enhanced);
                 assert!(

@@ -3055,7 +3055,7 @@ fn run_interactive_editor_with(
 }
 
 fn suspend_terminal_for_editor() {
-    use crossterm::event::{DisableBracketedPaste, DisableFocusChange, DisableMouseCapture};
+    use crossterm::event::{DisableBracketedPaste, DisableFocusChange};
 
     // The caller publishes the handoff only after this function returns, so a
     // termination signal firing between these restores and the publication
@@ -3063,18 +3063,17 @@ fn suspend_terminal_for_editor() {
     //
     // These commands are safe even when a mode was not enabled. Disable them
     // before leaving the alternate screen so the child receives normal input.
-    let _ = crossterm::execute!(
-        std::io::stdout(),
-        DisableBracketedPaste,
-        DisableFocusChange,
-        DisableMouseCapture
-    );
+    // Mouse goes through terminal_modes: crossterm's Windows disable
+    // restores a stale whole-mode snapshot and would clobber the mode
+    // the editor inherits.
+    let _ = jcode_tui_style::terminal_modes::disable_mouse_capture();
+    let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste, DisableFocusChange);
     crate::tui::disable_keyboard_enhancement();
     jcode_tui_style::restore_terminal_quietly();
 }
 
 fn resume_terminal_after_editor() {
-    use crossterm::event::{EnableBracketedPaste, EnableFocusChange, EnableMouseCapture};
+    use crossterm::event::{EnableBracketedPaste, EnableFocusChange};
 
     // Defense in depth for the run_interactive_editor_with early return: a
     // termination signal already recorded that the process is exiting, so
@@ -3098,7 +3097,7 @@ fn resume_terminal_after_editor() {
         let _ = crossterm::execute!(std::io::stdout(), EnableFocusChange);
     }
     if policy.enable_mouse_capture {
-        let _ = crossterm::execute!(std::io::stdout(), EnableMouseCapture);
+        let _ = jcode_tui_style::terminal_modes::enable_mouse_capture();
     }
     if policy.enable_keyboard_enhancement {
         crate::tui::enable_keyboard_enhancement();
