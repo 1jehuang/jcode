@@ -2,8 +2,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod ambient;
 mod display;
 mod update_policy;
+pub use ambient::AmbientConfig;
 pub use update_policy::{CrossProviderFailoverMode, UpdateChannel};
 mod menubar;
 mod power;
@@ -1189,6 +1191,8 @@ pub struct ProviderConfig {
     pub anthropic_reasoning_effort: Option<String>,
     /// Request one-hour Anthropic prompt caching instead of five minutes.
     pub anthropic_cache_ttl_1h: bool,
+    /// Periodic live model catalog refresh interval in minutes (0 disables background polling).
+    pub model_catalog_refresh_interval_minutes: u64,
     /// OpenAI transport mode (auto|websocket|https)
     pub openai_transport: Option<String>,
     /// OpenAI service tier override (priority|ultrafast|flex|off). Ultrafast is opt-in.
@@ -1272,6 +1276,7 @@ impl Default for ProviderConfig {
             openai_reasoning_effort: Some("low".to_string()),
             anthropic_reasoning_effort: Some("low".to_string()),
             anthropic_cache_ttl_1h: true,
+            model_catalog_refresh_interval_minutes: 240,
             openai_transport: None,
             openai_service_tier: Some("priority".to_string()),
             openai_native_compaction_mode: "auto".to_string(),
@@ -1294,52 +1299,6 @@ impl Default for ProviderConfig {
             max_retries: 8,
             retry_backoff_cap_secs: 30,
             request_compression: "auto".to_string(),
-        }
-    }
-}
-
-/// Ambient mode configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AmbientConfig {
-    /// Enable ambient mode (default: false)
-    pub enabled: bool,
-    /// Provider override (default: auto-select)
-    pub provider: Option<String>,
-    /// Model override (default: provider's strongest)
-    pub model: Option<String>,
-    /// Allow API key usage (default: false, only OAuth)
-    pub allow_api_keys: bool,
-    /// Daily token budget when using API keys
-    pub api_daily_budget: Option<u64>,
-    /// Minimum interval between cycles in minutes (default: 5)
-    pub min_interval_minutes: u32,
-    /// Maximum interval between cycles in minutes (default: 120)
-    pub max_interval_minutes: u32,
-    /// Pause ambient when user has active session (default: true)
-    pub pause_on_active_session: bool,
-    /// Enable proactive work vs garden-only (default: true)
-    pub proactive_work: bool,
-    /// Proactive work branch prefix (default: "ambient/")
-    pub work_branch_prefix: String,
-    /// Show ambient cycle in a terminal window (default: true)
-    pub visible: bool,
-}
-
-impl Default for AmbientConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            provider: None,
-            model: None,
-            allow_api_keys: false,
-            api_daily_budget: None,
-            min_interval_minutes: 5,
-            max_interval_minutes: 120,
-            pause_on_active_session: true,
-            proactive_work: true,
-            work_branch_prefix: "ambient/".to_string(),
-            visible: true,
         }
     }
 }
