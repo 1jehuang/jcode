@@ -21,6 +21,7 @@
     "crates/jcode-message-types/tests/provider_native_lookup_probe.rs": 2,
     "crates/jcode-provider-anthropic/src/native_display_probe.rs": 2,
     "crates/jcode-provider-core/src/fingerprint_borrowed_tests.rs": 2,
+    "crates/jcode-provider-cursor-acp-runtime/src/lib.rs": 3,
     "crates/jcode-provider-gemini-runtime/src/request_body_tests.rs": 2,
     "crates/jcode-provider-openai-runtime/src/openai_owned_request_tests.rs": 2,
     "crates/jcode-provider-openai/src/citations.rs": 1,
