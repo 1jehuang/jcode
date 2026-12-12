@@ -58,8 +58,12 @@ def run(root, binary):
 
     admin = secrets.token_hex(24)
     env = dict(isolated('host'), JCODE_PROXY_SIGNING_KEY=secrets.token_hex(32), JCODE_ADMIN_TOKEN=admin)
+    # CLI discovery alone must not outrank a configured worker credential.
+    agy = root / "agy"
+    agy.write_text("#!/bin/sh\nexit 1\n")
+    agy.chmod(0o700)
     client = dict(isolated('client'), JCODE_API_KEY='test-account-token',
-                  GEMINI_API_KEY=key, GEMINI_API_ENDPOINT=base)
+                  GEMINI_API_KEY=key, GEMINI_API_ENDPOINT=base, JCODE_ANTIGRAVITY_CLI=str(agy))
     proof = secrets.token_hex(12)
     (root / 'client/proof.txt').write_text(proof)
     gateway = subprocess.Popen([binary, 'server', 'serverless-gateway', '--bind', '127.0.0.1:0',

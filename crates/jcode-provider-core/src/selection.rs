@@ -50,10 +50,12 @@ pub fn auto_default_provider(availability: ProviderAvailability) -> ActiveProvid
         ActiveProvider::OpenAI
     } else if availability.copilot {
         ActiveProvider::Copilot
+    } else if availability.gemini {
+        // Gemini availability requires credentials. Antigravity only requires
+        // agy on PATH, which does not mean its ACP session is signed in.
+        ActiveProvider::Gemini
     } else if availability.antigravity {
         ActiveProvider::Antigravity
-    } else if availability.gemini {
-        ActiveProvider::Gemini
     } else if availability.cursor {
         ActiveProvider::Cursor
     } else if availability.bedrock {
@@ -697,6 +699,17 @@ mod tests {
         let expected = dedupe_model_routes_reference(routes.clone());
         let actual = dedupe_model_routes(routes);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn auto_default_prefers_configured_gemini_to_cli_presence() {
+        let mut available = ProviderAvailability {
+            antigravity: true,
+            ..ProviderAvailability::default()
+        };
+        assert_eq!(auto_default_provider(available), ActiveProvider::Antigravity);
+        available.gemini = true;
+        assert_eq!(auto_default_provider(available), ActiveProvider::Gemini);
     }
 
     #[test]
