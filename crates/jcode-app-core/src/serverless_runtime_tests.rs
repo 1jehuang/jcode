@@ -173,6 +173,14 @@ async fn byok_mock(
                                         .any(|tool| tool["type"] == "clock")
                                 );
                             } else {
+                                assert!(
+                                    body["tools"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .all(|tool| tool["type"] != "clock")
+                                );
+                                assert!(body["reasoning"].get("experimental").is_none());
                                 assert_eq!(
                                     body["reasoning"]["effort"].as_str(),
                                     Some(expected_effort)
@@ -362,7 +370,7 @@ async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed(
 }
 
 #[tokio::test]
-async fn byok_astra_persistent_reaches_native_responses() {
+async fn byok_astra_persistent_retries_at_max_on_clock_rejection() {
     use futures::StreamExt;
     let (provider, server) = openai_mock(vec![
         ("get /v1/vault/routing ", 200, openai_routing_response()),
@@ -373,6 +381,11 @@ async fn byok_astra_persistent_reaches_native_responses() {
         ),
         (
             "sk-primary-regression-secret|model|gpt-6.3-astra|effort|persistent",
+            400,
+            r#"{"detail":"Unsupported tool type: clock"}"#.into(),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|effort|max",
             200,
             responses_sse("ok"),
         ),
