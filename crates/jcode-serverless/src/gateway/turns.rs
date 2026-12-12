@@ -263,14 +263,24 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
-    let Ok(lease) = handoff::Lease::acquire(ctx, session_id) else {
-        return errors
-            .plain(
-                stream,
-                "409 Conflict",
-                "session already owned or unavailable",
-            )
-            .await;
+    let lease = match handoff::Lease::acquire(ctx, session_id) {
+        Ok(Some(lease)) => lease,
+        // Same wire response as a local owner so pre-handoff clients also
+        // stop automatic continuation instead of switching providers.
+        Ok(None) => {
+            return errors
+                .plain(stream, "409 Conflict", "session already has an active turn")
+                .await;
+        }
+        Err(_) => {
+            return errors
+                .plain(
+                    stream,
+                    "500 Internal Server Error",
+                    "session lease unavailable",
+                )
+                .await;
+        }
     };
     let Ok(resumed) = lease.admit(ctx, session_id, token, &req, migration.resume.as_deref()) else {
         return errors

@@ -31,7 +31,8 @@ pub(super) struct Lease {
     path: PathBuf,
 }
 impl Lease {
-    pub fn acquire(ctx: &TenantContext, session: &str) -> Result<Self> {
+    /// None means a live owner. Never conflate a storage failure with contention.
+    pub fn acquire(ctx: &TenantContext, session: &str) -> Result<Option<Self>> {
         ensure!(
             ctx.store.tenant_id() == &ctx.tenant_id && valid_session_id(session),
             "invalid turn scope"
@@ -44,12 +45,15 @@ impl Lease {
             .create(true)
             .truncate(false)
             .open(dir.join(format!("{session}.lock")))?;
-        lock.try_lock()
-            .context("another generation owns the turn")?;
-        Ok(Self {
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        Ok(Some(Self {
             _lock: lock,
             path: dir.join(format!("{session}.json")),
-        })
+        }))
     }
     pub fn admit(
         &self,
