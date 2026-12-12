@@ -83,6 +83,10 @@ fn prefix_fixture_input(model: &str, messages: &[ChatMessage]) -> Vec<Value> {
 async fn prefix_test_provider() -> OpenAIProvider {
     let provider = OpenAIProvider::new(prewarm_test_credentials());
     *provider.credentials.write().await = prewarm_test_credentials();
+    jcode_base::provider::populate_account_models_for_scope(
+        &provider.catalog_scope(),
+        vec!["gpt-5.6-sol".into(), "gpt-6.3-astra".into()],
+    );
     provider.set_model("gpt-5.6-sol").unwrap();
     provider.set_transport("websocket").unwrap();
     provider
@@ -90,6 +94,8 @@ async fn prefix_test_provider() -> OpenAIProvider {
 
 async fn persistent_prefix_changed_output_case(had_real_output: bool) {
     let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -217,6 +223,8 @@ async fn persistent_prefix_counts_developer_item_in_astra_cursor() {
 
 async fn prefix_append_only_case(model: &str) {
     let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
