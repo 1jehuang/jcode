@@ -7,12 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use super::cache::{FileMentionCache, ensure_ignored_dir_scanned};
+use super::cache::FileMentionCache;
 use super::history::{LookupResult, SearchHistory};
 use super::prompt::{MAX_FILE_SIZE, expand_tilde, read_to_string_bounded};
 use super::search::{
-    REFRESH_TTL_LARGE_THRESHOLD, SKIP_DIRS, SearchLimits, dir_to_query_match, match_entry,
-    refresh_ttl, search_in_index, show_all_files, walkdir_collect,
+    REFRESH_TTL_LARGE_THRESHOLD, SearchLimits, dir_to_query_match, match_entry, refresh_ttl,
+    search_in_index, show_all_files, walkdir_collect,
 };
 use super::types::{FileEntry, FileMatch, Frecency, MAX_FRECENCY_ENTRIES, PathIndex};
 use super::*;
