@@ -16,7 +16,8 @@ pub(super) type PendingRequestMap = Arc<Mutex<HashMap<Value, PendingRequestEntry
 
 /// The `clientCapabilities.elicitation.form` flag from an `initialize`
 /// payload: ACP v1 requires `form` to be present and non-null.
-pub(super) fn parse_elicitation_form(caps: Option<&Value>) -> bool {
+pub(super) fn parse_elicitation_form(params: &Value) -> bool {
+    let caps = params.get("clientCapabilities");
     caps.and_then(|caps| caps.get("elicitation"))
         .and_then(|elicitation| elicitation.get("form"))
         .is_some_and(|value| !value.is_null())
