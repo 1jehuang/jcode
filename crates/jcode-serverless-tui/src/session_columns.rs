@@ -376,7 +376,7 @@ impl Columns {
                                 _ => ACCENT,
                             },
                             14 => BAD,
-                            15 if value == "local" => GOOD,
+                            15 if value == "srv+local" => GOOD,
                             15 => ACCENT,
                             19 => resource_color(value),
                             _ => INK,
@@ -1044,15 +1044,15 @@ pub(super) fn render_session_rows(
             (name, None) => name.unwrap_or("-").to_owned(),
             (None, Some(_)) => "-".to_owned(),
         };
-        // A connected execution worker means tools run on the user's own device;
-        // otherwise completed turns ran entirely on the serverless runtime host.
+        // The agent loop always runs on the serverless gateway. A connected
+        // execution worker only means tools run on the user's own device.
         let has_worker = env_name.is_some()
             || snap
                 .active_workers
                 .iter()
                 .any(|w| w.tenant_id == tenant && w.session_id == session);
         let runtime_kind = if has_worker {
-            "local"
+            "srv+local"
         } else if usage.is_some_and(|u| u.model.is_some() || u.tokens.is_some()) {
             "serverless"
         } else {

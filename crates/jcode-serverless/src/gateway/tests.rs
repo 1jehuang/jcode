@@ -813,3 +813,18 @@ async fn admin_logs_require_token_and_return_recent_lines() {
     );
     assert!(!resp.contains("sk-secret"));
 }
+
+#[test]
+fn admin_transcript_view_falls_back_to_in_flight_checkpoint() {
+    let cp = br#"{"tenant_id":"t","session_id":"s","prompt":"hello","provider":"p","in_flight":true,"updated_at_unix_s":1}"#;
+    let body = super::admin_transcript_view(None, Some(cp.to_vec())).expect("view");
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["relay_history"][0]["content"][0]["text"], "hello");
+    assert!(super::admin_transcript_view(None, None).is_none());
+    let saved = br#"{"turns":[]}"#.to_vec();
+    let done = br#"{"tenant_id":"t","session_id":"s","prompt":"x","provider":"p","in_flight":false,"updated_at_unix_s":1}"#;
+    assert_eq!(
+        super::admin_transcript_view(Some(saved.clone()), Some(done.to_vec())),
+        Some(saved)
+    );
+}

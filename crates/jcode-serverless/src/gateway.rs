@@ -83,6 +83,53 @@ fn admin_session_path(storage_root: &std::path::Path, rest: &str) -> Option<std:
     })
 }
 
+/// Saved transcripts are only written when a turn completes. Merge the turn
+/// checkpoint so sessions whose first (or latest) turn is still running, or
+/// died mid-turn, still show their conversation including the pending prompt.
+fn admin_transcript_view(
+    transcript: Option<Vec<u8>>,
+    checkpoint: Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let checkpoint: Option<serde_json::Value> =
+        checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
+    let pending = checkpoint
+        .as_ref()
+        .filter(|c| c["in_flight"].as_bool().unwrap_or(false) || transcript.is_none());
+    let Some(cp) = pending else {
+        return transcript;
+    };
+    let mut saved: serde_json::Value = match &transcript {
+        Some(bytes) => serde_json::from_slice(bytes).ok()?,
+        None => serde_json::json!({ "turns": [] }),
+    };
+    let prompt = cp["prompt"].as_str().unwrap_or_default();
+    let mut history = cp["context"]["history"]
+        .as_array()
+        .filter(|h| !h.is_empty())
+        .cloned()
+        .or_else(|| saved["relay_history"].as_array().cloned())
+        .unwrap_or_default();
+    match &cp["context"]["current_message"] {
+        serde_json::Value::Null if !prompt.is_empty() => history.push(serde_json::json!({
+            "role": "user",
+            "content": [{"type": "text", "text": prompt}],
+        })),
+        serde_json::Value::Null => {}
+        message => history.push(message.clone()),
+    }
+    if history.is_empty() {
+        return transcript;
+    }
+    // The viewer prefers `context.history`; drop the stale one so the merged
+    // relay history (which includes the pending turn) is shown.
+    if let Some(obj) = saved.as_object_mut() {
+        obj.remove("context");
+        obj.insert("relay_history".into(), serde_json::Value::Array(history));
+        obj.insert("in_flight".into(), serde_json::Value::Bool(true));
+    }
+    serde_json::to_vec(&saved).ok()
+}
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -797,9 +844,13 @@ async fn handle_request(
             )
             .await;
         };
-        return match tokio::fs::read(&file).await {
-            Ok(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
-            Err(_) => {
+        let checkpoint = tokio::fs::read(file.with_extension("checkpoint.json"))
+            .await
+            .ok();
+        let transcript = tokio::fs::read(&file).await.ok();
+        return match admin_transcript_view(transcript, checkpoint) {
+            Some(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
+            None => {
                 respond(
                     &mut stream,
                     "404 Not Found",
