@@ -165,7 +165,7 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
     startup_profile::mark("keyboard_enhancement");
     startup_profile::mark("terminal_modes");
 
-    if let Some(ref session_id) = resume_session {
+    if let Some(session_id) = &resume_session {
         set_current_session(session_id);
     }
     let native_ssh = jcode_env::var_os("JCODE_SSH_REMOTE").is_some();
@@ -186,7 +186,7 @@ pub async fn run_tui_client(options: TuiLaunchOptions) -> Result<()> {
             std::io::stdout(),
             crossterm::terminal::SetTitle(format!("jcode SSH {host} {label}"))
         );
-    } else if let Some(ref session_id) = resume_session {
+    } else if let Some(session_id) = &resume_session {
         let session_name = id::extract_session_name(session_id)
             .map(|s| s.to_string())
             .unwrap_or_else(|| session_id.clone());
