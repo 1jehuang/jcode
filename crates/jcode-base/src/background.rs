@@ -918,6 +918,15 @@ impl BackgroundTaskManager {
         paths.len()
     }
 
+    /// Runtime-owned futures cannot cross a serverless generation boundary.
+    pub async fn has_live_session_tasks(&self, session_id: &str) -> bool {
+        self.tasks
+            .read()
+            .await
+            .values()
+            .any(|task| task.session_id == session_id)
+    }
+
     /// List all tasks (both running and completed from disk)
     pub async fn list(&self) -> Vec<TaskStatusFile> {
         let mut results = Vec::new();

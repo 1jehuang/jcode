@@ -20,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 mod cancellation;
 mod client_identity;
 mod disk;
+pub mod handoff;
 mod hardware;
 pub use hardware::TenantHardwareSnapshot;
 mod idle;
@@ -36,7 +37,6 @@ pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
 mod usage;
-pub use usage::meter as meter_worker;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_interleave_taker,
     live_text_reporter, live_usage_reporter, report_live_usage,
@@ -49,6 +49,7 @@ pub use metrics::{
 };
 use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
+pub use usage::meter as meter_worker;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
@@ -221,6 +222,7 @@ pub const CAP_TURN_STREAM_V1: &str = "turns.stream.v1";
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
+    "handoff.v1",
     CAP_TURN_CONTEXT_V1,
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
@@ -693,6 +695,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = false;
     let mut stream_turn = false;
+    let mut migration = handoff::Headers::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
     loop {
@@ -769,6 +772,10 @@ async fn handle_request(
                     };
                     saw_client_version = true;
                 }
+            } else if key == "x-jcode-handoff" {
+                migration.enabled = val == "v1";
+            } else if key == "x-jcode-resume" {
+                migration.resume = Some(val.to_owned());
             } else if key == TURN_ID_HEADER {
                 turn_id_header = Some(val.to_string());
             } else if key == SUPERSEDE_STALE_TURN_HEADER {
@@ -1026,6 +1033,30 @@ async fn handle_request(
         return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
 
+    if method == "POST" && matches!(path, "/v1/admin/drain" | "/v1/admin/undrain") {
+        if !handlers.admin_token.as_ref().is_some_and(|expected| {
+            !expected.expose().is_empty()
+                && admin_token_hdr
+                    .as_ref()
+                    .is_some_and(|p| ct_eq(p.as_bytes(), expected.expose().as_bytes()))
+        }) {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"admin token required",
+            )
+            .await;
+        }
+        let draining = path == "/v1/admin/drain";
+        metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .draining
+            .store(draining, std::sync::atomic::Ordering::Release);
+        let body = serde_json::json!({"draining":draining}).to_string();
+        return respond(&mut stream, "200 OK", "application/json", body.as_bytes()).await;
+    }
     if method == "POST" && path == "/v1/admin/reload" {
         if let Some(expected) = &handlers.admin_token {
             match admin_token_hdr {
@@ -1486,7 +1517,22 @@ async fn handle_request(
                 .worker_closed(connection);
             return Ok(());
         }
-        if let Some(session_id) = rest.strip_suffix("/turn") {
+        if let Some(session_id) = rest
+            .strip_suffix("/turn")
+            .or_else(|| rest.strip_suffix("/resume"))
+        {
+            if rest.ends_with("/resume") != migration.resume.is_some()
+                || (migration.resume.is_some()
+                    && (!migration.enabled || turn_id_header.is_none() || supersede_stale_turn))
+            {
+                return respond(
+                    &mut stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    b"invalid handoff headers",
+                )
+                .await;
+            }
             if method != "POST" {
                 return respond(
                     &mut stream,
@@ -1556,6 +1602,7 @@ async fn handle_request(
                 handlers.turn_executor,
                 supersede_stale_turn,
                 stream_turn,
+                migration,
                 metrics,
             )
             .await;

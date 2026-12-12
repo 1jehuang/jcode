@@ -34,6 +34,47 @@ pub(crate) mod swarm;
 mod turn_usage;
 mod worker_inference;
 
+tokio::task_local! { static TURN_HUB: (Arc<swarm::Hub>,Option<String>); }
+
+/// Only an explicitly negotiated gateway turn may cross an upgrade boundary.
+/// No host credentials, transports or active tool futures are serialized.
+pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
+    use jcode_serverless::gateway::handoff;
+    if !handoff::requested() {
+        return false;
+    }
+    let session = agent.session_for_history();
+    let Ok(Some(origin)) =
+        TURN_HUB.try_with(|(hub, origin)| origin.clone().filter(|_| hub.can_move(&session.id)))
+    else {
+        return false;
+    };
+    if remote_exec::selected_worker_usage(&session.id, Some(&origin))
+        .await
+        .1
+        != Some(true)
+        || crate::background::global()
+            .has_live_session_tasks(&session.id)
+            .await
+        || !agent
+            .soft_interrupt_queue()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    {
+        return false;
+    }
+    // Use the same typed session format as local reload, including compaction,
+    // message IDs, tool results and input turn identity. Round-trip before yielding.
+    let Ok(raw) = serde_json::to_string(session) else {
+        return false;
+    };
+    if raw.len() > 64 * 1024 * 1024 || serde_json::from_str::<Session>(&raw).is_err() {
+        return false;
+    }
+    handoff::yield_state(serde_json::Value::String(raw))
+}
+
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
     match jcode_env::var(key) {
@@ -975,7 +1016,27 @@ pub async fn start_agent_gateway(
             let registry = serverless_registry(Arc::clone(&provider)).await;
             let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
             session.id = scoped.clone();
-            conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            if let Some(state) = jcode_serverless::gateway::handoff::take_resume() {
+                anyhow::ensure!(
+                    remote_exec::selected_worker_usage(
+                        &scoped,
+                        req.context
+                            .as_ref()
+                            .and_then(|c| c.submitting_client_env.as_deref())
+                    )
+                    .await
+                    .1 == Some(true),
+                    "handoff requires original execution environment"
+                );
+                session = serde_json::from_str(
+                    state
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("invalid continuation"))?,
+                )?;
+                anyhow::ensure!(session.id == scoped, "continuation scope mismatch");
+            } else {
+                conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            }
             session.model = Some(provider.model());
             session.reasoning_effort = provider.reasoning_effort();
             session.provider_key = Some(
@@ -1025,7 +1086,10 @@ pub async fn start_agent_gateway(
             let (result, mut usage) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
-                conversation::execute(&mut agent),
+                TURN_HUB.scope(
+                    (swarms, submitting_env.clone()),
+                    conversation::execute(&mut agent),
+                ),
             )
             .await;
             let mut result: TurnResult = result?;

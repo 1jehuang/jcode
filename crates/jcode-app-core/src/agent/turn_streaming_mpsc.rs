@@ -2057,6 +2057,13 @@ impl Agent {
                     let _ = event_tx.send(event);
                 }
             }
+            // No provider stream or foreground tool is live at point D. The
+            // gateway will send a receipt instead of committing a partial answer.
+            if !self.is_graceful_shutdown()
+                && crate::serverless_runtime::yield_after_tools(self).await
+            {
+                break;
+            }
         }
 
         Ok(())

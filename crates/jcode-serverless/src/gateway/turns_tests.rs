@@ -198,6 +198,7 @@ async fn live_turn_with(
             executor,
             false,
             stream_events,
+            Default::default(),
             task_metrics,
         )
         .await
