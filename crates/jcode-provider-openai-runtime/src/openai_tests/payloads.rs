@@ -521,6 +521,9 @@ fn response_request_places_instructions_by_model() {
         json!({"role": "user", "content": "follow-up"}),
     ];
     for (model, developer_first) in [
+        ("gpt-6.3-astra", true),
+        ("gpt-6.3-astra-2026-12-01", true),
+        ("gpt-6.3-astral", false),
         ("gpt-6.2-astra", true),
         ("gpt-6.2-sol", true),
         ("gpt-6.1-astra", false),

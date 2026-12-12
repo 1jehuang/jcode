@@ -182,11 +182,13 @@ impl Provider for OpenAIProvider {
                 native_web_search::downgrade_web_search_calls(&mut input);
             }
         }
-        let input_item_count = input.len();
         let request = self.response_request(input, tools, system).await;
         let input = request["input"]
             .as_array()
             .context("OpenAI request input is not an array")?;
+        // The builder can prepend a developer item. The continuation cursor
+        // must count the same wire items that are hashed for prefix checks.
+        let input_item_count = input.len();
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
