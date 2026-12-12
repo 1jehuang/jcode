@@ -955,12 +955,6 @@ impl Config {
                 }
             }
         }
-        if let Ok(v) = std::env::var("JCODE_RISK_GATE_ENABLED") {
-            if let Some(enabled) = risk_gate::env_override(&v) {
-                self.provider.risk_gate_enabled = enabled;
-            }
-        }
-
         // Copilot premium mode: env var overrides config
         // If set in config but not in env, propagate config -> env
         if let Ok(v) = jcode_env::var("JCODE_COPILOT_PREMIUM") {
@@ -1019,7 +1013,7 @@ pub mod risk_gate {
 
     /// The raw `JCODE_RISK_GATE_ENABLED` value if set.
     pub fn env_override_raw() -> Option<String> {
-        std::env::var("JCODE_RISK_GATE_ENABLED").ok()
+        jcode_env::var("JCODE_RISK_GATE_ENABLED").ok()
     }
 
     /// The effective gate decision for an env value: explicit falsy spellings
