@@ -423,6 +423,7 @@ fn test_usage_data_from_provider_report_maps_limits_and_extra_usage() {
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     };
 
@@ -803,11 +804,8 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
                 1
             );
         }
-        assert!(
-            report
-                .extra_info
-                .contains(&("Account label".into(), label.into()))
-        );
+        assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
+        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
         assert!(report.extra_info.contains(&("Plan".into(), "Plus".into())));
         assert!(report.error.is_some());
     }
@@ -846,11 +844,8 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
                 1
             );
         }
-        assert!(
-            report
-                .extra_info
-                .contains(&("Account label".into(), label.into()))
-        );
+        assert!(report.oauth_source_key.as_deref().unwrap().ends_with(label));
+        assert!(!report.extra_info.iter().any(|(_, value)| value == label));
         assert!(report.error.is_some());
         assert!(report.extra_info.contains(&("Plan".into(), "Max".into())));
     }
@@ -1269,3 +1264,24 @@ mod model_scoped;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_test_usage_data_default;
+
+#[test]
+fn masked_email_collisions_do_not_merge_usage() {
+    let mut results = Vec::new();
+    for (key, email) in [
+        ("openai:oauth:openai-fox", "alice@example.org"),
+        ("openai:oauth:openai-otter", "anne@example.org"),
+    ] {
+        let provider_name = openai_provider_display_name(Some(email), 2, false);
+        assert_eq!(provider_name, "OpenAI - a***e@example.org");
+        upsert_provider_usage(
+            &mut results,
+            ProviderUsage {
+                provider_name,
+                oauth_source_key: Some(key.into()),
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(results.len(), 2);
+}

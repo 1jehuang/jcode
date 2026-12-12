@@ -196,6 +196,7 @@ fn test_usage_report_updates_display_only_card_without_system_message() {
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }]);
 
@@ -234,6 +235,7 @@ fn test_usage_progress_updates_card_incrementally() {
             openai_reset_credits: None,
             anthropic_limit_reset: None,
             error: None,
+            oauth_source_key: None,
             last_used_unix_secs: None,
         }],
         completed: 1,

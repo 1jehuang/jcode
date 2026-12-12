@@ -32,7 +32,6 @@ pub(super) fn reset_timestamp_from_json_value(value: &serde_json::Value) -> Opti
 }
 
 pub(super) fn openai_provider_display_name(
-    label: &str,
     email: Option<&str>,
     account_count: usize,
     is_active: bool,
@@ -46,7 +45,8 @@ pub(super) fn openai_provider_display_name(
         format!("OpenAI (ChatGPT){}", email_suffix)
     } else {
         let active_marker = if is_active { " ✦" } else { "" };
-        format!("OpenAI - {}{}{}", label, email_suffix, active_marker)
+        let name = crate::auth::account_store::masked_account_name(email);
+        format!("OpenAI - {name}{active_marker}")
     }
 }
 
