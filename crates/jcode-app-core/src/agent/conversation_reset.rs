@@ -9,6 +9,7 @@ impl Agent {
         let preserve_working_dir = self.session.working_dir.clone();
 
         self.session.mark_closed();
+        crate::cache_warmer::remove_session(&self.session.id);
         self.finish_concurrency_tracking();
         self.persist_session_best_effort("pre-clear session close state");
 
@@ -85,6 +86,7 @@ impl Agent {
         self.session.provider_session_id = None;
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
+        crate::cache_warmer::stop_session(&self.session.id, "conversation rewound");
         self.locked_tools = None;
         self.reset_tool_output_tracking();
         self.persist_session_best_effort("conversation rewind");
@@ -104,6 +106,7 @@ impl Agent {
         self.session.updated_at = chrono::Utc::now();
         self.cache_tracker.reset();
         self.kv_cache_monitor.reset();
+        crate::cache_warmer::stop_session(&self.session.id, "conversation rewind undone");
         self.locked_tools = None;
         self.reset_tool_output_tracking();
         self.persist_session_best_effort("conversation rewind undo");

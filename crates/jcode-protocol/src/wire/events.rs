@@ -329,6 +329,17 @@ pub enum ServerEvent {
         message: String,
     },
 
+    /// Prompt-cache warm succeeded for the active session, resetting its TTL.
+    #[serde(rename = "kv_cache_warmed")]
+    KvCacheWarmed {
+        cache_read_tokens: u64,
+        cache_creation_tokens: u64,
+        ttl_secs: u64,
+        warm_count: u32,
+        total_warm_cost_usd: f64,
+        phase: String,
+    },
+
     /// Active transport/connection type for the current stream
     #[serde(rename = "connection_type")]
     ConnectionType { connection: String },

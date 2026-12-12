@@ -32,6 +32,7 @@ pub mod ambient;
 pub mod ambient_runner;
 pub mod ambient_scheduler;
 pub mod build;
+pub mod cache_warmer;
 pub mod catchup;
 pub mod channel;
 pub use jcode_base::external_auth;

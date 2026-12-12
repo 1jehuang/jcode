@@ -134,7 +134,7 @@ use tokio::sync::{Mutex, OnceCell, RwLock, broadcast, mpsc};
 
 mod session_manager;
 pub(super) use session_manager::SessionManager;
-pub(super) type SessionAgents = Arc<SessionManager>;
+pub(crate) type SessionAgents = Arc<SessionManager>;
 pub(super) type ChannelSubscriptions =
     Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 
@@ -193,6 +193,7 @@ pub(super) async fn remove_session_entry(
 ) -> Option<Arc<Mutex<Agent>>> {
     let removed = sessions.remove(session_id).await;
     if removed.is_some() {
+        crate::cache_warmer::remove_session(session_id);
         crate::storage::unregister_active_pid(session_id);
         crate::session_env::remove_session_env(session_id);
     }
@@ -447,6 +448,7 @@ mod state;
 mod subscribe_working_dir;
 
 pub(crate) use self::state::background_tool_signal_for_session;
+pub(crate) use self::state::fanout_live_client_event;
 use self::state::latest_peer_touches;
 #[cfg(test)]
 pub(crate) use self::state::register_background_tool_signal as register_background_tool_signal_for_tests;
@@ -455,9 +457,9 @@ pub use self::state::{
     SwarmState,
 };
 use self::state::{
-    SessionInterruptQueues, fanout_live_client_event, fanout_session_event,
-    queue_soft_interrupt_for_session, register_background_tool_signal,
-    register_session_event_sender, register_session_interrupt_queue, remove_background_tool_signal,
+    SessionInterruptQueues, fanout_session_event, queue_soft_interrupt_for_session,
+    register_background_tool_signal, register_session_event_sender,
+    register_session_interrupt_queue, remove_background_tool_signal,
     remove_session_interrupt_queue, rename_background_tool_signal, rename_session_interrupt_queue,
     unregister_session_event_sender,
 };
@@ -1408,6 +1410,11 @@ impl Server {
             });
         }
 
+        crate::cache_warmer::install_server_hooks(
+            Arc::clone(&self.sessions),
+            Arc::clone(&self.swarm_state.members),
+        );
+
         if let Some(policy) = temporary_server_policy {
             lifecycle::spawn_temporary_lifecycle_monitor(
                 Arc::clone(&self.client_count),
@@ -1434,7 +1441,8 @@ impl Server {
 
                     let count = *idle_client_count.read().await;
                     let has_live_headless_worker =
-                        has_live_headless_worker(&idle_sessions, &idle_swarm_state).await;
+                        has_live_headless_worker(&idle_sessions, &idle_swarm_state).await
+                            || crate::cache_warmer::has_active_warmers();
 
                     if idle_monitor_should_start(count, has_live_headless_worker) {
                         // No clients connected
@@ -2203,32 +2211,7 @@ impl Server {
 }
 
 pub use self::client_api::Client;
+pub(crate) use self::state::{run_blocking_io, thread_cpu_ms};
 
 #[cfg(test)]
 mod tests;
-
-/// Run synchronous, filesystem-heavy work (session loads, agent setup) without
-/// stalling the async worker it is called from. A reload reconnects dozens of
-/// clients at once, and doing this work inline starved the runtime so even
-/// tiny sessions waited seconds for their first History frame. Falls back to
-/// inline execution on a current-thread runtime, where `block_in_place` panics.
-pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            tokio::task::block_in_place(f)
-        }
-        _ => f(),
-    }
-}
-
-/// CPU time consumed by the calling thread, in milliseconds. Comparing it with
-/// wall time separates real work from waiting (scheduler, disk, locks).
-pub(crate) fn thread_cpu_ms() -> f64 {
-    #[cfg(unix)]
-    {
-        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
-            return cpu.as_secs_f64() * 1000.0;
-        }
-    }
-    0.0
-}

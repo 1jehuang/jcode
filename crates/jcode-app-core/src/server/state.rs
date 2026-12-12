@@ -13,6 +13,32 @@ use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Instant;
 use tokio::sync::{RwLock, mpsc};
 
+/// Run synchronous, filesystem-heavy work (session loads, agent setup) without
+/// stalling the async worker it is called from. A reload reconnects dozens of
+/// clients at once, and doing this work inline starved the runtime so even
+/// tiny sessions waited seconds for their first History frame. Falls back to
+/// inline execution on a current-thread runtime, where `block_in_place` panics.
+pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+/// CPU time consumed by the calling thread, in milliseconds. Comparing it with
+/// wall time separates real work from waiting (scheduler, disk, locks).
+pub(crate) fn thread_cpu_ms() -> f64 {
+    #[cfg(unix)]
+    {
+        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
+            return cpu.as_secs_f64() * 1000.0;
+        }
+    }
+    0.0
+}
+
 /// Process-global registry mapping session id -> background-tool signal.
 ///
 /// The background-tool ("move tool to background", Alt+B/Ctrl+B) signal lives on
@@ -527,7 +553,7 @@ async fn fanout_session_event_recover(
     send_event_to_targets_recover(targets.as_slice(), event)
 }
 
-pub(super) async fn fanout_live_client_event(
+pub(crate) async fn fanout_live_client_event(
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     session_id: &str,
     event: ServerEvent,

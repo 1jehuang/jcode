@@ -546,6 +546,14 @@ openai_reasoning_effort = "low"
 # xhigh needs Opus 4.7/4.8 or Fable 5; max needs an output_config effort model (Opus/Sonnet 4.6+).
 # Defaults to low when unset.
 anthropic_reasoning_effort = "low"
+# Active Anthropic prompt-cache warming ("off" | "streaming" | "idle").
+# Keeps long-context caches warm with zero-output max_tokens=0 refreshes.
+# anthropic_cache_warming_mode = "idle"
+# anthropic_cache_warming_idle_max_minutes = 240
+# anthropic_cache_warming_min_tokens = 40000
+# anthropic_cache_warming_min_savings_usd = 0.05
+# Optional local quiet hours when idle warming pauses ("HH:MM-HH:MM").
+# anthropic_cache_warming_quiet_hours = "02:00-08:00"
 # OpenAI transport mode (auto|websocket|https)
 # openai_transport = "auto"
 # OpenAI service tier override (priority|ultrafast|flex|off)
