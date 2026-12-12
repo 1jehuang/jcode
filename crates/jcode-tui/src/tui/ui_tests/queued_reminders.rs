@@ -106,7 +106,7 @@ fn queued_messages_keep_hint_visible_on_the_shared_row() {
     assert!(
         preview_end
             .zip(hint_start)
-            .map_or(false, |(end, start)| start >= end),
+            .is_some_and(|(end, start)| start >= end),
         "hint overlaps the queue preview: {}",
         shared
     );
