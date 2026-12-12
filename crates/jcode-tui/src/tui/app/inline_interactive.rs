@@ -1580,7 +1580,9 @@ impl App {
                 let efforts = if matches!(
                     crate::provider::ModelRouteApiMethod::parse(&route.api_method),
                     crate::provider::ModelRouteApiMethod::OpenAIOAuth
-                ) && let Some(levels) = oauth_efforts.as_ref().and_then(|m| m.get(name)) {
+                ) && let Some(levels) =
+                    oauth_efforts.as_ref().and_then(|m| m.get(name))
+                {
                     jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
                 } else if route_supports_reasoning_effort(&route.api_method) {
                     inferred_reasoning_efforts(Some(&route.api_method), Some(name))
