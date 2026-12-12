@@ -327,7 +327,6 @@ pub(super) async fn handle_client(
     let mut last_available_models_snapshot: Option<Arc<str>> = None;
     let mut model_catalog_retry = ModelCatalogRetry::default();
 
-    // Create a new session for this client
     let t0 = std::time::Instant::now();
     let mut new_agent =
         crate::hooks::with_client_terminal_env(active_terminal_env.clone(), async {
@@ -996,7 +995,6 @@ pub(super) async fn handle_client(
             continue;
         }
 
-        // Send ack
         let ack = ServerEvent::Ack { id: request.id() };
         let json = encode_event(&ack);
         {
@@ -2410,7 +2408,9 @@ pub(super) async fn handle_client(
                                 .and_then(|value| value.as_str().map(str::to_owned))
                         } else { None };
                         if next_prompt.is_some() { data["started"] = serde_json::json!(true); }
-                        let _ = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message });
+                        if let Err(error) = client_event_tx.send(ServerEvent::RuntimeCommandResult { id, command, data, message }) {
+                            crate::logging::warn(&format!("Cannot deliver runtime command result to disconnected client: {error}"));
+                        }
                         if let Some(content) = next_prompt {
                             // The execute closure has returned and dropped its
                             // Agent guard. Reuse the actual message lifecycle:

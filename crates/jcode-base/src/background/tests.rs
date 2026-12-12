@@ -144,6 +144,34 @@ async fn adopted_task_output_exists_while_running_and_is_replaced_on_completion(
     Ok(())
 }
 
+#[test]
+fn failed_status_serialization_preserves_the_previous_file() -> Result<()> {
+    struct FailingStatus;
+    impl serde::Serialize for FailingStatus {
+        fn serialize<S: serde::Serializer>(
+            &self,
+            serializer: S,
+        ) -> std::result::Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+            let mut seq = serializer.serialize_seq(None)?;
+            seq.serialize_element(&"partial status".repeat(4096))?;
+            Err(serde::ser::Error::custom(
+                "deliberate serialization failure",
+            ))
+        }
+    }
+
+    let tmp = tempdir()?;
+    let path = tmp.path().join("task.status.json");
+    let status = running_status_fixture("status-write-failure", "status-writer");
+    BackgroundTaskManager::persist_status_file(&path, &status)?;
+    let original = std::fs::read(&path)?;
+    assert!(BackgroundTaskManager::persist_status_file(&path, &FailingStatus).is_err());
+    assert_eq!(std::fs::read(&path)?, original);
+    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn spawn_with_notify_emits_started_ui_activity() -> Result<()> {
     let tmp = tempdir()?;
