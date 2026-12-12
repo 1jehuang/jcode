@@ -51,6 +51,7 @@ const CLAUDE_OAUTH_BILLING_BLOCK: &str =
 /// Maximum tokens for sidecar responses (keep small for speed/cost)
 const DEFAULT_MAX_TOKENS: u32 = 1024;
 const LLM_BACKEND_AVAILABLE_CACHE_TTL: Duration = Duration::from_secs(5);
+const MEMORY_SIDECAR_DORMANT_CACHE_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy)]
 struct LlmBackendAvailabilityCache {
@@ -58,14 +59,33 @@ struct LlmBackendAvailabilityCache {
     available: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MemorySidecarDormantCache {
+    checked_at: Instant,
+    dormant: bool,
+}
+
 static LLM_BACKEND_AVAILABLE_CACHE: LazyLock<Mutex<Option<LlmBackendAvailabilityCache>>> =
     LazyLock::new(|| Mutex::new(None));
 
-/// Clear the [`Sidecar::llm_backend_available`] TTL cache. Tests use this so
+static MEMORY_SIDECAR_DORMANT_CACHE: LazyLock<Mutex<Option<MemorySidecarDormantCache>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Clear the [`Sidecar::llm_backend_available`] TTL caches. Tests use this so
 /// each case observes the current config instead of a stale 5s answer.
 #[cfg(test)]
 pub(crate) fn clear_llm_backend_available_cache_for_tests() {
     *LLM_BACKEND_AVAILABLE_CACHE.lock().unwrap() = None;
+    *MEMORY_SIDECAR_DORMANT_CACHE.lock().unwrap() = None;
+}
+
+/// Drop the dormant-decision cache. The TTL answers "has anything been marked
+/// in the last 5s"; a fresh write (Alt+M persistence) must be visible right
+/// away, so the writer invalidates instead of waiting out the TTL.
+pub(crate) fn invalidate_memory_sidecar_dormant_cache() {
+    if let Ok(mut cache) = MEMORY_SIDECAR_DORMANT_CACHE.lock() {
+        *cache = None;
+    }
 }
 
 /// Whether retrying a failed sidecar request can reasonably succeed without a
@@ -505,10 +525,16 @@ impl Sidecar {
     /// exact resolution from [`Sidecar::with_session_memory_model`] so the
     /// availability gate can never disagree with the sidecar it gates.
     pub fn llm_backend_available() -> bool {
-        if Self::memory_sidecar_dormant() {
+        if Self::cached_memory_sidecar_dormant_for(None) {
             return false;
         }
+        Self::cached_llm_backend_credentials_available()
+    }
 
+    /// TTL-cached reachability of any real backend: Codex/Claude credentials
+    /// or a live provider. Session-independent, so both availability gates
+    /// share one answer.
+    fn cached_llm_backend_credentials_available() -> bool {
         let now = Instant::now();
         if let Ok(cache) = LLM_BACKEND_AVAILABLE_CACHE.lock()
             && let Some(cache) = *cache
@@ -540,12 +566,42 @@ impl Sidecar {
         if !crate::config::config().agents.memory_sidecar_enabled {
             return false;
         }
-        if Self::memory_sidecar_dormant_for(session) {
+        if Self::cached_memory_sidecar_dormant_for(session) {
             return false;
         }
-        auth::codex::load_credentials().is_ok()
-            || auth::claude::load_credentials().is_ok()
-            || crate::provider::active_provider_fork().is_some()
+        Self::cached_llm_backend_credentials_available()
+    }
+
+    /// TTL-cached dormant decision. The uncached check re-reads config plus
+    /// the persisted memory-model marker (disk), which is exactly what the
+    /// cache exists to avoid on every availability poll. A session that
+    /// carries its own Alt+M marker bypasses the cache: its answer never
+    /// touches the persisted marker, and the marker can flip per keystroke
+    /// of the toggle.
+    fn cached_memory_sidecar_dormant_for(session: Option<&crate::session::Session>) -> bool {
+        if session.is_some_and(|session| {
+            session
+                .memory_model
+                .as_deref()
+                .is_some_and(|model| !model.trim().is_empty())
+        }) {
+            return Self::memory_sidecar_dormant_for(session);
+        }
+        let now = Instant::now();
+        if let Ok(cache) = MEMORY_SIDECAR_DORMANT_CACHE.lock()
+            && let Some(cache) = *cache
+            && now.duration_since(cache.checked_at) < MEMORY_SIDECAR_DORMANT_CACHE_TTL
+        {
+            return cache.dormant;
+        }
+        let dormant = Self::memory_sidecar_dormant_for(session);
+        if let Ok(mut cache) = MEMORY_SIDECAR_DORMANT_CACHE.lock() {
+            *cache = Some(MemorySidecarDormantCache {
+                checked_at: now,
+                dormant,
+            });
+        }
+        dormant
     }
 
     /// Whether the current configuration resolves to a dormant sidecar:
@@ -553,15 +609,6 @@ impl Sidecar {
     /// (config `memory_model`, explicit `memory_sidecar_backend`, or the
     /// persisted TUI marker). Uses the same resolution as sidecar
     /// construction so gate and sidecar can never disagree.
-    fn memory_sidecar_dormant() -> bool {
-        Self::memory_sidecar_dormant_for(None)
-    }
-
-    /// Session-aware variant of [`Sidecar::memory_sidecar_dormant`]: an
-    /// explicit session-level choice (the `/agents memory` override or the
-    /// session's Alt+M marker) counts as a mark, so the availability gate can
-    /// never claim "dormant" for a session whose own sidecar resolves active.
-    /// (Greptile 4307810523)
     fn memory_sidecar_dormant_for(session: Option<&crate::session::Session>) -> bool {
         let fallback_is_none = crate::config::config()
             .agents
