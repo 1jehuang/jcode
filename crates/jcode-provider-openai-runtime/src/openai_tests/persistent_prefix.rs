@@ -92,7 +92,6 @@ async fn prefix_test_provider() -> OpenAIProvider {
         &provider.catalog_scope(),
         vec!["gpt-5.6-sol".into(), "gpt-6.3-astra".into()],
     );
-    );
     provider.set_model("gpt-5.6-sol").unwrap();
     provider.set_transport("websocket").unwrap();
     provider

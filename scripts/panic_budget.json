@@ -1,7 +1,6 @@
 {
-  "total": 156,
+  "total": 157,
   "tracked_files": {
-    "crates/jcode-app-core/examples/serverless_deploy_probe.rs": 1,
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
     "crates/jcode-app-core/src/screen_context.rs": 1,
@@ -27,6 +26,7 @@
     "crates/jcode-provider-anthropic/src/repair_cow_probe.rs": 2,
     "crates/jcode-provider-core/src/model_names.rs": 1,
     "crates/jcode-provider-cursor-runtime/src/wire.rs": 1,
+    "crates/jcode-provider-openai-runtime/src/response_request.rs": 1,
     "crates/jcode-provider-openai/src/stream.rs": 3,
     "crates/jcode-render-core/src/math.rs": 4,
     "crates/jcode-render-core/src/preprocess.rs": 2,
