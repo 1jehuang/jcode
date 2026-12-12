@@ -1453,26 +1453,31 @@ async fn send_turn_detailed(
             context,
         })
         .send();
+    // Forward interleaves for the whole turn. With SSE the request future
+    // resolves as soon as headers arrive, so the forwarder must outlive it and
+    // keep running while the event stream is read.
+    let forward = async {
+        match interleaves {
+            Some(fwd) => {
+                fwd.run(&client, gateway_url, session_id, grant, &turn_id)
+                    .await
+            }
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(forward);
+    let mut forward_done = false;
     let resp = match progress {
         Some(progress) => {
             let poll =
                 poll_turn_progress(&client, gateway_url, session_id, grant, &turn_id, progress);
-            let forward = async {
-                match interleaves {
-                    Some(fwd) => {
-                        fwd.run(&client, gateway_url, session_id, grant, &turn_id)
-                            .await
-                    }
-                    None => std::future::pending().await,
-                }
-            };
             tokio::pin!(request);
             tokio::pin!(poll);
-            tokio::pin!(forward);
             tokio::select! {
                 resp = &mut request => resp,
                 _ = &mut poll => request.await,
                 _ = &mut forward => {
+                    forward_done = true;
                     tokio::select! {
                         resp = &mut request => resp,
                         _ = &mut poll => request.await,
@@ -1496,7 +1501,16 @@ async fn send_turn_detailed(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/event-stream"));
     if streamed {
-        let (status, body) = read_turn_events(resp, progress).await?;
+        let read = read_turn_events(resp, progress);
+        tokio::pin!(read);
+        let (status, body) = if forward_done {
+            read.await?
+        } else {
+            tokio::select! {
+                out = &mut read => out?,
+                _ = &mut forward => read.await?,
+            }
+        };
         return turn_outcome(status, body);
     }
     let status = resp.status();
