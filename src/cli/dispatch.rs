@@ -1291,9 +1291,39 @@ fn client_initial_model_spec(
     provider: &ProviderChoice,
     model: Option<&str>,
     provider_profile: Option<&str>,
-) -> Option<String> {
-    let model = model.map(str::trim).filter(|m| !m.is_empty())?;
-    Some(provider.startup_model_spec(model, provider_profile))
+) -> Result<Option<String>> {
+    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+        if *provider != ProviderChoice::Auto
+            || provider_profile.is_some_and(|profile| !profile.trim().is_empty())
+        {
+            anyhow::bail!(
+                "The existing server was left running. Pass --model <id> with --provider {} to select a route for this client session.",
+                provider.as_arg_value(),
+            );
+        }
+        return Ok(None);
+    };
+    Ok(Some(provider.startup_model_spec(model, provider_profile)))
+}
+
+
+fn client_initial_model_spec(
+    provider: &ProviderChoice,
+    model: Option<&str>,
+    provider_profile: Option<&str>,
+) -> Result<Option<String>> {
+    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
+        if *provider != ProviderChoice::Auto
+            || provider_profile.is_some_and(|profile| !profile.trim().is_empty())
+        {
+            anyhow::bail!(
+                "The existing server was left running. Pass --model <id> with --provider {} to select a route for this client session.",
+                provider.as_arg_value(),
+            );
+        }
+        return Ok(None);
+    };
+    Ok(Some(provider.startup_model_spec(model, provider_profile)))
 }
 
 fn print_provider_test_coverage_report(report: &str, colorize: bool) {

@@ -642,10 +642,34 @@ pub(super) async fn execute_debug_command(
         let claude_usage = crate::usage::get_sync();
         let claude_usage_exhausted =
             claude_usage.five_hour >= 0.99 && claude_usage.seven_day >= 0.99;
+        let default_model = match provider.as_str() {
+            "claude" | "anthropic" => {
+                if claude_usage_exhausted {
+                    "claude-sonnet-4-6"
+                } else {
+                    jcode_provider_core::DEFAULT_CLAUDE_MODEL
+                }
+            }
+            "openai" | "codex" => jcode_provider_core::DEFAULT_OPENAI_MODEL,
+            "openrouter" => "anthropic/claude-sonnet-4",
+            "cursor" => "gpt-5",
+            "cursor-acp" => "default",
+            "copilot" => "copilot:claude-sonnet-4",
+            "gemini" => "gemini-2.5-pro",
+            "antigravity" => "default",
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "Unknown provider '{}'. Use: claude, openai, openrouter, cursor, cursor-acp, copilot, gemini, antigravity",
+                    provider
+                ));
+            }
+        };
+        let model_spec = crate::provider::MultiProvider::model_switch_request_for_session_model(
+            default_model,
+            Some(&provider),
+        );
         let mut agent = agent.lock().await;
-        let selection =
-            debug_provider_route(&provider, agent.model_routes(), claude_usage_exhausted)?;
-        agent.set_route_selection(&selection)?;
+        agent.set_model(&model_spec)?;
         crate::telemetry::record_provider_switch();
         let payload = serde_json::json!({
             "model": agent.provider_model(),

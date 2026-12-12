@@ -195,7 +195,10 @@ impl App {
             if let Some(snapshot) = crate::provider::cached_openai_reasoning_efforts()
                 && let Some(levels) = snapshot.get(&key)
             {
-                return jcode_provider_core::reasoning::openai_model_efforts(&key, Some(levels));
+                return jcode_provider_core::reasoning::openai_model_efforts(&key, Some(levels))
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect();
             }
         }
         inferred_reasoning_efforts(provider_name.as_deref(), provider_model.as_deref())
