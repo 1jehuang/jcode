@@ -344,8 +344,7 @@ fn test_anthropic_model_routes_keep_plain_4_6_available_without_extra_usage() {
             })
             .expect("plain opus route");
         assert!(plain_opus.available);
-        let label = crate::auth::claude::active_account_label().expect("saved Claude account");
-        assert_eq!(plain_opus.detail, format!("account {label}"));
+        assert_eq!(plain_opus.detail, "account Email unavailable");
 
         let opus_1m = routes
             .iter()
@@ -360,7 +359,7 @@ fn test_anthropic_model_routes_keep_plain_4_6_available_without_extra_usage() {
         assert!(!opus_1m.available);
         assert_eq!(
             opus_1m.detail,
-            format!("account {label} · requires extra usage")
+            "account Email unavailable · requires extra usage"
         );
     });
 }

@@ -231,36 +231,23 @@ pub fn masked_account_name(email: Option<&str>) -> String {
 
 /// Resolve a local saved login for display only.
 pub fn account_display_name(label: &str) -> String {
-    fn lookup<T>(accounts: anyhow::Result<T>) -> Option<T> {
-        match accounts {
-            Ok(accounts) => Some(accounts),
-            Err(_) => {
-                crate::logging::debug("Account display name lookup unavailable");
-                None
-            }
-        }
-    }
-    let claude = lookup(crate::auth::claude::list_accounts()).and_then(|accounts| {
-        accounts
-            .into_iter()
-            .find(|account| account.label == label)
-            .and_then(|account| account.email)
-    });
-    let email = claude.or_else(|| {
-        lookup(crate::auth::codex::list_accounts()).and_then(|accounts| {
-            accounts
-                .into_iter()
-                .find(|account| account.label == label)
-                .and_then(|account| {
-                    account.email.or_else(|| {
-                        account
-                            .id_token
-                            .as_deref()
-                            .and_then(crate::auth::codex::extract_email)
-                    })
-                })
-        })
-    });
+    // A legacy custom label may exist under both providers. Never guess.
+    let accounts = crate::auth::account_pool::oauth_logins();
+    let mut matches = accounts.iter().filter(|a| a.label == label);
+    let email = matches.next().and_then(|a| a.email.as_deref());
+    masked_account_name(email.filter(|_| matches.next().is_none()))
+}
+
+pub fn provider_account_name(provider: &str, label: &str) -> String {
+    let email = match provider {
+        "claude" | "anthropic" => crate::auth::claude::list_accounts()
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.label == label)?.email),
+        "openai" => crate::auth::codex::list_accounts()
+            .ok()
+            .and_then(|accounts| accounts.into_iter().find(|a| a.label == label)?.email),
+        _ => None,
+    };
     masked_account_name(email.as_deref())
 }
 

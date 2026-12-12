@@ -133,22 +133,7 @@ fn cached_inventory() -> Arc<Inventory> {
     inventory
 }
 
-fn masked_identity(email: Option<&str>) -> String {
-    let Some((local, domain)) = email.and_then(|email| email.split_once('@')) else {
-        return "saved account".into();
-    };
-    // Do not echo malformed identities or terminal control characters.
-    if domain.is_empty() || domain.chars().any(char::is_control) {
-        return "saved account".into();
-    }
-    let chars: Vec<_> = local.chars().filter(|c| !c.is_control()).collect();
-    let local = match chars.as_slice() {
-        [] => "?".into(),
-        [first] | [first, _] => format!("{first}*"),
-        [first, .., last] => format!("{first}***{last}"),
-    };
-    format!("{local}@{domain}")
-}
+use crate::auth::account_store::masked_account_name as masked_identity;
 
 pub(super) fn lines(
     auth: &AuthStatus,
@@ -1035,12 +1020,12 @@ mod tests {
 
     #[test]
     fn router_inventory_empty_and_unknown_identities_remain_private() {
-        assert_eq!(masked_identity(None), "saved account");
+        assert_eq!(masked_identity(None), "Email unavailable");
         assert_eq!(
             masked_identity(Some("secret-not-an-email")),
-            "saved account"
+            "Email unavailable"
         );
-        assert_eq!(masked_identity(Some("a@bad\ndomain")), "saved account");
+        assert_eq!(masked_identity(Some("a@bad\ndomain")), "Email unavailable");
         assert_eq!(masked_identity(Some("éx@example.com")), "é*@example.com");
         let rendered = text(inventory_lines(
             &AuthStatus::default(),

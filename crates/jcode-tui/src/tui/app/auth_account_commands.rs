@@ -91,7 +91,9 @@ pub(crate) fn handle_auth_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     if let Some(parsed) = parse_account_command(trimmed) {
-        match parsed {
+        match parsed.and_then(|cmd| {
+            resolve_masked_target(cmd, app.is_remote || crate::tui::is_ssh_remote())
+        }) {
             Ok(command) => execute_account_command_local(app, command),
             Err(message) => app.push_display_message(DisplayMessage::error(message)),
         }
@@ -119,7 +121,7 @@ pub(crate) async fn handle_account_command_remote(
     let Some(parsed) = parse_account_command(trimmed) else {
         return Ok(false);
     };
-    match parsed {
+    match parsed.and_then(|cmd| resolve_masked_target(cmd, true)) {
         Ok(AccountCommand::Remove { provider_id, label })
             if crate::tui::is_ssh_remote() && label.ends_with(" confirm") =>
         {
@@ -140,6 +142,77 @@ pub(crate) async fn handle_account_command_remote(
         Err(message) => app.push_display_message(DisplayMessage::error(message)),
     }
     Ok(true)
+}
+
+pub(crate) fn account_targets(remote: bool) -> Vec<crate::auth::account_pool::OAuthLogin> {
+    if !remote {
+        return crate::auth::account_pool::oauth_logins();
+    }
+    let Some((claude, openai)) = crate::usage::remote_account_list() else {
+        return Vec::new();
+    };
+    [("claude", claude), ("openai", openai)]
+        .into_iter()
+        .flat_map(|(provider, accounts)| {
+            accounts
+                .into_iter()
+                .map(move |account| crate::auth::account_pool::OAuthLogin {
+                    provider,
+                    label: account.label,
+                    email: account.email,
+                    active: false,
+                })
+        })
+        .collect()
+}
+
+fn unique_target<'a>(
+    accounts: &'a [crate::auth::account_pool::OAuthLogin],
+    provider: Option<&str>,
+    tag: &str,
+) -> Option<&'a crate::auth::account_pool::OAuthLogin> {
+    let mut matches = accounts.iter().filter(|account| {
+        provider.is_none_or(|id| id == account.provider)
+            && crate::auth::account_store::masked_account_name(account.email.as_deref()) == tag
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+// Resolve typed tags only. Picker actions carry the original, unambiguous key.
+fn resolve_masked_target(
+    mut command: AccountCommand,
+    remote: bool,
+) -> Result<AccountCommand, String> {
+    let (provider, label) = match &mut command {
+        AccountCommand::Switch { provider_id, label }
+        | AccountCommand::Remove { provider_id, label }
+        | AccountCommand::Add {
+            provider_id,
+            label: Some(label),
+        } => (Some(provider_id.as_str()), label),
+        AccountCommand::SwitchShorthand { label } => (None, label),
+        _ => return Ok(command),
+    };
+    if !label.contains("*@") && !label.contains("***") {
+        return Ok(command);
+    }
+    let (tag, suffix) = label
+        .strip_suffix(" confirm")
+        .map_or((label.as_str(), ""), |tag| (tag, " confirm"));
+    let accounts = account_targets(remote);
+    let target = unique_target(&accounts, provider, tag).ok_or_else(|| {
+        "No unique account matches that masked email. Select the login in /account instead."
+            .to_string()
+    })?;
+    if provider.is_none() {
+        return Ok(AccountCommand::Switch {
+            provider_id: target.provider.into(),
+            label: target.label.clone(),
+        });
+    }
+    *label = format!("{}{suffix}", target.label);
+    Ok(command)
 }
 
 fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>> {
@@ -172,7 +245,7 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
         }
         "switch" | "use" => {
             if remainder.is_empty() {
-                return Some(Err("Usage: /account switch <label>".to_string()));
+                return Some(Err("Usage: /account switch <masked-email>".to_string()));
             }
             return Some(Ok(AccountCommand::SwitchShorthand {
                 label: remainder.to_string(),
@@ -186,7 +259,7 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
         }
         "remove" | "rm" | "delete" => {
             if remainder.is_empty() {
-                return Some(Err("Usage: /account remove <label>".to_string()));
+                return Some(Err("Usage: /account remove <masked-email>".to_string()));
             }
             return Some(Ok(AccountCommand::Remove {
                 provider_id: "claude".to_string(),
@@ -257,7 +330,7 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
             "switch" | "use" => {
                 if value.is_empty() {
                     return Some(Err(format!(
-                        "Usage: /account {} switch <label>",
+                        "Usage: /account {} switch <masked-email>",
                         provider.id
                     )));
                 }
@@ -269,7 +342,7 @@ fn parse_account_command(trimmed: &str) -> Option<Result<AccountCommand, String>
             "remove" | "rm" | "delete" => {
                 if value.is_empty() {
                     return Some(Err(format!(
-                        "Usage: /account {} remove <label>",
+                        "Usage: /account {} remove <masked-email>",
                         provider.id
                     )));
                 }
@@ -549,7 +622,7 @@ pub(crate) async fn execute_account_command_remote(
                 provider_id,
                 label: label.clone(),
             });
-            app.set_status_notice(format!("Account switch requested: {label}"));
+            app.set_status_notice("Account switch requested");
         }
         AccountCommand::SwitchShorthand { label } => {
             let inventory = if crate::tui::is_ssh_remote() {
@@ -573,7 +646,7 @@ pub(crate) async fn execute_account_command_remote(
             };
             let Some((has_claude, has_openai)) = inventory else {
                 app.push_display_message(DisplayMessage::system(
-                    "Remote account inventory is not available yet. Retry /accounts, or use /account claude switch <label> or /account openai switch <label>.",
+                    "Remote account inventory is not available yet. Retry /accounts, or use /account claude switch <masked-email> or /account openai switch <masked-email>.",
                 ));
                 remote.poll_account_usage().await?;
                 return Ok(());
@@ -583,12 +656,12 @@ pub(crate) async fn execute_account_command_remote(
                 (false, true) => remote.switch_openai_account(&label).await?,
                 _ => {
                     app.push_display_message(DisplayMessage::error(
-                        "Remote account label is missing or ambiguous. Use /account claude switch <label> or /account openai switch <label>.",
+                        "Remote account label is missing or ambiguous. Use /account claude switch <masked-email> or /account openai switch <masked-email>.",
                     ));
                     return Ok(());
                 }
             }
-            app.set_status_notice(format!("Account switch requested: {label}"));
+            app.set_status_notice("Account switch requested");
         }
         AccountCommand::Login { provider_id }
         | AccountCommand::Add {
@@ -1063,6 +1136,29 @@ use diagnostics::render_provider_settings_markdown;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_targets_require_a_unique_match() {
+        let login = |label: &str, email: &str| crate::auth::account_pool::OAuthLogin {
+            provider: "openai",
+            label: label.into(),
+            email: Some(email.into()),
+            active: false,
+        };
+        let accounts = [
+            login("openai-fox", "alice@example.org"),
+            login("openai-otter", "anne@example.org"),
+        ];
+        let tag = "a***e@example.org";
+        assert!(unique_target(&accounts, None, tag).is_none());
+        assert!(unique_target(&accounts[..1], Some("claude"), tag).is_none());
+        assert_eq!(
+            unique_target(&accounts[..1], Some("openai"), tag)
+                .unwrap()
+                .label,
+            "openai-fox"
+        );
+    }
 
     #[test]
     fn parse_account_doctor_subcommands() {

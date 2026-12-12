@@ -191,7 +191,10 @@ impl MultiProvider {
                         format!(
                             "{} ({})",
                             Self::provider_label(from),
-                            crate::auth::account_store::account_display_name(&label)
+                            crate::auth::account_store::provider_account_name(
+                                Self::provider_key(from),
+                                &label
+                            )
                         ),
                     ));
                 }
@@ -248,7 +251,10 @@ impl MultiProvider {
                     format!(
                         "{} ({})",
                         Self::provider_label(target_provider),
-                        crate::auth::account_store::account_display_name(label)
+                        crate::auth::account_store::provider_account_name(
+                            Self::provider_key(target_provider),
+                            label
+                        )
                     )
                 })
                 .unwrap_or_else(|| {
@@ -332,7 +338,7 @@ impl MultiProvider {
             prompt.from_label = format!(
                 "{} ({})",
                 Self::provider_label(from),
-                crate::auth::account_store::account_display_name(&label)
+                crate::auth::account_store::provider_account_name(Self::provider_key(from), &label)
             );
         }
         Some(prompt)
@@ -509,7 +515,7 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         (now - 60_000, "saved-account-fresh-refresh", true),
     ] {
         crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            label: "claude-otter".into(),
+            label: "claude-1".into(),
             access: "saved-access".into(),
             refresh: refresh.into(),
             expires,
@@ -519,7 +525,7 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         })
         .unwrap();
         assert_eq!(
-            saved_account_can_serve_model("claude", "claude-otter", "claude-sonnet-4-6"),
+            saved_account_can_serve_model("claude", "claude-1", "claude-sonnet-4-6"),
             expected
         );
     }

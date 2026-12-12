@@ -38,31 +38,25 @@ fn pad_left_display(text: &str, width: usize) -> String {
 }
 
 fn api_method_display(raw: &str) -> String {
-    let method = crate::provider::ModelRouteApiMethod::parse(raw).display_label();
-    match jcode_provider_core::oauth_account_label(raw) {
-        Some(label) => format!("{method} · {label}"),
-        None => method,
-    }
+    crate::provider::ModelRouteApiMethod::parse(raw).display_label()
 }
 
 fn route_method_display(route: &crate::tui::PickerOption) -> String {
-    let Some(label) = jcode_provider_core::oauth_account_label(&route.api_method) else {
-        return api_method_display(&route.api_method);
-    };
-    // Only the catalog identity prefix is authoritative, not later diagnostics.
-    let identity = format!("account {label} · ");
-    let detail = route
+    let method = api_method_display(&route.api_method);
+    if jcode_provider_core::oauth_account_label(&route.api_method).is_none() {
+        return method;
+    }
+    // Only the catalog identity prefix is authoritative, never later diagnostics.
+    let email = route
         .detail
         .trim_start_matches("[global] ")
-        .trim_start_matches("[session] ");
-    let email = detail
-        .strip_prefix(&identity)
-        .and_then(|rest| rest.split(" · ").next())
-        .filter(|email| email.contains('@') && !email.chars().any(char::is_whitespace));
-    match email {
-        Some(email) => format!("oauth · {email}"),
-        None => api_method_display(&route.api_method),
-    }
+        .trim_start_matches("[session] ")
+        .strip_prefix("account ")
+        .and_then(|rest| rest.split(" · ").next());
+    format!(
+        "{method} · {}",
+        crate::auth::account_store::masked_account_name(email)
+    )
 }
 
 fn route_provider_display(provider: &str, api_method: &str) -> String {

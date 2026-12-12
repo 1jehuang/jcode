@@ -783,28 +783,7 @@ pub(super) fn account_switch_notice(provider: &str, label: &str) -> String {
     )
 }
 
-pub(super) fn mask_email(email: &str) -> String {
-    let trimmed = email.trim();
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return trimmed.to_string();
-    };
-
-    if local.is_empty() {
-        return format!("***@{}", domain);
-    }
-
-    let mut chars = local.chars();
-    let first = chars.next().unwrap_or('*');
-    let last = chars.last().unwrap_or(first);
-
-    let masked_local = if local.chars().count() <= 2 {
-        format!("{}*", first)
-    } else {
-        format!("{}***{}", first, last)
-    };
-
-    format!("{}@{}", masked_local, domain)
-}
+pub(super) use crate::auth::account_store::mask_email;
 
 /// Spawn a new terminal window that resumes a jcode session.
 /// Returns Ok(true) if a terminal was successfully launched, Ok(false) if no terminal found.

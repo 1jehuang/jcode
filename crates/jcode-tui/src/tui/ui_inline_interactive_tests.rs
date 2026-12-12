@@ -370,11 +370,8 @@ fn picker_render_area_centers_in_centered_mode() {
 
 #[test]
 fn model_picker_method_display_uses_user_friendly_labels() {
-    assert_eq!(api_method_display("openai-oauth@work"), "oauth · work");
-    assert_eq!(
-        api_method_display("claude-oauth@personal"),
-        "oauth · personal"
-    );
+    assert_eq!(api_method_display("openai-oauth@work"), "oauth");
+    assert_eq!(api_method_display("claude-oauth@personal"), "oauth");
     assert_eq!(api_method_display("openai-oauth"), "oauth");
     assert_eq!(api_method_display("openai-api-key"), "api key");
     assert_eq!(api_method_display("openai-compatible:comtegra"), "api key");
@@ -385,15 +382,12 @@ fn oauth_row_displays_email_instead_of_account_label() {
     let mut picker = sample_picker();
     let route = &mut picker.entries[0].options[0];
     route.api_method = "openai-oauth@work".into();
-    route.detail = "account work · full.person@example.com · expired".into();
-    assert_eq!(
-        route_method_display(route),
-        "oauth · full.person@example.com"
-    );
+    route.detail = "account f***n@example.com · expired".into();
+    assert_eq!(route_method_display(route), "oauth · f***n@example.com");
     route.detail = "account work · quota reached, contact support@example.com".into();
-    assert_eq!(route_method_display(route), "oauth · work");
-    route.detail = "[global] account work · full.person@example.com".into();
-    assert!(route_method_display(route).contains("full.person@example.com"));
+    assert_eq!(route_method_display(route), "oauth · Email unavailable");
+    route.detail = "[global] account f***n@example.com".into();
+    assert!(route_method_display(route).contains("f***n@example.com"));
     route.api_method = "openai-api-key".into();
     assert_eq!(route_method_display(route), "api key");
 }
@@ -405,19 +399,19 @@ fn oauth_email_is_visible_in_unselected_suggestion_rows_and_width_scan() {
     picker.filtered.push(1);
     picker.selected = 1;
     picker.entries[0].options[0].api_method = "claude-oauth@personal".into();
-    picker.entries[0].options[0].detail = "account personal · full.person@example.com".into();
+    picker.entries[0].options[0].detail = "account f***n@example.com".into();
     let lines = model_suggestion_lines(&picker, 6);
     assert!(
         lines
             .iter()
-            .any(|line| line.to_string().contains("full.person@example.com"))
+            .any(|line| line.to_string().contains("f***n@example.com"))
     );
     let wide = picker_render_width(&picker, 160);
-    assert!(wide >= display_width("oauth · full.person@example.com") + 16);
+    assert!(wide >= display_width("oauth · f***n@example.com") + 16);
     for width in [24, 40, 60, 80, 160] {
         assert!(picker_render_width(&picker, width) <= width);
     }
-    let shortened = truncate_display("oauth · full.person@example.com", 24);
+    let shortened = truncate_display("oauth · f***n@example.com", 20);
     assert!(shortened.ends_with('…'));
     assert!(display_width(&shortened) <= 24);
 }

@@ -982,19 +982,28 @@ impl App {
                 "/account openai effort".into(),
                 "Set OpenAI reasoning effort preference",
             ));
-            if let Ok(accounts) = crate::auth::claude::list_accounts() {
-                for account in accounts {
+            let accounts =
+                super::auth::account_targets(self.is_remote || crate::tui::is_ssh_remote());
+            let tags: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    (
+                        account.provider,
+                        crate::auth::account_store::masked_account_name(account.email.as_deref()),
+                    )
+                })
+                .collect();
+            for (provider, tag) in &tags {
+                if tag.contains('@')
+                    && tags
+                        .iter()
+                        .filter(|(p, t)| p == provider && t == tag)
+                        .count()
+                        == 1
+                {
                     suggestions.push((
-                        format!("/account claude switch {}", account.label),
-                        "Switch to this Claude account",
-                    ));
-                }
-            }
-            if let Ok(accounts) = crate::auth::codex::list_accounts() {
-                for account in accounts {
-                    suggestions.push((
-                        format!("/account openai switch {}", account.label),
-                        "Switch to this OpenAI account",
+                        format!("/account {provider} switch {tag}"),
+                        "Switch to this saved account",
                     ));
                 }
             }

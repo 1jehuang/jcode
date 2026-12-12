@@ -69,7 +69,14 @@ fn saved_account_catalogs_keep_work_personal_and_named_accounts_separate() {
                 r.model == "claude-sonnet-4-6" && r.api_method == format!("claude-oauth@{label}")
             })
             .unwrap();
-        assert!(route.detail.contains(&format!("account {label}")));
+        assert!(!route.detail.contains(label));
+        assert!(
+            route
+                .detail
+                .contains(&crate::auth::account_store::mask_email(&format!(
+                    "{label}@example.test"
+                )))
+        );
         assert_eq!(
             super::super::RouteSelection::from_model_route(route).account_label(),
             Some(label)
