@@ -1,5 +1,5 @@
 {
-  "total": 113,
+  "total": 115,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -8,11 +8,13 @@
     "crates/jcode-app-core/src/tool/bash.rs": 1,
     "crates/jcode-app-core/src/tool/desktop_selfdev.rs": 1,
     "crates/jcode-base/src/browser.rs": 1,
+    "crates/jcode-base/src/hooks/sync_runner.rs": 1,
     "crates/jcode-base/src/import_tests.rs": 3,
     "crates/jcode-base/src/mobile_runner_process_tests.rs": 1,
     "crates/jcode-base/src/mobile_sync_tests_additional_tests.rs": 1,
     "crates/jcode-base/src/platform.rs": 1,
     "crates/jcode-base/src/process_memory.rs": 13,
+    "crates/jcode-base/src/project_trust.rs": 1,
     "crates/jcode-base/src/session/render/image_context_tests.rs": 9,
     "crates/jcode-base/src/subscription_catalog.rs": 1,
     "crates/jcode-desktop-open/src/lib.rs": 1,
