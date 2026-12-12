@@ -839,6 +839,7 @@ async fn stopped_member_broadcasts_terminal_status_before_removal() {
     let mut saw_stopped = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while !saw_stopped && tokio::time::Instant::now() < deadline {
+        #[allow(clippy::single_match)]
         match tokio::time::timeout(Duration::from_millis(200), worker_rx.recv()).await {
             Ok(Some(ServerEvent::SwarmStatus { members })) => {
                 if let Some(member) = members.iter().find(|m| m.session_id == "worker") {
