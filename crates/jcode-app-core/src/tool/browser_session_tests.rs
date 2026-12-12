@@ -201,13 +201,17 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         .unwrap();
 
     // The external watchdog bounds failures even if all Tokio workers block.
+    // It is armed only once the measured window starts, so the 3s release
+    // cannot fire inside that window and hide a genuinely stalled healthy
+    // call behind setup and startup-poll time.
     let release_path = fixture.temp.path().join("release");
+    let (arm_tx, arm_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let watchdog = std::thread::spawn(move || {
+        let _ = arm_rx.recv();
         let _ = release_rx.recv_timeout(Duration::from_secs(3));
         std::fs::write(release_path, "ready").unwrap();
     });
-    let started = Instant::now();
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(5));
     let mut browser_calls = Vec::new();
     let mut bash_calls = Vec::new();
@@ -228,14 +232,21 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         }));
     }
     barrier.wait().await;
+    let poll_started = Instant::now();
     while !fixture
         .starts()
         .iter()
         .any(|(name, _)| name.contains("blocked"))
-        && started.elapsed() < Duration::from_secs(2)
+        && poll_started.elapsed() < Duration::from_secs(2)
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // Measure only the window the assertion is about: while two sessions sit
+    // blocked at daemon startup, a healthy call and an unrelated task must
+    // still make progress. Daemon-start observation time above is scheduling
+    // noise under parallel load, not a stall, so it stays outside the window.
+    let started = Instant::now();
+    arm_tx.send(()).unwrap();
     let healthy = tokio::spawn(async move {
         firefox_run_bridge_command("getActiveTab", json!({}), Some("chrome"), &healthy_ctx).await
     });
@@ -254,8 +265,12 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         call.await.unwrap().unwrap();
     }
     healthy_result.unwrap();
+    // The bound must stay below the 3s watchdog release: a healthy call
+    // actually blocked behind the stalled daemon startups waits for that
+    // release, while a warm call under parallel load only pays process-spawn
+    // jitter (observed at ~1.1s in a full-suite run).
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_millis(2500),
         "healthy calls and unrelated tasks stalled for {elapsed:?}"
     );
     assert_eq!(fixture.starts().len(), 3, "one daemon per session/browser");
