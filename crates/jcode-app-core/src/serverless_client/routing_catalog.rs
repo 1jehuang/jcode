@@ -15,7 +15,48 @@ pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
 /// login. A legacy/unlabelled OAuth key cannot identify an account, so leave
 /// that route unbound rather than silently choosing a different saved login.
 pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
-    initial_selection_with(provider, keys, |keys| build(keys, models_for_key))
+    let configured = crate::config::config().provider.default_model.clone();
+    let catalog = |keys: &[String]| build(keys, models_for_key);
+    configured_default_selection(configured.as_deref(), keys, catalog)
+        .unwrap_or_else(|| initial_selection_with(provider, keys, catalog))
+}
+
+/// Honor the user's configured `[provider] default_model` at bootstrap so the
+/// session starts on it instead of flashing the grant provider's default and
+/// then being re-routed by the client.
+fn configured_default_selection(
+    configured: Option<&str>,
+    keys: &[String],
+    catalog: impl Fn(&[String]) -> Vec<ModelRoute>,
+) -> Option<super::exact_route::Selection> {
+    let configured = configured.map(str::trim).filter(|m| !m.is_empty())?;
+    keys.iter().find_map(|key| {
+        let provider = match key.split(':').next() {
+            Some("claude" | "anthropic-api") => "anthropic",
+            Some("openai" | "openai-api") => "openai",
+            _ => return None,
+        };
+        if matches!(key.as_str(), "claude" | "openai") {
+            return None;
+        }
+        let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
+        if key.contains(':') && jcode_provider_core::oauth_account_label(&method).is_none() {
+            return None;
+        }
+        let routes = catalog(std::slice::from_ref(key));
+        let route = routes
+            .iter()
+            .find(|route| route.model == configured && route.available)?;
+        Some(super::exact_route::Selection {
+            provider: provider.to_owned(),
+            allow_account_failover: true,
+            reasoning_effort: None,
+            route: Some(jcode_serverless::gateway::TurnRoute {
+                model: route.model.clone(),
+                api_method: Some(method),
+            }),
+        })
+    })
 }
 
 fn initial_selection_with(
@@ -312,6 +353,29 @@ mod tests {
         assert_eq!(
             selected.route.unwrap().api_method.as_deref(),
             Some("openai-oauth@work")
+        );
+    }
+
+    #[test]
+    fn configured_default_model_wins_over_grant_provider_default() {
+        let keys = ["claude:otter", "openai:otter"].map(str::to_owned);
+        let selected = configured_default_selection(Some("gpt-future-2099"), &keys, |keys| {
+            let gpt = keys[0].starts_with("openai");
+            build(keys, move |_| {
+                vec![if gpt { "gpt-future-2099" } else { "claude-future-2099" }.into()]
+            })
+        })
+        .expect("configured model is routable");
+        assert_eq!(selected.provider, "openai");
+        assert_eq!(
+            selected.route.unwrap().api_method.as_deref(),
+            Some("openai-oauth@otter")
+        );
+        assert!(
+            configured_default_selection(Some("missing"), &keys, |keys| build(keys, |_| vec![
+                "gpt-future-2099".into()
+            ]))
+            .is_none()
         );
     }
 
