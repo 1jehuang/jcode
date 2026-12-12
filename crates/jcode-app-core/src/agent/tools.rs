@@ -246,12 +246,21 @@ mod tests {
     #[test]
     fn folding_gated_off_by_default() {
         // Default config keeps the feature off, so folding code never runs and
-        // output passes through byte-identical.
+        // output passes through byte-identical. The ambient $JCODE_HOME config
+        // may enable folding (dev machines often do), so pin a fresh empty
+        // home the same way config_edit_notice_tests does.
         let _env = folding_env_lock();
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let prev_home = crate::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
         crate::config::invalidate_config_cache();
         let text = "line\n".repeat(1000);
         assert_eq!(fold_tool_output_for_history("bash", &text, false), text);
-        assert!(!crate::config::Config::default().features.output_folding);
+        match prev_home {
+            Some(prev) => crate::env::set_var("JCODE_HOME", prev),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+        crate::config::invalidate_config_cache();
     }
 
     #[test]

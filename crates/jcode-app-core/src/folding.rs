@@ -731,6 +731,8 @@ mod tests {
     #[test]
     fn fold_with_ledger_returns_original_on_write_failure() {
         // Root ignores directory write bits, so the setup below cannot block.
+        // SAFETY: geteuid only reads the calling process's uid; no state is
+        // mutated, so there is nothing to uphold beyond the call itself.
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
@@ -796,6 +798,8 @@ mod tests {
         // remove_file can fail (e.g. read-only ledger dir); prune must skip
         // the failed entry without panicking or miscounting. Root ignores
         // write bits, so the locking setup below cannot block there.
+        // SAFETY: geteuid only reads the calling process's uid; no state is
+        // mutated, so there is nothing to uphold beyond the call itself.
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
