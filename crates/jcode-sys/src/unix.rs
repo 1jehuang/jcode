@@ -175,6 +175,7 @@ mod tests {
         assert!(getsid_self() > 0);
     }
 
+    #[allow(clippy::zombie_processes)]
     #[test]
     fn reap_and_passwd() {
         let child = std::process::Command::new("sh")

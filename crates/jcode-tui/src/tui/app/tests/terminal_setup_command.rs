@@ -31,7 +31,7 @@ fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, 
 
     let mut controller: libc::c_int = -1;
     let mut device: libc::c_int = -1;
-    // Safety: openpty writes two valid fds on success; name/termios are unused.
+    // SAFETY: openpty writes two valid fds on success; name/termios are unused.
     let rc = unsafe {
         libc::openpty(
             &mut controller,
@@ -45,10 +45,10 @@ fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, 
 
     // A pipe carries the decoded result back from the child.
     let mut result_pipe: [libc::c_int; 2] = [-1, -1];
-    // Safety: pipe writes two valid fds on success.
+    // SAFETY: pipe writes two valid fds on success.
     assert_eq!(unsafe { libc::pipe(result_pipe.as_mut_ptr()) }, 0);
 
-    // Safety: fork in a test binary; the child only writes to the pipe and execs
+    // SAFETY: fork in a test binary; the child only writes to the pipe and execs
     // no code that assumes a single-threaded parent beyond crossterm's read.
     let pid = unsafe { libc::fork() };
     assert!(pid >= 0, "fork failed");
@@ -56,7 +56,8 @@ fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, 
     if pid == 0 {
         // Child: adopt the PTY as the controlling terminal, then let crossterm
         // read and decode. Report `code_tag,modifier_bits` over the pipe.
-        // Safety: single-threaded child; fds are valid.
+        // SAFETY: single-threaded child; fds are valid.
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
         unsafe {
             libc::close(controller);
             libc::close(result_pipe[0]);
@@ -77,7 +78,8 @@ fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, 
             },
             Err(_) => "0,0".to_string(),
         };
-        // Safety: writing to a valid pipe fd, then exiting immediately.
+        // SAFETY: writing to a valid pipe fd, then exiting immediately.
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
         unsafe {
             let mut out = std::fs::File::from_raw_fd(result_pipe[1]);
             let _ = out.write_all(payload.as_bytes());
@@ -87,21 +89,22 @@ fn decode_key_event_via_pty(bytes: &[u8]) -> Option<(crossterm::event::KeyCode, 
     }
 
     // Parent: feed the bytes, then collect the child's verdict.
-    // Safety: fds are valid and owned here.
+    // SAFETY: fds are valid and owned here.
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     unsafe {
         libc::close(device);
         libc::close(result_pipe[1]);
     }
-    // Safety: controller is a valid fd owned by this scope.
+    // SAFETY: controller is a valid fd owned by this scope.
     let mut write_end = unsafe { std::fs::File::from_raw_fd(controller) };
     write_end.write_all(bytes).expect("write pty bytes");
     write_end.flush().expect("flush pty bytes");
 
-    // Safety: read end is a valid fd owned by this scope.
+    // SAFETY: read end is a valid fd owned by this scope.
     let mut read_end = unsafe { std::fs::File::from_raw_fd(result_pipe[0]) };
     let mut payload = String::new();
     let _ = read_end.read_to_string(&mut payload);
-    // Safety: reaping the child we just forked.
+    // SAFETY: reaping the child we just forked.
     unsafe {
         let mut status: libc::c_int = 0;
         libc::waitpid(pid, &mut status, 0);
