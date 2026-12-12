@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 struct TestHome {
-    _lock: std::sync::MutexGuard<'static, ()>,
+    _lock: storage::TestEnvGuard,
     _dir: tempfile::TempDir,
     home: Option<std::ffi::OsString>,
     runtime: Option<std::ffi::OsString>,
@@ -610,10 +610,11 @@ async fn scoped_admission_allows_unrelated_turn_but_rejects_any_selected_swarm_c
     let callback_gate = gate.clone();
     let callback = gate
         .spawn_session("leader", async move {
-            callback_gate.spawn(std::future::pending::<()>()).unwrap()
+            callback_gate.spawn(std::future::pending::<()>())
         })
         .unwrap()
         .await
+        .unwrap()
         .unwrap();
     for command in [inspect, prepare.as_str()] {
         let error = handle_with_gate(command, &sessions, &state, &gate)

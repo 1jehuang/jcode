@@ -1,10 +1,16 @@
 use super::*;
 
-pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
-    let cwd = match params.get("cwd").and_then(Value::as_str) {
-        Some(cwd) if !cwd.trim().is_empty() => PathBuf::from(cwd),
-        _ => std::env::current_dir().map_err(|err| err.to_string())?,
-    };
+/// `session/new`, `session/load` and `session/resume` require an absolute
+/// `cwd`; jcode must not substitute its own process directory silently.
+pub(super) fn required_cwd_from_params(params: &Value) -> std::result::Result<PathBuf, String> {
+    // Paths can carry meaningful trailing spaces; only blank-check, never
+    // trim the value used.
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.trim().is_empty())
+        .ok_or_else(|| "Missing required cwd".to_string())?;
+    let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
         return Err(format!("ACP cwd must be absolute: {}", cwd.display()));
     }
@@ -16,11 +22,12 @@ pub(super) fn cwd_from_params(params: &Value) -> std::result::Result<PathBuf, St
 pub(super) fn optional_absolute_cwd(
     params: &Value,
 ) -> std::result::Result<Option<PathBuf>, String> {
+    // Same rule as required cwd: blank-check without trimming, since the
+    // path value itself is preserved.
     let Some(cwd) = params
         .get("cwd")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
+        .filter(|cwd| !cwd.trim().is_empty())
     else {
         return Ok(None);
     };
@@ -44,9 +51,13 @@ pub(super) fn required_session_id(params: &Value) -> std::result::Result<String,
 pub(super) fn validate_acp_mcp_servers(params: &Value) -> std::result::Result<(), String> {
     match params.get("mcpServers") {
         None | Some(Value::Null) => Ok(()),
-        // Session-scoped MCP is not supported yet, but rejecting this required
-        // ACP field prevents hosts with MCP servers from creating a session.
-        Some(Value::Array(_)) => Ok(()),
+        Some(Value::Array(servers)) if servers.is_empty() => Ok(()),
+        // Session-scoped MCP has no path into the daemon's tool registry yet;
+        // accepting servers would report success while the agent cannot use
+        // them, so reject the parameter cleanly.
+        Some(Value::Array(_)) => {
+            Err("ACP session-scoped MCP servers are not supported".to_string())
+        }
         Some(_) => Err("ACP mcpServers must be an array".to_string()),
     }
 }

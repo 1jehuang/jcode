@@ -1014,13 +1014,39 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
             .unwrap();
         }
         let mut app = create_test_app();
+        let masked_by_provider = [
+            ("claude", claude_emails.map(crate::tui::app::helpers::mask_email)),
+            ("openai", openai_emails.map(crate::tui::app::helpers::mask_email)),
+        ];
         for scope in [None, Some("claude"), Some("openai")] {
+            let in_scope = |provider: &str| scope.is_none() || scope == Some(provider);
             app.open_account_picker(scope);
+            let picker = app
+                .inline_interactive_state
+                .as_ref()
+                .expect("inline account picker should open");
+            // Rows mask emails; each masked email must appear in a provider row
+            // when (and only when) the scope includes that provider.
+            for (provider, masked) in &masked_by_provider {
+                for masked in masked {
+                    let row = picker.entries.iter().any(|entry| {
+                        entry.name.to_lowercase().contains(provider)
+                            && entry.name.contains(masked.as_str())
+                    });
+                    assert!(row == in_scope(provider), "scope {scope:?}, {provider}: {masked}");
+                }
+            }
             for preview in [false, true] {
                 app.inline_interactive_state.as_mut().unwrap().preview = preview;
                 let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
                 terminal
-                    .draw(|frame| crate::tui::ui::draw(frame, &app))
+                    .draw(|frame| {
+                        crate::tui::ui::inline_interactive_ui::draw_inline_interactive(
+                            frame,
+                            &app,
+                            ratatui::layout::Rect::new(0, 0, 120, 40),
+                        )
+                    })
                     .unwrap();
                 let rendered = buffer_to_text(&terminal);
                 // The startup router above the picker intentionally lists every account.

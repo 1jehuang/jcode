@@ -595,8 +595,10 @@ fn attach_session_unknown_target_error_is_correlated_and_clears_pending_attach()
 
 #[test]
 fn subscribe_forwards_hello_client_name() {
-    let mut state = BridgeState::default();
-    state.client_name = Some("jcode-ios/0.3.0".into());
+    let mut state = BridgeState {
+        client_name: Some("jcode-ios/0.3.0".into()),
+        ..BridgeState::default()
+    };
     let out =
         state.api_request_to_legacy(&json!({"req": "attach_session", "id": 1, "session_id": "s1"}));
     let Outbound::Legacy(value) = &out[0] else {
@@ -621,8 +623,10 @@ fn mobile_sessions_continue_after_transport_disconnect() {
         "jcode-android/1.0",
     ] {
         for req in ["create_session", "attach_session"] {
-            let mut state = BridgeState::default();
-            state.client_name = Some(client.into());
+            let mut state = BridgeState {
+                client_name: Some(client.into()),
+                ..BridgeState::default()
+            };
             let out = state.api_request_to_legacy(&json!({
                 "req": req, "id": 1, "session_id": "mobile-session",
             }));
@@ -3396,6 +3400,7 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
 
 #[path = "translate_attachment_recovery_tests.rs"]
 mod attachment_recovery_tests;
+use attachment_recovery_tests::recovery_attach;
 
 #[test]
 fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
@@ -3851,6 +3856,9 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
 #[path = "translate_tests/context_cap.rs"]
 mod context_cap;
 
+/// The account router's choice reaches remote clients so they can show which
+/// OAuth account a session bills against. A later event that omits the key
+/// keeps the known label, and an explicit null clears it.
 #[test]
 fn account_label_follows_the_daemons_routed_account() {
     let mut state = state_with_session();

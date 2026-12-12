@@ -383,9 +383,55 @@ pub(crate) fn mask_secret_input_for_display(input: &str, cursor_pos: usize) -> (
     (masked, cursor)
 }
 
-/// Text hint shown on the row above the composer, if any. Voice previews are
-/// handled separately because they render a waveform instead of text.
+/// Disabled-state rendering of the main input box while the ask_user
+/// chooser is visible: the composer cannot be edited (the chooser's
+/// "Your answer" row takes all typing), so show a dimmed locked hint
+/// instead of the normal editable composer and draw no cursor.
+fn draw_input_locked_for_decision(
+    frame: &mut Frame,
+    app: &dyn TuiState,
+    area: Rect,
+    next_prompt: usize,
+) -> Option<Position> {
+    if area.height == 0 || area.width == 0 {
+        return None;
+    }
+    let prompt_len = input_prompt_len(app, next_prompt);
+    if (area.width as usize) <= prompt_len {
+        return None;
+    }
+    let num_str = format!("{}", next_prompt);
+    let mut spans: Vec<Span> = Vec::new();
+    spans.push(Span::styled(
+        format!("{} ⏸", num_str),
+        Style::default().fg(dim_color()),
+    ));
+    spans.push(Span::styled(
+        " input locked while a decision is pending",
+        Style::default().fg(dim_color()).italic(),
+    ));
+    let line = Line::from(spans);
+    // Chrome must not wrap: clip the hint to the box width with an ellipsis
+    // (Paragraph does not wrap by default, so without this narrow terminals
+    // would show a silently cut label).
+    let line = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, area.width as usize);
+    let paragraph = if app.centered_mode() {
+        Paragraph::new(line.alignment(Alignment::Center)).alignment(Alignment::Center)
+    } else {
+        Paragraph::new(line)
+    };
+    frame.render_widget(paragraph, area);
+    None
+}
+
+/// Hint text rendered on the composer's own hint row (right side), mirrored
+/// by the queue preview when messages are pending: returns None while the
+/// ask_user chooser owns input, since the locked composer shows no hint row
+/// and the queue preview then takes its own row above the input.
 pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'static str, Color)> {
+    if app.pending_decision().is_some() {
+        return None;
+    }
     if app.voice_composer_preview().is_some() {
         return None;
     }
@@ -421,6 +467,14 @@ pub(in super::super) fn draw_input(
     next_prompt: usize,
     debug_capture: &mut Option<FrameCaptureBuilder>,
 ) -> Option<Position> {
+    // While the blocking ask_user chooser is visible the main input box is
+    // disabled: free-form answers are typed into the chooser's own
+    // "Your answer" row. Render the box dimmed with a locked hint and no
+    // cursor instead of the normal editable composer.
+    if app.pending_decision().is_some() {
+        return draw_input_locked_for_decision(frame, app, area, next_prompt);
+    }
+
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
 

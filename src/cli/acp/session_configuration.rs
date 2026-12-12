@@ -32,23 +32,25 @@ pub(super) fn insert_session_configuration(result: &mut Value, state: &SessionUi
     if !config_options.is_empty() {
         object.insert("configOptions".to_string(), Value::Array(config_options));
     }
-    if let Some(models) = session_models(state) {
-        object.insert("models".to_string(), models);
-    }
 }
 
-pub(super) fn session_models(state: &SessionUiState) -> Option<Value> {
+/// Model catalog summary carried under the model option's `_meta`, so the
+/// `session/new` result stays inside the spec's root keys. Nothing is lost:
+/// `_meta` is the spec's channel for exactly this kind of custom data.
+pub(super) fn session_models_meta(state: &SessionUiState) -> Option<Value> {
     let current = state.model.as_deref()?;
     let mut models = state.available_models.clone();
     if !models.iter().any(|candidate| candidate == current) {
         models.insert(0, current.to_string());
     }
     Some(json!({
-        "availableModels": models
-            .into_iter()
-            .map(|model| json!({ "modelId": model, "name": model }))
-            .collect::<Vec<_>>(),
-        "currentModelId": current,
+        "com.jcode/models": {
+            "availableModels": models
+                .into_iter()
+                .map(|model| json!({ "modelId": model, "name": model }))
+                .collect::<Vec<_>>(),
+            "currentModelId": current,
+        }
     }))
 }
 
@@ -61,39 +63,6 @@ pub(super) fn available_efforts(state: &SessionUiState) -> Vec<&'static str> {
     // `swarm` is a TUI sentinel, not provider effort levels.
     .filter(|effort| !effort.starts_with("swarm"))
     .collect()
-}
-
-/// The effort the session actually runs with, restricted to `efforts`.
-///
-/// An explicitly recorded effort wins. Otherwise report the provider's
-/// documented default (DeepSeek runs at `high`, not `medium`). ACP selects need
-/// a concrete `currentValue`, so only an unknown default falls back to a
-/// presentation rung. `None` when the model has no effort ladder.
-pub(super) fn effective_effort<'a>(
-    state: &'a SessionUiState,
-    efforts: &[&'a str],
-) -> Option<&'a str> {
-    if efforts.is_empty() {
-        return None;
-    }
-    let recorded = state
-        .reasoning_effort
-        .as_deref()
-        .filter(|effort| efforts.contains(effort));
-    let provider_default = || {
-        crate::provider::default_reasoning_effort(
-            state.provider_name.as_deref(),
-            state.model.as_deref(),
-        )
-        .filter(|effort| efforts.contains(effort))
-    };
-    Some(recorded.or_else(provider_default).unwrap_or_else(|| {
-        if efforts.contains(&"medium") {
-            "medium"
-        } else {
-            efforts[0]
-        }
-    }))
 }
 
 /// Build the ACP `configOptions` array (model selector plus reasoning effort)
@@ -111,18 +80,33 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
             .iter()
             .map(|name| json!({ "value": name, "name": name }))
             .collect();
-        options.push(json!({
+        let mut option = json!({
             "type": "select",
             "id": CONFIG_ID_MODEL,
             "name": "Model",
             "category": "model",
             "currentValue": model,
             "options": select_options,
-        }));
+        });
+        if let Some(meta) = session_models_meta(state) {
+            option["_meta"] = meta;
+        }
+        options.push(option);
     }
 
     let efforts = available_efforts(state);
-    if let Some(current) = effective_effort(state, &efforts) {
+    if !efforts.is_empty() {
+        let current = state
+            .reasoning_effort
+            .as_deref()
+            .filter(|effort| efforts.contains(effort))
+            .unwrap_or_else(|| {
+                if efforts.contains(&"medium") {
+                    "medium"
+                } else {
+                    efforts[0]
+                }
+            });
         let select_options: Vec<Value> = efforts
             .iter()
             .map(|name| json!({ "value": name, "name": name }))
@@ -140,25 +124,54 @@ pub(super) fn session_config_options(state: &SessionUiState) -> Vec<Value> {
     options
 }
 
-impl SessionUiState {
-    /// Apply a successful daemon `model_changed` event. The event's
-    /// `reasoning_effort` is authoritative: a switch can clear an effort the
-    /// new model does not advertise, and `null` means "no explicit effort", so
-    /// the previous model's effort must not linger in `configOptions`.
-    pub(super) fn apply_model_changed(
-        &mut self,
-        model: String,
-        provider_name: Option<String>,
-        reasoning_effort: Option<String>,
-    ) {
-        self.model = Some(model);
-        if provider_name.is_some() {
-            self.provider_name = provider_name;
+pub(super) fn initialize_result(_params: &Value, profile: AcpProfile) -> Value {
+    // We only speak exactly ACP_PROTOCOL_VERSION; the response pins to our
+    // version regardless of the `protocolVersion` the client requested.
+    let protocol_version = ACP_PROTOCOL_VERSION;
+    let mut agent_capabilities = json!({
+        "loadSession": true,
+        "promptCapabilities": {
+            "image": true,
+            "audio": false,
+            "embeddedContext": true,
+        },
+        "mcpCapabilities": {
+            "http": false,
+            "sse": false,
+        },
+        "sessionCapabilities": {
+            "close": {},
+            "list": {},
+            "resume": {},
+            // session/fork is a jcode extension, not stable v1; the root
+            // capability namespace is reserved, so it is advertised under the
+            // _meta extension key for jcode-aware hosts.
+            "_meta": { "com.jcode/fork": {} },
         }
-        self.reasoning_effort = reasoning_effort;
-    }
-}
+    });
 
-#[cfg(test)]
-#[path = "effort_tests.rs"]
-mod effort_tests;
+    if profile.is_extended()
+        && let Some(object) = agent_capabilities.as_object_mut()
+    {
+        object.insert(
+            "_meta".to_string(),
+            json!({
+                "jcode": {
+                    "profile": profile.as_str(),
+                    "extensions": ["raw_server_event"]
+                }
+            }),
+        );
+    }
+
+    json!({
+        "protocolVersion": protocol_version,
+        "agentCapabilities": agent_capabilities,
+        "agentInfo": {
+            "name": "jcode",
+            "title": "Jcode",
+            "version": jcode_build_meta::pkg_version(),
+        },
+        "authMethods": [],
+    })
+}

@@ -1289,6 +1289,13 @@ pub(super) fn handle_disconnect(
         app.set_status_notice("Model switch unconfirmed; check /model");
     }
     app.revoke_cloud_environment();
+    // The daemon-side reply channel for any pending ask_user question dies
+    // with the connection: if the turn finishes while the TUI is
+    // disconnected, its ToolDone/Done events are never seen and the restored
+    // History does not clear the chooser, leaving the input locked forever.
+    // Drop the visible chooser and the queued questions now, and republish
+    // `working` so herdr/herdr-webui do not keep the pane marked blocked.
+    app.clear_decisions_and_unblock();
     let detail = if state.server_reload_in_progress {
         "server reload in progress".to_string()
     } else if let Some(reason) = reason.as_ref() {

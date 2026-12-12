@@ -62,6 +62,7 @@ fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
         tool_call_id: "mcp-call".to_string(),
         working_dir: Some(working_dir.to_path_buf()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     }
@@ -374,6 +375,7 @@ async fn test_batch_resolves_function_namespaced_tools() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -409,6 +411,7 @@ async fn test_batch_rejects_function_namespaced_batch_recursion() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -439,6 +442,7 @@ async fn test_batch_resolves_oauth_names() {
         tool_call_id: "test".to_string(),
         working_dir: Some(temp_dir),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -463,6 +467,7 @@ async fn registry_execute_enforces_session_tool_policy_after_alias_resolution() 
         tool_call_id: "test".to_string(),
         working_dir: Some(temp_dir.clone()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -501,7 +506,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
     std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o755))
         .expect("chmod policy");
 
-    let prev = std::env::var_os("JCODE_HOOK_PRE_TOOL");
+    let prev = crate::env::var_os("JCODE_HOOK_PRE_TOOL");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", policy.to_string_lossy().to_string());
     // jcode-base is compiled without cfg(test) here, so the config cache only
     // re-checks env every 500ms; force a reload so the hook is visible now.
@@ -513,6 +518,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -614,7 +620,16 @@ async fn tool_descriptions_stay_under_token_cap() {
     // applet carries the whole view-node vocabulary inline, since the model has
     // no other way to learn which node types and props the host renders.
     // codemode documents its sandbox API.
-    const EXEMPT: &[&str] = &["swarm", "batch", "browser", "todo", "applet", "codemode"];
+    // macos_computer_use carries the full desktop action catalog plus the
+    const EXEMPT: &[&str] = &[
+        "swarm",
+        "batch",
+        "browser",
+        "todo",
+        "applet",
+        "codemode",
+        "macos_computer_use",
+    ];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
     let registry = Registry::new(provider).await;
@@ -680,6 +695,7 @@ async fn tool_parameter_descriptions_stay_under_token_cap() {
     // The todo pause fields carry the rules for when an agent may stop
     // working, which live on the fields because the tool description is one
     // sentence. Each is stated once (on add), not per route.
+    // macos_computer_use action/element document its live-machine safety surface.
     const EXEMPT: &[(&str, &str)] = &[
         (
             "todo",
@@ -696,6 +712,25 @@ async fn tool_parameter_descriptions_stay_under_token_cap() {
         ("todo", "$.properties.phases"),
         ("applet", "$.properties.placement"),
         ("desktop_selfdev", "$.properties.action"),
+        // macos_computer_use must enumerate its common actions inline: the
+        // model has no other way to know which verbs exist before discover.
+        ("macos_computer_use", "$.properties.action"),
+        ("macos_computer_use", "$.properties.element"),
+        // session_search include_tools governs log-noise defaults, pinned by
+        // session-picker tests.
+        ("session_search", "$.properties.include_tools"),
+        // todo waiting_on/owner spell the blocking semantics inline because
+        // misuse directly breaks the todo plan contract.
+        ("todo", "$.properties.add.items.properties.waiting_on"),
+        (
+            "todo",
+            "$.properties.phases.items.properties.lanes.items.properties.items.items.properties.waiting_on",
+        ),
+        (
+            "todo",
+            "$.properties.phases.items.properties.lanes.items.properties.owner",
+        ),
+        ("todo", "$.properties.update.items.properties.waiting_on"),
     ];
 
     let provider: Arc<dyn Provider> = Arc::new(MockProvider);
@@ -1132,6 +1167,7 @@ async fn unknown_tool_error_lists_available_tools_and_suggestions() {
         tool_call_id: "test".to_string(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1373,6 +1409,7 @@ async fn execute_big_output_in(session_id: &str, input: Value) -> String {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1529,6 +1566,7 @@ async fn test_batch_guards_both_its_subcalls_and_its_own_aggregate() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1840,8 +1878,14 @@ async fn post_tool_feedback_hook_appends_stdout_to_tool_result() {
     )
     .expect("write script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let previous = std::env::var_os("JCODE_HOOK_POST_TOOL_FEEDBACK");
+    let previous = crate::env::var_os("JCODE_HOOK_POST_TOOL_FEEDBACK");
     crate::env::set_var("JCODE_HOOK_POST_TOOL_FEEDBACK", &script);
+    // jcode-base is compiled without cfg(test) here, so the config cache only
+    // re-checks env every 500ms; force a reload so the hook is visible now
+    // (same trap the pre_tool hook test documents). Without this a sibling
+    // refreshing the cache inside the window leaves post_tool_feedback unset
+    // and the tool result without the hook suffix under parallel load.
+    crate::config::invalidate_config_cache();
 
     let registry = Registry::new(Arc::new(MockProvider) as Arc<dyn Provider>).await;
     let mut ctx = mcp_test_context(dir.path());
@@ -1854,6 +1898,7 @@ async fn post_tool_feedback_hook_appends_stdout_to_tool_result() {
         Some(value) => crate::env::set_var("JCODE_HOOK_POST_TOOL_FEEDBACK", value),
         None => crate::env::remove_var("JCODE_HOOK_POST_TOOL_FEEDBACK"),
     }
+    crate::config::invalidate_config_cache();
     let output = result.expect("read should succeed").output;
     assert!(output.contains("hello"), "{output}");
     assert!(output.contains("[post_tool_feedback]"), "{output}");
