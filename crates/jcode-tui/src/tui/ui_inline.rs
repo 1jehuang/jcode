@@ -171,13 +171,16 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
     }
 }
 
+/// Single-slot memo entry: (draft text, wrap width, wrapped rows).
+type AnswerWrapMemo = (String, usize, std::rc::Rc<Vec<String>>);
+
 thread_local! {
     /// Last answer-draft wrap memo. The height query and the draw pass both
     /// wrap the same draft at the same width within a frame; remembering the
     /// last (draft, width, rows) makes the second wrap a cache hit instead of
     /// another grapheme walk over a huge pasted draft. Render runs on one
     /// thread, and a miss just re-wraps, so a single-slot memo suffices.
-    static LAST_ANSWER_WRAP: std::cell::RefCell<Option<(String, usize, std::rc::Rc<Vec<String>>)>> =
+    static LAST_ANSWER_WRAP: std::cell::RefCell<Option<AnswerWrapMemo>> =
         const { std::cell::RefCell::new(None) };
 }
 
