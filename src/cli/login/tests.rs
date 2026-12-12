@@ -853,3 +853,167 @@ fn every_api_key_provider_accepts_api_key_flag_and_oauth_ones_do_not() {
         assert!(!target_accepts_api_key(provider.target), "{id}");
     }
 }
+
+/// Fake daemon socket: accepts one client, records the first request line, and
+/// acks it like `handle_notify_auth_changed` does. Lets a test observe whether
+/// `jcode login` told the daemon about the renewed credentials.
+struct FakeDaemonSocket {
+    _temp: tempfile::TempDir,
+    marker: std::path::PathBuf,
+    _prev_socket: Option<std::ffi::OsString>,
+}
+
+impl FakeDaemonSocket {
+    async fn start() -> Self {
+        let temp = tempfile::TempDir::new().unwrap();
+        let socket = temp.path().join("fake.sock");
+        let marker = temp.path().join("notify.seen");
+        // `crate::transport::Listener` is a Unix socket here and a named pipe on
+        // Windows, so these fixtures compile on every CI target. Windows'
+        // `accept` takes `&mut self`; Unix' does not need the `mut`.
+        #[allow(unused_mut)]
+        let mut listener = crate::transport::Listener::bind(&socket).unwrap();
+        let marker_task = marker.clone();
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let (read_half, mut write_half) = stream.into_split();
+            let mut line = String::new();
+            use tokio::io::AsyncBufReadExt as _;
+            let mut reader = tokio::io::BufReader::new(read_half);
+            if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return;
+            }
+            if line.contains("notify_auth_changed") {
+                let _ = std::fs::write(&marker_task, &line);
+            }
+            let id: u64 = serde_json::from_str::<serde_json::Value>(&line)
+                .ok()
+                .and_then(|v| v.get("id").and_then(|i| i.as_u64()))
+                .unwrap_or(0);
+            let ack = format!(r#"{{"type":"ack","id":{id}}}"#) + "\n";
+            use tokio::io::AsyncWriteExt as _;
+            let _ = write_half.write_all(ack.as_bytes()).await;
+            // Keep the peer open until the client is done so the ack is read.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        });
+        let prev_socket = jcode_env::var_os("JCODE_SOCKET");
+        crate::env::set_var("JCODE_SOCKET", &socket);
+        Self {
+            _temp: temp,
+            marker,
+            _prev_socket: prev_socket,
+        }
+    }
+
+    fn notified(&self) -> bool {
+        self.marker.exists()
+    }
+}
+
+impl Drop for FakeDaemonSocket {
+    fn drop(&mut self) {
+        set_or_clear_env("JCODE_SOCKET", self._prev_socket.take());
+    }
+}
+
+/// Gap D.5(b): post-login validation can fail *after* credentials were already
+/// saved. The daemon must still hear about the renewed login (so it clears the
+/// runtime cooldown), and the CLI must still surface the validation error.
+#[tokio::test]
+async fn direct_key_login_notifies_daemon_even_when_validation_fails() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let fake = FakeDaemonSocket::start().await;
+
+    // A provider whose validation cannot succeed inside the test (no
+    // endpoint), so `run_post_login_validation_quiet` returns `Err`.
+    let provider = crate::provider_catalog::resolve_login_provider("openai-compatible")
+        .expect("resolve openai-compatible");
+    let options = LoginOptions {
+        json: true,
+        ..Default::default()
+    };
+
+    let outcome = finish_direct_key_login(provider, &options, Ok(())).await;
+
+    assert!(
+        outcome.is_err(),
+        "validation failure must still be reported to the caller"
+    );
+    assert!(
+        fake.notified(),
+        "daemon must be told about the saved credentials before validation runs"
+    );
+}
+
+struct ScopedEnvVar {
+    key: &'static str,
+    previous: Option<std::ffi::OsString>,
+}
+
+impl ScopedEnvVar {
+    fn set(key: &'static str, value: &str) -> Self {
+        let previous = jcode_env::var_os(key);
+        crate::env::set_var(key, value);
+        Self { key, previous }
+    }
+
+    fn clear(key: &'static str) -> Self {
+        let previous = jcode_env::var_os(key);
+        crate::env::remove_var(key);
+        Self { key, previous }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        set_or_clear_env(self.key, self.previous.take());
+    }
+}
+
+/// A failed post-login validation must not leave the provider saved as the
+/// default. `maybe_persist_default_provider_after_login` returns early once a
+/// default exists, so a mistyped key would otherwise stick as the saved choice
+/// and a later good login could not replace it.
+#[tokio::test]
+async fn failed_post_login_validation_does_not_save_default_provider() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = ScopedLoginTestHome::new(temp.path());
+    let fake = FakeDaemonSocket::start().await;
+    // Point the native OpenAI Responses API at a closed port so validation
+    // fails fast without touching the network. Override `JCODE_OPENAI_API_BASE`
+    // as well because `resolve_api_base` checks it before `OPENAI_BASE_URL`,
+    // and clear `JCODE_DEFAULT_PROVIDER` so `Config::load()` only sees the file.
+    let _jcode_base = ScopedEnvVar::set("JCODE_OPENAI_API_BASE", "http://127.0.0.1:1/v1");
+    let _openai_base = ScopedEnvVar::set("OPENAI_BASE_URL", "http://127.0.0.1:1/v1");
+    let _openai_api_base = ScopedEnvVar::clear("OPENAI_API_BASE");
+    let _default_provider = ScopedEnvVar::clear("JCODE_DEFAULT_PROVIDER");
+
+    let provider = crate::provider_catalog::resolve_login_provider("openai-api")
+        .expect("resolve openai-api");
+    let options = LoginOptions {
+        json: true,
+        openai_compatible_api_key: Some("sk-not-a-real-key".into()),
+        ..Default::default()
+    };
+
+    let outcome = run_login_provider(provider, None, options).await;
+
+    assert!(
+        outcome.is_err(),
+        "validation against a closed endpoint must fail: {outcome:?}"
+    );
+    assert!(
+        fake.notified(),
+        "the daemon must still hear about the saved credentials"
+    );
+    let config = crate::config::Config::load();
+    assert_eq!(
+        config.provider.default_provider, None,
+        "a login whose validation failed must not become the saved default"
+    );
+}

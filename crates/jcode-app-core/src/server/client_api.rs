@@ -5,6 +5,11 @@ use anyhow::Result;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+/// How long `notify_auth_changed` waits for the daemon's `Ack`. The daemon
+/// acks lightweight control requests before dispatching them, so an `Ack`
+/// means the renewal will be processed even if this client disconnects.
+const NOTIFY_AUTH_CHANGED_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Client for connecting to a running server
 pub struct Client {
     reader: BufReader<ReadHalf>,
@@ -336,6 +341,36 @@ impl Client {
         };
         let json = serde_json::to_string(&request)? + "\n";
         self.writer.write_all(json.as_bytes()).await?;
+        // The daemon acknowledges a lightweight control request before it
+        // dispatches it, and dispatch happens only after that write succeeds.
+        // Dropping the connection right after `write_all` (as `jcode login`
+        // used to) races the daemon: its `Ack` write hits a closed peer, the
+        // handler returns early, and the renewed login never clears the
+        // runtime cooldown. Wait for the `Ack` so the notification is durable.
+        let ack = tokio::time::timeout(NOTIFY_AUTH_CHANGED_ACK_TIMEOUT, async {
+            loop {
+                match self.read_event().await? {
+                    ServerEvent::Ack { id: event_id } if event_id == id => return Ok(()),
+                    ServerEvent::Error {
+                        id: event_id,
+                        message,
+                        ..
+                    } if event_id == id => {
+                        anyhow::bail!("auth-changed notification rejected: {message}")
+                    }
+                    _ => continue,
+                }
+            }
+        })
+        .await;
+        match ack {
+            Ok(inner) => inner?,
+            Err(_elapsed) => {
+                // Older daemons may not ack lightweight requests. The frame is
+                // already on the wire, so keep this best-effort.
+                crate::logging::auth_event("auth_changed_notify_ack_timeout", "server", &[]);
+            }
+        }
         Ok(id)
     }
 
@@ -353,3 +388,7 @@ impl Client {
         Ok(id)
     }
 }
+
+#[cfg(test)]
+#[path = "client_api_notify_tests.rs"]
+mod notify_tests;
