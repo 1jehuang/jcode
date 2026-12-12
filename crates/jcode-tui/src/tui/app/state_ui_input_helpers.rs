@@ -598,9 +598,9 @@ impl App {
                     .map(ToString::to_string)
                     .collect()
             };
-            // Suggestion help must be 'static; configured custom effort
-            // levels get a generic label instead of a rendered one.
-            const EFFORT_HELP: &str = "Set reasoning effort";
+            // Suggestion help must be 'static; known levels share the
+            // rendered display label, configured custom ones fall back to a
+            // generic description.
             return self.rank_suggestions(
                 input,
                 efforts
