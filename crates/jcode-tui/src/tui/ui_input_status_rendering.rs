@@ -383,6 +383,40 @@ pub(crate) fn mask_secret_input_for_display(input: &str, cursor_pos: usize) -> (
     (masked, cursor)
 }
 
+/// Text hint shown on the row above the composer, if any. Voice previews are
+/// handled separately because they render a waveform instead of text.
+pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'static str, Color)> {
+    if app.voice_composer_preview().is_some() {
+        return None;
+    }
+    if let Some(hint) = app.login_input_hint() {
+        return Some((hint, accent_color()));
+    }
+    let input_text = app.input();
+    if command_suggestions_active(app, &app.command_suggestions()) {
+        return None;
+    }
+    let mode = composer_mode(input_text, app.cursor_pos(), app.is_remote_mode());
+    if let Some(hint) = shell_mode_hint(mode) {
+        return Some((hint, shell_mode_color()));
+    }
+    if app.next_prompt_new_session_armed() {
+        return Some((
+            "  \u{2197} Next prompt opens a new session",
+            rgb(120, 200, 255),
+        ));
+    }
+    if app.is_processing() && !input_text.is_empty() {
+        let hint = if app.queue_mode() {
+            "  Ctrl/Cmd+Enter to send now"
+        } else {
+            "  Ctrl/Cmd+Enter to queue"
+        };
+        return Some((hint, dim_color()));
+    }
+    None
+}
+
 pub(in super::super) fn draw_input(
     frame: &mut Frame,
     app: &dyn TuiState,
