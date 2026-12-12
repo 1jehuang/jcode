@@ -44,7 +44,7 @@ fn auto_poke_reminders_stay_out_of_visible_prompt_queue() {
 }
 
 #[test]
-fn queued_preview_renders_directly_above_the_input_row() {
+fn queued_preview_shares_the_input_row() {
     let app = TestState {
         input: "draft".into(),
         queued_messages: vec!["next task".into(), "later".into()],
@@ -63,13 +63,18 @@ fn queued_preview_renders_directly_above_the_input_row() {
         .iter()
         .position(|row| row.contains("draft"))
         .expect("draft input");
-    assert!(!rows[idx].contains("next task"), "{}", rows[idx]);
-    for (row, number, text) in [(idx - 2, "1 ", "next task"), (idx - 1, "2 ", "later")] {
-        assert!(rows[row].trim_start().starts_with(number), "{}", rows[row]);
-        assert!(rows[row].contains(text), "{}", rows[row]);
-        assert!(!rows[row].contains("+1"));
-    }
-    assert!(rows[idx].trim_start().starts_with('3'), "{}", rows[idx]);
+    // The queue preview shares the input row, right-aligned beside it.
+    let row = &rows[idx];
+    assert!(row.contains("next task +1"), "{}", row);
+    let draft_end = row.find("draft").map(|p| p + "draft".len());
+    let preview_start = row.find("next task");
+    assert!(
+        draft_end
+            .zip(preview_start)
+            .is_some_and(|(end, start)| start >= end),
+        "queue preview overlaps the input text: {}",
+        row
+    );
 }
 
 #[test]
@@ -91,22 +96,25 @@ fn queued_messages_keep_hint_visible_on_the_shared_row() {
         .collect();
     let idx = rows
         .iter()
-        .position(|row| row.contains("draft-follow-up-placeholder"))
-        .or_else(|| rows.iter().position(|row| row.contains("follow-up")))
+        .position(|row| row.contains("follow-up"))
         .expect("draft input");
-    let shared = &rows[idx - 1];
+    // The queue preview shares the input row, right-aligned beside the typed
+    // text, and the Ctrl/Cmd+Enter hint stays visible without overlapping it.
+    let shared = &rows[idx];
     assert!(shared.contains("queued task"), "{}", shared);
     assert!(
         shared.contains("Ctrl/Cmd+Enter to queue"),
         "hint hidden on shared row: {}",
         shared
     );
-    let preview_end = shared.find("queued task").map(|p| p + "queued task".len());
-    let hint_start = shared.find("Ctrl/Cmd+Enter");
+    let preview_start = shared.find("queued task");
+    let hint_end = shared
+        .find("Ctrl/Cmd+Enter")
+        .map(|p| p + "Ctrl/Cmd+Enter to queue".len());
     assert!(
-        preview_end
-            .zip(hint_start)
-            .is_some_and(|(end, start)| start >= end),
+        preview_start
+            .zip(hint_end)
+            .is_some_and(|(start, end)| start >= end),
         "hint overlaps the queue preview: {}",
         shared
     );
