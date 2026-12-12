@@ -480,6 +480,26 @@ mod tests {
         );
         assert!(inferred_reasoning_efforts(Some("antigravity"), Some("gemini-3-flash")).is_empty());
     }
+
+    #[test]
+    fn cursor_acp_ladder_matches_runtime_levels() {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("Cursor ACP"), Some("luna")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("gpt-5.6-luna")),
+            CURSOR_ACP_SELECTABLE_EFFORTS
+        );
+        assert!(CURSOR_ACP_SELECTABLE_EFFORTS.contains(&"max"));
+        assert!(!CURSOR_ACP_SELECTABLE_EFFORTS.contains(&"minimal"));
+        assert!(
+            !CURSOR_ACP_SELECTABLE_EFFORTS
+                .iter()
+                .any(|e| e.starts_with("swarm")),
+            "swarm sentinels are TUI-only and must not leak into the cursor ACP ladder"
+        );
+    }
 }
 
 #[test]
