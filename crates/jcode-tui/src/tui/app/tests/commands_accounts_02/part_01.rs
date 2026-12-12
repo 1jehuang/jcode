@@ -1042,13 +1042,7 @@ fn test_account_picker_renders_each_masked_oauth_email_in_combined_and_scoped_vi
                 app.inline_interactive_state.as_mut().unwrap().preview = preview;
                 let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
                 terminal
-                    .draw(|frame| {
-                        crate::tui::ui::inline_interactive_ui::draw_inline_interactive(
-                            frame,
-                            &app,
-                            ratatui::layout::Rect::new(0, 0, 120, 40),
-                        )
-                    })
+                    .draw(|frame| crate::tui::ui::draw(frame, &app))
                     .unwrap();
                 let rendered = buffer_to_text(&terminal);
                 // The startup router above the picker intentionally lists every account.
