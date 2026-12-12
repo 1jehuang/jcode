@@ -34,6 +34,10 @@ fn directory_kib(path: &Path) -> Result<u64> {
 }
 
 fn sample_kib(label: &str, path: &Path) -> Option<u64> {
+    // Not every gateway host has every directory (for example /opt/jcode-cloud).
+    if !path.exists() {
+        return None;
+    }
     match directory_kib(path) {
         Ok(size) => Some(size),
         Err(err) => {
