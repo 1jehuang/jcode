@@ -401,7 +401,10 @@ async fn definition_allowlist_and_denylist_never_widen_the_creation_ceiling() {
         .await;
     assert!(effective(&id, "read"));
     assert!(!effective(&id, "write"), "definition widened the ceiling");
-    assert!(!effective(&id, "bash"), "denied tool is outside the allowlist");
+    assert!(
+        !effective(&id, "bash"),
+        "denied tool is outside the allowlist"
+    );
     assert_eq!(agent.session.tool_allowlist, Some(owned(&["read"])));
     // Setting a creation ceiling afterwards cannot widen it either.
     agent
@@ -417,7 +420,10 @@ async fn definition_allowlist_and_denylist_never_widen_the_creation_ceiling() {
     let mut agent = Agent::new_with_session(provider.clone(), registry.clone(), session, None);
     agent.narrow_tools(None, &owned(&["bash"])).await;
     assert!(crate::tool::creation_allows(&id, "bash"));
-    assert!(!effective(&id, "bash"), "denylisted tool inside the ceiling");
+    assert!(
+        !effective(&id, "bash"),
+        "denylisted tool inside the ceiling"
+    );
     assert!(effective(&id, "read"));
     assert!(!effective(&id, "write"));
 
