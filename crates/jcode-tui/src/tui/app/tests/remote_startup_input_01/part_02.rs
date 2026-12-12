@@ -438,6 +438,7 @@ fn test_model_picker_remote_comtegra_model_uses_comtegra_route_not_copilot() {
     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
     crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
 
+    let prev_key = jcode_env::var("COMTEGRA_API_KEY").ok();
     crate::env::set_var("COMTEGRA_API_KEY", "test-key");
 
     let mut app = create_test_app();
