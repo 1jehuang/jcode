@@ -248,10 +248,15 @@ where
                         Ok::<_, anyhow::Error>(())
                     }
                     .await;
-                    let _ = results.send(Frame::InferEnd {
-                        id,
-                        error: result.err().map(|error| format!("{error:#}")),
-                    });
+                    if results
+                        .send(Frame::InferEnd {
+                            id,
+                            error: result.err().map(|error| format!("{error:#}")),
+                        })
+                        .is_err()
+                    {
+                        crate::logging::debug("Inference writer closed before completion");
+                    }
                 });
                 tasks.0.retain(|task| !task.is_finished());
                 tasks.0.push(task.abort_handle());

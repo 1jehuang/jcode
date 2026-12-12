@@ -10,21 +10,33 @@ struct Card {
 }
 
 pub(crate) fn snapshot(id: &str, last: &mut Option<String>) -> Option<LiveTurnEvent> {
+    match try_snapshot(id, last) {
+        Ok(event) => event,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Unable to mirror serverless todo state: {error:#}"
+            ));
+            None
+        }
+    }
+}
+
+fn try_snapshot(id: &str, last: &mut Option<String>) -> anyhow::Result<Option<LiveTurnEvent>> {
     // A gateway without a plan must not erase a pre-existing local plan.
-    if last.is_none() && !todo::todos_exist(id).ok()? {
-        return None;
+    if last.is_none() && !todo::todos_exist(id)? {
+        return Ok(None);
     }
     let card = Card {
-        todos: todo::load_todos(id).ok()?,
-        plan: todo::load_plan(id).ok()?,
-        goals: todo::load_goals(id).ok()?,
+        todos: todo::load_todos(id)?,
+        plan: todo::load_plan(id)?,
+        goals: todo::load_goals(id)?,
     };
-    let payload = serde_json::to_string(&card).ok()?;
+    let payload = serde_json::to_string(&card)?;
     if last.as_ref() == Some(&payload) {
-        return None;
+        return Ok(None);
     }
     *last = Some(payload.clone());
-    Some(LiveTurnEvent::Todos { payload })
+    Ok(Some(LiveTurnEvent::Todos { payload }))
 }
 
 pub(crate) fn apply(id: &str, payload: &str) -> anyhow::Result<()> {

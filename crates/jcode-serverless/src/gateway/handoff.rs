@@ -143,7 +143,8 @@ pub fn requested() -> bool {
         .unwrap_or(false)
 }
 pub fn take_resume() -> Option<Value> {
-    CURRENT.try_with(|b| b.resumed.take()).ok().flatten()
+    // Ordinary turns run without a handoff task-local scope.
+    CURRENT.try_with(|b| b.resumed.take()).unwrap_or(None)
 }
 pub fn yield_state(state: Value) -> bool {
     CURRENT

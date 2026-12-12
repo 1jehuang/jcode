@@ -8,6 +8,12 @@ type Events = mpsc::UnboundedSender<Result<StreamEvent>>;
 #[derive(Clone, Default)]
 pub(super) struct PendingStreams(Arc<StdMutex<HashMap<u64, Events>>>);
 
+fn deliver(tx: &Events, event: Result<StreamEvent>) {
+    if tx.send(event).is_err() {
+        crate::logging::debug("Inference stream receiver already closed");
+    }
+}
+
 impl PendingStreams {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Events>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -15,7 +21,7 @@ impl PendingStreams {
 
     pub(super) fn event(&self, id: u64, event: StreamEvent) {
         if let Some(tx) = self.lock().get(&id) {
-            let _ = tx.send(Ok(event));
+            deliver(tx, Ok(event));
         }
     }
 
@@ -23,13 +29,13 @@ impl PendingStreams {
         if let Some(tx) = self.lock().remove(&id)
             && let Some(error) = error
         {
-            let _ = tx.send(Err(anyhow::Error::msg(error)));
+            deliver(&tx, Err(anyhow::Error::msg(error)));
         }
     }
 
     pub(super) fn disconnect(&self) {
         for (_, tx) in self.lock().drain() {
-            let _ = tx.send(Err(anyhow::anyhow!("inference worker disconnected")));
+            deliver(&tx, Err(anyhow::anyhow!("inference worker disconnected")));
         }
     }
 }
@@ -43,8 +49,9 @@ impl Drop for CancelInference {
     fn drop(&mut self) {
         if let Some(client) = self.client.upgrade()
             && client.inference.lock().remove(&self.id).is_some()
+            && client.frames.send(Frame::Cancel { id: self.id }).is_err()
         {
-            let _ = client.frames.send(Frame::Cancel { id: self.id });
+            crate::logging::debug("Inference worker already disconnected during cancellation");
         }
     }
 }

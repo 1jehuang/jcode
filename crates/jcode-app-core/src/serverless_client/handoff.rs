@@ -110,7 +110,9 @@ pub(super) async fn submit(
                     tokens.insert(token.clone()),
                     "hosted turn outcome unknown: repeated handoff"
                 );
-                let _ = native.progress.send(Progress::Handoff);
+                if native.progress.send(Progress::Handoff).is_err() {
+                    crate::logging::debug("Handoff progress receiver closed");
+                }
                 let worker = native.execution;
                 anyhow::ensure!(
                     worker.generation() == native.generation,
@@ -229,8 +231,7 @@ impl Submission<'_> {
             && resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.starts_with("text/event-stream"))
+                .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
         {
             let (status, body) = read_turn_events(resp, progress).await?;
             return turn_outcome(status, body);

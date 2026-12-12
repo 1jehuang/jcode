@@ -53,7 +53,7 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
             }
             L::ToolInput { id, delta } => E::ToolInput { id, delta },
             L::ToolExec { id } => E::ToolExec {
-                name: tools.get(&id).cloned().unwrap_or_default(),
+                name: tools.get(&id).cloned().unwrap_or_else(|| "tool".into()),
                 id,
             },
             L::ToolDone {
@@ -61,7 +61,7 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
                 output,
                 is_error,
             } => E::ToolDone {
-                name: tools.remove(&id).unwrap_or_default(),
+                name: tools.remove(&id).unwrap_or_else(|| "tool".into()),
                 id,
                 error: is_error.then(|| output.clone()),
                 output,
@@ -87,8 +87,8 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
         apply(
             app,
             ReplayEvent::Server(E::TokenUsage {
-                input: progress.input_tokens.unwrap_or_default(),
-                output: progress.output_tokens.unwrap_or_default(),
+                input: progress.input_tokens.unwrap_or(0),
+                output: progress.output_tokens.unwrap_or(0),
                 cache_read_input: None,
                 cache_creation_input: None,
                 effective_budget: None,

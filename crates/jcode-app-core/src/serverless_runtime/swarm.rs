@@ -183,7 +183,7 @@ fn worker_name(member: &AgentInfo) -> String {
     let name: String = member
         .task_label
         .as_deref()
-        .unwrap_or_default()
+        .unwrap_or("worker")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join("-")
@@ -319,7 +319,7 @@ impl Tool for HostedTool {
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         ensure!(ctx.session_id == self.0.caller, "swarm session mismatch");
-        let action = input["action"].as_str().unwrap_or_default();
+        let action = input["action"].as_str().context("swarm action required")?;
         ensure!(
             self.0.actions().contains(&action),
             "unsupported hosted swarm action"
@@ -394,7 +394,7 @@ impl Endpoint {
                 let new_session_id = self.spawn(
                     label.context("label required")?,
                     lane_id.context("lane required")?,
-                    initial_message.unwrap_or_default(),
+                    initial_message.as_deref().unwrap_or(""),
                 )?;
                 Ok(ServerEvent::CommSpawnResponse {
                     id,
@@ -529,7 +529,7 @@ impl Endpoint {
                     .values()
                     .filter(|m| session_ids.is_empty() || session_ids.contains(&m.session_id))
                     .map(|m| {
-                        let status = m.status.clone().unwrap_or_default();
+                        let status = m.status.clone().unwrap_or_else(|| "unknown".into());
                         AwaitedMemberStatus {
                             session_id: m.session_id.clone(),
                             friendly_name: m.friendly_name.clone(),
@@ -591,7 +591,7 @@ impl Endpoint {
             _ => bail!("unsupported hosted swarm request"),
         }
     }
-    fn spawn(&self, label: String, lane: String, prompt: String) -> Result<String> {
+    fn spawn(&self, label: String, lane: String, prompt: &str) -> Result<String> {
         let (ctx, provider) = self
             .launch
             .as_ref()
