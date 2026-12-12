@@ -152,6 +152,19 @@ enum OpenAITransportMode {
 }
 
 impl OpenAITransportMode {
+    fn for_request(self, request: &Value) -> Self {
+        // Only the HTTP path can recover a rejected hosted clock before
+        // streaming. Apply this before both socket reuse and fresh connects.
+        if request
+            .pointer("/reasoning/experimental/persistent")
+            .is_some()
+        {
+            Self::HTTPS
+        } else {
+            self
+        }
+    }
+
     fn from_config(raw: Option<&str>) -> Self {
         let Some(raw) = raw else {
             return Self::Auto;

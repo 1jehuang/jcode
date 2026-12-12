@@ -734,6 +734,18 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
     provider.set_reasoning_effort("persistent").unwrap();
     for oauth in [false, true] {
         let req = provider.response_request_for_model(model, &[], &[], "", oauth);
+        for mode in [
+            OpenAITransportMode::Auto,
+            OpenAITransportMode::WebSocket,
+            OpenAITransportMode::HTTPS,
+        ] {
+            assert!(matches!(mode.for_request(&req), OpenAITransportMode::HTTPS));
+            assert_eq!(
+                mode.for_request(&serde_json::json!({"reasoning":{"effort":"max"}}))
+                    .as_str(),
+                mode.as_str()
+            );
+        }
         assert_eq!(
             req["reasoning"],
             serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})

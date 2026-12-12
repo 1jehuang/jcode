@@ -198,7 +198,8 @@ impl Provider for OpenAIProvider {
             .transport_mode
             .try_read()
             .map(|g| *g)
-            .unwrap_or(OpenAITransportMode::HTTPS);
+            .unwrap_or(OpenAITransportMode::HTTPS)
+            .for_request(&request);
         let use_websocket_transport = match transport_mode_snapshot {
             OpenAITransportMode::HTTPS => false,
             OpenAITransportMode::WebSocket => true,
