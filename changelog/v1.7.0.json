@@ -1,24 +1,39 @@
 {
   "version": "1.7.0",
-  "date": "2026-12-11",
-  "title": "Smoother serverless turns and mobile sync",
+  "date": "2026-12-12",
+  "title": "Persistent reasoning, timed loops, and smoother serverless turns",
   "highlights": [
-    "Serverless sessions on a ChatGPT plan fall back to an older model instead of failing the turn when the requested model is rejected",
-    "Completed tool rounds from serverless sessions stay in your local transcript",
-    "The mobile app sidebar shows each session's todo progress, transcript size, and edit counts"
+    "Use /effort persistent for GPT-6.3 Astra reasoning, with a visible fallback to Max if the gateway rejects Persistent",
+    "Run timed follow-ups with /loop 0.5 for 30 minutes, check /loop status or use /loop stop while the TUI stays open",
+    "Serverless sessions can use your connected computer’s model provider when the hosted service lacks credentials"
   ],
   "visual_ui": [
     "The Ctrl/Cmd+Enter queue hint sits inline on the composer row instead of taking an extra line",
     "The header shows 'login expired' instead of stale quota bars for expired OAuth accounts",
+    "OAuth account controls, login, model routes, and failover show masked email tags",
     "The todo nudge summary updates live in the transcript",
-    "Transcript notices show when a sync-wait flag was injected"
+    "Transcript notices show when a sync-wait flag was injected",
+    "The serverless dashboard refreshes live transcripts, shows a spinner during turns and reports peak memory per session",
+    "A dedicated onboarding dashboard helps operators spot stalled sign-ins"
   ],
   "improvements": [
+    "The effort picker and commands only offer levels the selected model supports",
+    "Serverless sessions honor your configured default model at startup",
+    "Completed tool rounds from serverless sessions stay in your local transcript",
+    "The mobile app sidebar shows each session's todo progress, transcript size, and edit counts",
     "Long-running background tasks get repeated elapsed-time reviews with backoff",
-    "Agents keep their todo list more up to date"
+    "Agents keep their todo list more up to date",
+    "When a ChatGPT plan rejects a model, serverless sessions try other supported models, preferring newer GPT flagships",
+    "Serverless swarms can coordinate through the gateway and keep each agent on its assigned worker",
+    "Compatible serverless sessions can resume after a gateway update from the last completed tool round"
   ],
   "fixes": [
+    "Messages typed mid-turn in a serverless session reach the agent right away again instead of waiting for the next turn",
+    "Unsupported effort levels are rejected for remote sessions instead of silently failing",
     "Replays show the final reply after tool rounds",
-    "Sync-wait flags no longer interfere with todo follow-ups"
+    "Sync-wait flags no longer interfere with todo follow-ups",
+    "Switching workspaces no longer redirects an active request to a different worker",
+    "Cancelled serverless turns and turns already running elsewhere no longer trigger unwanted retries",
+    "Serverless sessions explain when you need to log in before starting a turn"
   ]
 }
