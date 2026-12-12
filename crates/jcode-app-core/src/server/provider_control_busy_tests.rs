@@ -33,33 +33,6 @@ impl Drop for IsolatedRuntimeDir {
     }
 }
 
-// `derive_session_provider_key` folds ambient runtime env (JCODE_RUNTIME_PROVIDER,
-// JCODE_ACTIVE_PROVIDER, JCODE_OPENROUTER_CACHE_NAMESPACE) into a new session's
-// provider_key, and session-model restore then turns `test-model-a` into
-// `openai:test-model-a`. Tests asserting raw model strings must run without
-// whatever provider env the surrounding process happened to export.
-struct IsolatedProviderEnv {
-    _guards: Vec<crate::env::EnvVarGuard>,
-}
-
-impl IsolatedProviderEnv {
-    fn new() -> Self {
-        let _guards = [
-            "JCODE_RUNTIME_PROVIDER",
-            "JCODE_ACTIVE_PROVIDER",
-            "JCODE_OPENROUTER_CACHE_NAMESPACE",
-        ]
-        .iter()
-        .map(|&key| {
-            let guard = crate::env::EnvVarGuard::capture(key);
-            crate::env::remove_var(key);
-            guard
-        })
-        .collect();
-        Self { _guards }
-    }
-}
-
 #[derive(Default)]
 struct TestEffortProvider {
     model: StdMutex<Option<String>>,

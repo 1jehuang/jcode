@@ -1,10 +1,13 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
+use super::client_actions::{NotifySessionContext, handle_notify_session};
 use super::{
-    SessionInterruptQueues, queue_soft_interrupt_for_session, register_session_interrupt_queue,
+    ClientConnectionInfo, SessionInterruptQueues, SwarmMember, queue_soft_interrupt_for_session,
+    register_session_interrupt_queue,
 };
 use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
+use crate::protocol::ServerEvent;
 use crate::provider::{EventStream, Provider};
 use crate::tool::Registry;
 use anyhow::Result;
@@ -12,7 +15,30 @@ use async_trait::async_trait;
 use jcode_agent_runtime::SoftInterruptSource;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc};
+
+fn unwrap_test_turn_event(mut event: ServerEvent) -> ServerEvent {
+    while let ServerEvent::TurnEvent { event: inner, .. } = event {
+        event = *inner;
+    }
+    event
+}
+
+#[allow(clippy::type_complexity)]
+fn empty_swarm_status_state() -> (
+    Arc<RwLock<HashMap<String, std::collections::HashSet<String>>>>,
+    Arc<RwLock<std::collections::VecDeque<crate::server::SwarmEvent>>>,
+    Arc<std::sync::atomic::AtomicU64>,
+    tokio::sync::broadcast::Sender<crate::server::SwarmEvent>,
+) {
+    let (swarm_event_tx, _) = tokio::sync::broadcast::channel(16);
+    (
+        Arc::new(RwLock::new(HashMap::new())),
+        Arc::new(RwLock::new(std::collections::VecDeque::new())),
+        Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        swarm_event_tx,
+    )
+}
 
 struct TestProvider;
 
