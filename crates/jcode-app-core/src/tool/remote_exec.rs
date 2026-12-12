@@ -115,6 +115,21 @@ enum Frame {
         tool_call_id: String,
         working_dir: Option<PathBuf>,
     },
+    Infer {
+        id: u64,
+        binding: String,
+        messages: Vec<crate::message::Message>,
+        tools: Vec<crate::message::ToolDefinition>,
+        system: String,
+    },
+    InferEvent {
+        id: u64,
+        event: Box<crate::message::StreamEvent>,
+    },
+    InferEnd {
+        id: u64,
+        error: Option<String>,
+    },
     Cancel {
         id: u64,
     },
@@ -636,7 +651,12 @@ type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<ToolOutput>>>>>;
 type PendingEnv = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<WorkerEnvInfo>>>>>;
 type PendingHook = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<RemoteHookOutcome>>>>>;
 
+#[path = "remote_exec/inference.rs"]
+mod inference;
+pub(crate) use inference::infer;
+
 struct Client {
+    inference: inference::PendingStreams,
     announced_name: Option<String>,
     client_env: Option<String>,
     frames: mpsc::UnboundedSender<Frame>,
@@ -683,6 +703,7 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let inference = inference::PendingStreams::default();
     let pending: Pending = Arc::default();
     let pending_env: PendingEnv = Arc::default();
     let pending_hook: PendingHook = Arc::default();
@@ -691,7 +712,7 @@ where
     let (frames, mut outgoing) = mpsc::unbounded_channel::<Frame>();
 
     // The writer task owns the optional child, so closing the channel ends the worker.
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         let _child = child;
         while let Some(frame) = outgoing.recv().await {
             let Ok(mut line) = serde_json::to_string(&frame) else {
@@ -708,11 +729,21 @@ where
     let reader_env = Arc::clone(&pending_env);
     let reader_hook = Arc::clone(&pending_hook);
     let (eof, disconnected) = tokio::sync::oneshot::channel();
-    let reader_frames = frames.clone();
+    let streams = inference.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let writer_result = loop {
+            let line = tokio::select! {
+                result = &mut writer_task => break result,
+                line = lines.next_line() => line,
+            };
+            let Ok(Some(line)) = line else {
+                writer_task.abort();
+                break writer_task.await;
+            };
             match serde_json::from_str::<Frame>(&line) {
+                Ok(Frame::InferEvent { id, event }) => streams.event(id, *event),
+                Ok(Frame::InferEnd { id, error }) => streams.end(id, error),
                 Ok(Frame::Result {
                     id,
                     output,
@@ -778,15 +809,14 @@ where
                 }
                 _ => {}
             }
-        }
-        // Offline environment metadata may retain the sender. Do not retain its socket.
-        writer_task.abort();
-        if let Err(error) = writer_task.await
+        };
+        if let Err(error) = writer_result
             && !error.is_cancelled()
         {
             crate::logging::warn("Execution worker writer task panicked");
         }
         reader_alive.store(false, Ordering::Relaxed);
+        streams.disconnect();
         ENV_CHANGED.notify_waiters();
         fail_all(
             &reader_pending,
@@ -794,14 +824,12 @@ where
             &reader_hook,
             "execution worker disconnected",
         );
-        // Dropping the last sender stops the writer and reaps the child. A
-        // later call sees the closed channel and starts a fresh worker.
-        drop(reader_frames);
         drop(eof);
     });
 
     (
         Arc::new(Client {
+            inference,
             announced_name,
             client_env,
             frames,
