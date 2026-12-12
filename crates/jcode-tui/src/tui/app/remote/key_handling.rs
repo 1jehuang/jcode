@@ -691,7 +691,8 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             let efforts = app.remote_available_efforts();
             let Some(&level) = efforts.iter().find(|e| e.eq_ignore_ascii_case(level)) else {
                 app.push_display_message(DisplayMessage::error(format!(
-                    "Unsupported effort '{level}'. Available: {}", efforts.join(", ")
+                    "Unsupported effort '{level}'. Available: {}",
+                    efforts.join(", ")
                 )));
                 return Ok(());
             };
