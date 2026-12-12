@@ -853,3 +853,35 @@ fn named_colors_in_custom_theme_survive_snapshot_unquantized() {
     assert_eq!(user_color(), Color::Cyan);
     assert_eq!(background_color(), Color::Reset);
 }
+
+#[test]
+fn pinned_frame_snapshot_ignores_mid_pass_theme_switch() {
+    let _lock = THEME_TEST_MUTEX.lock().unwrap();
+    let _guard = ActiveThemeGuard;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        temp.path().join("pina.toml"),
+        "[colors]\nuser = \"#0a0b0c\"\n",
+    )
+    .expect("write pina.toml");
+    let temp_b = tempfile::tempdir().expect("tempdir");
+    std::fs::write(
+        temp_b.path().join("pinb.toml"),
+        "[colors]\nuser = \"#0d0e0f\"\n",
+    )
+    .expect("write pinb.toml");
+    set_theme("pina", Some(temp.path())).expect("set pina theme");
+    let before = user_color();
+    {
+        let _pin = crate::theme::pin_theme_for_frame();
+        set_theme("pinb", Some(temp_b.path())).expect("set pinb theme mid-pass");
+        assert_eq!(
+            user_color(),
+            before,
+            "a pinned render pass must keep reading the theme it started with"
+        );
+    }
+    // After the pass drops its pin, accessors see the new theme again.
+    assert_ne!(user_color(), before);
+}

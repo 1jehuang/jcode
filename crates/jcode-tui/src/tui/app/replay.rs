@@ -392,6 +392,8 @@ fn schedule_replay_events(timeline: &[TimelineEvent]) -> Vec<(f64, ReplayEvent)>
 }
 
 fn draw_swarm_replay_frame(frame: &mut Frame<'_>, panes: &mut [SwarmReplayPane], sim_time_ms: f64) {
+    // Pin the theme for the pass; this path bypasses `ui::draw`.
+    let _theme_pin = jcode_tui_style::theme::pin_theme_for_frame();
     jcode_tui_mermaid::begin_terminal_image_frame();
     draw_swarm_replay_panes(frame, panes, sim_time_ms);
     // One finish_frame pass per frame, mirroring `ui::draw`: it fills explicit
