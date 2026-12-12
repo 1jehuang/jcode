@@ -114,17 +114,15 @@ pub async fn bootstrap_serverless_tui_env(
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
     let norm = provider_arg.trim().to_ascii_lowercase();
-    let provider = match norm.as_str() {
-        "" | "auto" | "claude" | "anthropic" | "anthropic-api" => {
-            if creds.contains_key("anthropic") || !creds.contains_key("openai") {
-                "anthropic"
-            } else {
-                "openai"
-            }
-        }
-        "openai" | "openai-api" => "openai",
-        other => other,
-    };
+    let provider = inference::bootstrap_provider(&norm, &creds);
+    // Worker-backed inference never uploads credentials, even on renewal.
+    if provider == "worker" {
+        conversation::require_context_support(gateway_url, false, false, true).await?;
+        let ex = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
+        install_grant(gateway_url, &ex, &[]);
+        return Ok(ex);
+    }
+    jcode_serverless::gateway::validate_byok_snapshot(&creds)?;
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let fingerprint =
         routing_manifest::fingerprint(gateway_url, &account_token, provider, &creds, &routing)?;
@@ -152,6 +150,11 @@ pub async fn bootstrap_serverless_tui_env(
             ex
         }
     };
+    install_grant(gateway_url, &ex, &vault_keys);
+    Ok(ex)
+}
+
+fn install_grant(gateway_url: &str, ex: &GrantExchange, vault_keys: &[String]) {
     crate::env::set_var(SERVERLESS_URL_ENV, gateway_url);
     crate::env::set_var(SERVERLESS_GRANT_ENV, &ex.grant);
     crate::env::set_var(SERVERLESS_PROVIDER_ENV, &ex.provider);
@@ -161,7 +164,6 @@ pub async fn bootstrap_serverless_tui_env(
         ex.stored_providers.join(","),
     );
     crate::env::set_var(SERVERLESS_VAULT_KEYS_ENV, vault_keys.join(","));
-    Ok(ex)
 }
 
 /// Reuse a cached grant only while it has at least this long left, so a
@@ -263,10 +265,13 @@ fn store_cached_grant(fingerprint: &str, ex: &GrantExchange, now: u64) {
 mod grant_cache_tests;
 
 mod exec_worker;
+mod inference;
+pub(crate) use inference::bound_inference_provider;
 
 /// Provider backed by the remote multi-tenant `ServerlessGateway` so the full
 /// local Jcode TUI can run turns seamlessly over HTTPS using `X-Jcode-Tenant-Grant`.
 pub struct ServerlessGatewayProvider {
+    inference: Option<std::sync::Arc<dyn crate::provider::Provider>>,
     gateway_url: String,
     grant: String,
     grant_lifecycle: Option<credential_lifecycle::GrantLifecycle>,
@@ -288,6 +293,7 @@ impl ServerlessGatewayProvider {
         let provider_name =
             jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
         Ok(Self {
+            inference: None,
             grant_lifecycle: Some(credential_lifecycle::GrantLifecycle::new(
                 gateway_url.clone(),
                 grant.clone(),
@@ -377,6 +383,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
+        if let Some(local) = &self.inference {
+            return local.on_auth_changed();
+        }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
@@ -411,7 +420,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
         context.submitting_client_env = Some(self.execution.client_env.to_string());
-        context.route = selection.route;
+        let binding = self.inference.as_ref().map(inference::Binding::new);
+        context.inference_binding = binding.as_ref().map(|b| b.0.clone());
+        context.route = match &self.inference {
+            Some(local) => Some(jcode_serverless::gateway::TurnRoute {
+                model: local.model(),
+                api_method: local.active_route_api_method(),
+            }),
+            None => selection.route,
+        };
         context.allow_account_failover = selection.allow_account_failover;
         context.reasoning_effort = selection.reasoning_effort;
         let grant = match &self.grant_lifecycle {
@@ -436,6 +453,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone()
             .map(InterleaveForwarder::new);
         tokio::spawn(async move {
+            let _binding = binding;
             let interleaves_fwd = interleaves.clone();
             let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
             let forward_tx = tx.clone();
@@ -563,6 +581,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_session_id(&self, session_id: &str) {
+        if let Some(local) = &self.inference {
+            local.set_session_id(session_id);
+        }
         self.execution.set_session_id(session_id);
     }
 
@@ -571,6 +592,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_working_dir(&self, dir: &std::path::Path) {
+        if let Some(local) = &self.inference {
+            local.set_working_dir(dir);
+        }
         self.execution.set_working_dir(dir);
     }
 
@@ -587,6 +611,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn model(&self) -> String {
+        if let Some(local) = &self.inference {
+            return local.model();
+        }
         let host = self
             .gateway_url
             .strip_prefix("https://")
@@ -601,6 +628,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
+        if let Some(local) = &self.inference {
+            return local.set_model(model);
+        }
         let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
         let next = selection.select(model, &self.gateway_url)?;
         if selection.provider != next.provider
@@ -617,6 +647,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn oauth_account_label(&self) -> Option<String> {
+        if let Some(local) = &self.inference {
+            return local.oauth_account_label();
+        }
         self.selection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -624,6 +657,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn serving_account_key(&self) -> Option<String> {
+        if let Some(local) = &self.inference {
+            return local.serving_account_key();
+        }
         self.served_account
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -633,6 +669,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// The cloud may fail over to another vault account, so report the one
     /// that actually served the last turn rather than the local active login.
     fn serving_oauth_account_label(&self) -> Option<String> {
+        if let Some(local) = &self.inference {
+            return local.serving_oauth_account_label();
+        }
         let served = self.serving_account_key();
         match served.as_deref().and_then(served_oauth_label) {
             Some(label) => Some(label),
@@ -642,6 +681,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn active_route_api_method(&self) -> Option<String> {
+        if let Some(local) = &self.inference {
+            return local.active_route_api_method();
+        }
         self.selection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -651,6 +693,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
+        if let Some(local) = &self.inference {
+            return local.reasoning_effort();
+        }
         self.selection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -659,6 +704,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        if let Some(local) = &self.inference {
+            return local.set_reasoning_effort(effort);
+        }
         let normalized = effort.trim().to_ascii_lowercase();
         let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
         let levels = selection.available_efforts();
@@ -672,6 +720,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
+        if let Some(local) = &self.inference {
+            return local.available_efforts();
+        }
         self.selection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -679,6 +730,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        if let Some(local) = &self.inference {
+            return local.active_explicit_credential();
+        }
         self.selection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -686,6 +740,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
+        if let Some(local) = &self.inference {
+            return local.active_resolved_credential();
+        }
         use jcode_provider_core::ResolvedCredential;
         match self.serving_account_key().as_deref() {
             Some("anthropic-api" | "openai-api") => Some(ResolvedCredential::ApiKey),
@@ -698,6 +755,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn available_models_display(&self) -> Vec<String> {
+        if let Some(local) = &self.inference {
+            return local.available_models_display();
+        }
         let mut seen = std::collections::HashSet::new();
         self.model_routes()
             .into_iter()
@@ -707,14 +767,23 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
+        if let Some(local) = &self.inference {
+            return local.model_routes();
+        }
         routing_catalog::routes(&Self::vault_provider_keys())
     }
 
     async fn prefetch_models(&self) -> Result<()> {
+        if let Some(local) = &self.inference {
+            return local.prefetch_models().await;
+        }
         routing_catalog::refresh(&Self::vault_provider_keys(), false).await
     }
 
     async fn refresh_model_catalog(&self) -> Result<crate::provider::ModelCatalogRefreshSummary> {
+        if let Some(local) = &self.inference {
+            return local.refresh_model_catalog().await;
+        }
         let before_models = self.available_models_display();
         let before_routes = self.model_routes();
         routing_catalog::refresh(&Self::vault_provider_keys(), true).await?;
@@ -730,6 +799,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         std::sync::Arc::new(Self {
             gateway_url: self.gateway_url.clone(),
             grant: self.grant.clone(),
+            inference: self.inference.as_ref().map(|p| p.fork()),
             grant_lifecycle: self.grant_lifecycle.clone(),
             selection: std::sync::Mutex::new(
                 self.selection
@@ -1206,6 +1276,7 @@ pub async fn exchange_grant_with_routing(
     credentials: HashMap<String, String>,
     routing: Option<jcode_provider_core::VaultRoutingManifest>,
 ) -> Result<GrantExchange> {
+    jcode_serverless::gateway::validate_byok_snapshot(&credentials)?;
     let client = build_http_client(gateway_url)?;
     if routing.is_some() {
         routing_capability::require_routing_capability(&client, gateway_url).await?;
@@ -1413,6 +1484,7 @@ async fn send_turn_detailed(
             context.as_ref().is_some_and(|context| {
                 context.allow_account_failover || context.reasoning_effort.is_some()
             }),
+            provider == "worker",
         )
         .await?;
     }

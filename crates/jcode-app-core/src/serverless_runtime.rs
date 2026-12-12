@@ -30,6 +30,7 @@ mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
 pub(crate) mod swarm;
+mod worker_inference;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
 
@@ -924,8 +925,12 @@ pub async fn start_agent_gateway(
             if worker_marker(&ctx, &session_id).is_some_and(|m| m.exists()) {
                 remote_exec::require_session_worker(scoped.clone());
             }
-            let provider = provider_factory(&ctx, &req.provider)?;
-            if let Some(route) = req
+            let provider = if req.provider == "worker" {
+                worker_inference::WorkerInference::for_turn(&scoped, &req)?
+            } else {
+                provider_factory(&ctx, &req.provider)?
+            };
+            if req.provider != "worker" && let Some(route) = req
                 .context
                 .as_ref()
                 .and_then(|context| context.route.as_ref())

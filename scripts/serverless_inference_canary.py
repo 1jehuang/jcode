@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Real CLI, gateway, worker and Gemini transport. Only external HTTP APIs are fixtures."""
+import http.server
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.request
+
+
+class APIs(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, body, mime='application/json'):
+        self.send_response(200)
+        self.send_header('Content-Type', mime)
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def do_GET(self):
+        if self.path == '/v1/me':
+            self.reply(json.dumps(dict(account_id='canary', email='test@example.com',
+                                       tier='plus', status='active', serverless=dict(limit_seconds=3600))))
+        else:
+            self.reply('{"models":[]}')
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        if ':streamGenerateContent' not in self.path or self.headers.get('x-goog-api-key') != key:
+            self.send_error(400)
+            return
+        calls.append(json.loads(body))
+        part = ({'functionCall': {'name': 'read', 'args': {'file_path': 'proof.txt', 'intent': 'read proof'}}}
+                if len(calls) == 1 else {'text': 'CANARY_OK'})
+        event = dict(candidates=[dict(content=dict(role='model', parts=[part]), finishReason='STOP')],
+                     usageMetadata=dict(promptTokenCount=12, candidatesTokenCount=5))
+        self.reply('data: ' + json.dumps(event) + '\n\n', 'text/event-stream')
+
+
+def run(root, binary):
+    base = f'http://127.0.0.1:{apis.server_port}'
+
+    def isolated(name):
+        home = root / name
+        home.mkdir()
+        return dict(PATH=os.defpath, HOME=str(home), JCODE_HOME=str(home / '.jcode'),
+                    JCODE_TEST_SESSION='1', JCODE_API_BASE=base + '/v1', JCODE_SOCKET=str(home / 'sock'))
+
+    admin = secrets.token_hex(24)
+    env = dict(isolated('host'), JCODE_PROXY_SIGNING_KEY=secrets.token_hex(32), JCODE_ADMIN_TOKEN=admin)
+    client = dict(isolated('client'), JCODE_API_KEY='test-account-token',
+                  GEMINI_API_KEY=key, GEMINI_API_ENDPOINT=base)
+    proof = secrets.token_hex(12)
+    (root / 'client/proof.txt').write_text(proof)
+    gateway = subprocess.Popen([binary, 'server', 'serverless-gateway', '--bind', '127.0.0.1:0',
+                                '--storage-root', root / 'store', '--auth-proxy', 'http://127.0.0.1:1'],
+                               cwd=root / 'host', env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        for line in gateway.stderr:
+            match = re.search(r'listening on (127\.0\.0\.1:\d+)', line)
+            if match:
+                url = 'http://' + match[1]
+                break
+        else:
+            raise RuntimeError('gateway failed to start')
+        result = subprocess.run([binary, '--serverless', '--serverless-url', url, 'run',
+                                 'Read proof.txt using the read tool and then confirm.'],
+                                env=client, cwd=root / 'client', capture_output=True, text=True, timeout=50)
+        request = urllib.request.Request(url + '/v1/admin/status', headers={'X-Jcode-Admin-Token': admin})
+        status = json.load(urllib.request.urlopen(request, timeout=5))
+        print('CLI exit', result.returncode, 'Gemini requests', len(calls), 'gateway turns', status['recent_turns'])
+        assert result.returncode == 0 and 'CANARY_OK' in result.stdout, (result.stdout, result.stderr)
+        assert len(calls) == 2 and proof in json.dumps(calls[1]), str(calls[-1].get('contents'))[-500:]
+        assert status['recent_turns'][0]['ok'] and status['recent_turns'][0]['provider'] == 'worker'
+        assert not any(key.encode() in p.read_bytes() for p in (root / 'store').rglob('*') if p.is_file())
+        print('PASS: automatic Gemini selection, remote agent, worker file read, streamed answer')
+    finally:
+        gateway.terminate()
+        gateway.wait(timeout=5)
+
+
+if __name__ == '__main__':
+    key = 'fake-gemini-' + secrets.token_hex(18)
+    calls = []
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), APIs) as apis, tempfile.TemporaryDirectory() as tmp:
+        threading.Thread(target=apis.serve_forever, daemon=True).start()
+        run(Path(tmp), Path(sys.argv[1]).resolve())

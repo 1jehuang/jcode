@@ -10,6 +10,7 @@ pub(super) async fn require_context_support(
     gateway_url: &str,
     exact_route: bool,
     turn_controls: bool,
+    worker_inference: bool,
 ) -> Result<()> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
     let response = super::build_http_client(gateway_url)?
@@ -23,6 +24,9 @@ pub(super) async fn require_context_support(
         jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
     ];
+    if worker_inference {
+        required.push(jcode_serverless::gateway::CAP_WORKER_INFERENCE_V1);
+    }
     if exact_route {
         required.push(jcode_serverless::gateway::CAP_EXACT_ROUTE_V1);
     }
@@ -66,6 +70,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
     Ok((
         prompt,
         TurnContext {
+            inference_binding: None,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
@@ -203,6 +208,7 @@ mod tests {
             assert_eq!(worker.read_line(&mut line).await.unwrap(), 0);
         });
         let provider = super::super::ServerlessGatewayProvider {
+            inference: None,
             gateway_url: gateway,
             grant: "grant".into(),
             grant_lifecycle: None,
@@ -287,6 +293,7 @@ mod tests {
             "anthropic",
             "prompt",
             Some(TurnContext {
+                inference_binding: None,
                 submitting_client_env: None,
                 allow_account_failover: false,
                 reasoning_effort: turn_controls.then(|| "high".into()),

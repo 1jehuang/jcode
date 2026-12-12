@@ -204,6 +204,7 @@ pub const SUPERSEDE_STALE_TURN_HEADER: &str = "x-jcode-supersede-stale-turn";
 pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
 pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
 /// Exact model and saved-account pins are honored rather than silently dropped.
 pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
@@ -223,6 +224,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURN_CONTEXT_V1,
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
+    CAP_WORKER_INFERENCE_V1,
     CAP_EXACT_ROUTE_V1,
     CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,
@@ -269,6 +271,9 @@ pub struct TurnRoute {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// Ephemeral handle on the submitting worker, never a vault credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_binding: Option<String>,
     /// Self-reported client environment identity, for locality telemetry only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitting_client_env: Option<String>,
@@ -364,6 +369,22 @@ pub struct AuthExchangeRequest {
     /// Never used for auth; purely cosmetic metadata stored in account.json.
     #[serde(default)]
     pub account_email: Option<String>,
+}
+
+/// Empty exchanges can reuse a stored vault or bootstrap sign-in. A nonempty
+/// snapshot replaces the vault, so it must contain a runnable primary slot.
+/// Reject before issuing a grant so interactive clients can boot locally.
+pub fn validate_byok_snapshot(credentials: &HashMap<String, String>) -> Result<()> {
+    anyhow::ensure!(
+        credentials.is_empty()
+            || ["anthropic", "openai"].iter().any(|slot| {
+                credentials
+                    .get(*slot)
+                    .is_some_and(|key| !key.trim().is_empty())
+            }),
+        "Serverless requires a Claude or OpenAI account. Run `jcode --no-serverless` to use Gemini or other local providers."
+    );
+    Ok(())
 }
 
 impl AuthExchangeRequest {
@@ -1108,6 +1129,15 @@ async fn handle_request(
             )
             .await;
         };
+        if let Err(error) = validate_byok_snapshot(&req.credentials) {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                error.to_string().as_bytes(),
+            )
+            .await;
+        }
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
         let mut imported_providers = 0usize;

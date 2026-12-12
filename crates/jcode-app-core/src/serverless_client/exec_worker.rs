@@ -500,6 +500,7 @@ mod tests {
             assert_eq!(worker.read_line(&mut line).await.unwrap(), 0);
         });
         let provider = super::super::ServerlessGatewayProvider {
+            inference: None,
             gateway_url: gateway,
             grant: "grant".to_string(),
             grant_lifecycle: None,

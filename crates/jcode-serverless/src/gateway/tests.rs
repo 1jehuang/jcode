@@ -627,6 +627,20 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
     assert_eq!(policy["routing"]["failover_enabled"], false);
 
+    // Legacy clients defaulted to Anthropic even with only Gemini slots.
+    // Reject during bootstrap without replacing Alice's working vault.
+    let unsupported = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{"gemini":"secret-a","gemini#2":"secret-b"}}"#,
+    )
+    .await;
+    assert!(unsupported.contains("400 Bad Request"), "{unsupported}");
+    assert!(unsupported.contains("--no-serverless"));
+    assert!(!unsupported.contains("secret-"));
+
     // Alice immediately executes a turn using her imported BYOK credential!
     let turn = http_call(
         gw.addr(),

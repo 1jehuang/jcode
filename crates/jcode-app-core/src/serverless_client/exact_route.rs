@@ -141,6 +141,7 @@ mod tests {
 
     fn gateway() -> super::super::ServerlessGatewayProvider {
         super::super::ServerlessGatewayProvider {
+            inference: None,
             gateway_url: "https://runtime.jcode.sh".into(),
             grant: "test-grant".into(),
             grant_lifecycle: None,

@@ -142,6 +142,7 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    inference_binding: None,
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,

@@ -23,7 +23,7 @@ pub struct ToolCall {
 mod tool_prompt_size;
 
 /// Tool definition advertised to model providers.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
     /// Prompt-visible text sent to the model by provider adapters.
@@ -773,7 +773,7 @@ pub struct InputShellResult {
 }
 
 /// Connection phase for status bar transparency.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConnectionPhase {
     /// Refreshing OAuth token
     Authenticating,
@@ -805,7 +805,7 @@ impl std::fmt::Display for ConnectionPhase {
 }
 
 /// Streaming event from provider.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
     /// Text content delta
     TextDelta(String),
