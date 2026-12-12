@@ -35,13 +35,58 @@ pub const GEMINI_MIN_MISSED_TOKENS: u64 = 3_072;
 /// For implicit-cache providers this is only the seed used until
 /// [`TailGapModel`] has learned the session's actual tail gap.
 pub fn min_missed_tokens_for_provider(provider: &str) -> u64 {
+    min_missed_tokens_for_route(provider, "")
+}
+
+/// Prior tail-gap tolerance for a `(provider, model)` pair.
+///
+/// Direct routes match by provider name (`openai`, `gemini`, `antigravity`).
+/// Custom OpenAI-compatible gateways (e.g. `cpa`, `openrouter`, `congee`) carry
+/// their own profile label, so when the provider label is not a recognized
+/// native family we infer implicit-cache model families from `model`
+/// (Gemini -> 3072, OpenAI GPT/o-series -> 2048). Explicit-breakpoint routes
+/// (`claude`/`anthropic`) keep the strict 1024 boundary check.
+pub fn min_missed_tokens_for_route(provider: &str, model: &str) -> u64 {
     let provider = provider.trim().to_ascii_lowercase();
     if provider.starts_with("openai") {
-        OPENAI_MIN_MISSED_TOKENS
-    } else if provider.starts_with("antigravity") || provider.starts_with("gemini") {
-        GEMINI_MIN_MISSED_TOKENS
+        return OPENAI_MIN_MISSED_TOKENS;
+    }
+    if provider.starts_with("antigravity") || provider.starts_with("gemini") {
+        return GEMINI_MIN_MISSED_TOKENS;
+    }
+    if provider == "claude" || provider == "anthropic" {
+        return MIN_MISSED_TOKENS;
+    }
+    match implicit_model_family(model) {
+        Some(ImplicitModelFamily::Gemini) => GEMINI_MIN_MISSED_TOKENS,
+        Some(ImplicitModelFamily::OpenAI) => OPENAI_MIN_MISSED_TOKENS,
+        None => MIN_MISSED_TOKENS,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImplicitModelFamily {
+    Gemini,
+    OpenAI,
+}
+
+fn implicit_model_family(model: &str) -> Option<ImplicitModelFamily> {
+    let normalized = model.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let tail = normalized.rsplit('/').next().unwrap_or(&normalized);
+    if tail.contains("gemini") {
+        Some(ImplicitModelFamily::Gemini)
+    } else if tail.starts_with("gpt-")
+        || tail.starts_with("codex")
+        || tail.starts_with("o1")
+        || tail.starts_with("o3")
+        || tail.starts_with("o4")
+    {
+        Some(ImplicitModelFamily::OpenAI)
     } else {
-        MIN_MISSED_TOKENS
+        None
     }
 }
 
@@ -50,10 +95,24 @@ pub fn min_missed_tokens_for_provider(provider: &str) -> u64 {
 /// against that boundary is a normal tail gap, not a loss. Explicit-breakpoint
 /// providers (Anthropic) cache exactly and keep the strict boundary check.
 pub fn provider_caches_implicitly(provider: &str) -> bool {
+    route_caches_implicitly(provider, "")
+}
+
+/// Model-aware version of [`provider_caches_implicitly`] so Gemini and GPT
+/// models served through custom gateways (`cpa`, `openrouter`, etc.) get the
+/// same implicit tail-gap learning as direct routes.
+pub fn route_caches_implicitly(provider: &str, model: &str) -> bool {
     let provider = provider.trim().to_ascii_lowercase();
-    provider.starts_with("openai")
+    if provider.starts_with("openai")
         || provider.starts_with("antigravity")
         || provider.starts_with("gemini")
+    {
+        return true;
+    }
+    if provider == "claude" || provider == "anthropic" {
+        return false;
+    }
+    implicit_model_family(model).is_some()
 }
 
 /// Clean tail gaps needed before the learned tolerance replaces the prior.
@@ -70,6 +129,7 @@ const TAIL_GAP_WINDOW: usize = 32;
 #[derive(Debug, Clone, Default)]
 pub struct TailGapModel {
     provider: String,
+    model: String,
     gaps: std::collections::VecDeque<u64>,
     prev_read: Option<u64>,
 }
@@ -81,11 +141,16 @@ impl TailGapModel {
 
     /// Allowed gap to the previous boundary before it counts as a miss.
     pub fn tolerance(&self, provider: &str) -> u64 {
-        let prior = min_missed_tokens_for_provider(provider);
-        if !provider_caches_implicitly(provider) {
+        self.tolerance_for_route(provider, "")
+    }
+
+    /// Model-aware allowed gap to the previous boundary before it counts as a miss.
+    pub fn tolerance_for_route(&self, provider: &str, model: &str) -> u64 {
+        let prior = min_missed_tokens_for_route(provider, model);
+        if !route_caches_implicitly(provider, model) {
             return prior;
         }
-        let learned_max = if self.same_provider(provider) {
+        let learned_max = if self.same_route(provider, model) {
             self.gaps.iter().copied().max()
         } else {
             None
@@ -103,29 +168,47 @@ impl TailGapModel {
 
     /// Whether a shortfall of `expected - read` is a real cache loss.
     pub fn is_miss(&self, provider: &str, expected: u64, read: u64) -> bool {
+        self.is_miss_for_route(provider, "", expected, read)
+    }
+
+    /// Model-aware version of [`Self::is_miss`].
+    pub fn is_miss_for_route(&self, provider: &str, model: &str, expected: u64, read: u64) -> bool {
         let missed = expected.saturating_sub(read);
         if missed < MIN_MISSED_TOKENS {
             return false;
         }
-        if !provider_caches_implicitly(provider) {
-            return missed >= min_missed_tokens_for_provider(provider);
+        if !route_caches_implicitly(provider, model) {
+            return missed >= min_missed_tokens_for_route(provider, model);
         }
-        if self.same_provider(provider)
+        if self.same_route(provider, model)
             && let Some(prev) = self.prev_read
             && read.saturating_add(MIN_MISSED_TOKENS) <= prev
         {
             return true;
         }
-        missed > self.tolerance(provider)
+        missed > self.tolerance_for_route(provider, model)
     }
 
     /// Record a completed request. Flagged misses never train the model.
     pub fn observe(&mut self, provider: &str, expected: u64, read: u64, flagged: bool) {
-        if !self.same_provider(provider) {
+        self.observe_for_route(provider, "", expected, read, flagged);
+    }
+
+    /// Model-aware version of [`Self::observe`].
+    pub fn observe_for_route(
+        &mut self,
+        provider: &str,
+        model: &str,
+        expected: u64,
+        read: u64,
+        flagged: bool,
+    ) {
+        if !self.same_route(provider, model) {
             self.reset();
             self.provider = provider.to_string();
+            self.model = model.to_string();
         }
-        if !flagged && expected > 0 && provider_caches_implicitly(provider) {
+        if !flagged && expected > 0 && route_caches_implicitly(provider, model) {
             self.gaps.push_back(expected.saturating_sub(read));
             if self.gaps.len() > TAIL_GAP_WINDOW {
                 self.gaps.pop_front();
@@ -134,8 +217,8 @@ impl TailGapModel {
         self.prev_read = Some(read);
     }
 
-    fn same_provider(&self, provider: &str) -> bool {
-        self.provider == provider
+    fn same_route(&self, provider: &str, model: &str) -> bool {
+        self.provider == provider && self.model == model
     }
 }
 
@@ -582,8 +665,9 @@ impl KvCacheMonitor {
             .as_ref()
             .and_then(|baseline| classify(baseline, &pending, read_tokens, &self.tail));
         if let (Some(baseline), Some(read)) = (self.baseline.as_ref(), read_tokens) {
-            self.tail.observe(
+            self.tail.observe_for_route(
                 &pending.route.provider,
+                &pending.route.model,
                 baseline.reusable_cache_tokens,
                 read,
                 miss.is_some(),
@@ -614,7 +698,12 @@ fn classify(
         return None;
     }
     let missed = expected.saturating_sub(read_tokens);
-    if !tail.is_miss(&pending.route.provider, expected, read_tokens) {
+    if !tail.is_miss_for_route(
+        &pending.route.provider,
+        &pending.route.model,
+        expected,
+        read_tokens,
+    ) {
         return None;
     }
     let reason = reason(baseline, pending, read_tokens)?;
@@ -725,544 +814,5 @@ fn reason(baseline: &Baseline, pending: &Pending, read: u64) -> Option<MissReaso
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn route() -> RequestRoute {
-        RequestRoute {
-            provider: "claude".into(),
-            model: "claude-opus".into(),
-            upstream_provider: None,
-            account: None,
-            cache_ttl_secs: Some(300),
-            ttl_is_estimate: false,
-        }
-    }
-
-    fn sig(messages: &[u64]) -> RequestSignature {
-        RequestSignature {
-            system_static_hash: 1,
-            tools_hash: 2,
-            tool_count: 3,
-            messages_hash: messages.iter().sum(),
-            message_hashes: messages.to_vec(),
-            message_count: messages.len(),
-        }
-    }
-
-    fn warm(monitor: &mut KvCacheMonitor) {
-        monitor.begin_request(route(), sig(&[10, 11]));
-        assert_eq!(
-            monitor.finish_request(50_000, Some(0)),
-            None,
-            "no baseline yet"
-        );
-    }
-
-    #[test]
-    fn account_failover_is_an_account_switch_with_from_to_detail() {
-        let mut monitor = KvCacheMonitor::new();
-        let mut fox = route();
-        fox.account = Some("fox".into());
-        monitor.begin_request(fox, sig(&[10, 11]));
-        monitor.finish_request(33_096, Some(33_000));
-        let mut otter = route();
-        otter.account = Some("otter".into());
-        monitor.begin_request(otter, sig(&[10, 11, 12]));
-        let miss = monitor.finish_request(40_204, Some(0)).expect("miss");
-        assert_eq!(miss.reason, MissReason::AccountSwitch);
-        assert!(!miss.reason.harness_caused());
-        let message = miss.message();
-        assert!(message.contains("[account_switch]"), "{message}");
-        assert!(message.contains("fox -> otter"), "{message}");
-        assert!(message.contains("~33.1K tokens"), "{message}");
-    }
-
-    #[test]
-    fn token_counts_are_human_readable() {
-        assert_eq!(format_token_count(987), "987");
-        assert_eq!(format_token_count(1_000), "1K");
-        assert_eq!(format_token_count(4_123), "4.12K");
-        assert_eq!(format_token_count(33_096), "33.1K");
-        assert_eq!(format_token_count(40_000), "40K");
-        assert_eq!(format_token_count(336_400), "336K");
-        assert_eq!(format_token_count(1_250_000), "1.25M");
-        assert_eq!(format_token_count(2_000_000), "2M");
-    }
-
-    #[test]
-    fn zero_read_detail_reports_observations_without_claiming_eviction() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        let miss = monitor.finish_request(52_000, Some(0)).expect("miss");
-        assert_eq!(miss.reason, MissReason::ZeroRead);
-        assert!(
-            miss.detail.contains("read 0 of the 50K-token prefix"),
-            "{}",
-            miss.detail
-        );
-        assert!(miss.detail.contains("TTL 5m"), "{}", miss.detail);
-        assert!(miss.detail.contains("cause unconfirmed"), "{}", miss.detail);
-        assert!(
-            miss.detail.contains("no detected change"),
-            "{}",
-            miss.detail
-        );
-        assert!(!miss.detail.contains("so the provider"), "{}", miss.detail);
-    }
-
-    #[test]
-    fn healthy_append_is_not_a_miss() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        assert_eq!(monitor.finish_request(52_000, Some(49_800)), None);
-    }
-
-    #[test]
-    fn prefix_unchanged_tag_requires_complete_matching_fingerprints() {
-        for change in [
-            "none",
-            "system",
-            "tools",
-            "tool_count",
-            "message",
-            "missing",
-            "partial",
-            "missing_system",
-            "missing_tools",
-        ] {
-            let mut monitor = KvCacheMonitor::new();
-            let mut previous = sig(&[10, 11]);
-            let mut current = sig(&[10, 11, 12]);
-            match change {
-                "system" => current.system_static_hash += 1,
-                "tools" => current.tools_hash += 1,
-                "tool_count" => current.tool_count += 1,
-                "message" => current.message_hashes[0] += 1,
-                "missing" => {
-                    previous.message_hashes.clear();
-                    current = previous.clone();
-                }
-                "partial" => {
-                    previous.message_hashes.pop();
-                    current.message_hashes.pop();
-                }
-                "missing_system" => {
-                    previous.system_static_hash = 0;
-                    current.system_static_hash = 0;
-                }
-                "missing_tools" => {
-                    previous.tools_hash = 0;
-                    current.tools_hash = 0;
-                }
-                _ => {}
-            }
-            monitor.begin_request(route(), previous);
-            assert!(monitor.finish_request(50_000, Some(0)).is_none());
-            monitor.begin_request(route(), current);
-            let miss = monitor.finish_request(52_000, Some(0)).expect("miss");
-            assert_eq!(miss.prefix_unchanged, change == "none", "{change}");
-            assert_eq!(
-                miss.message().contains("[prefix unchanged]"),
-                change == "none",
-                "{change}"
-            );
-        }
-        assert!(
-            !RequestSignature::default().checked_prefix_unchanged(&RequestSignature::default())
-        );
-    }
-
-    #[test]
-    fn small_real_loss_on_large_warm_prefix_is_not_hidden_by_percent() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(route(), sig(&[10]));
-        assert_eq!(monitor.finish_request(617_004, Some(615_629)), None);
-        monitor.begin_request(route(), sig(&[10, 11]));
-        let miss = monitor
-            .finish_request(620_252, Some(615_222))
-            .expect("real 1782-token loss");
-        assert_eq!(miss.reason, MissReason::LowRead);
-        assert_eq!(miss.missed_tokens, 1_782);
-    }
-
-    fn openai_route() -> RequestRoute {
-        RequestRoute {
-            provider: "openai-api".into(),
-            model: "gpt-5.4".into(),
-            upstream_provider: None,
-            account: None,
-            cache_ttl_secs: Some(1800),
-            ttl_is_estimate: true,
-        }
-    }
-
-    #[test]
-    fn observed_openai_partial_reads_do_not_prove_eviction_and_recover() {
-        for (baseline, input, read, next_input, next_read) in [
-            (19_970, 20_372, 4_352, 27_278, 20_352),
-            (30_379, 30_743, 20_096, 32_143, 30_336),
-        ] {
-            let mut monitor = KvCacheMonitor::new();
-            monitor.begin_request(openai_route(), sig(&[10]));
-            assert!(monitor.finish_request(baseline, Some(0)).is_none());
-            monitor.begin_request(openai_route(), sig(&[10, 11]));
-            let miss = monitor
-                .finish_request(input, Some(read))
-                .expect("partial read");
-            assert_eq!(miss.reason, MissReason::LowRead);
-            assert_eq!(miss.missed_tokens, baseline - read);
-            assert!(miss.detail.contains("cause unconfirmed"), "{}", miss.detail);
-            assert!(!miss.detail.contains("so the provider"), "{}", miss.detail);
-            monitor.begin_request(openai_route(), sig(&[10, 11, 12]));
-            assert!(
-                monitor
-                    .finish_request(next_input, Some(next_read))
-                    .is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn openai_tail_block_rounding_is_not_a_miss() {
-        // Observed: byte-identical append, 1024-token-block cache read shortfall.
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(openai_route(), sig(&[10]));
-        assert_eq!(monitor.finish_request(74_368, Some(73_344)), None);
-        monitor.begin_request(openai_route(), sig(&[10, 11]));
-        assert_eq!(monitor.finish_request(75_267, Some(73_344)), None);
-        monitor.begin_request(openai_route(), sig(&[10, 11, 12]));
-        assert_eq!(monitor.finish_request(76_900, Some(73_344)), None);
-    }
-
-    #[test]
-    fn openai_real_loss_is_still_reported() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(openai_route(), sig(&[10]));
-        monitor.finish_request(127_199, Some(127_000));
-        monitor.begin_request(openai_route(), sig(&[10, 11]));
-        let miss = monitor
-            .finish_request(128_870, Some(110_208))
-            .expect("16991-token loss");
-        assert_eq!(miss.reason, MissReason::LowRead);
-    }
-
-    fn gemini_route() -> RequestRoute {
-        RequestRoute {
-            provider: "Antigravity".into(),
-            model: "gemini-4-neon-low".into(),
-            upstream_provider: None,
-            account: None,
-            cache_ttl_secs: None,
-            ttl_is_estimate: true,
-        }
-    }
-
-    /// Replay (reusable, read) pairs; returns the indices that were flagged.
-    fn replay(monitor: &mut KvCacheMonitor, calls: &[(u64, u64)]) -> Vec<usize> {
-        let mut flagged = Vec::new();
-        let mut hashes = vec![10u64];
-        for (i, &(reusable, read)) in calls.iter().enumerate() {
-            hashes.push(100 + i as u64);
-            monitor.begin_request(gemini_route(), sig(&hashes));
-            if monitor.finish_request(reusable, Some(read)).is_some() {
-                flagged.push(i);
-            }
-        }
-        flagged
-    }
-
-    /// Real Antigravity session (2026-11-21): unchanged prefix, reads grow
-    /// every call, tail gap 826-2057 tokens. None of these is a loss.
-    const ANTIGRAVITY_SESSION: &[(u64, u64)] = &[
-        (21_135, 0),
-        (21_193, 19_078),
-        (32_053, 21_194),
-        (32_945, 30_004),
-        (34_593, 32_119),
-        (35_921, 33_114),
-        (36_353, 33_872),
-        (37_941, 34_304),
-        (39_438, 36_827),
-        (41_113, 38_405),
-        (41_439, 39_064),
-    ];
-
-    #[test]
-    fn implicit_cache_tail_gap_is_not_a_miss() {
-        let mut monitor = KvCacheMonitor::new();
-        assert_eq!(
-            replay(&mut monitor, ANTIGRAVITY_SESSION),
-            Vec::<usize>::new()
-        );
-    }
-
-    #[test]
-    fn implicit_cache_regression_is_a_miss() {
-        let mut monitor = KvCacheMonitor::new();
-        let mut calls = ANTIGRAVITY_SESSION.to_vec();
-        // Read falls back to ~the system/tools prefix: a real loss.
-        calls.push((41_800, 12_000));
-        assert_eq!(replay(&mut monitor, &calls), vec![calls.len() - 1]);
-    }
-
-    #[test]
-    fn implicit_cache_stall_is_caught_as_outlier_gap() {
-        let mut monitor = KvCacheMonitor::new();
-        let mut calls = ANTIGRAVITY_SESSION.to_vec();
-        // Reads stop growing while the conversation grows. The first stalled
-        // call is within the learned tail gap; once the gap balloons past
-        // anything this session normally shows, it is flagged.
-        calls.push((48_000, 39_064));
-        calls.push((55_000, 39_064));
-        assert_eq!(replay(&mut monitor, &calls), vec![calls.len() - 1]);
-    }
-
-    #[test]
-    fn explicit_cache_keeps_strict_boundary_check() {
-        let model = TailGapModel::default();
-        assert!(model.is_miss("claude", 40_000, 38_900));
-        assert!(!model.is_miss("claude", 40_000, 39_100));
-    }
-
-    #[test]
-    fn noise_floor_is_provider_specific() {
-        assert_eq!(
-            min_missed_tokens_for_provider("openai"),
-            OPENAI_MIN_MISSED_TOKENS
-        );
-        assert_eq!(
-            min_missed_tokens_for_provider("OpenAI"),
-            OPENAI_MIN_MISSED_TOKENS
-        );
-        assert_eq!(
-            min_missed_tokens_for_provider("openai-oauth"),
-            OPENAI_MIN_MISSED_TOKENS
-        );
-        assert_eq!(min_missed_tokens_for_provider("claude"), MIN_MISSED_TOKENS);
-        assert_eq!(
-            min_missed_tokens_for_provider("Antigravity"),
-            GEMINI_MIN_MISSED_TOKENS
-        );
-        assert_eq!(
-            min_missed_tokens_for_provider("gemini"),
-            GEMINI_MIN_MISSED_TOKENS
-        );
-    }
-
-    #[test]
-    fn previous_cache_creation_is_reusable_but_uncached_tail_is_not() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(route(), sig(&[10]));
-        assert_eq!(monitor.finish_request(615_629 + 1_375, Some(615_629)), None);
-        monitor.begin_request(route(), sig(&[10, 11]));
-        assert_eq!(monitor.finish_request(617_004 + 3_248, Some(617_004)), None);
-    }
-
-    #[test]
-    fn modified_prefix_is_a_harness_miss() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 99, 12]));
-        let miss = monitor.finish_request(52_000, Some(4_000)).expect("miss");
-        assert_eq!(miss.reason, MissReason::PrefixChanged);
-        assert!(miss.reason.harness_caused());
-        assert_eq!(miss.missed_tokens, 46_000);
-        assert!(miss.message().contains("~46K tokens resent"));
-    }
-
-    #[test]
-    fn tools_change_is_classified_even_when_read_looks_ok() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        let mut changed = sig(&[10, 11, 12]);
-        changed.tools_hash = 7;
-        monitor.begin_request(route(), changed);
-        let miss = monitor.finish_request(52_000, Some(47_000)).expect("miss");
-        assert_eq!(miss.reason, MissReason::ToolsChanged);
-    }
-
-    #[test]
-    fn model_switch_is_not_harness_caused() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        let mut switched = route();
-        switched.model = "claude-sonnet".into();
-        monitor.begin_request(switched, sig(&[10, 11, 12]));
-        let miss = monitor.finish_request(52_000, Some(0)).expect("miss");
-        assert_eq!(miss.reason, MissReason::ModelSwitch);
-        assert!(!miss.reason.harness_caused());
-    }
-
-    #[test]
-    fn missing_cache_telemetry_never_reports() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[99]));
-        assert_eq!(monitor.finish_request(52_000, None), None);
-    }
-
-    #[test]
-    fn native_compaction_zero_read_is_an_expected_refresh() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request(route(), sig(&[10, 11]));
-        monitor.finish_request(216_517, Some(216_064));
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        monitor.note_provider_compaction();
-        let miss = monitor.finish_request(204_393, Some(0)).expect("refresh");
-        assert_eq!(miss.reason, MissReason::Compaction);
-        assert_eq!(miss.expected_tokens, 216_517);
-        assert_eq!(miss.read_tokens, 0);
-        assert_eq!(
-            miss.documented_cause.as_deref(),
-            Some("provider_auto_compaction")
-        );
-        assert!(!miss.reason.harness_caused());
-        assert!(
-            miss.message()
-                .starts_with("KV cache refresh [provider_auto_compaction]")
-        );
-        assert!(!miss.message().contains("likely a harness bug"));
-        assert!(miss.message().contains("rebuilding cache is expected"));
-        assert!(
-            miss.message()
-                .contains("previous reusable prefix ~217K tokens")
-        );
-        assert!(!miss.message().contains("tokens resent"));
-
-        // Evidence belongs to this response only. A subsequent unexplained
-        // zero read must still be reported, even after a compacted response.
-        monitor.begin_request(route(), sig(&[10, 11, 12, 13]));
-        let miss = monitor.finish_request(205_000, Some(0)).expect("real miss");
-        assert_eq!(miss.reason, MissReason::ZeroRead);
-        assert_eq!(miss.documented_cause, None);
-    }
-
-    #[test]
-    fn compaction_does_not_hide_independent_changes() {
-        for expected in [
-            MissReason::ModelSwitch,
-            MissReason::SystemChanged,
-            MissReason::ToolsChanged,
-        ] {
-            let mut monitor = KvCacheMonitor::new();
-            warm(&mut monitor);
-            let mut next_route = route();
-            let mut next_sig = sig(&[99]);
-            match expected {
-                MissReason::ModelSwitch => next_route.model = "other".into(),
-                MissReason::SystemChanged => next_sig.system_static_hash += 1,
-                MissReason::ToolsChanged => next_sig.tools_hash += 1,
-                _ => unreachable!(),
-            }
-            monitor.begin_request(next_route, next_sig);
-            monitor.note_provider_compaction();
-            let miss = monitor.finish_request(20_000, Some(0)).expect("miss");
-            assert_eq!(miss.reason, expected);
-        }
-    }
-
-    #[test]
-    fn compaction_evidence_does_not_survive_retry_or_reset() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        monitor.note_provider_compaction();
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        assert_eq!(
-            monitor.finish_request(52_000, Some(0)).unwrap().reason,
-            MissReason::ZeroRead
-        );
-        monitor.note_provider_compaction(); // No pending request: no effect.
-        monitor.reset();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        assert_eq!(
-            monitor.finish_request(52_000, Some(0)).unwrap().reason,
-            MissReason::ZeroRead
-        );
-    }
-
-    #[test]
-    fn compaction_without_reported_loss_is_not_a_miss() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.begin_request(route(), sig(&[10, 11, 12]));
-        monitor.note_provider_compaction();
-        assert_eq!(monitor.finish_request(52_000, Some(50_000)), None);
-        monitor.begin_request(route(), sig(&[99]));
-        monitor.note_provider_compaction();
-        assert_eq!(monitor.finish_request(20_000, None), None);
-    }
-
-    #[test]
-    fn reset_drops_baseline() {
-        let mut monitor = KvCacheMonitor::new();
-        warm(&mut monitor);
-        monitor.reset();
-        monitor.begin_request(route(), sig(&[99]));
-        assert_eq!(monitor.finish_request(52_000, Some(0)), None);
-    }
-
-    #[test]
-    fn utc_midnight_straddle_is_a_provider_daily_rollover() {
-        // Real incident: 621K-token prefix, 31K read after crossing 00:00 UTC.
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request_on_day(route(), sig(&[10, 11]), 20_744);
-        monitor.finish_request(621_788, Some(620_865));
-        monitor.begin_request_on_day(route(), sig(&[10, 11, 12]), 20_745);
-        let miss = monitor.finish_request(622_773, Some(31_075)).expect("miss");
-        assert_eq!(miss.reason, MissReason::DailyRollover);
-        assert!(!miss.reason.harness_caused());
-        assert_eq!(
-            miss.documented_cause.as_deref(),
-            Some("provider_daily_rollover")
-        );
-        assert!(
-            miss.message()
-                .starts_with("KV cache refresh [provider_daily_rollover]")
-        );
-    }
-
-    #[test]
-    fn harness_changes_still_win_over_daily_rollover() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request_on_day(route(), sig(&[10, 11]), 1);
-        monitor.finish_request(50_000, Some(50_000));
-        monitor.begin_request_on_day(route(), sig(&[10, 99, 12]), 2);
-        let miss = monitor.finish_request(52_000, Some(2_000)).expect("miss");
-        assert_eq!(miss.reason, MissReason::PrefixChanged);
-    }
-
-    #[test]
-    fn same_utc_day_low_read_is_not_attributed_to_rollover() {
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request_on_day(route(), sig(&[10, 11]), 5);
-        monitor.finish_request(50_000, Some(50_000));
-        monitor.begin_request_on_day(route(), sig(&[10, 11, 12]), 5);
-        let miss = monitor.finish_request(52_000, Some(2_000)).expect("miss");
-        assert_eq!(miss.reason, MissReason::LowRead);
-    }
-
-    #[test]
-    fn non_anthropic_day_change_is_not_attributed_to_rollover() {
-        let mut openai = route();
-        openai.provider = "openrouter".into();
-        let mut monitor = KvCacheMonitor::new();
-        monitor.begin_request_on_day(openai.clone(), sig(&[10, 11]), 5);
-        monitor.finish_request(50_000, Some(50_000));
-        monitor.begin_request_on_day(openai, sig(&[10, 11, 12]), 6);
-        let miss = monitor.finish_request(52_000, Some(2_000)).expect("miss");
-        assert_eq!(miss.reason, MissReason::LowRead);
-    }
-
-    #[test]
-    fn utc_day_boundaries() {
-        use std::time::{Duration, UNIX_EPOCH};
-        assert_eq!(utc_day_of(UNIX_EPOCH + Duration::from_secs(86_399)), 0);
-        assert_eq!(utc_day_of(UNIX_EPOCH + Duration::from_secs(86_400)), 1);
-        assert_eq!(utc_day_of(UNIX_EPOCH - Duration::from_secs(1)), -1);
-    }
-}
+#[path = "kv_cache_monitor_tests.rs"]
+mod tests;

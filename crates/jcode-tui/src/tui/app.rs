@@ -2407,16 +2407,10 @@ impl App {
             return;
         };
         let missed_tokens = expected_tokens.saturating_sub(read_tokens);
-        let is_miss =
-            self.kv_cache
-                .kv_cache_tail
-                .is_miss(&request.provider, expected_tokens, read_tokens);
-        self.kv_cache.kv_cache_tail.observe(
-            &request.provider,
-            expected_tokens,
-            read_tokens,
-            is_miss,
-        );
+        let tail = &mut self.kv_cache.kv_cache_tail;
+        let (provider, model) = (&request.provider, &request.model);
+        let is_miss = tail.is_miss_for_route(provider, model, expected_tokens, read_tokens);
+        tail.observe_for_route(provider, model, expected_tokens, read_tokens, is_miss);
         if !is_miss {
             return;
         }
@@ -2654,9 +2648,12 @@ impl App {
         if read_tokens == 0 {
             return KvCacheMissReason::ZeroRead;
         }
+        let tolerance = self
+            .kv_cache
+            .kv_cache_tail
+            .tolerance_for_route(&request.provider, &request.model);
         if optimal_pct < Self::KV_CACHE_OPTIMAL_OK_PCT
-            || baseline.input_tokens.saturating_sub(read_tokens)
-                > self.kv_cache.kv_cache_tail.tolerance(&request.provider)
+            || baseline.input_tokens.saturating_sub(read_tokens) > tolerance
         {
             return KvCacheMissReason::LowRead;
         }
