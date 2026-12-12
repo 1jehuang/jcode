@@ -126,6 +126,8 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
     for message in [
         "hosted turn outcome unknown: lost submission response",
         "turn failed (409 Conflict): session already has an active turn",
+        "turn failed (409 Conflict): session already owned or unavailable",
+        "turn failed (409 Conflict): invalid or unavailable handoff",
     ] {
         let mut app = create_test_app();
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -137,17 +139,46 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
             crate::protocol::ServerEvent::Error {
                 id: 11,
                 message: message.to_string(),
-                retry_after_secs: None,
+                retry_after_secs: Some(5),
             },
             &mut remote,
         );
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
         assert!(
             app.display_messages()
                 .iter()
                 .any(|m| m.content.contains("Check the session"))
         );
+    }
+}
+
+#[test]
+fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
+    for message in [
+        "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
+        "The selected account is missing from the cloud vault. Check /login.",
+        "No AI provider account is signed in on this machine.",
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 11,
+                message: message.into(),
+                retry_after_secs: None,
+            },
+            &mut remote,
+        );
+        assert_eq!(app.input, "original");
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
     }
 }
 

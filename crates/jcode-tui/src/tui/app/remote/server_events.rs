@@ -1140,15 +1140,34 @@ fn handle_server_event_inner(
                 crate::auth::refresh_state::error_is_permanent_rejection(&message);
             let is_definitive_exhaustion =
                 jcode_provider_core::is_definitive_usage_exhaustion(&message);
-            let reset_duration =
-                if is_failover_prompt || is_permanent_refresh_rejection || is_definitive_exhaustion
-                {
-                    None
-                } else {
-                    retry_after_secs
-                        .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
-                        .or_else(|| parse_rate_limit_error(&message))
-                };
+            // Ownership is session-scoped, not provider-scoped. A reload can
+            // reconnect to a new generation while the old one still owns it.
+            let uncertain = message.contains("hosted turn outcome unknown:")
+                || [
+                    "session already has an active turn",
+                    "session already owned or unavailable",
+                    "invalid or unavailable handoff",
+                ]
+                .iter()
+                .any(|reason| message.contains(&format!("turn failed (409 Conflict): {reason}")));
+            let cancelled = message.contains("turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled");
+            // The serverless client already attempted a vault refresh once.
+            let missing_login = message
+                .contains("selected account is missing from the cloud vault")
+                || message.contains("No AI provider account is signed in on this machine");
+            let reset_duration = if uncertain
+                || cancelled
+                || missing_login
+                || is_failover_prompt
+                || is_permanent_refresh_rejection
+                || is_definitive_exhaustion
+            {
+                None
+            } else {
+                retry_after_secs
+                    .map(|secs| Duration::from_secs(secs.min(MAX_TURN_HOLD_SECS)))
+                    .or_else(|| parse_rate_limit_error(&message))
+            };
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
@@ -1222,17 +1241,16 @@ fn handle_server_event_inner(
             }
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
-            if message.contains("hosted turn outcome unknown:")
-                || message
-                    .contains("turn failed (409 Conflict): session already has an active turn")
-            {
+            if uncertain || cancelled || missing_login {
                 app.restore_terminal_remote_retry_input();
                 app.clear_pending_remote_retry();
                 crate::tui::app::commands::disable_auto_poke(app);
                 app.overnight_auto_poke = None;
-                app.push_display_message(DisplayMessage::system(
-                    "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically.".to_string(),
-                ));
+                if uncertain {
+                    app.push_display_message(DisplayMessage::system(
+                        "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically.".to_string(),
+                    ));
+                }
                 return false;
             }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
