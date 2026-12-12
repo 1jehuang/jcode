@@ -1,6 +1,7 @@
 use super::tests::{STDOUT_SWAP_LOCK, turn_envelope};
 use super::*;
 use crate::protocol::ServerEvent;
+#[cfg(unix)]
 use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
