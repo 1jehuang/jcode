@@ -75,3 +75,40 @@ fn cross_process_lock_sidecar_is_stable_and_blocks() {
     let saved: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(saved.provider.default_model.as_deref(), Some("m3"));
 }
+
+#[test]
+fn lock_spans_load_and_save_so_a_concurrent_writer_is_not_clobbered() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("JCODE_HOME", home.path());
+    let path = home.path().join("config.toml");
+    std::fs::write(&path, "[provider]\ndefault_model = \"m0\"\n").unwrap();
+
+    // Simulate a second process holding the sidecar lock and rewriting the
+    // file mid-transaction, exactly as the shared daemon would between its
+    // own load and save. The setter must acquire the lock BEFORE loading, so
+    // its load waits for the release and picks up the daemon's field; taking
+    // the lock only inside save() would let the stale load win and silently
+    // drop display.centered on the rename.
+    let holder = crate::auth::account_store::lock_store(home.path(), "config.toml").unwrap();
+    let writer = std::thread::spawn(move || {
+        Config::set_default_model_only(Some("m1")).unwrap();
+    });
+    // Give the writer time to reach its blocking point (the lock in the fixed
+    // shape, save's flock in the old one) before rewriting under our guard.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::fs::write(
+        &path,
+        "[display]\ncentered = true\n[provider]\ndefault_model = \"m0\"\n",
+    )
+    .unwrap();
+    drop(holder);
+    writer.join().unwrap();
+
+    let saved: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.provider.default_model.as_deref(), Some("m1"));
+    assert!(
+        saved.display.centered,
+        "the concurrent writer's unrelated field must survive the setter's save"
+    );
+}
