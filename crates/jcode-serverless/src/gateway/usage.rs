@@ -338,7 +338,7 @@ impl Drop for Reservation {
 
 /// Covers the entire executor future, including tools and cancellation by dropping it.
 /// No accounting files or timers are created for local execution.
-pub(super) async fn meter<T>(
+pub async fn meter<T>(
     ctx: &TenantContext,
     future: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {

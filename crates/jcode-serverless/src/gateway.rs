@@ -36,6 +36,7 @@ pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
 mod usage;
+pub use usage::meter as meter_worker;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_interleave_taker,
     live_text_reporter, live_usage_reporter, report_live_usage,

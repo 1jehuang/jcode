@@ -236,3 +236,22 @@ are unknown. Disk bytes are not converted to RAM or included in the USD/hour.
 ### Optional idle worker auto-close
 
 Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.
+
+### Hosted swarm coordination
+
+The agent gateway binds the native `swarm` tool to the authenticated tenant and
+root session, not a workstation daemon. A worker requires a live attached device
+and stays pinned to that named environment across reconnects. It inherits the
+provider route, runs with a restricted tool set, and consumes the same tenant's
+session-hour allowance. At most eight workers per tenant per gateway run at once.
+Only the coordinator can spawn, stop and wait. List, status and direct messages
+are room-local. Cross-room targeting, model overrides and nested spawn are not
+supported. Todo lanes use the normal worker link and mirror.
+
+Membership, results, pending waits and offline coordinator notices live under
+`<tenant>/swarms/`. A room lease prevents concurrent generations writing the
+same journal. A cold restart reports interrupted work rather than replaying
+workspace operations. Active agents receive queue notifications. An offline
+coordinator receives queued notices on its next turn, not an unsolicited billable
+model call. Stopping a worker cancels its agent future, not already dispatched
+external side effects.
