@@ -24,6 +24,7 @@ const MAX_FOLD_RATIO: f64 = 0.6;
 const OUTLIER_MAD_FACTOR: f64 = 3.5;
 /// Ledger cap before oldest entries get pruned.
 const LEDGER_PRUNE_TRIGGER_BYTES: u64 = 256 * 1024 * 1024;
+const LEDGER_PRUNE_INTERVAL: u64 = 16;
 const LEDGER_PRUNE_TARGET_BYTES: u64 = 200 * 1024 * 1024;
 /// Cap on content returned by `expand_ref`.
 const EXPAND_CAP_BYTES: usize = 512 * 1024;
@@ -196,14 +197,21 @@ fn ledger_dir() -> Option<PathBuf> {
 }
 
 /// Store the original under its content address, then prune best-effort.
+/// The prune walk only runs every Nth store and on the first store of the
+/// process; walking the ledger directory on every store is wasted work when
+/// the cap-based trigger almost never fires.
 fn store_original(base: &Path, output: &str) -> Option<String> {
+    static STORES_SINCE_PRUNE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let digest = sha256_hex(output.as_bytes());
     let ref_id = format!("{}-{}.txt", &digest[..16], output.len());
     let path = base.join(&ref_id);
     if !path.exists() {
         std::fs::write(&path, output).ok()?;
     }
-    prune_ledger(base);
+    let count = STORES_SINCE_PRUNE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if count % LEDGER_PRUNE_INTERVAL == 0 {
+        prune_ledger(base);
+    }
     Some(ref_id)
 }
 
@@ -341,9 +349,10 @@ fn sample_json_array(text: &str) -> Option<String> {
 
 /// Indices of rows that are numeric outliers or carry an error-shaped key.
 fn outlier_indices(arr: &[serde_json::Value]) -> Vec<usize> {
+    let stats = numeric_field_stats(arr);
     let mut out = Vec::new();
     for (idx, row) in arr.iter().enumerate() {
-        if row_has_error_shape(row) || row_is_numeric_outlier(row, arr) {
+        if row_has_error_shape(row) || row_is_numeric_outlier(row, &stats) {
             out.push(idx);
         }
     }
@@ -377,19 +386,28 @@ fn row_has_error_shape(row: &serde_json::Value) -> bool {
     })
 }
 
-/// MAD-based outlier test per numeric field, compared across all rows.
-fn row_is_numeric_outlier(row: &serde_json::Value, arr: &[serde_json::Value]) -> bool {
-    let Some(obj) = row.as_object() else {
-        return false;
-    };
-    for (key, val) in obj {
-        let Some(value) = val.as_f64() else {
+/// Per-field (median, MAD) computed once per array; row checks then become
+/// O(fields) instead of re-collecting and re-sorting all samples per row.
+struct FieldStats {
+    median: f64,
+    mad: f64,
+}
+
+fn numeric_field_stats(arr: &[serde_json::Value]) -> std::collections::HashMap<String, FieldStats> {
+    let mut samples_by_key: std::collections::HashMap<String, Vec<f64>> =
+        std::collections::HashMap::new();
+    for row in arr {
+        let Some(obj) = row.as_object() else {
             continue;
         };
-        let mut samples: Vec<f64> = arr
-            .iter()
-            .filter_map(|other| other.get(key)?.as_f64())
-            .collect();
+        for (key, val) in obj {
+            if let Some(value) = val.as_f64() {
+                samples_by_key.entry(key.clone()).or_default().push(value);
+            }
+        }
+    }
+    let mut stats = std::collections::HashMap::new();
+    for (key, mut samples) in samples_by_key {
         if samples.len() < JSON_ARRAY_MIN_ITEMS {
             continue;
         }
@@ -398,7 +416,27 @@ fn row_is_numeric_outlier(row: &serde_json::Value, arr: &[serde_json::Value]) ->
         let mut deviations: Vec<f64> = samples.iter().map(|s| (s - median).abs()).collect();
         deviations.sort_by(|a, b| a.total_cmp(b));
         let mad = deviations[deviations.len() / 2];
-        if mad > 0.0 && (value - median).abs() > OUTLIER_MAD_FACTOR * mad {
+        stats.insert(key, FieldStats { median, mad });
+    }
+    stats
+}
+
+/// MAD-based outlier test per numeric field, compared across all rows.
+fn row_is_numeric_outlier(
+    row: &serde_json::Value,
+    stats: &std::collections::HashMap<String, FieldStats>,
+) -> bool {
+    let Some(obj) = row.as_object() else {
+        return false;
+    };
+    for (key, val) in obj {
+        let Some(value) = val.as_f64() else {
+            continue;
+        };
+        let Some(FieldStats { median, mad }) = stats.get(key) else {
+            continue;
+        };
+        if *mad > 0.0 && (value - median).abs() > OUTLIER_MAD_FACTOR * *mad {
             return true;
         }
     }
@@ -704,15 +742,24 @@ mod tests {
             .map(|i| serde_json::json!({ "name": format!("row-{i}") }))
             .collect();
         // No numeric fields at all: no outlier detection applies.
-        assert!(!row_is_numeric_outlier(&rows[0], &rows));
+        assert!(!row_is_numeric_outlier(
+            &rows[0],
+            &numeric_field_stats(&rows)
+        ));
         let mixed: Vec<serde_json::Value> = (0..30)
             .map(|i| serde_json::json!({ "v": i, "rare": if i < 5 { 1 } else { 0 } }))
             .collect();
         // `rare` is zero for most rows, so its MAD is 0 and no row can be
         // an outlier on that field regardless of its value.
-        assert!(!row_is_numeric_outlier(&mixed[0], &mixed));
+        assert!(!row_is_numeric_outlier(
+            &mixed[0],
+            &numeric_field_stats(&mixed)
+        ));
         let non_obj_rows: Vec<serde_json::Value> = (0..30).map(|i| serde_json::json!(i)).collect();
-        assert!(!row_is_numeric_outlier(&non_obj_rows[0], &non_obj_rows));
+        assert!(!row_is_numeric_outlier(
+            &non_obj_rows[0],
+            &numeric_field_stats(&non_obj_rows)
+        ));
     }
 
     #[test]
@@ -880,7 +927,10 @@ mod tests {
             .collect();
         // `name` and `nested` are non-numeric and must be skipped; `id` is a
         // tight sequence, so no row is an outlier.
-        assert!(!row_is_numeric_outlier(&rows[0], &rows));
+        assert!(!row_is_numeric_outlier(
+            &rows[0],
+            &numeric_field_stats(&rows)
+        ));
 
         // A numeric field present in too few rows is too sparse to judge.
         let sparse: Vec<serde_json::Value> = (0..30)
@@ -892,7 +942,10 @@ mod tests {
                 row
             })
             .collect();
-        assert!(!row_is_numeric_outlier(&sparse[0], &sparse));
+        assert!(!row_is_numeric_outlier(
+            &sparse[0],
+            &numeric_field_stats(&sparse)
+        ));
     }
 
     #[test]
