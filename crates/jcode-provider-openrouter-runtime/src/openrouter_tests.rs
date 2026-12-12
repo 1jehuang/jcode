@@ -3563,10 +3563,9 @@ fn content_length_of(headers: &[u8]) -> usize {
             .to_ascii_lowercase()
             .strip_prefix("content-length:")
             .map(str::trim)
+            && let Ok(len) = value.parse::<usize>()
         {
-            if let Ok(len) = value.parse::<usize>() {
-                return len;
-            }
+            return len;
         }
     }
     0
