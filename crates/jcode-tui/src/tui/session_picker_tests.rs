@@ -1935,9 +1935,17 @@ fn preview_transcript_hash_ignores_picker_metadata() {
 #[test]
 fn test_preview_is_left_aligned_independently_of_chat_markdown_context() {
     let _env_lock = crate::storage::lock_test_env();
+    let _render_state = crate::tui::ui::render_state_test_lock();
     for width in [60, 100] {
         let mut reference = None;
         for centered in [false, true] {
+            // Rendering marks changelog entries as seen, so re-seed the fixture
+            // before every draw to keep both renders byte-identical. The guard
+            // clears the override when the pass ends, even on panic.
+            let _changelog =
+                crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(vec![
+                    "Deterministic preview changelog fixture".to_string(),
+                ]);
             markdown::with_center_code_blocks(centered, || {
                 let mut session =
                     make_session("alignment", "alignment", false, SessionStatus::Closed);
@@ -1950,6 +1958,9 @@ fn test_preview_is_left_aligned_independently_of_chat_markdown_context() {
                 let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
                 // Exercise both the initial render and a cached redraw.
                 for _ in 0..2 {
+                    crate::tui::ui::header::set_unseen_changelog_entries_override_for_tests(Some(
+                        vec!["Deterministic preview changelog fixture".to_string()],
+                    ));
                     terminal
                         .draw(|frame| picker.render_preview(frame, frame.area()))
                         .expect("render preview");
