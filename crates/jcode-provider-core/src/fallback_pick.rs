@@ -34,6 +34,16 @@ pub fn model_generation_rank(model: &str) -> usize {
     // Reserve a bounded range before curated ranks for future GPT generations.
     // Parse numeric components, not lexicographic strings (6.10 > 6.2).
     const CURATED_BASE: usize = 1_000_000;
+    // The catalog puts the configured default first, not necessarily the
+    // newest release. Rank newer flagships numerically whether bundled or
+    // discovered, leaving older and specialized models in curated order.
+    if let (Some(version), Some(default)) = (
+        frontier_gpt_version(normalized),
+        frontier_gpt_version(crate::DEFAULT_OPENAI_MODEL),
+    ) && version > default
+    {
+        return CURATED_BASE - 1 - (version.0 * 1000 + version.1);
+    }
     let position = |catalog: &[&str]| {
         catalog.iter().position(|candidate| {
             crate::model_id::strip_date_suffix(&crate::model_id::canonical(candidate))
@@ -44,15 +54,6 @@ pub fn model_generation_rank(model: &str) -> usize {
         position(crate::ALL_CLAUDE_MODELS).or_else(|| position(crate::ALL_OPENAI_MODELS))
     {
         return CURATED_BASE + position;
-    }
-    if let Some(version) = frontier_gpt_version(normalized) {
-        let newest_bundled = crate::ALL_OPENAI_MODELS
-            .iter()
-            .filter_map(|model| frontier_gpt_version(model))
-            .max();
-        if newest_bundled.is_some_and(|bundled| version > bundled) {
-            return CURATED_BASE - 1 - (version.0 * 1000 + version.1);
-        }
     }
     usize::MAX
 }
@@ -647,7 +648,12 @@ mod unified_rank_tests {
     fn discovered_future_frontier_wins_in_both_fallback_paths() {
         // These models need not exist in the bundled arrays. Routes represent
         // the live discovery output consumed by the TUI and server.
-        for future in ["gpt-6.2-astra", "gpt-42.7-aurora", "openai/gpt-42.7-aurora"] {
+        for future in [
+            "gpt-6.3-astra",
+            "gpt-6.2-astra",
+            "gpt-42.7-aurora",
+            "openai/gpt-42.7-aurora",
+        ] {
             let routes = vec![
                 route("gpt-6.1-sol", "openai-oauth@fox"),
                 route(future, "openai-oauth@fox"),
@@ -667,6 +673,30 @@ mod unified_rank_tests {
                 "{future}"
             );
         }
+    }
+
+    #[test]
+    fn serverless_keeps_astra_on_the_next_account_when_available() {
+        let mut routes = vec![
+            route("gpt-6.3-astra", "openai-oauth@spent"),
+            route("gpt-6.1-sol", "openai-oauth@fox"),
+            route("gpt-6.3-astra", "openai-oauth@fox"),
+        ];
+        let rank = |routes: &[ModelRoute]| {
+            rank_fallback_routes(
+                routes,
+                "gpt-6.3-astra",
+                "serverless",
+                "openai-oauth@spent",
+                FallbackPickOptions {
+                    credential_failure: true,
+                },
+                &["openai:fox".into()],
+            )
+        };
+        assert_eq!(rank(&routes), vec![2, 1]);
+        routes[2].available = false;
+        assert_eq!(rank(&routes), vec![1]);
     }
 
     #[test]
