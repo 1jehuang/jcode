@@ -14,6 +14,9 @@ set -uo pipefail
 MIN_AGE=${MIN_AGE:-3600}
 DRY_RUN=${DRY_RUN:-0}
 SYSTEMD=/etc/systemd/system
+# Serialize with cutover so a temporarily superseded generation cannot be retired.
+exec 9>>/run/jcode-serverless-roll.lock || exit 1
+flock -n 9 || exit 0
 
 current=$(iptables -w 10 -t nat -S OUTPUT | grep -- '--dport 8788' | grep -m1 -oE -- '--to-ports [0-9]+' | awk '{print $2}')
 if [ -z "$current" ]; then
@@ -40,6 +43,26 @@ for unit in $units; do
   conns=$(ss -tnH state established "( sport = :$port )" | wc -l)
   if [ "$conns" -ne 0 ]; then
     echo "kept $unit: $conns connection(s) on port $port"
+    continue
+  fi
+  # A disconnected SSE client need not mean its agent has finished. Check
+  # authenticated telemetry and pinned swarm rooms before retiring a binary.
+  if ! python3 -I - "$unit" "$port" <<'PYTHON'
+import http.client, json, pathlib, subprocess, sys
+unit, port = sys.argv[1:]
+pid = subprocess.check_output(['systemctl','show','-p','MainPID','--value',unit],text=True).strip()
+proc = pathlib.Path('/proc') / pid
+env = dict(line.split(b'=',1) for line in (proc/'environ').read_bytes().split(b'\0') if b'=' in line)
+if any('/swarms/' in str(f.resolve()) and f.name.isdigit() and str(f.resolve()).endswith('.lock') for f in (proc/'fd').iterdir()):
+    sys.exit(1)
+c = http.client.HTTPConnection('127.0.0.1', int(port), timeout=5)
+c.request('GET','/v1/admin/status',headers={'X-Jcode-Admin-Token':env[b'JCODE_ADMIN_TOKEN']})
+r = c.getresponse()
+if r.status != 200 or json.load(r)['active_turns'] != 0:
+    sys.exit(1)
+PYTHON
+  then
+    echo "kept $unit: busy or unable to verify drain"
     continue
   fi
   # Switch units whose script redirects 8788 to this port.
