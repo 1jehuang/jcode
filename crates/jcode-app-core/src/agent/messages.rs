@@ -41,11 +41,26 @@ impl Agent {
                 &allow.iter().cloned().collect(),
             )),
         };
-        // Persist the restriction so a revived or resumed worker keeps it.
-        if let Some(names) = names.as_ref() {
-            let mut persisted: Vec<String> = names.iter().cloned().collect();
+        // Persist the definition's allowlist as the session's creation ceiling
+        // so a revived or resumed worker keeps it and every dispatch path
+        // enforces it. It is the exact-name intersection with any ceiling the
+        // session already has, so a definition can only lower that ceiling.
+        if let Some(allow) = allow {
+            let mut persisted: Vec<String> = match self.session.tool_allowlist.as_ref() {
+                Some(ceiling) => allow
+                    .iter()
+                    .filter(|name| ceiling.contains(name))
+                    .cloned()
+                    .collect(),
+                None => allow.to_vec(),
+            };
             persisted.sort();
+            persisted.dedup();
             self.session.tool_allowlist = Some(persisted);
+            crate::tool::install_creation_ceiling(
+                &self.session.id,
+                self.session.tool_allowlist.as_deref(),
+            );
         }
         // Names alone cannot express "all MCP tools except one": the `mcp`
         // entry stays allowed, so keep the deny list as live and saved policy.

@@ -446,7 +446,15 @@ impl Agent {
 
     pub(crate) fn set_creation_tool_allowlist(&mut self, names: Vec<String>) -> Result<()> {
         self.invalidate_sdk_tools();
-        self.session.tool_allowlist = Some(names);
+        // Never widen a ceiling the session already has (for example one an
+        // agent definition set): keep only the names both lists carry.
+        self.session.tool_allowlist = Some(match self.session.tool_allowlist.take() {
+            Some(existing) => names
+                .into_iter()
+                .filter(|name| existing.contains(name))
+                .collect(),
+            None => names,
+        });
         crate::tool::install_creation_ceiling(
             &self.session.id,
             self.session.tool_allowlist.as_deref(),

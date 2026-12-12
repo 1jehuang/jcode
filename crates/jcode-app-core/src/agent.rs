@@ -536,16 +536,10 @@ impl Agent {
         } else {
             crate::config::config().tools.selection()
         };
-        // A restriction an agent definition put on this session survives a
-        // resume, and only ever narrows the selection.
-        let allowed_tools = match (&session.tool_allowlist, tool_selection.allowed_tools) {
-            (Some(restricted), Some(selected)) => Some(crate::tool::intersect_allowed(
-                &selected,
-                &restricted.iter().cloned().collect(),
-            )),
-            (Some(restricted), None) => Some(restricted.iter().cloned().collect()),
-            (None, selected) => selected,
-        };
+        // The allowlist a definition narrowed survives a resume through the
+        // session's creation ceiling (installed by `build_base`). Only the
+        // deny list needs to rejoin the disabled set here.
+        let allowed_tools = tool_selection.allowed_tools;
         let mut disabled_tools = tool_selection.disabled_tools;
         if let Some(denied) = &session.tool_denylist {
             disabled_tools.extend(denied.iter().cloned());

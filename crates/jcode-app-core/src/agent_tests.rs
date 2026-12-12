@@ -380,6 +380,57 @@ async fn narrowing_never_grants_mcp_tools_the_operator_excluded() {
     assert!(allowed(&resumed_id, "mcp__server__safe"));
 }
 
+#[tokio::test]
+async fn definition_allowlist_and_denylist_never_widen_the_creation_ceiling() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let effective = |id: &str, name: &str| {
+        crate::tool::creation_allows(id, name)
+            && crate::tool::session_tool_policy_allows_tool_for_test(id, name).unwrap_or(true)
+    };
+
+    // The definition names `write`, which the creation ceiling excludes.
+    let mut session = Session::create(None, None);
+    session.tool_allowlist = Some(owned(&["read", "bash"]));
+    let id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider.clone(), registry.clone(), session, None);
+    agent
+        .narrow_tools(Some(&owned(&["read", "write"])), &owned(&["bash"]))
+        .await;
+    assert!(effective(&id, "read"));
+    assert!(!effective(&id, "write"), "definition widened the ceiling");
+    assert!(!effective(&id, "bash"), "denied tool is outside the allowlist");
+    assert_eq!(agent.session.tool_allowlist, Some(owned(&["read"])));
+    // Setting a creation ceiling afterwards cannot widen it either.
+    agent
+        .set_creation_tool_allowlist(owned(&["read", "write", "bash"]))
+        .unwrap();
+    assert_eq!(agent.session.tool_allowlist, Some(owned(&["read"])));
+    assert!(!effective(&id, "write"));
+
+    // A denied tool inside the ceiling is refused, the rest stays available.
+    let mut session = Session::create(None, None);
+    session.tool_allowlist = Some(owned(&["read", "bash"]));
+    let id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider.clone(), registry.clone(), session, None);
+    agent.narrow_tools(None, &owned(&["bash"])).await;
+    assert!(crate::tool::creation_allows(&id, "bash"));
+    assert!(!effective(&id, "bash"), "denylisted tool inside the ceiling");
+    assert!(effective(&id, "read"));
+    assert!(!effective(&id, "write"));
+
+    // A resumed worker keeps the ceiling and the deny list.
+    let saved = agent.session.clone();
+    drop(agent);
+    let resumed_id = saved.id.clone();
+    let _resumed = Agent::new_with_session(provider, registry, saved, None);
+    assert!(effective(&resumed_id, "read"));
+    assert!(!effective(&resumed_id, "bash"));
+    assert!(!effective(&resumed_id, "write"));
+}
+
 #[test]
 fn agent_drop_removes_its_configured_session_tool_policy() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
