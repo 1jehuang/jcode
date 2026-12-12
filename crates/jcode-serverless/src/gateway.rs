@@ -91,6 +91,7 @@ fn admin_session_path(storage_root: &std::path::Path, rest: &str) -> Option<std:
 fn admin_transcript_view(
     transcript: Option<Vec<u8>>,
     checkpoint: Option<Vec<u8>>,
+    progress: Option<LiveTurnProgress>,
 ) -> Option<Vec<u8>> {
     let checkpoint: Option<serde_json::Value> =
         checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
@@ -109,6 +110,12 @@ fn admin_transcript_view(
         .as_array()
         .filter(|h| !h.is_empty())
         .cloned()
+        .or_else(|| {
+            saved["context"]["history"]
+                .as_array()
+                .filter(|h| !h.is_empty())
+                .cloned()
+        })
         .or_else(|| saved["relay_history"].as_array().cloned())
         .unwrap_or_default();
     match &cp["context"]["current_message"] {
@@ -127,7 +134,10 @@ fn admin_transcript_view(
     if let Some(obj) = saved.as_object_mut() {
         obj.remove("context");
         obj.insert("relay_history".into(), serde_json::Value::Array(history));
-        obj.insert("in_flight".into(), serde_json::Value::Bool(true));
+        obj.insert("in_flight".into(), cp["in_flight"].clone());
+        // An abandoned checkpoint still has a prompt, but no running agent.
+        obj.insert("live_progress".into(), serde_json::json!(progress));
+        obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
     }
     serde_json::to_vec(&saved).ok()
 }
@@ -880,7 +890,16 @@ async fn handle_request(
             .await
             .ok();
         let transcript = tokio::fs::read(&file).await.ok();
-        return match admin_transcript_view(transcript, checkpoint) {
+        let registry = Arc::clone(
+            &metrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancellations,
+        );
+        let progress = rest
+            .split_once('/')
+            .and_then(|(tenant, session)| registry.admin_progress(tenant, session));
+        return match admin_transcript_view(transcript, checkpoint, progress) {
             Some(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
             None => {
                 respond(

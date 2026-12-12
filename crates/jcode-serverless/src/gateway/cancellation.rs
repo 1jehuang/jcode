@@ -276,6 +276,27 @@ impl TurnCancellations {
         }
     }
 
+    /// Only for the authenticated admin transcript. Never return the turn token.
+    pub(super) fn admin_progress(&self, tenant: &str, session: &str) -> Option<LiveTurnProgress> {
+        let progress = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .iter()
+            .find(|((t, s, _), _)| t == tenant && s == session)
+            .map(|(_, (_, p))| Arc::clone(p))?;
+        let p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        Some(LiveTurnProgress {
+            text: p.text.clone(),
+            events: p.events.clone(),
+            input_tokens: p.input_tokens,
+            output_tokens: p.output_tokens,
+            seq: p.seq,
+            inbox: Vec::new(),
+        })
+    }
+
     pub(super) fn progress(
         &self,
         tenant: &str,
@@ -556,6 +577,9 @@ mod tests {
             (snapshot.input_tokens, snapshot.output_tokens, snapshot.seq),
             (Some(1200), Some(40), 1)
         );
+        assert_eq!(registry.admin_progress("a", "s"), Some(snapshot));
+        assert!(registry.admin_progress("b", "s").is_none());
+        assert!(registry.admin_progress("a", "other").is_none());
         assert!(registry.progress("b", "s", "t").is_none());
         drop(active);
         assert!(registry.progress("a", "s", "t").is_none());
