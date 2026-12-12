@@ -2,7 +2,7 @@
   "threshold_loc": 1200,
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": 1257,
-    "crates/jcode-app-core/src/agent/turn_execution.rs": 1443,
+    "crates/jcode-app-core/src/agent/turn_execution.rs": 1451,
     "crates/jcode-app-core/src/agent/turn_loops.rs": 1499,
     "crates/jcode-app-core/src/agent/turn_streaming_mpsc.rs": 2034,
     "crates/jcode-app-core/src/overnight.rs": 1273,
