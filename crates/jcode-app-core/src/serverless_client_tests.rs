@@ -324,6 +324,55 @@ fn missing_vault_account_errors_trigger_reupload_only_for_that_failure() {
 }
 
 #[test]
+fn live_relay_mirrors_gateway_card_only_to_bound_session() {
+    use crate::{serverless_todos, todo};
+    use jcode_serverless::gateway::LiveTurnProgress;
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let remote = "tenant::session-a";
+    let mut last = None;
+    assert!(serverless_todos::snapshot(remote, &mut last).is_none());
+    let item = todo::TodoItem {
+        id: "1".into(),
+        content: "Say hi".into(),
+        status: "in_progress".into(),
+        ..Default::default()
+    };
+    todo::save_todos(remote, std::slice::from_ref(&item)).unwrap();
+    todo::save_plan(
+        remote,
+        &todo::TodoPlan {
+            title: Some("Greetings".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let goal = todo::TodoGoal {
+        feedback_loop: Some("Read worker reply".into()),
+        ..Default::default()
+    };
+    todo::save_goals(remote, std::slice::from_ref(&goal)).unwrap();
+    let event = serverless_todos::snapshot(remote, &mut last).unwrap();
+    assert!(serverless_todos::apply("../bad", last.as_deref().unwrap()).is_err());
+    assert!(serverless_todos::snapshot(remote, &mut last).is_none());
+    let mut p = LiveTurnProgress::default();
+    p.events
+        .push(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
+    let mut relay = LiveRelay::default();
+    assert!(relay.advance(&p, "session-a").is_empty());
+    assert_eq!(todo::load_todos("session-a").unwrap(), [item]);
+    assert_eq!(todo::load_goals("session-a").unwrap(), [goal]);
+    assert_eq!(turn_plan_title("session-a").as_deref(), Some("Greetings"));
+    assert!(todo::load_todos("session-b").unwrap().is_empty());
+    todo::save_todos(remote, &[]).unwrap();
+    p.events
+        .push(serverless_todos::snapshot(remote, &mut last).unwrap());
+    assert!(relay.advance(&p, "session-a").is_empty());
+    assert!(todo::load_todos("session-a").unwrap().is_empty());
+}
+
+#[test]
 fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     use crate::message::StreamEvent as S;
     use jcode_serverless::gateway::{LiveTurnEvent as L, LiveTurnProgress};
@@ -333,7 +382,7 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
         text: "Let me ".into(),
         ..Default::default()
     };
-    assert!(matches!(&relay.advance(&p)[..], [S::TextDelta(t)] if t == "Let me "));
+    assert!(matches!(&relay.advance(&p, "test")[..], [S::TextDelta(t)] if t == "Let me "));
     p.text.push_str("look.");
     p.events = vec![
         L::Reasoning { text: "hmm".into() },
@@ -361,7 +410,7 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
             text: "Done".into(),
         },
     ];
-    let out = relay.advance(&p);
+    let out = relay.advance(&p, "test");
     assert!(matches!(&out[0], S::ThinkingDelta(t) if t == "hmm"));
     assert!(matches!(&out[1], S::ThinkingDone { duration_secs } if *duration_secs == 1.5));
     // Only the not-yet-shown part of the text event is emitted.
@@ -375,7 +424,7 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     assert!(matches!(&out[7], S::TextDelta(t) if t == "Done"));
     assert_eq!(out.len(), 8);
     // Replayed snapshots are not re-rendered.
-    assert!(relay.advance(&p).is_empty());
+    assert!(relay.advance(&p, "test").is_empty());
     // The final reply is the last assistant message: no duplicate append.
     assert_eq!(relay.final_rest("Done, all good".into()), ", all good");
 }

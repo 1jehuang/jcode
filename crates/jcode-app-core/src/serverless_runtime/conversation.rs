@@ -221,12 +221,35 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
     // Relay display events (text, reasoning, tools) to the live progress so the
     // submitting client renders the remote loop like a local turn.
     let report = jcode_serverless::gateway::live_event_reporter();
+    let session_id = agent.session_id().to_owned();
+    let mut changes = crate::bus::Bus::global().subscribe();
     let mut drain = tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            if let (Some(report), Some(event)) = (&report, live_event(event)) {
+        let Some(report) = report else {
+            while rx.recv().await.is_some() {}
+            return;
+        };
+        // Worker lane mirrors also publish here, even without a parent tool call.
+        let mut last = None;
+        let mut refresh = || {
+            if let Some(event) = crate::serverless_todos::snapshot(&session_id, &mut last) {
                 report(event);
             }
+        };
+        refresh();
+        loop {
+            tokio::select! {
+                event = rx.recv() => {
+                    let Some(event) = event else { break };
+                    if let Some(event) = live_event(event) { report(event); }
+                }
+                change = changes.recv() => match change {
+                    Ok(crate::bus::BusEvent::TodoStateStored(id)) if id == session_id => refresh(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => refresh(),
+                    _ => {}
+                }
+            }
         }
+        refresh();
     });
     // Move interleaves the client posts mid-turn into the agent's soft
     // interrupt queue so they land at the next safe point, as in a local turn.

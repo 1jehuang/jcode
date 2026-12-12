@@ -466,6 +466,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let forward_tx = tx.clone();
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
+            let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
                     let Progress::Snapshot(p) = p else {
@@ -477,7 +478,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .advance(&p);
+                        .advance(&p, &local_session);
                     for event in events {
                         if let (Some(fwd), StreamEvent::SoftInterruptRelayed { content, .. }) =
                             (&interleaves_fwd, &event)
@@ -851,6 +852,7 @@ impl LiveRelay {
     fn advance(
         &mut self,
         p: &jcode_serverless::gateway::LiveTurnProgress,
+        local_session: &str,
     ) -> Vec<crate::message::StreamEvent> {
         use crate::message::StreamEvent;
         use jcode_serverless::gateway::LiveTurnEvent as L;
@@ -904,6 +906,11 @@ impl LiveRelay {
                     content: output,
                     is_error,
                 }),
+                L::Todos { payload } => {
+                    if let Err(error) = crate::serverless_todos::apply(local_session, &payload) {
+                        crate::logging::warn(&format!("Cannot mirror gateway todos: {error}"));
+                    }
+                }
                 L::Interleaved {
                     content,
                     client_ids,
@@ -1438,12 +1445,7 @@ fn served_oauth_label(account_key: &str) -> Option<String> {
 fn turn_plan_title(session_id: &str) -> Option<String> {
     // Session IDs can be supplied by the CLI and the todo store uses them as
     // filenames. Only look up IDs accepted by the gateway.
-    if session_id.is_empty()
-        || session_id.len() > 128
-        || !session_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
+    if !jcode_serverless::gateway::valid_session_id(session_id) {
         return None;
     }
     bounded_plan_title(crate::todo::load_plan(session_id).ok()?.title.as_deref())

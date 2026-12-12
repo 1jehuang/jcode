@@ -659,7 +659,8 @@ async fn respond(
     Ok(())
 }
 
-fn valid_session_id(id: &str) -> bool {
+/// Session identifiers accepted by the gateway and safe as local store keys.
+pub fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id

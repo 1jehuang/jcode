@@ -92,6 +92,10 @@ pub enum LiveTurnEvent {
         #[serde(default)]
         is_error: bool,
     },
+    /// Full stored card, independent of truncated model-facing tool output.
+    Todos {
+        payload: String,
+    },
     /// A client interleave was injected into the remote agent loop.
     Interleaved {
         content: String,

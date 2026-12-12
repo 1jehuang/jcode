@@ -66,6 +66,10 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
                 error: is_error.then(|| output.clone()),
                 output,
             },
+            L::Todos { payload } => {
+                app.restore_replay_todos_json(&payload);
+                continue;
+            }
             L::Interleaved {
                 content,
                 client_ids,
@@ -132,6 +136,52 @@ pub(super) fn refresh(app: &mut App, path: &std::path::Path) -> bool {
 mod tests {
     use super::*;
     use crate::serverless::gateway::LiveTurnProgress;
+
+    #[tokio::test]
+    async fn live_replay_pins_gateway_todos_and_renders_worker_reply() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "gateway_test".into(),
+            None,
+            None,
+        ));
+        app.set_replay_facts(ReplayFacts {
+            live_progress: Some(LiveTurnProgress {
+                events: vec![
+                    L::Todos {
+                        payload: serde_json::json!({"todos":[{"id":"1","content":"Say hello","priority":"high","status":"in_progress"}]}).to_string(),
+                    },
+                    L::Interleaved {
+                        content: "Agent Todo-hello completed their work.\n\nFinal response:\nHi! 👋".into(),
+                        client_ids: vec![],
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        render(&mut app, vec![]);
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.role == "swarm" && m.title.as_deref() == Some("Swarm · Todo-hello"))
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &app))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            screen.contains("Say hello") && screen.contains("Hi!"),
+            "{screen}"
+        );
+    }
 
     #[tokio::test]
     async fn live_replay_shows_executing_tool() {

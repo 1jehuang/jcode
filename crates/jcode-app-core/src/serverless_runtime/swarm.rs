@@ -172,6 +172,26 @@ impl Hub {
     }
 }
 
+// The shared TUI recognizes single-token senders in completion wakes and DMs.
+fn worker_name(member: &AgentInfo) -> String {
+    let name: String = member
+        .task_label
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    if name.is_empty() {
+        "worker".into()
+    } else {
+        name
+    }
+}
+
 fn deliver(queue: &SoftInterruptQueue, content: String) {
     queue
         .lock()
@@ -231,10 +251,21 @@ impl Room {
             .context("unknown worker")?;
         member.status = Some(status.into());
         member.latest_completion_report = Some(report.chars().take(8192).collect());
+        let sender = worker_name(member);
+        let outcome = match status {
+            "completed" => "completed their work.",
+            "stopped" => "stopped.",
+            _ => "finished with status failed.",
+        };
+        let report = if report.trim().is_empty() {
+            "No report captured."
+        } else {
+            &report
+        };
         self.notify(
             &mut state,
             format!(
-                "Swarm worker {worker} {status}: {}",
+                "Agent {sender} {outcome}\n\nFinal response:\n{}",
                 report.chars().take(2048).collect::<String>()
             ),
         );
@@ -410,8 +441,19 @@ impl Endpoint {
                     "only bounded direct messages supported"
                 );
                 let target = to_session.context("to_session required")?;
-                let text = format!("Swarm message from {from_session}: {message}");
                 let mut state = room.state.lock().unwrap();
+                let sender = if from_session == room.root {
+                    "coordinator".to_owned()
+                } else {
+                    worker_name(
+                        state
+                            .saved
+                            .members
+                            .get(&from_session)
+                            .context("unknown sender")?,
+                    )
+                };
+                let text = format!("DM from {sender}: {message}");
                 if target == room.root {
                     room.notify(&mut state, text);
                     room.save(&state)?;
@@ -786,7 +828,7 @@ mod tests {
                 .is_err()
         );
         registry.execute("swarm", list, call(root)).await?;
-        for (label, expected) in [("first", "completed"), ("block-worker", "stopped")] {
+        for (label, expected) in [("Todo hello", "completed"), ("block-worker", "stopped")] {
             let input = json!({"action":"spawn", "intent":"test worker", "label":label,
                 "tasks":[format!("worker-test-task {label}")]});
             let out = registry.execute("swarm", input, call(root)).await?;
@@ -834,13 +876,14 @@ mod tests {
                 .iter()
                 .any(|m| m.content.contains("satisfied"))
         );
-        assert!(
-            queue
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|m| m.content.contains("worker-test-finished"))
-        );
+        assert!(queue.lock().unwrap().iter().any(|m| {
+            m.content
+                .starts_with("Agent Todo-hello completed their work.\n\nFinal response:\n")
+                && m.content.contains("worker-test-finished")
+        }));
+        assert!(queue.lock().unwrap().iter().any(|m| {
+            m.content == "Agent block-worker stopped.\n\nFinal response:\nNo report captured."
+        }));
         remote_exec::unregister_session_worker(root).await;
         Ok(())
     }
