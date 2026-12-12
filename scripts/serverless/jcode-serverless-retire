@@ -1,0 +1,101 @@
+#!/bin/bash
+# Retire superseded jcode serverless gateway generations once they have drained.
+# Installed on the gateway host as /usr/local/sbin/jcode-serverless-retire and run
+# every 15 minutes by jcode-serverless-retire.timer.
+#
+# The generation that new Caddy connections reach is the top `--dport 8788`
+# REDIRECT rule. Any other running jcode-serverless-*.service that binds a
+# loopback port is retired when it has been up for at least MIN_AGE seconds and
+# has no established connections. Retiring stops its switch unit (removing its
+# REDIRECT rule), stops the gateway, and deletes its unit files, switch script,
+# release directory (unless another unit still uses it) and private TMPDIR.
+# The legacy jcode-serverless-gateway.service (the 8788 fallback) is never touched.
+set -uo pipefail
+MIN_AGE=${MIN_AGE:-3600}
+DRY_RUN=${DRY_RUN:-0}
+SYSTEMD=/etc/systemd/system
+
+current=$(iptables -w 10 -t nat -S OUTPUT | grep -- '--dport 8788' | grep -m1 -oE -- '--to-ports [0-9]+' | awk '{print $2}')
+if [ -z "$current" ]; then
+  echo "no current generation found, doing nothing"
+  exit 0
+fi
+echo "current generation port: $current"
+
+run() { if [ "$DRY_RUN" = 1 ]; then echo "would: $*"; else "$@"; fi; }
+
+now=$(date +%s)
+units=$(systemctl list-units 'jcode-serverless-*.service' --no-legend --plain --state=running | awk '{print $1}' | grep -v -- '-switch\.service$' | grep -vx 'jcode-serverless-gateway.service')
+changed=0
+for unit in $units; do
+  body=$(systemctl cat "$unit" 2>/dev/null) || continue
+  port=$(grep -m1 -oE -- '--bind 127\.0\.0\.1:[0-9]+' <<<"$body" | cut -d: -f2)
+  [ -n "$port" ] || continue
+  [ "$port" = "$current" ] && continue
+  started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$unit")" +%s 2>/dev/null) || continue
+  if (( now - started < MIN_AGE )); then
+    echo "kept $unit: younger than ${MIN_AGE}s"
+    continue
+  fi
+  conns=$(ss -tnH state established "( sport = :$port )" | wc -l)
+  if [ "$conns" -ne 0 ]; then
+    echo "kept $unit: $conns connection(s) on port $port"
+    continue
+  fi
+  # Switch units whose script redirects 8788 to this port.
+  switches=()
+  for sw in "$SYSTEMD"/jcode-serverless-*-switch.service; do
+    [ -f "$sw" ] || continue
+    script=$(grep -m1 -oE '^ExecStart=[^ ]+' "$sw" | cut -d= -f2)
+    if [ -n "$script" ] && [ -f "$script" ] && grep -qE -- "--to-ports $port\b" "$script"; then
+      switches+=("$(basename "$sw")|$script")
+    fi
+  done
+  for entry in "${switches[@]}"; do
+    sw=${entry%%|*}; script=${entry#*|}
+    run systemctl disable --now "$sw" || true
+    run systemctl reset-failed "$sw" 2>/dev/null || true
+    run rm -f "$SYSTEMD/$sw" "$script"
+  done
+  # Belt and braces: drop any REDIRECT rule still pointing at the port.
+  while rule=$(iptables -w 10 -t nat -S OUTPUT | grep -- '--dport 8788' | grep -m1 -E -- "--to-ports $port\$"); do
+    [ "$DRY_RUN" = 1 ] && { echo "would delete rule: $rule"; break; }
+    # shellcheck disable=SC2086
+    iptables -w 10 -t nat ${rule/-A /-D } || break
+  done
+  bin=$(grep -m1 -oE '/opt/jcode-serverless/releases/[^/ ]+' <<<"$body")
+  tmp=$(grep -m1 -oE 'TMPDIR=/tmp/[^ ]+' <<<"$body" | cut -d= -f2)
+  run systemctl disable --now "$unit" || true
+  run systemctl reset-failed "$unit" 2>/dev/null || true
+  run rm -f "$SYSTEMD/$unit"
+  if [ -n "$bin" ] && ! grep -rqsF -- "$bin" "$SYSTEMD"/jcode-*.service; then
+    run rm -rf -- "$bin"
+  fi
+  [ -n "$tmp" ] && run rm -rf -- "$tmp"
+  echo "retired $unit (port $port)"
+  changed=1
+done
+# Clean up switch units left failed by a refused cutover whose gateway is gone.
+for sw in $(systemctl list-units 'jcode-serverless-*-switch.service' --no-legend --plain --state=failed | awk '{print $1}'); do
+  gw=${sw%-switch.service}.service
+  if ! systemctl is-active -q "$gw"; then
+    script=$(systemctl cat "$sw" 2>/dev/null | grep -m1 -oE '^ExecStart=[^ ]+' | cut -d= -f2)
+    run systemctl disable "$sw" || true
+    run systemctl reset-failed "$sw" || true
+    run rm -f "$SYSTEMD/$sw" ${script:+"$script"}
+    changed=1
+  fi
+done
+# Remove release directories no unit references, once they are a day old.
+for dir in /opt/jcode-serverless/releases/*/; do
+  dir=${dir%/}
+  [ -d "$dir" ] || continue
+  grep -rqsF -- "$dir" "$SYSTEMD"/*.service /usr/local/libexec /usr/local/bin 2>/dev/null && continue
+  find /usr/local/bin /usr/local/sbin /usr/local/libexec /opt/jcode-serverless -maxdepth 1 -type l -lname "$dir*" 2>/dev/null | grep -q . && continue
+  ls -l /proc/[0-9]*/exe 2>/dev/null | grep -qF -- "$dir/" && continue
+  [ -n "$(find "$dir" -maxdepth 0 -mmin +1440)" ] || continue
+  run rm -rf -- "$dir"
+  echo "removed unreferenced release $dir"
+done
+[ "$changed" = 1 ] && [ "$DRY_RUN" != 1 ] && systemctl daemon-reload
+exit 0

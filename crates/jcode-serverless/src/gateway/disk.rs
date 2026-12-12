@@ -17,13 +17,19 @@ fn directory_kib(path: &Path) -> Result<u64> {
         .arg(path)
         .output()
         .context("could not start du")?;
-    anyhow::ensure!(out.status.success(), "du exited with {}", out.status);
+    // du exits 1 when some entries are unreadable (for example root-owned
+    // files under a gateway running as an unprivileged user) but still prints
+    // the total of what it could read. Treat that as a usable lower bound.
     // Only the size is text. The pathname printed after it need not be UTF-8.
     let size = out
         .stdout
         .split(|b| b.is_ascii_whitespace())
         .next()
-        .context("missing du size")?;
+        .filter(|s| !s.is_empty());
+    let Some(size) = size else {
+        anyhow::ensure!(out.status.success(), "du exited with {}", out.status);
+        anyhow::bail!("missing du size");
+    };
     Ok(std::str::from_utf8(size)?.parse()?)
 }
 

@@ -495,6 +495,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         reupload_local_vault(&gateway_url, &selection.provider)
                             .await
                             .map_err(|reupload| {
+                                if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT {
+                                    return reupload;
+                                }
                                 error.context(format!(
                                     "automatic vault re-upload failed: {reupload:#}"
                                 ))
@@ -1365,6 +1368,12 @@ fn bounded_plan_title(title: Option<&str>) -> Option<String> {
 
 const MISSING_VAULT_ACCOUNT: &str = "The selected account is missing from the cloud vault.";
 
+/// Shown when a turn needs a provider credential but this machine has none.
+/// Serverless turns run on the user's own Claude/ChatGPT login, so the only
+/// fix is to sign in; "missing from the cloud vault" alone sent new users in
+/// circles (some typed `jcode login` as a prompt).
+const NO_LOCAL_PROVIDER_ACCOUNT: &str = "No AI provider account is signed in on this machine. Jcode serverless runs turns with your own Claude, ChatGPT, or API-key login: run `/login` (or `jcode login` in a terminal), then send your message again.";
+
 fn is_missing_vault_account(error: &anyhow::Error) -> bool {
     error.to_string().starts_with(MISSING_VAULT_ACCOUNT)
 }
@@ -1376,7 +1385,7 @@ async fn reupload_local_vault(gateway_url: &str, provider: &str) -> Result<()> {
         .context("Local account sign-in required to re-upload credentials")?;
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
-    anyhow::ensure!(!creds.is_empty(), "no signed-in local accounts to upload");
+    anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
         .await?;
