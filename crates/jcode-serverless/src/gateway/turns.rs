@@ -350,6 +350,10 @@ pub(super) async fn handle_live_turn(
         };
         let response = result.response.clone();
         let served_account = result.served_account.clone();
+        let served_usage = result
+            .usage
+            .as_ref()
+            .map(|usage| (usage.model.clone(), usage.tokens));
         let turn = store_result(ctx, &checkpoint, transcript, result)
             .map_err(|error| ("500 Internal Server Error", error))?;
         let count = turn.count;
@@ -358,7 +362,7 @@ pub(super) async fn handle_live_turn(
             .unwrap_or_else(|e| e.into_inner())
             .session_usage
             .record(turn);
-        Ok((response, count, served_account))
+        Ok((response, count, served_account, served_usage))
     };
     let outcome: std::result::Result<_, (&str, anyhow::Error)> = match events.as_mut() {
         Some(emitter) => emitter.drive(stream, outcome_future).await,
@@ -382,16 +386,62 @@ pub(super) async fn handle_live_turn(
         m.recent_turns.push_back(TurnSnapshot {
             tenant_id: ctx.tenant_id.as_key().to_string(),
             session_id: session_id.to_string(),
-            provider: req.provider,
+            provider: req.provider.clone(),
             latency_ms: started.elapsed().as_millis() as u64,
             ok: outcome.is_ok(),
             status: status.to_string(),
             at_unix_s: finished_at,
         });
     }
+    {
+        let storage_root = metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .storage_root
+            .clone();
+        let (served_account, served_model, tokens, error) = match &outcome {
+            Ok((_, _, account, usage)) => (
+                account.clone(),
+                usage
+                    .as_ref()
+                    .map(|(model, _)| model.clone())
+                    .filter(|m| !m.is_empty()),
+                usage.as_ref().and_then(|(_, tokens)| *tokens),
+                None,
+            ),
+            Err((_, error)) => (
+                None,
+                None,
+                None,
+                Some(client_error_body(&format!("{error:#}"))),
+            ),
+        };
+        super::turn_log::append(
+            std::path::Path::new(&storage_root),
+            ctx.tenant_id.as_key(),
+            session_id,
+            &super::turn_log::TurnLogEntry {
+                at_unix_s: now_unix_s(),
+                provider: req.provider.clone(),
+                requested_model: req
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.route.as_ref())
+                    .map(|r| r.model.clone()),
+                served_model,
+                served_account,
+                client_version: client_version.map(str::to_owned),
+                client_os: client_os.map(str::to_owned),
+                status: status.to_string(),
+                error,
+                tokens,
+                latency_ms: started.elapsed().as_millis() as u64,
+            },
+        );
+    }
     if let Some(dir) = &onboarding_dir {
         let (detail, turn) = match &outcome {
-            Ok((_, count, _)) => (String::new(), Some(*count as u64)),
+            Ok((_, count, _, _)) => (String::new(), Some(*count as u64)),
             Err((_, error)) => (client_error_body(&format!("{error:#}")), None),
         };
         super::onboarding::record_outcome(
@@ -404,7 +454,7 @@ pub(super) async fn handle_live_turn(
         );
     }
     match outcome {
-        Ok((response, turn_count, served_account)) => {
+        Ok((response, turn_count, served_account, _)) => {
             let out = serde_json::json!({
                 "served_account": served_account,
                 "session_id": session_id,

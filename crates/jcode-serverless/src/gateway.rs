@@ -30,7 +30,9 @@ pub mod oplog;
 pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
 pub mod session_index;
 mod session_usage;
+mod turn_log;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
+pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
 mod usage;
@@ -807,6 +809,45 @@ async fn handle_request(
                 .await
             }
         };
+    }
+
+    // Per-session turn ledger: requested vs served model, account, outcome.
+    if method == "GET"
+        && let Some(rest) = path.strip_prefix("/v1/admin/turns/")
+    {
+        let authorized = handlers.admin_token.as_ref().is_some_and(|expected| {
+            !expected.expose().is_empty()
+                && admin_token_hdr
+                    .as_ref()
+                    .is_some_and(|p| ct_eq(p.as_bytes(), expected.expose().as_bytes()))
+        });
+        if !authorized {
+            return respond(
+                &mut stream,
+                "403 Forbidden",
+                "text/plain",
+                b"admin token required",
+            )
+            .await;
+        }
+        let Some((tenant, session)) = rest
+            .split_once('/')
+            .filter(|(t, s)| valid_session_id(t) && valid_session_id(s))
+        else {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"bad session path",
+            )
+            .await;
+        };
+        let (root, tenant, session) = (storage_root.clone(), tenant.to_owned(), session.to_owned());
+        let entries = tokio::task::spawn_blocking(move || turn_log::read(&root, &tenant, &session))
+            .await
+            .unwrap_or_default();
+        let json = serde_json::to_vec(&entries)?;
+        return respond(&mut stream, "200 OK", "application/json", &json).await;
     }
 
     // Operator log tail, so production can be diagnosed without host access.
