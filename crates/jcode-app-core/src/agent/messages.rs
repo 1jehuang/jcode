@@ -57,10 +57,6 @@ impl Agent {
             persisted.sort();
             persisted.dedup();
             self.session.tool_allowlist = Some(persisted);
-            crate::tool::install_creation_ceiling(
-                &self.session.id,
-                self.session.tool_allowlist.as_deref(),
-            );
         }
         // Names alone cannot express "all MCP tools except one": the `mcp`
         // entry stays allowed, so keep the deny list as live and saved policy.
@@ -78,6 +74,12 @@ impl Agent {
             &self.session.id,
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
+        );
+        // Registering a policy replaces the stored one, ceiling included, so
+        // the creation ceiling is installed again afterwards.
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
         );
         self.persist_session_best_effort("agent tool restriction");
     }
