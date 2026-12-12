@@ -428,9 +428,12 @@ pub fn open_weight_family_context_limit(model: &str) -> Option<usize> {
         return Some(262_144);
     }
 
-    // --- MiniMax M2 family: 204,800 context ---
+    // MiniMax's native M3, M3.1 Flash and M4 text models have a 1M window.
     if m.contains("minimax") {
-        return Some(204_800);
+        return match m.rsplit('/').next() {
+            Some("minimax-m4" | "minimax-m3.1-flash" | "minimax-m3") => Some(1_000_000),
+            _ => Some(204_800),
+        };
     }
 
     // --- Celeris celeris-1: 131,072 total (prompt + completion) window ---
@@ -650,6 +653,22 @@ mod tests {
         assert_eq!(
             open_weight_family_context_limit("moonshotai/kimi-k2"),
             Some(262_144)
+        );
+    }
+
+    #[test]
+    fn minimax_context_uses_the_model_window_when_no_catalog_limit_is_available() {
+        let id = "minimax/minimax-m4";
+        assert_eq!(open_weight_family_context_limit(id), Some(1_000_000));
+        assert_eq!(
+            context_limit_for_model_with_provider_and_cache(id, Some("openrouter"), |_| {
+                Some(128_000)
+            }),
+            Some(128_000)
+        );
+        assert_eq!(
+            open_weight_family_context_limit("minimax-m40"),
+            Some(204_800)
         );
     }
 
