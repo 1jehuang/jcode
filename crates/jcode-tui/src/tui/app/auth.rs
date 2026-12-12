@@ -3100,6 +3100,16 @@ impl App {
                 let activation = crate::auth::lifecycle::activate_auth_change(
                     &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
                 );
+                // A renewed login must get a real request instead of inheriting
+                // the previous credential's cached runtime failure. Cooldowns
+                // live under the runtime slot (e.g. `openrouter`), which can
+                // differ from the auth id (e.g. `openai-compatible`), so clear
+                // through the slot mapping. `on_auth_changed` itself no longer
+                // clears cooldowns: it also runs from use-site auth
+                // reconciliation, which is not a login.
+                if let Some(provider_id) = activation.provider_id.as_deref() {
+                    crate::provider::clear_provider_unavailable_for_auth_provider(provider_id);
+                }
                 provider.on_auth_changed();
                 if select_local_model && activation.provider_id.is_some() {
                     let model_before_catalog_wait = provider.model();
@@ -3193,6 +3203,10 @@ impl App {
             let activation = crate::auth::lifecycle::activate_auth_change(
                 &crate::auth::lifecycle::AuthActivationRequest::new(provider_hint, None),
             );
+            // Same slot-keyed clear as the spawned branch above.
+            if let Some(provider_id) = activation.provider_id.as_deref() {
+                crate::provider::clear_provider_unavailable_for_auth_provider(provider_id);
+            }
             provider.on_auth_changed();
             if select_local_model && activation.provider_id.is_some() {
                 let routes = provider.model_routes();
@@ -3286,6 +3300,9 @@ impl App {
         // Rebuild the OpenAI-compatible transport under the Azure runtime before
         // selecting the configured deployment. This is local-only state; it does
         // not send a prompt or resume an upstream conversation.
+        // A renewed Azure login must get a real request instead of inheriting
+        // the previous credential's cached runtime failure.
+        crate::provider::clear_provider_unavailable_for_auth_provider("azure-openai");
         self.provider.on_auth_changed();
 
         let Some(model) = activated_model
@@ -3359,6 +3376,9 @@ impl App {
         let provider = Arc::clone(&self.provider);
         let session_id = self.session.id.clone();
         let before_routes = provider.model_routes();
+        // The slot cooldown (`openrouter::global`) would otherwise keep the
+        // renewed key from being tried. `on_auth_changed` does not clear it.
+        crate::provider::clear_provider_unavailable_for_auth_provider(&provider_id);
         self.provider.on_auth_changed();
 
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

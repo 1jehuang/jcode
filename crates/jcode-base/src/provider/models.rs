@@ -254,6 +254,7 @@ pub fn format_account_model_availability_detail(
 #[path = "models/model_catalog_state.rs"]
 mod model_catalog_state;
 pub(crate) use model_catalog_state::normalize_model_id;
+pub(crate) use model_catalog_state::normalize_provider_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
 pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
