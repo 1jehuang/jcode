@@ -1,8 +1,8 @@
 {
-  "total": 3887,
+  "total": 3886,
   "totals_by_pattern": {
     "dot_ok": 1592,
-    "let_underscore": 1353,
+    "let_underscore": 1352,
     "unwrap_or_default": 942
   },
   "tracked_files": {
@@ -996,9 +996,14 @@
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-base/src/hooks.rs": {
+    "crates/jcode-base/src/hooks/mod.rs": {
       "dot_ok": 0,
-      "let_underscore": 3,
+      "let_underscore": 1,
+      "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/hooks/sync_runner.rs": {
+      "dot_ok": 0,
+      "let_underscore": 1,
       "unwrap_or_default": 0
     },
     "crates/jcode-base/src/image_normalize.rs": {
