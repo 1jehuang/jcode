@@ -56,9 +56,7 @@ use super::{
 use crate::agent::Agent;
 use crate::bus::{Bus, BusEvent};
 use crate::id;
-use crate::protocol::{
-    DecisionOption, Request, ServerEvent, decode_request, encode_event, encode_event_into,
-};
+use crate::protocol::{Request, ServerEvent, decode_request, encode_event, encode_event_into};
 use crate::provider::Provider;
 use crate::tool::Registry;
 use crate::transport::Stream;
@@ -549,19 +547,17 @@ pub(super) async fn handle_client(
                     responses.retain(|_, tx| !tx.is_closed());
                     responses.insert(request_id.clone(), req.response_tx);
                 }
-                let _ = client_event_tx.send(ServerEvent::DecisionRequest {
-                    request_id,
-                    question: req.question,
-                    options: req
-                        .options
-                        .into_iter()
-                        .map(|opt| DecisionOption {
-                            label: opt.label,
-                            detail: opt.detail,
-                        })
-                        .collect(),
-                    tool_call_id: req.tool_call_id,
-                });
+                // Settles the stored sender with Dismissed when the client
+                // channel is closed, so a retained turn cannot hang ask_user.
+                super::client_comm_channels::forward_decision_request(
+                    &request_id,
+                    req.question,
+                    req.options,
+                    req.tool_call_id,
+                    &decision_responses,
+                    &client_event_tx,
+                )
+                .await;
             }
         })
     };
