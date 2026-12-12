@@ -1367,7 +1367,7 @@ pub async fn init_provider_for_run(
     model: Option<&str>,
     allow_login_bootstrap: bool,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if let Some(provider) = gateway_provider_if_requested(model)? {
+    if let Some(provider) = gateway_provider_if_requested(choice, model).await? {
         return Ok(provider);
     }
     init_provider_with_model_policy(choice, model, false, allow_login_bootstrap, false, true).await
@@ -1379,7 +1379,7 @@ pub async fn init_provider_for_serve(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if let Some(provider) = gateway_provider_if_requested(model)? {
+    if let Some(provider) = gateway_provider_if_requested(choice, model).await? {
         return Ok(provider);
     }
     init_provider_with_options(choice, model, true, false, true).await
@@ -1387,7 +1387,8 @@ pub async fn init_provider_for_serve(
 
 /// Check runtime intent before any local provider or saved route is consulted.
 /// A missing grant is a failed cloud bootstrap, never permission to run locally.
-fn gateway_provider_if_requested(
+async fn gateway_provider_if_requested(
+    choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Option<Arc<dyn provider::Provider>>> {
     let grant = match jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV) {
@@ -1412,6 +1413,18 @@ fn gateway_provider_if_requested(
             .is_some_and(|grant| !grant.trim().is_empty()),
         "Serverless runtime requires a gateway grant, refusing local provider initialization"
     );
+    if jcode_env::var(crate::serverless_client::SERVERLESS_PROVIDER_ENV)
+        .is_ok_and(|provider| provider.trim().eq_ignore_ascii_case("worker"))
+    {
+        // Enter below gateway dispatch, leaving the grant and runtime intact.
+        // The local provider owns model selection, but never the agent loop.
+        let local = init_provider_with_model_policy(choice, model, false, false, false, true)
+            .await
+            .context("Failed to initialize local inference for the serverless worker")?;
+        return Ok(Some(Arc::new(
+            crate::serverless_client::ServerlessGatewayProvider::from_env_with_inference(local)?,
+        )));
+    }
     let gateway: Arc<dyn provider::Provider> =
         Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
     if let Some(model) = model.filter(|model| !model.trim().is_empty())
@@ -1428,7 +1441,7 @@ pub async fn init_provider_quiet(
     choice: &ProviderChoice,
     model: Option<&str>,
 ) -> Result<Arc<dyn provider::Provider>> {
-    if let Some(provider) = gateway_provider_if_requested(model)? {
+    if let Some(provider) = gateway_provider_if_requested(choice, model).await? {
         return Ok(provider);
     }
     init_provider_with_options(choice, model, false, true, false).await
