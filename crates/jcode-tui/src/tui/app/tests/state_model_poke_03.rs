@@ -1188,6 +1188,73 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
 }
 
 #[test]
+fn remote_post_login_activation_is_skipped() {
+    with_temp_jcode_home(|| {
+        // Mirror production remote startup (tui_lifecycle_remote_startup.rs):
+        // the TUI holds an inert provider and `is_remote = true`. The daemon
+        // owns the catalog refresh and model selection in that mode, so the
+        // client-side post-login activation must do nothing. Running it used to
+        // publish a "Model Discovery Started" card, a "fetching models..."
+        // notice, and then an inevitable "Still Updating" card because the
+        // inert provider never has any model routes.
+        let mut app = create_test_app();
+        app.is_remote = true;
+        let calls = StdArc::new(AtomicUsize::new(0));
+        app.provider = Arc::new(CountingModelRoutesProvider {
+            calls: StdArc::clone(&calls),
+            route_count: 0,
+            delay: Duration::ZERO,
+        });
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let messages_before = app.display_messages().len();
+
+        app.start_openai_compatible_post_login_activation(
+            "openai-compatible".to_string(),
+            "OpenAI-compatible".to_string(),
+        );
+        rt.block_on(async { tokio::task::yield_now().await });
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0,
+            "remote activation must not inspect client-side model routes");
+        assert_eq!(
+            app.status_notice(),
+            None,
+            "remote post-login activation must not show a client-side fetching notice"
+        );
+
+        assert_eq!(
+            app.display_messages().len(),
+            messages_before,
+            "remote post-login activation must not add display messages: {:?}",
+            app.display_messages()
+                .iter()
+                .skip(messages_before)
+                .map(|msg| msg.content.clone())
+                .collect::<Vec<_>>()
+        );
+        for message in app.display_messages() {
+            assert!(
+                !message.content.contains("Model Discovery Started"),
+                "remote post-login activation must not claim client-side model discovery: {}",
+                message.content
+            );
+            assert!(
+                !message.content.contains("Model Discovery Still Updating"),
+                "remote post-login activation must not show a misleading pending card: {}",
+                message.content
+            );
+            assert!(
+                !message.content.contains("Still Updating"),
+                "remote post-login activation must not show a misleading pending card: {}",
+                message.content
+            );
+        }
+        assert!(app.inline_interactive_state.is_none());
+    });
+}
+
+#[test]
 fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
     ensure_test_jcode_home_if_unset();
     clear_persisted_test_ui_state();

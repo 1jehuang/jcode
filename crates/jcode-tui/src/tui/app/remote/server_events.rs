@@ -27,6 +27,27 @@ fn allow_runtime_identity_mismatch() -> bool {
     jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
 }
 
+/// Skill names from a daemon `skills` runtime-command result.
+///
+/// The daemon reports `runtime_skills_snapshot()`: `{"skills": [{"name",
+/// "description", "path", "allowed_tools"}, ...]}`. Returns the sorted,
+/// deduplicated names. `None` means the payload carried no authoritative list
+/// (key missing, `null`, or not an array), so callers keep their last known
+/// list; malformed entries inside an array are skipped individually and an
+/// empty array is a legitimate "no skills" answer.
+fn skills_from_runtime_snapshot(data: &serde_json::Value) -> Option<Vec<String>> {
+    let entries = data.get("skills")?.as_array()?;
+    let mut names: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.get("name").and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    Some(names)
+}
+
 const AUTO_RELOAD_LOOP_GUARD_ENV: &str = "JCODE_AUTO_RELOAD_LOOP_GUARD";
 const AUTO_RELOAD_LOOP_WINDOW_SECS: u64 = 30;
 const AUTO_RELOAD_LOOP_MAX_ATTEMPTS: u32 = 2;
@@ -168,6 +189,21 @@ fn handle_server_event_inner(
         {
             app.auto_poke_incomplete_todos = enabled;
             app.auto_poke_default_on = enabled;
+        }
+        if command == "skills"
+            && let Some(names) = skills_from_runtime_snapshot(&data)
+        {
+            // The daemon reloaded its shared registry (`RuntimeCommand::Skills`).
+            // Adopt the reported names so the slash-command candidates and the
+            // remote `/skills` report reflect the daemon, then refresh the
+            // laptop-side snapshot so both agree outside SSH. Only an array
+            // payload is authoritative: anything else keeps the last list.
+            app.remote_skills = names;
+            app.invalidate_command_candidates_cache();
+            crate::tui::ui::prepare::invalidate_header_prep_cache();
+            if !crate::tui::is_ssh_remote() {
+                app.refresh_skills_snapshot();
+            }
         }
         app.push_display_message(DisplayMessage::system(message));
         return true;
