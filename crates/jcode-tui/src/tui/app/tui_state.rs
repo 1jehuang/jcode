@@ -217,6 +217,18 @@ impl App {
                 );
             }
         }
+        if !crate::tui::is_ssh_remote()
+            && let Some(provider) = provider_name.as_deref()
+            && matches!(provider.to_ascii_lowercase().as_str(), "openai" | "codex" | "openai-oauth")
+            && let Some(model) = provider_model.as_deref()
+        {
+            let key = jcode_provider_core::model_id::canonical(model);
+            if let Some(snapshot) = crate::provider::cached_openai_reasoning_efforts()
+                && let Some(levels) = snapshot.get(&key)
+            {
+                return jcode_provider_core::reasoning::openai_model_efforts(&key, Some(levels));
+            }
+        }
         inferred_reasoning_efforts(provider_name.as_deref(), provider_model.as_deref())
     }
 

@@ -1245,10 +1245,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1543,6 +1540,9 @@ impl App {
         let usage_store = load_model_picker_usage_store();
         let favorites_store = load_model_picker_favorites_store();
         let mut entries: Vec<PickerEntry> = Vec::new();
+        let oauth_efforts = (!crate::tui::is_ssh_remote())
+            .then(crate::provider::cached_openai_reasoning_efforts)
+            .flatten();
         for name in &model_order {
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
@@ -1577,7 +1577,12 @@ impl App {
             let mut plain_routes = Vec::new();
             let mut model_efforts = Vec::new();
             for route in entry_routes {
-                let efforts = if route_supports_reasoning_effort(&route.api_method) {
+                let efforts = if matches!(
+                    crate::provider::ModelRouteApiMethod::parse(&route.api_method),
+                    crate::provider::ModelRouteApiMethod::OpenAIOAuth
+                ) && let Some(levels) = oauth_efforts.as_ref().and_then(|m| m.get(name)) {
+                    jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
+                } else if route_supports_reasoning_effort(&route.api_method) {
                     inferred_reasoning_efforts(Some(&route.api_method), Some(name))
                 } else {
                     Vec::new()
@@ -1976,10 +1981,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };

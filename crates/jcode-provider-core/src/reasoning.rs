@@ -14,7 +14,31 @@ pub fn supports_openai_persistent(model: &str) -> bool {
     model == "gpt-6.3-astra" || model.starts_with("gpt-6.3-astra-")
 }
 
-pub fn add_openai_persistent(model: &str, efforts: &mut Vec<&'static str>) {
+pub fn openai_model_efforts(model: &str, advertised: Option<&[String]>) -> Vec<&'static str> {
+    let model = model.rsplit([':', '/']).next().unwrap_or(model);
+    let mut efforts = if let Some(levels) = advertised {
+        let mut levels: Vec<_> = levels
+            .iter()
+            .filter_map(|e| canonical_reasoning_effort(e))
+            .collect();
+        levels.push("swarm");
+        levels
+    } else if supports_openai_persistent(model) {
+        vec!["low", "medium", "high", "xhigh", "max", "swarm"]
+    } else if crate::is_openai_api_only_pro_model(model) {
+        if model.starts_with("gpt-5-pro") {
+            vec!["high", "swarm"]
+        } else {
+            vec!["medium", "high", "xhigh", "swarm"]
+        }
+    } else {
+        OPENAI_SELECTABLE_EFFORTS.to_vec()
+    };
+    add_openai_persistent(model, &mut efforts);
+    efforts
+}
+
+fn add_openai_persistent(model: &str, efforts: &mut Vec<&'static str>) {
     if supports_openai_persistent(model) && !efforts.contains(&"persistent") {
         let index = efforts
             .iter()
@@ -261,12 +285,7 @@ pub fn inferred_reasoning_efforts(
 
     let is_openai = provider.contains("openai") || provider.contains("codex") || is_openai_model;
     if is_openai {
-        let mut efforts = OPENAI_SELECTABLE_EFFORTS.to_vec();
-        add_openai_persistent(
-            model.rsplit([':', '/']).next().unwrap_or(&model),
-            &mut efforts,
-        );
-        return efforts;
+        return openai_model_efforts(&model, None);
     }
 
     Vec::new()
@@ -428,7 +447,22 @@ mod tests {
 }
 
 #[test]
-fn persistent_after_max() {
+fn persistent_effort_after_max() {
     let levels = inferred_reasoning_efforts(Some("openai"), Some("gpt-6.3-astra"));
-    assert!(levels.ends_with(&["max", "persistent", "swarm"]));
+    assert_eq!(
+        levels,
+        [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "persistent",
+            "swarm"
+        ]
+    );
+    assert_eq!(
+        openai_model_efforts("gpt-6.3-astra", Some(&["high".into()])),
+        ["high", "persistent", "swarm"]
+    );
 }

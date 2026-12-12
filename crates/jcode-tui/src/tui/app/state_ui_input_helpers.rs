@@ -843,9 +843,11 @@ impl App {
         }
 
         if prefix.starts_with("/effort ") {
-            let efforts = [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent", "swarm",
-            ];
+            let efforts = if self.is_remote {
+                self.remote_available_efforts()
+            } else {
+                self.provider.available_efforts()
+            };
             return self.rank_suggestions(
                 input,
                 efforts

@@ -1014,18 +1014,7 @@ impl Provider for OpenAIProvider {
             .read()
             .map(|efforts| efforts.get(&model).cloned())
             .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
-        let mut efforts = if let Some(advertised) = advertised {
-            let mut efforts: Vec<_> = advertised
-                .iter()
-                .filter_map(|effort| jcode_provider_core::canonical_reasoning_effort(effort))
-                .collect();
-            efforts.push("swarm");
-            efforts
-        } else {
-            jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
-        };
-        jcode_provider_core::reasoning::add_openai_persistent(&model, &mut efforts);
-        efforts
+        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.as_deref())
     }
 
     fn service_tier(&self) -> Option<String> {
