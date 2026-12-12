@@ -4698,7 +4698,7 @@ dependencies = [
  "jcode-env",
  "jcode-provider-metadata",
  "jcode-serverless",
- "ratatui 0.30.0",
+ "ratatui",
  "semver",
  "serde_json",
  "unicode-width",
