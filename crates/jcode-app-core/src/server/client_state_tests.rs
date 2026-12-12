@@ -1241,10 +1241,14 @@ impl Provider for ExtraBodyEffortMockProvider {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes storage environment across awaits"
+)]
 async fn history_and_model_catalog_surface_extra_body_effort() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_home = std::env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_extra_body_effort";
@@ -1307,10 +1311,14 @@ async fn history_and_model_catalog_surface_extra_body_effort() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes storage environment across awaits"
+)]
 async fn history_guarded_path_surfaces_extra_body_effort() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_home = std::env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_extra_body_effort_guarded";
@@ -1391,10 +1399,14 @@ async fn history_guarded_path_surfaces_extra_body_effort() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes storage environment across awaits"
+)]
 async fn history_persisted_path_prefers_session_effort_then_falls_back_to_extra_body() {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_home = std::env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     // Session has an explicitly persisted (switchable) effort: it wins.
