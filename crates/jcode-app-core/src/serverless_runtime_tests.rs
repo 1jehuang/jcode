@@ -58,7 +58,7 @@ async fn verified_account_allowance_syncs_upgrade_and_removes_stale_override() {
     let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         updated,
-        serde_json::json!({"limit_seconds":null,"active":true,"plan":"none"})
+        serde_json::json!({"limit_seconds":null,"active":true,"plan":"none","account_created_at_unix_s":null})
     );
     server.await.unwrap();
 }

@@ -29,6 +29,7 @@ mod exact_route;
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+pub(crate) mod swarm;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
 
@@ -914,7 +915,9 @@ pub async fn start_agent_gateway(
             })
         });
 
+    let swarms = Arc::new(swarm::Hub::default());
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
+        let swarms = swarms.clone();
         let provider_factory = Arc::clone(&provider_factory);
         Box::pin(async move {
             let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
@@ -1003,7 +1006,16 @@ pub async fn start_agent_gateway(
             // would otherwise drop the execution environment from telemetry.
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
-            let mut agent = Agent::new_with_session(provider, registry, session, None);
+            let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            swarms
+                .attach(
+                    &ctx,
+                    &session_id,
+                    &registry,
+                    &served,
+                    agent.soft_interrupt_queue(),
+                )
+                .await?;
             let (result, mut usage) = turn_usage::capture(
                 &req.provider,
                 &served.model(),

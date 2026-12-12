@@ -12,6 +12,7 @@ mod browser;
 mod calendar;
 mod codemode;
 mod communicate;
+pub(crate) use communicate::CommunicateTool;
 #[cfg(target_os = "macos")]
 mod computer;
 mod config_edit_notice;
@@ -218,6 +219,32 @@ pub(crate) fn creation_allows(session_id: &str, name: &str) -> bool {
         .get(session_id)
         .and_then(|p| p.creation_ceiling.as_ref())
         .is_none_or(|names| names.contains(name) && !sdk::custom(session_id, name))
+}
+
+/// A worker may narrow its parent policy, never widen it.
+pub(crate) fn restrict_swarm_child(parent: &str, child: &str) -> Result<()> {
+    let Some(source) = session_tool_policy(parent) else {
+        return Ok(());
+    };
+    let mut map = SESSION_TOOL_POLICIES
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    let dest = map
+        .get_mut(child)
+        .ok_or_else(|| anyhow::anyhow!("missing worker policy"))?;
+    dest.disabled_tools.extend(source.disabled_tools);
+    for limit in [source.allowed_tools, source.creation_ceiling]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(allowed) = &mut dest.allowed_tools {
+            allowed.retain(|name| limit.contains(name));
+        } else {
+            dest.allowed_tools = Some(limit);
+        }
+    }
+    dest.creation_ceiling = dest.allowed_tools.clone();
+    Ok(())
 }
 
 fn session_tool_policy(session_id: &str) -> Option<SessionToolPolicy> {
