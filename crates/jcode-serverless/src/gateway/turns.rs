@@ -218,6 +218,7 @@ pub(super) async fn handle_live_turn(
     executor: Option<TurnExecutor>,
     supersede_stale: bool,
     stream_events: bool,
+    migration: handoff::Headers,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let errors = TurnErrorSink {
@@ -262,6 +263,33 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
+    let Ok(lease) = handoff::Lease::acquire(ctx, session_id) else {
+        return errors
+            .plain(
+                stream,
+                "409 Conflict",
+                "session already owned or unavailable",
+            )
+            .await;
+    };
+    let Ok(resumed) = lease.admit(ctx, session_id, token, &req, migration.resume.as_deref()) else {
+        return errors
+            .plain(stream, "409 Conflict", "invalid or unavailable handoff")
+            .await;
+    };
+    let (resumed, prior_usage) = resumed.unzip();
+    let outgoing = Arc::new(StdMutex::new(None));
+    let boundary = handoff::Boundary {
+        drain: metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .draining
+            .clone(),
+        enabled: migration.enabled && !token.is_empty(),
+        resumed: resumed.into(),
+        outgoing: outgoing.clone(),
+    };
+    let mut receipt = None;
     let started = Instant::now();
     // Clients older than the identity headers (<= 1.5.0) still announce their
     // version and OS in the "# Session Context" reminder they send.
@@ -274,20 +302,24 @@ pub(super) async fn handle_live_turn(
     let client_os = client_os.or(reported.os);
     {
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
-        m.session_usage.submitted(
-            ctx.tenant_id.as_key(),
-            session_id,
-            &req.prompt,
-            client_version,
-            client_os,
-            req.plan_title.as_deref(),
-        );
+        if migration.resume.is_none() {
+            m.session_usage.submitted(
+                ctx.tenant_id.as_key(),
+                session_id,
+                &req.prompt,
+                client_version,
+                client_os,
+                req.plan_title.as_deref(),
+            );
+        }
         m.active_turns += 1;
         m.total_turns += 1;
     }
     let onboarding_dir =
         matches!(ctx.tenant_id, TenantId::Remote(_)).then(|| ctx.store.root().to_owned());
-    if let Some(dir) = &onboarding_dir {
+    if let Some(dir) = &onboarding_dir
+        && migration.resume.is_none()
+    {
         super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
     }
     let checkpoint = TurnCheckpoint {
@@ -296,7 +328,8 @@ pub(super) async fn handle_live_turn(
         context: req.context.clone(),
         prompt: req.prompt.clone(),
         provider: req.provider.clone(),
-        in_flight: true,
+        // Never recover a consumed continuation by replaying the original prompt.
+        in_flight: migration.resume.is_none(),
         updated_at_unix_s: now_unix_s(),
     };
     // Streaming turns commit to 200 + SSE now; the real status travels in the
@@ -318,7 +351,7 @@ pub(super) async fn handle_live_turn(
         let transcript = load_transcript(ctx, session_id)
             .map_err(|error| ("500 Internal Server Error", error))?;
         store_checkpoint(ctx, &checkpoint).map_err(|error| ("500 Internal Server Error", error))?;
-        let result = tokio::select! {
+        let mut result = tokio::select! {
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
                 // Do not recover an explicitly stopped turn after a restart.
@@ -331,7 +364,7 @@ pub(super) async fn handle_live_turn(
             }
             result = super::usage::meter(ctx, super::cancellation::with_live_progress(
                 Arc::clone(&active.progress),
-                execute_turn(ctx, session_id, &req, executor),
+                boundary.run(execute_turn(ctx, session_id, &req, executor)),
             )) => {
                 if result.as_ref().err().is_some_and(|e| e.downcast_ref::<super::usage::Exhausted>().is_some()) {
                     store_checkpoint(ctx, &TurnCheckpoint {
@@ -348,6 +381,23 @@ pub(super) async fn handle_live_turn(
                 })?
             }
         };
+        handoff::merge_usage(prior_usage.flatten(), &mut result);
+        if let Some(state) = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            store_checkpoint(
+                ctx,
+                &TurnCheckpoint {
+                    in_flight: false,
+                    ..checkpoint.clone()
+                },
+            )
+            .map_err(|e| ("500 Internal Server Error", e))?;
+            receipt = Some(
+                lease
+                    .publish(ctx, session_id, token, &req, state, result.usage)
+                    .map_err(|e| ("500 Internal Server Error", e))?,
+            );
+            return Ok((String::new(), 0, None, None));
+        }
         let response = result.response.clone();
         let served_account = result.served_account.clone();
         let served_usage = result
@@ -368,6 +418,20 @@ pub(super) async fn handle_live_turn(
         Some(emitter) => emitter.drive(stream, outcome_future).await,
         None => outcome_future.await,
     };
+    if let Some(token) = receipt {
+        {
+            let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+            m.active_turns = m.active_turns.saturating_sub(1);
+            m.turn_finished(ctx.tenant_id.as_key(), session_id, now_unix_s());
+        }
+        drop(active);
+        drop(lease);
+        let body = serde_json::json!({"handoff":token}).to_string();
+        if let Some(emitter) = events.as_mut() {
+            return emitter.finish(stream, "200 OK", &body).await;
+        }
+        return respond(stream, "200 OK", "application/json", body.as_bytes()).await;
+    }
     let status = match &outcome {
         Ok(_) => "200 OK",
         Err((status, _)) => status,

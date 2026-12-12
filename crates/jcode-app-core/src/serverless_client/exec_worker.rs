@@ -1,7 +1,7 @@
 //! Owns a reverse execution connection for exactly one application session/workspace.
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 
 struct Worker(JoinHandle<Result<()>>);
@@ -26,8 +26,8 @@ pub(super) struct ExecutionWorker {
 }
 
 impl ExecutionWorker {
-    pub(super) fn new(working_dir: PathBuf) -> Self {
-        Self {
+    pub(super) fn new(working_dir: PathBuf) -> Arc<Self> {
+        Arc::new(Self {
             client_env: uuid::Uuid::new_v4(),
             state: Mutex::new(State {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
@@ -37,10 +37,17 @@ impl ExecutionWorker {
                 attachment: None,
             }),
             startup: tokio::sync::Mutex::new(()),
-        }
+        })
     }
 
-    pub(super) fn fork(&self) -> Self {
+    pub(super) fn generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub(super) fn fork(&self) -> Arc<Self> {
         Self::new(
             self.state
                 .lock()
@@ -252,7 +259,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
         let original = std::env::current_dir().unwrap();
-        let execution = std::sync::Arc::new(ExecutionWorker::new(original.clone()));
+        let execution = ExecutionWorker::new(original.clone());
         let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {

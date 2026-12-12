@@ -338,3 +338,144 @@ async fn serverless_gateway_never_exposes_selfdev_tools() {
         );
     }
 }
+
+#[tokio::test]
+async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
+    use jcode_serverless::auth_proxy::GRANT_HEADER;
+    use jcode_serverless::gateway::{ADMIN_TOKEN_HEADER, TURN_ID_HEADER};
+    use serde_json::{Value, json};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let root = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let tenant = TenantId::remote("rolling-test")?;
+    let signer = || TenantGrantSigner::new(SecretString::new("roll-test-key"));
+    let grant = signer().issue(&tenant, "anthropic", 60);
+    let other = signer().issue(&TenantId::remote("other-tenant")?, "anthropic", 60);
+    let provider = Arc::new(WriteToolProvider {
+        calls: AtomicUsize::new(0),
+    });
+    let shared = provider.clone();
+    let factory: ProviderFactory = Arc::new(move |_, _| Ok(shared.clone()));
+    let start = || {
+        start_agent_gateway(
+            "127.0.0.1:0".parse().unwrap(),
+            root.path().into(),
+            "http://127.0.0.1:1".into(),
+            signer(),
+            factory.clone(),
+        )
+    };
+    let original = jcode_env::var_os("JCODE_ADMIN_TOKEN");
+    crate::env::set_var("JCODE_ADMIN_TOKEN", "roll-admin");
+    let old = start().await?;
+    let new = start().await?;
+    if let Some(value) = original {
+        crate::env::set_var("JCODE_ADMIN_TOKEN", value)
+    } else {
+        crate::env::remove_var("JCODE_ADMIN_TOKEN")
+    }
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let drain = format!("http://{}/v1/admin/drain", old.addr());
+    assert_eq!(client.post(&drain).send().await?.status(), 403);
+    assert_eq!(
+        client
+            .post(&drain)
+            .header(ADMIN_TOKEN_HEADER, "roll-admin")
+            .send()
+            .await?
+            .status(),
+        200
+    );
+    let env = uuid::Uuid::new_v4();
+    let scoped = scoped_session_id(&tenant, "handoff");
+    let attach = |addr: std::net::SocketAddr| {
+        let path = workspace.path().to_owned();
+        let secret = grant.expose().to_owned();
+        tokio::spawn(async move {
+            remote_exec::connect_worker_to_gateway_ready(
+                &addr.to_string(),
+                "handoff",
+                &secret,
+                Some(&path),
+                env,
+                None,
+            )
+            .await
+        })
+    };
+    let ready = || async {
+        tokio::time::timeout(std::time::Duration::from_secs(4), async {
+            while !remote_exec::list_envs(&scoped).iter().any(|e| e.online) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    };
+    let worker = attach(old.addr());
+    ready().await?;
+    let body = json!({"prompt":"create the marker once", "provider":"anthropic","context":{"submitting_client_env":env.to_string()}});
+    let post = |addr: std::net::SocketAddr, path: &str, auth: &str, turn: &str| {
+        client
+            .post(format!("http://{addr}/v1/sessions/handoff/{path}"))
+            .header(GRANT_HEADER, auth)
+            .header(TURN_ID_HEADER, turn)
+            .header("x-jcode-handoff", "v1")
+            .json(&body)
+    };
+    let first = post(old.addr(), "turn", grant.expose(), "logical-turn")
+        .send()
+        .await?;
+    let first: Value = serde_json::from_str(&first.text().await?)?;
+    let token = first["handoff"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing receipt: {first}"));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    let path = workspace.path().join("marker.txt");
+    assert_eq!(std::fs::read_to_string(&path)?, "hello from reverse worker");
+    std::fs::write(&path, "must not overwrite")?;
+    worker.abort();
+    remote_exec::unregister_session_worker(&scoped).await;
+    let worker = attach(new.addr());
+    ready().await?;
+    let resume = |auth: &str, turn: &str| {
+        post(new.addr(), "resume", auth, turn).header("x-jcode-resume", token)
+    };
+    assert_eq!(
+        resume(other.expose(), "logical-turn")
+            .send()
+            .await?
+            .status(),
+        409
+    );
+    assert_eq!(
+        resume(grant.expose(), "wrong-turn").send().await?.status(),
+        409
+    );
+    let result = resume(grant.expose(), "logical-turn").send().await?;
+    let text = result.text().await?;
+    assert!(text.contains("done after"), "{text}");
+    assert_eq!(
+        resume(grant.expose(), "logical-turn")
+            .send()
+            .await?
+            .status(),
+        409
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(std::fs::read_to_string(path)?, "must not overwrite");
+    let transcript: Value = serde_json::from_slice(&std::fs::read(
+        root.path()
+            .join("tenants/rolling-test/sessions/handoff.json"),
+    )?)?;
+    assert_eq!(transcript["turns"].as_array().unwrap().len(), 1);
+    let history = transcript["context"]["history"].to_string();
+    assert_eq!(
+        history.matches("call_write_1").count(),
+        2,
+        "one tool use and one result: {history}"
+    );
+    assert_eq!(history.matches("create the marker once").count(), 1);
+    worker.abort();
+    remote_exec::unregister_session_worker(&scoped).await;
+    Ok(())
+}

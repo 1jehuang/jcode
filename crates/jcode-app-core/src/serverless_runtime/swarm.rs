@@ -66,6 +66,15 @@ struct Room {
 }
 
 impl Hub {
+    pub(super) fn can_move(&self, scoped: &str) -> bool {
+        let rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(room) = rooms.get(scoped).and_then(Weak::upgrade) else {
+            return false;
+        };
+        let state = room.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.active.is_empty() && state.saved.waits.is_empty()
+    }
+
     fn room(&self, ctx: &TenantContext, session: &str) -> Result<Arc<Room>> {
         ensure!(
             ctx.store.tenant_id() == &ctx.tenant_id

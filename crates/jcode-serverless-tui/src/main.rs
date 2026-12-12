@@ -308,6 +308,7 @@ fn now_unix_s() -> u64 {
 pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
+        draining: false,
         ok: true,
         version: "012345abc".to_string(),
         runtime_semver: Some("1.2.2".into()),
