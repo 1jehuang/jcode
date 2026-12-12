@@ -29,6 +29,82 @@ pub struct TenantHardwareSnapshot {
     pub session_cpu_host_shares: BTreeMap<String, BTreeMap<String, f64>>,
     /// Logical length of each `<session>.json`, per tenant then session.
     pub session_disk_bytes: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Peak net heap held by each session's running (or most recent) turn,
+    /// per tenant then session. Only allocations made while polling the turn
+    /// future are counted. Empty when allocator metering is not installed.
+    pub session_ram_bytes: BTreeMap<String, BTreeMap<String, u64>>,
+}
+
+#[derive(Default, Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct RamEntry {
+    held: i64,
+    peak: i64,
+    live: u32,
+}
+#[derive(Default)]
+struct Ram {
+    entries: Mutex<BTreeMap<(String, String), RamEntry>>,
+}
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+impl Ram {
+    fn with(&self, key: &(String, String), f: impl FnOnce(&mut RamEntry)) {
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(key) {
+            if map.len() >= MAX_TENANTS * 4 {
+                let idle = map.iter().find(|(_, e)| e.live == 0).map(|(k, _)| k.clone());
+                match idle {
+                    Some(k) => {
+                        map.remove(&k);
+                    }
+                    None => return,
+                }
+            }
+            map.insert(key.clone(), RamEntry::default());
+        }
+        if let Some(e) = map.get_mut(key) {
+            f(e)
+        }
+    }
+    fn start(&self, key: &(String, String)) {
+        self.with(key, |e| {
+            if e.live == 0 {
+                *e = RamEntry::default();
+            }
+            e.live += 1;
+        })
+    }
+    fn add(&self, key: &(String, String), delta: i64) {
+        self.with(key, |e| {
+            e.held = e.held.saturating_add(delta).max(0);
+            e.peak = e.peak.max(e.held);
+        })
+    }
+    fn finish(&self, key: &(String, String)) {
+        self.with(key, |e| {
+            e.live = e.live.saturating_sub(1);
+            if e.live == 0 {
+                e.held = 0;
+            }
+        })
+    }
+    fn snapshot(&self) -> BTreeMap<String, BTreeMap<String, u64>> {
+        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
+        for ((t, s), e) in map.iter() {
+            out.entry(t.clone())
+                .or_default()
+                .insert(s.clone(), e.peak.max(0) as u64);
+        }
+        out
+    }
+}
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct RamGuard(Arc<Ram>, (String, String));
+impl Drop for RamGuard {
+    fn drop(&mut self) {
+        self.0.finish(&self.1)
+    }
 }
 
 #[derive(Default)]
@@ -119,6 +195,7 @@ type DiskSample = BTreeMap<String, (u64, BTreeMap<String, u64>)>;
 #[derive(Default)]
 pub(super) struct Hardware {
     cpu: Arc<Cpu>,
+    ram: Arc<Ram>,
     cores: Option<usize>,
     instance_id: Option<String>,
     disk_at: Option<Instant>,
@@ -150,17 +227,31 @@ impl Hardware {
                         .then(|| id.to_owned())
                 });
             let cpu = self.cpu.clone();
+            let ram = self.ram.clone();
             Arc::new(move |ctx, session, req| {
                 let tenant = ctx.tenant_id.as_key().to_owned();
                 let session_id = session.clone();
+                let ram_key = (tenant.clone(), session_id.clone());
+                let heap_before = crate::alloc_meter::thread_net_bytes();
                 let mut fut = executor(ctx, session, req);
+                if let (Some(a), Some(b)) = (heap_before, crate::alloc_meter::thread_net_bytes()) {
+                    ram.start(&ram_key);
+                    ram.add(&ram_key, b - a);
+                }
+                let guard = heap_before.map(|_| RamGuard(ram.clone(), ram_key));
                 let cpu = cpu.clone();
                 Box::pin(std::future::poll_fn(move |cx| {
                     use rustix::time::{ClockId, clock_gettime};
                     let epoch = cpu.epoch();
+                    let heap_start = crate::alloc_meter::thread_net_bytes();
                     let start = clock_gettime(ClockId::ThreadCPUTime);
                     let result = fut.as_mut().poll(cx);
                     let end = clock_gettime(ClockId::ThreadCPUTime);
+                    if let (Some(g), Some(a), Some(b)) =
+                        (&guard, heap_start, crate::alloc_meter::thread_net_bytes())
+                    {
+                        g.0.add(&g.1, b - a);
+                    }
                     // Never charge across a window boundary. Drop that work instead.
                     if cpu.epoch() == epoch
                         && let Some(d) = end.checked_sub(start)
@@ -232,6 +323,7 @@ impl Hardware {
                 .map(|d| d.iter().map(|(t, (_, s))| (t.clone(), s.clone())).collect())
                 .unwrap_or_default(),
             disk_sample_unix_s: self.disk.as_ref().map(|d| d.0),
+            session_ram_bytes: self.ram.snapshot(),
         }
     }
 }

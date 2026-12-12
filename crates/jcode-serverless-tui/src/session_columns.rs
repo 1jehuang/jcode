@@ -132,7 +132,7 @@ impl Columns {
         let hardware = if width >= 210 { 13 } else { 0 };
         let tokens = if width >= 110 { 11 } else { 13 };
         let runtime = if width >= 200 { 10 } else { 0 };
-        let resources = if width >= 150 { 13 } else { 0 };
+        let resources = if width >= 150 { 16 } else { 0 };
         let fixed = [
             status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
         ];
@@ -896,7 +896,7 @@ pub(super) fn render_session_rows(
             "BUILD",
             "MAIN",
             "AUTO",
-            "CPU% DISK",
+            "CPU% RAM DISK",
         ],
         width,
         true,
@@ -1130,7 +1130,8 @@ pub(super) fn render_session_rows(
     lines
 }
 
-/// Executor CPU share of the host over the last window plus the session file size.
+/// Executor CPU share of the host over the last window, peak heap of the
+/// current/last turn, and the session file size.
 /// Partial attribution: shared RSS and I/O waits are not assignable to a session.
 fn session_resources(snap: &GatewayStatusSnapshot, tenant: &str, session: &str) -> String {
     let Some(hw) = snap.tenant_hardware.as_ref() else {
@@ -1148,12 +1149,18 @@ fn session_resources(snap: &GatewayStatusSnapshot, tenant: &str, session: &str) 
         .get(tenant)
         .and_then(|m| m.get(session))
         .copied();
-    if cpu.is_none() && disk.is_none() {
+    let ram = hw
+        .session_ram_bytes
+        .get(tenant)
+        .and_then(|m| m.get(session))
+        .copied();
+    if cpu.is_none() && ram.is_none() && disk.is_none() {
         return "-".into();
     }
     format!(
-        "{} {}",
+        "{} {} {}",
         cpu.map_or("-".into(), |c| format!("{:.1}%", c * 100.0)),
+        ram.map_or("-".into(), short_bytes),
         disk.map_or("-".into(), short_bytes)
     )
 }

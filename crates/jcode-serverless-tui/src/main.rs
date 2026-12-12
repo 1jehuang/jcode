@@ -358,6 +358,11 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
                 [("sess_jcode_main".to_string(), 1_572_864)].into(),
             )]
             .into(),
+            session_ram_bytes: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 44_040_192)].into(),
+            )]
+            .into(),
             ..Default::default()
         }),
         tenant_entitlements: vec![jcode_serverless::gateway::TenantEntitlementSnapshot {

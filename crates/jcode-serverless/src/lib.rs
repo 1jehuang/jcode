@@ -11,6 +11,7 @@
 //!   network hop) and [`CredentialTransport::AuthProxy`] in serverless mode so
 //!   the shared runtime never holds raw user API keys in memory.
 
+pub mod alloc_meter;
 pub mod auth_proxy;
 pub mod gateway;
 
