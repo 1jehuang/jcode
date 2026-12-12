@@ -49,7 +49,10 @@ pub(super) fn inventory_lines(
             && credential == Some(ActiveCredential::OAuth);
         let usage =
             crate::usage::cached_account_usage_status_snapshot(usage_provider, &account.label);
+        // An expired login cannot serve (and is not uploaded to serverless),
+        // so old cached quota bars would wrongly suggest it is usable.
         let quotas = match usage.as_ref() {
+            _ if expired => Vec::new(),
             Some(usage) => {
                 remaining_bars(usage, crate::config::config().display.usage_display_used())
             }
@@ -61,7 +64,16 @@ pub(super) fn inventory_lines(
             format!("{name:<9} {}", masked_identity(account.email.as_deref())),
             is_current,
         );
-        if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
+        if expired {
+            row.spans
+                .push(Span::styled(" · ", Style::default().fg(dim_color())));
+            row.spans.push(Span::styled(
+                format!("login expired, /login {}", account.provider),
+                Style::default().fg(auth_dot_color(AuthState::Expired)),
+            ));
+        } else if quotas.is_empty()
+            || usage.as_ref().is_some_and(|usage| usage.error.is_some())
+        {
             row.spans
                 .push(Span::styled(" · ", Style::default().fg(dim_color())));
             row.spans.push(Span::styled(
