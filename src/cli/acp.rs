@@ -2524,7 +2524,7 @@ mod turn_envelope_tests;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "acp/tests_reconnect.rs"]
 mod tests_reconnect;
 

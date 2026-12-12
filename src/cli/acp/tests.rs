@@ -2,10 +2,12 @@ use super::session::DaemonSession;
 use super::*;
 use crate::protocol::{MemoryActivitySnapshot, MemoryInjectionEntry};
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 use std::path::Path;
+#[cfg(unix)]
 use tokio::io::AsyncBufReadExt;
 
 #[cfg(unix)]
