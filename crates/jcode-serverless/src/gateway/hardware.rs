@@ -113,7 +113,7 @@ impl Drop for RamGuard {
 #[derive(Default)]
 struct Bucket {
     epoch: u64,
-    nanos: BTreeMap<String, u64>,
+    nanos: BTreeMap<(String, String), u64>,
     overflow: bool,
 }
 struct Cpu {
@@ -132,8 +132,9 @@ impl Cpu {
     fn epoch(&self) -> u64 {
         self.start.elapsed().as_secs() / WINDOW
     }
-    #[allow(dead_code)]
-    fn record(&self, epoch: u64, tenant: &str, nanos: u64) {
+    // Only the Linux executor wrapper (and tests) record CPU time.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn record(&self, epoch: u64, tenant: &str, session: &str, nanos: u64) {
         let mut state = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let b = &mut state[(epoch % 2) as usize];
         if b.epoch > epoch {
@@ -145,15 +146,29 @@ impl Cpu {
                 ..Default::default()
             };
         }
-        if let Some(n) = b.nanos.get_mut(tenant) {
+        let key = (tenant.to_owned(), session.to_owned());
+        if let Some(n) = b.nanos.get_mut(&key) {
             *n = n.saturating_add(nanos)
-        } else if b.nanos.len() < MAX_TENANTS {
-            b.nanos.insert(tenant.into(), nanos);
+        } else if b.nanos.len() < MAX_TENANTS * 4 {
+            b.nanos.insert(key, nanos);
         } else {
             b.overflow = true;
         }
     }
+    #[cfg(test)]
+    /// Per-tenant shares, summed over that tenant's sessions.
     fn shares(&self, epoch: u64, cores: usize) -> Option<BTreeMap<String, f64>> {
+        let mut out = BTreeMap::new();
+        for (tenant, sessions) in self.session_shares(epoch, cores)? {
+            out.insert(tenant, sessions.values().sum());
+        }
+        Some(out)
+    }
+    fn session_shares(
+        &self,
+        epoch: u64,
+        cores: usize,
+    ) -> Option<BTreeMap<String, BTreeMap<String, f64>>> {
         let prior = epoch.checked_sub(1)?;
         let state = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
         let b = &state[(prior % 2) as usize];
@@ -168,14 +183,17 @@ impl Cpu {
         if sum > capacity {
             return None;
         }
-        Some(
-            b.nanos
-                .iter()
-                .map(|(t, &n)| (t.clone(), n as f64 / capacity))
-                .collect(),
-        )
+        let mut out: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+        for ((t, session), &n) in &b.nanos {
+            out.entry(t.clone())
+                .or_default()
+                .insert(session.clone(), n as f64 / capacity);
+        }
+        Some(out)
     }
 }
+
+type DiskSample = BTreeMap<String, (u64, BTreeMap<String, u64>)>;
 
 #[derive(Default)]
 pub(super) struct Hardware {
@@ -184,8 +202,8 @@ pub(super) struct Hardware {
     cores: Option<usize>,
     instance_id: Option<String>,
     disk_at: Option<Instant>,
-    disk: Option<(u64, BTreeMap<String, u64>)>,
-    pending: Option<mpsc::Receiver<(u64, BTreeMap<String, u64>)>>,
+    disk: Option<(u64, DiskSample)>,
+    pending: Option<mpsc::Receiver<(u64, DiskSample)>>,
 }
 impl Hardware {
     pub(super) fn wrap(&mut self, executor: TurnExecutor) -> TurnExecutor {
@@ -242,7 +260,12 @@ impl Hardware {
                         && let Some(d) = end.checked_sub(start)
                         && let Ok(d) = Duration::try_from(d)
                     {
-                        cpu.record(epoch, &tenant, d.as_nanos().min(u64::MAX.into()) as u64);
+                        cpu.record(
+                            epoch,
+                            &tenant,
+                            &session_id,
+                            d.as_nanos().min(u64::MAX.into()) as u64,
+                        );
                     }
                     result
                 }))
@@ -282,14 +305,26 @@ impl Hardware {
                 self.pending = Some(rx)
             }
         }
-        let shares = self
+        let sessions = self
             .cores
-            .and_then(|cores| self.cpu.shares(self.cpu.epoch(), cores));
+            .and_then(|cores| self.cpu.session_shares(self.cpu.epoch(), cores));
+        let shares = sessions.as_ref().map(|m| {
+            m.iter()
+                .map(|(t, s)| (t.clone(), s.values().sum()))
+                .collect::<BTreeMap<_, f64>>()
+        });
+        let disk = self.disk.as_ref().map(|d| &d.1);
         TenantHardwareSnapshot {
             instance_id: self.instance_id.clone(),
             turn_cpu_window_secs: shares.as_ref().map(|_| WINDOW),
             turn_cpu_host_shares: shares.unwrap_or_default(),
-            tenant_session_disk_bytes: self.disk.as_ref().map(|d| d.1.clone()).unwrap_or_default(),
+            session_cpu_host_shares: sessions.unwrap_or_default(),
+            tenant_session_disk_bytes: disk
+                .map(|d| d.iter().map(|(t, (n, _))| (t.clone(), *n)).collect())
+                .unwrap_or_default(),
+            session_disk_bytes: disk
+                .map(|d| d.iter().map(|(t, (_, s))| (t.clone(), s.clone())).collect())
+                .unwrap_or_default(),
             disk_sample_unix_s: self.disk.as_ref().map(|d| d.0),
             session_ram_bytes: self.ram.snapshot(),
         }
@@ -303,7 +338,7 @@ fn real_dir(path: &Path) -> Option<fs::ReadDir> {
         .then(|| fs::read_dir(path).ok())
         .flatten()
 }
-fn session_bytes(root: &Path) -> BTreeMap<String, u64> {
+fn session_bytes(root: &Path) -> DiskSample {
     let mut out = BTreeMap::new();
     let mut budget = 32768usize;
     let Some(entries) = real_dir(&root.join("tenants")) else {
@@ -322,13 +357,24 @@ fn session_bytes(root: &Path) -> BTreeMap<String, u64> {
         let Some(mut files) = real_dir(&entry.path().join("sessions")) else {
             continue;
         };
+        let mut per_session = BTreeMap::new();
         let size = files.try_fold(0u64, |sum, file| {
             budget = budget.checked_sub(1)?;
-            let meta = fs::symlink_metadata(file.ok()?.path()).ok()?;
-            sum.checked_add(if meta.is_file() { meta.len() } else { 0 })
+            let path = file.ok()?.path();
+            let meta = fs::symlink_metadata(&path).ok()?;
+            let len = if meta.is_file() { meta.len() } else { 0 };
+            if meta.is_file()
+                && let Some(id) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(".json"))
+            {
+                per_session.insert(id.to_owned(), len);
+            }
+            sum.checked_add(len)
         });
         if let Some(n) = size {
-            out.insert(name, n);
+            out.insert(name, (n, per_session));
         }
         if budget == 0 {
             break;
@@ -344,15 +390,15 @@ mod tests {
     fn windows_leave_unobserved_capacity_unallocated() {
         let cpu = Cpu::default();
         assert!(cpu.shares(0, 2).is_none());
-        cpu.record(0, "a", 2_000_000_000);
-        cpu.record(0, "b", 1_000_000_000);
+        cpu.record(0, "a", "s", 2_000_000_000);
+        cpu.record(0, "b", "s", 1_000_000_000);
         let shares = cpu.shares(1, 2).unwrap();
         assert_eq!((shares["a"], shares["b"]), (0.1, 0.05));
         assert!(cpu.shares(2, 2).unwrap().is_empty());
-        cpu.record(2, "bad", 20_000_000_001);
+        cpu.record(2, "bad", "s", 20_000_000_001);
         assert!(cpu.shares(3, 2).is_none());
-        for index in 0..=MAX_TENANTS {
-            cpu.record(3, &index.to_string(), 1);
+        for index in 0..=MAX_TENANTS * 4 {
+            cpu.record(3, &index.to_string(), "s", 1);
         }
         assert!(cpu.shares(4, 2).is_none());
     }
@@ -395,10 +441,10 @@ mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink(root.join("tenants/a"), root.join("tenants/c")).unwrap();
-        assert_eq!(
-            session_bytes(root),
-            BTreeMap::from([("a".into(), 5), ("b".into(), 17)])
-        );
+        let got = session_bytes(root);
+        assert_eq!((got["a"].0, got["b"].0), (5, 17));
+        assert_eq!(got["b"].1, BTreeMap::from([("s".into(), 17)]));
+        assert_eq!(got.len(), 2);
     }
     #[test]
     fn status_requires_authenticated_admin_and_old_status_deserializes() {
