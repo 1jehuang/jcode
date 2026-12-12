@@ -27,11 +27,11 @@ pub(crate) mod file_lock;
 mod gmail;
 // The initiative tool is intentionally unregistered (4928a1c92) but kept for re-enable.
 pub mod applet;
+pub(crate) mod clock;
 #[allow(dead_code)]
 mod goal;
 pub mod inflight;
 mod jcode_docs;
-pub(crate) mod clock;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
