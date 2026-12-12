@@ -396,7 +396,7 @@ pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'stat
     if command_suggestions_active(app, &app.command_suggestions()) {
         return None;
     }
-    let mode = composer_mode(input_text, app.is_remote_mode());
+    let mode = composer_mode(input_text, app.cursor_pos(), app.is_remote_mode());
     if let Some(hint) = shell_mode_hint(mode) {
         return Some((hint, shell_mode_color()));
     }
@@ -417,7 +417,7 @@ pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option
     {
         return None;
     }
-    if composer_mode(app.input(), app.is_remote_mode()).is_shell() {
+    if composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode()).is_shell() {
         return None;
     }
     Some(if app.queue_mode() {

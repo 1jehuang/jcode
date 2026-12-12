@@ -33,7 +33,7 @@ impl Drop for HomeGuard {
 }
 
 fn lock_home_env(dir: Option<&Path>) -> HomeGuard {
-    let saved = std::env::var_os("HOME");
+    let saved = crate::env::var_os("HOME");
     match dir {
         Some(p) => crate::env::set_var("HOME", p.as_os_str()),
         None => crate::env::remove_var("HOME"),
