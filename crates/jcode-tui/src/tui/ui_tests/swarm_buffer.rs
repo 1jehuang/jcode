@@ -498,7 +498,8 @@ fn overscroll_model_is_pink() {
 
 /// End to end: with widgets on and the status line pinned, the frame
 /// shows each status-line fact once (on the line) while the widgets carry
-/// only the detail behind it.
+/// only the detail behind it. Throughput is the one moved fact: it rides
+/// the Runtime dock footer instead of the status line.
 #[test]
 fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     let _lock = viewport_snapshot_test_lock();
@@ -561,9 +562,12 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         widgets.contains("turn_execution.rs"),
         "Changes detail:\n{frame}"
     );
-    assert!(
-        !widgets.contains("tok/s"),
-        "Unexpected throughput:\n{frame}"
+    // Throughput moved from the status line to the Runtime dock footer; it
+    // must appear exactly once overall and stay off the status line.
+    assert_eq!(
+        frame.matches("tok/s").count(),
+        1,
+        "throughput appears once, in the Runtime footer:\n{frame}"
     );
     for owned in [
         "GPT-5.6", "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
@@ -581,4 +585,8 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     for owned in ["GPT-5.6 Sol", "74k/256k", "29%", "OAuth", "main"] {
         assert!(line.contains(owned), "line owns {owned:?}: {line}");
     }
+    assert!(
+        !line.contains("tok/s"),
+        "throughput rides the Runtime footer, not the status line: {line}"
+    );
 }
