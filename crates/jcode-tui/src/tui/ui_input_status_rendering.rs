@@ -424,6 +424,42 @@ fn draw_input_locked_for_decision(
     None
 }
 
+/// Hint text rendered on the composer's own hint row (right side), mirrored
+/// by the queue preview when messages are pending: returns None while the
+/// ask_user chooser owns input, since the locked composer shows no hint row
+/// and the queue preview then takes its own row above the input.
+pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'static str, Color)> {
+    if app.pending_decision().is_some() {
+        return None;
+    }
+    if app.voice_composer_preview().is_some() {
+        return None;
+    }
+    if let Some(hint) = app.login_input_hint() {
+        return Some((hint, accent_color()));
+    }
+    let input_text = app.input();
+    if command_suggestions_active(app, &app.command_suggestions()) {
+        return None;
+    }
+    let mode = composer_mode(input_text, app.is_remote_mode());
+    if let Some(hint) = shell_mode_hint(mode) {
+        return Some((hint, shell_mode_color()));
+    }
+    if app.next_prompt_new_session_armed() {
+        return Some(("  ↗ Next prompt opens a new session", rgb(120, 200, 255)));
+    }
+    if app.is_processing() && !input_text.is_empty() {
+        let hint = if app.queue_mode() {
+            "  Ctrl/Cmd+Enter to send now"
+        } else {
+            "  Ctrl/Cmd+Enter to queue"
+        };
+        return Some((hint, dim_color()));
+    }
+    None
+}
+
 /// Queue/send-now hint rendered inline on the composer's last row, right
 /// aligned next to the send-mode indicator (only when it fits).
 pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option<&'static str> {
