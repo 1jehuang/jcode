@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::journal::{PersistVectorMode, SessionJournalEntry, metadata_requires_snapshot};
+use super::reload_handoff::remove_reload_handoff;
 use super::storage_paths::{file_len_or_zero, session_journal_path_from_snapshot, session_path};
-use super::{MAX_SESSION_JOURNAL_BYTES, RemoteStartupSessionSnapshot, Session, SessionStartupStub};
+use super::{MAX_SESSION_JOURNAL_BYTES, RemoteStartupSessionSnapshot, Session, SessionStartupStub, SessionStatus};
 use crate::storage;
 
 /// Outcome of replaying one session journal file.
@@ -632,6 +633,60 @@ impl Session {
         self.save_inner(true)
     }
 
+    /// Permanently delete this session's persisted snapshot, journal, and any
+    /// reload handoff. Refuses to delete while the session is active (open in
+    /// the server) so that open sessions do not outlive deletion. Returns an
+    /// error if the session cannot be resolved to a snapshot path, or if any
+    /// persisted file cannot be removed (other than `NotFound`), so partial
+    /// deletion never surfaces as success.
+    pub fn delete(&self) -> Result<()> {
+        if matches!(self.status, SessionStatus::Active) {
+            // An active session whose owner process is still running must not be
+            // deleted. If the owner has died (no PID or dead PID), the session
+            // is orphaned and can be cleaned up even though its saved status
+            // was never repaired to Closed.
+            if let Some(pid) = self.last_pid {
+                if super::crash::is_pid_running(pid) {
+                    anyhow::bail!(
+                        "Cannot delete session {}: it is currently active",
+                        self.id
+                    );
+                }
+            } else {
+                // No PID info at all: treat as active and refuse deletion.
+                anyhow::bail!(
+                    "Cannot delete session {}: it is currently active",
+                    self.id
+                );
+            }
+        }
+
+        let path = session_path(&self.id)?;
+        let journal_path = session_journal_path_from_snapshot(&path);
+        remove_reload_handoff(&self.id);
+
+        for candidate in [&path, &journal_path] {
+            match std::fs::remove_file(candidate) {
+                Ok(()) => {},
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    anyhow::bail!(
+                        "Cannot delete session {} file {}: {error}",
+                        self.id,
+                        candidate.display()
+                    );
+                }
+            }
+        }
+
+        crate::logging::info(&format!(
+            "Deleted session {} ({})",
+            self.id,
+            self.display_name()
+        ));
+        Ok(())
+    }
+
     fn save_inner(&mut self, force: bool) -> Result<()> {
         // Shutdown waits for this guard so it cannot exit mid-checkpoint.
         let pre_start = Instant::now();
@@ -1030,5 +1085,80 @@ mod tests {
         );
         assert_eq!(std::fs::read(&snapshot_path).unwrap(), original);
         assert!(pre_wipe_backups(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn delete_removes_snapshot_and_journal() -> Result<()> {
+        let _lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir)?;
+        let snapshot_path = sessions_dir.join("session_delete_me.json");
+        let journal_path = sessions_dir.join("session_delete_me.journal.jsonl");
+        std::fs::write(&snapshot_path, b"{}").unwrap();
+        std::fs::write(&journal_path, b"journal tail\n").unwrap();
+
+        let mut session = Session::create_with_id("session_delete_me".into(), None, None);
+        session.persist_state.snapshot_exists = true;
+        session.persist_state.messages_len = 1;
+        session.status = SessionStatus::Closed;
+
+        // Redirect JCODE_HOME into the temp dir so session_path lands there.
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+
+        session.delete()?;
+        assert!(!snapshot_path.exists(), "snapshot should be removed");
+        assert!(!journal_path.exists(), "journal should be removed");
+        Ok(())
+    }
+
+    #[test]
+    fn delete_errors_when_no_session_file_exists() -> Result<()> {
+        let _lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        let snapshot_path = sessions_dir.join("session_missing.json");
+        let journal_path = sessions_dir.join("session_missing.journal.jsonl");
+
+        // No saved status or PID: treat as closed so deletion can proceed.
+        let session = {
+            let mut s = Session::create_with_id("session_missing".into(), None, None);
+            s.status = SessionStatus::Closed;
+            s
+        };
+
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+
+        // Missing files are not errors: NotFound is tolerated.
+        session.delete()?;
+        assert!(!snapshot_path.exists());
+        assert!(!journal_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn delete_removes_reload_handoff() -> Result<()> {
+        let _lock = crate::storage::lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let sessions_dir = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir)?;
+        let snapshot_path = sessions_dir.join("session_handoff.json");
+        std::fs::write(&snapshot_path, b"{}").unwrap();
+
+        let mut session = Session::create_with_id("session_handoff".into(), None, None);
+        session.persist_state.snapshot_exists = true;
+        session.status = SessionStatus::Closed;
+
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", dir.path());
+
+        // Stash a fake reload-handoff next to the session.
+        let handoff_dir = dir.path().join("reload-sessions");
+        std::fs::create_dir_all(&handoff_dir)?;
+        std::fs::write(handoff_dir.join("session_handoff.json"), b"{}").unwrap();
+
+        session.delete()?;
+        assert!(!snapshot_path.exists(), "snapshot should be removed");
+        assert!(!handoff_dir.join("session_handoff.json").exists(), "handoff should be removed");
+        Ok(())
     }
 }

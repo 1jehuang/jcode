@@ -1545,6 +1545,52 @@ pub fn run_session_rename_command(
     Ok(())
 }
 
+/// Permanently delete a saved session and its transcript.
+pub fn run_session_delete_command(
+    session_ref: &str,
+    yes: bool,
+    json: bool,
+) -> Result<()> {
+    let resolved_id = session::find_session_by_name_or_id(session_ref)?;
+    let session = session::Session::load(&resolved_id)?;
+
+    if !yes {
+        let display = session.display_name();
+        eprintln!(
+            "Are you sure you want to permanently delete session '{}' ({})? This cannot be undone. [y/N] ",
+            display,
+            resolved_id
+        );
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        let answer = answer.trim().to_ascii_lowercase();
+        if answer != "y" && answer != "yes" {
+            if json {
+                println!("{}", serde_json::to_string(&serde_json::json!({
+                    "session_id": resolved_id,
+                    "deleted": false,
+                    "cancelled": true,
+}))?);
+            }
+            return Ok(());
+        }
+    }
+
+    session.delete()?;
+    crate::tui::session_picker::invalidate_session_list_cache();
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "session_id": session.id,
+            "deleted": true,
+}))?);
+    } else {
+        println!("Deleted session {} ({}).", session.display_name(), session.id);
+    }
+
+    Ok(())
+}
+
 pub enum MemorySubcommand {
     List {
         scope: String,
