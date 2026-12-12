@@ -1428,6 +1428,7 @@ impl App {
             return false;
         }
         if self.guardrail_stops_exhausted_at_turn_end() {
+            self.stop_timed_loop();
             if !self.auto_poke_incomplete_todos && self.overnight_auto_poke.is_none() {
                 self.show_local_poke_skip("the provider repeatedly refused the request");
             }
@@ -1446,6 +1447,13 @@ impl App {
         if self.has_pending_user_followup() {
             self.show_local_poke_skip("your queued message goes first");
             return false;
+        }
+        if self.timed_loop.is_some() {
+            if !final_response_delivered || self.all_open_todos_are_paused() {
+                self.stop_timed_loop();
+            } else {
+                return self.queue_loop_turn();
+            }
         }
         if self.is_remote {
             // Ordinary todo follow-ups belong to the daemon. Explicit local

@@ -3074,3 +3074,20 @@ mod additional_test_open_work_rearms_auto_poke_after_completion_gate_breaker;
 
 #[path = "state_model_poke_03_turn_completion.rs"]
 mod turn_completion;
+
+#[test]
+fn timed_loop_requeues_and_stops() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        assert!(app.handle_timed_loop("/loop 0"));
+        assert!(app.timed_loop.is_none());
+        assert!(app.handle_timed_loop("/loop 0.5 test this"));
+        assert!(app.queued_messages.pop().unwrap().contains("test this"));
+        app.pending_queued_dispatch = false;
+        assert!(app.schedule_turn_end_followups_after_response(true));
+        assert!(app.handle_timed_loop("/loop stop"));
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        assert!(app.timed_loop.is_none());
+    });
+}

@@ -646,6 +646,10 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
 
+        if app.handle_timed_loop(trimmed) {
+            return Ok(());
+        }
+
         if trimmed == "/effort" {
             let current = app.remote_reasoning_effort_hint();
             let current = current.as_deref();

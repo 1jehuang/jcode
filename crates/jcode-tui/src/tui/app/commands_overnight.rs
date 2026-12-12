@@ -244,6 +244,7 @@ fn cancel_overnight(app: &mut App) {
 
 impl App {
     pub(super) fn cancel_overnight_for_interrupt(&mut self) -> bool {
+        self.stop_timed_loop();
         if self.overnight_auto_poke.is_none()
             && !self
                 .queued_messages
