@@ -187,30 +187,40 @@ pub(super) fn run() -> Result<()> {
                     .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
                 });
                 if let Some((email, tenant, session)) = target {
-                    let result =
-                        transcript::fetch(&gateway_url, admin_token.as_deref(), &tenant, &session)
-                            .and_then(|saved| {
-                                let mut file = transcript::to_session(
-                                    &saved,
-                                    &session,
-                                    &format!("{email} · {session}"),
-                                )?;
-                                if let Some(s) = snap.snapshot.as_ref() {
-                                    transcript::apply_live_metadata(
-                                        &mut file, s, &tenant, &session,
-                                    );
-                                }
-                                Ok(file)
-                            })
-                            .and_then(|file| {
-                                terminal_mode.restore()?;
-                                let shown = transcript::replay(&file, &session);
-                                enable_raw_mode()?;
-                                terminal_mode.0 = true;
-                                execute!(terminal.backend_mut(), EnterAlternateScreen)?;
-                                terminal.clear()?;
-                                shown
-                            });
+                    let refresh = {
+                        let (gateway_url, admin_token, shared, session) = (
+                            gateway_url.clone(),
+                            admin_token.clone(),
+                            Arc::clone(&shared),
+                            session.clone(),
+                        );
+                        move || -> Result<_> {
+                            let saved = transcript::fetch(
+                                &gateway_url,
+                                admin_token.as_deref(),
+                                &tenant,
+                                &session,
+                            )?;
+                            let mut file = transcript::to_session(
+                                &saved,
+                                &session,
+                                &format!("{email} · {session}"),
+                            )?;
+                            if let Some(s) = dashboard_lock(&shared).snapshot.as_ref() {
+                                transcript::apply_live_metadata(&mut file, s, &tenant, &session);
+                            }
+                            Ok(file)
+                        }
+                    };
+                    let result = refresh().and_then(|file| {
+                        terminal_mode.restore()?;
+                        let shown = transcript::replay(&file, &session, refresh);
+                        enable_raw_mode()?;
+                        terminal_mode.0 = true;
+                        execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+                        terminal.clear()?;
+                        shown
+                    });
                     if let Err(error) = result {
                         dashboard_lock(&shared).notice =
                             Some(format!("View session {session}: {error:#}"));

@@ -1,0 +1,238 @@
+//! Read-only dashboard snapshots. Feed the live suffix through the same event
+//! handlers as ordinary replay, but do not synthesize a Done for that suffix.
+use super::{
+    App, ProcessingStatus, ReplayEvent, ReplayFacts, ReplayRemoteState, apply_replay_event,
+};
+use crate::protocol::ServerEvent as E;
+use crate::serverless::gateway::LiveTurnEvent as L;
+use std::time::{Duration, Instant};
+
+pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
+    let mut remote = ReplayRemoteState::default();
+    let mut turn = 0;
+    let mut apply = |app: &mut App, event: ReplayEvent| {
+        apply_replay_event(app, &mut remote, &event, &mut turn, None);
+    };
+    for (_, event) in history {
+        apply(app, event);
+    }
+    let Some(progress) = app
+        .replay_facts
+        .as_mut()
+        .and_then(|f| f.live_progress.take())
+    else {
+        app.is_processing = false;
+        app.status = ProcessingStatus::Idle;
+        return;
+    };
+    apply(app, ReplayEvent::StartProcessing);
+    if let Some(start) = app.replay_facts().and_then(|f| f.turn_started_at) {
+        let age = (chrono::Utc::now().timestamp() as u64).saturating_sub(start);
+        if let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) {
+            app.processing_started = Some(at);
+            app.visible_turn_started = Some(at);
+        }
+    }
+    let mut tools = std::collections::HashMap::new();
+    if progress.events.is_empty() && !progress.text.is_empty() {
+        apply(
+            app,
+            ReplayEvent::Server(E::TextDelta {
+                text: progress.text,
+            }),
+        );
+    }
+    for event in progress.events {
+        let event = match event {
+            L::Text { text } => E::TextDelta { text },
+            L::Reasoning { text } => E::ReasoningDelta { text },
+            L::ReasoningDone { duration_secs } => E::ReasoningDone { duration_secs },
+            L::ToolStart { id, name } => {
+                tools.insert(id.clone(), name.clone());
+                E::ToolStart { id, name }
+            }
+            L::ToolInput { id, delta } => E::ToolInput { id, delta },
+            L::ToolExec { id } => E::ToolExec {
+                name: tools.get(&id).cloned().unwrap_or_default(),
+                id,
+            },
+            L::ToolDone {
+                id,
+                output,
+                is_error,
+            } => E::ToolDone {
+                name: tools.remove(&id).unwrap_or_default(),
+                id,
+                error: is_error.then(|| output.clone()),
+                output,
+            },
+            L::Interleaved {
+                content,
+                client_ids,
+            } => E::SoftInterruptInjected {
+                content,
+                client_ids,
+                display_role: None,
+                point: String::new(),
+                tools_skipped: None,
+            },
+        };
+        apply(app, ReplayEvent::Server(event));
+    }
+    if progress.input_tokens.is_some() || progress.output_tokens.is_some() {
+        apply(
+            app,
+            ReplayEvent::Server(E::TokenUsage {
+                input: progress.input_tokens.unwrap_or_default(),
+                output: progress.output_tokens.unwrap_or_default(),
+                cache_read_input: None,
+                cache_creation_input: None,
+                effective_budget: None,
+            }),
+        );
+    }
+}
+
+/// Consume only complete atomic replacements. Rebuild from the authoritative
+/// snapshot so a completed reply replaces, rather than duplicates, its deltas.
+pub(super) fn refresh(app: &mut App, path: &std::path::Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        replay_facts: ReplayFacts,
+    }
+    let (Ok(session), Ok(meta)) = (
+        serde_json::from_slice::<crate::session::Session>(&bytes),
+        serde_json::from_slice::<Metadata>(&bytes),
+    ) else {
+        return false;
+    };
+    if session.id != app.session.id {
+        return false;
+    }
+    let done = meta.replay_facts.live_progress.is_none();
+    let timeline = crate::replay::export_timeline(&session);
+    let mut next = App::new_for_replay_silent(session);
+    next.set_replay_facts(meta.replay_facts);
+    next.set_centered(app.centered);
+    next.app_started = app.app_started;
+    render(
+        &mut next,
+        crate::replay::timeline_to_replay_events(&timeline),
+    );
+    next.scroll_offset = app.scroll_offset;
+    next.auto_scroll_paused = app.auto_scroll_paused;
+    *app = next;
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::serverless::gateway::LiveTurnProgress;
+
+    #[tokio::test]
+    async fn live_replay_shows_executing_tool() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "tool_test".into(),
+            None,
+            None,
+        ));
+        app.set_replay_facts(
+            serde_json::from_value(serde_json::json!({
+                "live_progress": {"events": [
+                    {"kind":"tool_start", "id":"a", "name":"read"},
+                    {"kind":"tool_input", "id":"a", "delta":"{}"},
+                    {"kind":"tool_exec", "id":"a"}
+                ]}
+            }))
+            .unwrap(),
+        );
+        render(&mut app, vec![]);
+        assert!(app.is_processing);
+        assert!(matches!(app.status, ProcessingStatus::RunningTool(ref name) if name == "read"));
+    }
+
+    #[tokio::test]
+    async fn live_replay_keeps_current_turn_processing_after_history() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "live_test".into(),
+            None,
+            None,
+        ));
+        app.set_replay_facts(ReplayFacts {
+            live_progress: Some(LiveTurnProgress {
+                text: "partial".into(),
+                events: vec![L::Text {
+                    text: "partial".into(),
+                }],
+                ..Default::default()
+            }),
+            turn_started_at: Some(chrono::Utc::now().timestamp() as u64 - 30),
+            ..Default::default()
+        });
+        render(
+            &mut app,
+            vec![
+                (
+                    0,
+                    ReplayEvent::UserMessage {
+                        text: "hello".into(),
+                    },
+                ),
+                (0, ReplayEvent::Server(E::Done { id: 1 })),
+            ],
+        );
+        assert!(app.is_processing);
+        assert!(matches!(app.status, ProcessingStatus::Streaming));
+        assert_eq!(app.streaming_text(), "partial");
+        assert!(app.processing_started.unwrap().elapsed().as_secs() >= 30);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &app))
+            .unwrap();
+        let screen: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            screen.contains("hello") && screen.contains("partial"),
+            "{screen}"
+        );
+        assert!(screen.chars().any(|c| ('⠁'..='⣿').contains(&c)), "{screen}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("latest.json");
+        let snapshot = serde_json::json!({
+            "id": "live_test", "runtime": "serverless", "replay_facts": {},
+            "created_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T10:01:00Z",
+            "messages": [
+                {"id":"msg_00000","role":"user","content":[{"type":"text","text":"hello"}]},
+                {"id":"msg_00001","role":"assistant","content":[{"type":"text","text":"finished"}]}
+            ]
+        });
+        std::fs::write(&path, snapshot.to_string()).unwrap();
+        assert!(refresh(&mut app, &path));
+        assert!(!app.is_processing);
+        assert!(matches!(app.status, ProcessingStatus::Idle));
+        assert_eq!(
+            app.display_messages
+                .iter()
+                .filter(|m| m.content == "finished")
+                .count(),
+            1
+        );
+        assert!(
+            !app.display_messages
+                .iter()
+                .any(|m| m.content.contains("partial"))
+        );
+        assert!(app.streaming_text().is_empty());
+    }
+}

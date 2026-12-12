@@ -837,6 +837,12 @@ fn admin_transcript_view_falls_back_to_in_flight_checkpoint() {
     assert_eq!(v["relay_history"][0]["content"][0]["text"], "hello");
     assert!(v["live_progress"].is_object());
     assert_eq!(v["turn_started_at"], 1);
+    let abandoned = super::admin_transcript_view(None, Some(cp.to_vec()), None).unwrap();
+    let abandoned: serde_json::Value = serde_json::from_slice(&abandoned).unwrap();
+    assert_eq!(
+        abandoned.get("live_progress"),
+        Some(&serde_json::Value::Null)
+    );
     assert!(super::admin_transcript_view(None, None, None).is_none());
     let saved = br#"{"turns":[]}"#.to_vec();
     let done = br#"{"tenant_id":"t","session_id":"s","prompt":"x","provider":"p","in_flight":false,"updated_at_unix_s":1}"#;

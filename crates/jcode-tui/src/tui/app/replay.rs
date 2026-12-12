@@ -11,6 +11,9 @@ use ratatui::{
 use std::time::{Duration, Instant};
 use tokio::time::interval;
 
+#[path = "replay_live.rs"]
+mod live;
+
 /// Facts about a saved session that its transcript does not carry, recorded by
 /// whoever exported it (e.g. the serverless dashboard). Optional and display only.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -25,6 +28,8 @@ pub struct ReplayFacts {
     pub input_tokens: Option<u64>,
     #[serde(default)]
     pub output_tokens: Option<u64>,
+    pub live_progress: Option<crate::serverless::gateway::LiveTurnProgress>,
+    pub turn_started_at: Option<u64>,
 }
 
 impl App {
@@ -49,7 +54,19 @@ pub(super) async fn run_replay(
     let mut redraw_interval = interval(redraw_period);
     let mut remote = ReplayRemoteState::default();
 
-    let replay_events = crate::replay::timeline_to_replay_events(&timeline);
+    let mut replay_events = crate::replay::timeline_to_replay_events(&timeline);
+    let mut updates = None;
+    if app
+        .replay_facts()
+        .is_some_and(|f| f.live_progress.is_some())
+    {
+        // Dashboard snapshots are already in progress. Do not animate all the
+        // historical deltas before showing the current state.
+        live::render(&mut app, std::mem::take(&mut replay_events));
+        updates = jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE").map(std::path::PathBuf::from);
+    }
+    let mut last_update = None;
+    let mut poll = interval(Duration::from_millis(400));
     let mut event_index: usize = 0;
     let mut paused = false;
     let mut replay_speed = speed;
@@ -72,6 +89,15 @@ pub(super) async fn run_replay(
         let replay_done = event_index >= replay_events.len();
 
         tokio::select! {
+            _ = poll.tick(), if updates.is_some() && !paused => {
+                if let Some(path) = &updates
+                    && let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified())
+                    && last_update != Some(modified)
+                {
+                    last_update = Some(modified);
+                    if live::refresh(&mut app, path) { updates = None; }
+                }
+            }
             _ = redraw_interval.tick() => {
                 let ops = app.stream_buffer.flush();
                 app.apply_stream_ops(ops);

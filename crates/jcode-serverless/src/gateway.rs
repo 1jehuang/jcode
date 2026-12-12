@@ -108,7 +108,6 @@ fn admin_transcript_view(
     let prompt = cp["prompt"].as_str().unwrap_or_default();
     let mut history = cp["context"]["history"]
         .as_array()
-        .filter(|h| !h.is_empty())
         .cloned()
         .or_else(|| {
             saved["context"]["history"]
@@ -886,10 +885,8 @@ async fn handle_request(
             )
             .await;
         };
-        let checkpoint = tokio::fs::read(file.with_extension("checkpoint.json"))
-            .await
-            .ok();
-        let transcript = tokio::fs::read(&file).await.ok();
+        // Sample activity before disk. If the turn finishes during these reads,
+        // either the cleared checkpoint wins or the viewer will poll again.
         let registry = Arc::clone(
             &metrics
                 .lock()
@@ -899,6 +896,10 @@ async fn handle_request(
         let progress = rest
             .split_once('/')
             .and_then(|(tenant, session)| registry.admin_progress(tenant, session));
+        let checkpoint = tokio::fs::read(file.with_extension("checkpoint.json"))
+            .await
+            .ok();
+        let transcript = tokio::fs::read(&file).await.ok();
         return match admin_transcript_view(transcript, checkpoint, progress) {
             Some(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
             None => {
