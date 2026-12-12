@@ -460,13 +460,11 @@ pub(super) fn wide_rows_that_fit(
     let rows = materialize(scroll, scroll + need);
     let mut consumed = 0usize;
     let mut display = 0usize;
-    let mut straddled = false;
     let mut idx = 0usize;
     while display < band_rows && idx < rows.len() {
         let wrapped = cache.wrapped(scroll + idx, &rows[idx], narrow);
         let space_left = band_rows - display;
         if wrapped.fragments.len() > space_left {
-            straddled = true;
             consumed += 1;
             // The straddled line continues full-width directly below the
             // band (its remainder row), so it costs the band rows it filled
