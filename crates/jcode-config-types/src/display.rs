@@ -32,7 +32,59 @@ impl BoxBorderStyle {
             _ => None,
         }
     }
+
+    /// Every accepted config spelling, used by the docs and the picker.
+    pub const ALL_KEYS: &'static [&'static str] =
+        &["rounded", "square", "heavy", "round", "curve", "sharp", "thin", "bold", "thick"];
 }
+
+/// Number of rows the startup header spends on account/router information.
+///
+/// `full` (default) is the historical multi-row header. `compact` drops the
+/// per-account detail rows and keeps the product/model/cwd line, which is what
+/// narrow terminals, screen readers, and screenshot exports want.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeaderRows {
+    /// Every header row (default).
+    #[default]
+    #[serde(alias = "all", alias = "detailed", alias = "verbose")]
+    Full,
+    /// Product/model/cwd line only: no per-account detail rows.
+    #[serde(alias = "brief", alias = "one", alias = "single", alias = "short")]
+    Compact,
+    /// No header rows at all.
+    #[serde(alias = "hidden", alias = "none")]
+    Off,
+}
+
+impl HeaderRows {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "full" | "all" | "detailed" | "verbose" => Some(Self::Full),
+            "compact" | "brief" | "one" | "single" | "short" => Some(Self::Compact),
+            "off" | "hidden" | "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Every accepted config spelling, used by the docs and the picker.
+    pub const ALL_KEYS: &'static [&'static str] = &[
+        "full",
+        "compact",
+        "off",
+        "all",
+        "detailed",
+        "verbose",
+        "brief",
+        "one",
+        "single",
+        "short",
+        "hidden",
+        "none",
+    ];
+}
+
 
 /// Display/UI configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +179,22 @@ pub struct DisplayConfig {
     /// default: rounded). `rounded` is byte-identical to the historical look.
     #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
     pub box_border: BoxBorderStyle,
+    /// Glyph that prefixes the composer input line (default: `>`). Accepts any
+    /// short string: `>`, `❯`, `»`, `$`, `λ`, `::`... Keep it one or two cells
+    /// wide so the wrap math stays predictable. Empty falls back to `>`.
+    #[serde(default)]
+    pub prompt_glyph: String,
+    /// Header row budget for the startup header (full/compact/off, default:
+    /// full). `full` is the historical multi-row header. `compact` keeps only
+    /// the product/model/cwd line and hides per-account detail rows, which is
+    /// what narrow terminals, screen readers, and screenshot exports want.
+    #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
+    pub header_rows: HeaderRows,
+    /// Named whole-palette style preset (default/warm/cool/forest/violet/rose/
+    /// mono/terracotta/nocturne). Applied on top of the built-in palette; the
+    /// individual entries in `colors` still win. Unknown values are ignored.
+    #[serde(default)]
+    pub style_preset: String,
     /// Surface occasional "learn this keybinding" nudges when the user keeps
     /// performing an action the slow way (slash command) instead of using its
     /// configured shortcut (default: true). Set false to disable all such hints.
@@ -273,6 +341,9 @@ impl Default for DisplayConfig {
             tool_call_details: false,
             native_scrollbars: NativeScrollbarConfig::default(),
             box_border: BoxBorderStyle::default(),
+            prompt_glyph: String::new(),
+            header_rows: HeaderRows::default(),
+            style_preset: String::new(),
             keybinding_hints: true,
             theme: String::new(),
             colors: std::collections::BTreeMap::new(),
@@ -330,6 +401,24 @@ impl DisplayConfig {
 
     pub fn usage_display_used(&self) -> bool {
         self.usage_display.eq_ignore_ascii_case("used")
+    }
+
+    /// Composer prompt glyph with trailing space, e.g. `"> "`.
+    ///
+    /// An empty or all-whitespace setting falls back to the historical `>` so a
+    /// stray config edit can never render an unprompted composer line.
+    pub fn prompt_glyph_with_space(&self) -> String {
+        let trimmed = self.prompt_glyph.trim();
+        if trimmed.is_empty() {
+            return "> ".to_string();
+        }
+        format!("{trimmed} ")
+    }
+
+    /// Header row budget. `header_rows`, normalized (unknown values never reach
+    /// here because serde degrades them to the default).
+    pub fn header_rows(&self) -> HeaderRows {
+        self.header_rows
     }
 }
 

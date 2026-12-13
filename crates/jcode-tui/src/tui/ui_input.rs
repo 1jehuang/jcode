@@ -261,19 +261,26 @@ pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
     if icon.is_empty() { 0 } else { icon.len() + 1 }
 }
 
-pub(super) fn input_prompt(app: &dyn TuiState) -> (&'static str, Color) {
+/// Composer prompt label and its color.
+///
+/// The trailing space is part of the label so cursor/click geometry matches the
+/// rendered prefix exactly. Mode-specific glyphs (`$`, `…`, `»`, `login>`) are
+/// structural: they tell the user what Enter will do, so they are never
+/// replaced by the configured `display.prompt_glyph`, which only restyles the
+/// ordinary chat prompt.
+pub(super) fn input_prompt(app: &dyn TuiState) -> (String, Color) {
     if app.login_input_hint().is_some() {
-        return (" login> ", accent_color());
+        return (" login> ".to_string(), accent_color());
     }
     let mode = composer_mode(app.input(), app.is_remote_mode());
     if mode.is_shell() {
-        ("$ ", shell_mode_color())
+        ("$ ".to_string(), shell_mode_color())
     } else if app.is_processing() {
-        ("… ", queued_color())
+        ("… ".to_string(), queued_color())
     } else if app.active_skill().is_some() {
-        ("» ", accent_color())
+        ("» ".to_string(), accent_color())
     } else {
-        ("> ", user_color())
+        (crate::config::config().display.prompt_glyph_with_space(), user_color())
     }
 }
 
@@ -2034,16 +2041,16 @@ pub(crate) fn wrap_input_text<'a>(
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-fn wrap_input_text_with_images<'a>(
+fn wrap_input_text_with_images(
     input: &str,
     cursor_pos: usize,
     line_width: usize,
     num_str: &str,
-    prompt_char: &'a str,
+    prompt_char: String,
     caret_color: Color,
     prompt_len: usize,
     attached: &dyn Fn(usize) -> bool,
-) -> (Vec<Line<'a>>, usize, usize) {
+) -> (Vec<Line<'static>>, usize, usize) {
     wrap_input_text_with_ghost(
         input,
         cursor_pos,
@@ -2061,17 +2068,17 @@ fn wrap_input_text_with_images<'a>(
 /// transcript appended as ghost text. The ghost wraps with the input but is
 /// never editable, so the cursor stays at its real position.
 #[allow(clippy::too_many_arguments)]
-fn wrap_input_text_with_ghost<'a>(
+fn wrap_input_text_with_ghost(
     input: &str,
     cursor_pos: usize,
     line_width: usize,
     num_str: &str,
-    prompt_char: &'a str,
+    prompt_char: String,
     caret_color: Color,
     prompt_len: usize,
     attached: &dyn Fn(usize) -> bool,
     ghost: Option<(&str, Style)>,
-) -> (Vec<Line<'a>>, usize, usize) {
+) -> (Vec<Line<'static>>, usize, usize) {
     let ghost_start = input.chars().count();
     let combined;
     let (input, ghost_style) = match ghost.filter(|(text, _)| !text.is_empty()) {

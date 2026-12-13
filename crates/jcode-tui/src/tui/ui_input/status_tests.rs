@@ -146,7 +146,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
 #[test]
 fn malformed_image_tags_remain_plain_text() {
     let input = "[image ] [image x] [image 1 [image ２]";
-    let (lines, _, _) = wrap_input_text(input, 0, 80, "1", "> ", Color::White, 3);
+    let (lines, _, _) = wrap_input_text(input, 0, 80, "1", "> ".to_string(), Color::White, 3);
     assert!(
         lines[0].spans[2..]
             .iter()
@@ -158,7 +158,7 @@ fn malformed_image_tags_remain_plain_text() {
 fn image_tags_warn_when_payload_is_missing() {
     let input = "[image 1] [image 2] [image 0] [image 999999999999999999999999999999]";
     let (lines, _, _) =
-        wrap_input_text_with_images(input, 0, 100, "1", "> ", Color::White, 3, &|number| {
+        wrap_input_text_with_images(input, 0, 100, "1", "> ".to_string(), Color::White, 3, &|number| {
             number == 2
         });
     let tags: Vec<_> = lines[0]
@@ -908,7 +908,7 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
         3,
         100,
         "1",
-        "> ",
+        "> ".to_string(),
         Color::White,
         3,
         &|_| false,

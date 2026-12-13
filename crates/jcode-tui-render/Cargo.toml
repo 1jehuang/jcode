@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
+jcode-config-types = { path = "../jcode-config-types" }
 jcode-tui-style = { path = "../jcode-tui-style" }
 ratatui = "0.30"
 unicode-width = "0.2"

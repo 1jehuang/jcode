@@ -4985,6 +4985,7 @@ name = "jcode-tui-render"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-config-types",
  "jcode-tui-style",
  "ratatui 0.30.0",
  "unicode-width 0.2.0",

@@ -6,6 +6,7 @@ use super::{
 use crate::auth::{AuthState, AuthStatus};
 use crate::tui::color_support::rgb;
 use crate::tui::connection_type_icon;
+use jcode_config_types::HeaderRows;
 use ratatui::prelude::*;
 #[path = "ui_header/account_router.rs"]
 mod account_router;
@@ -1131,22 +1132,36 @@ pub(in crate::tui) fn build_header_sections(
     let auth_ms = start.elapsed().as_millis();
     let active = ActiveCredentialOverrides::from_app(app);
     let active_ms = start.elapsed().as_millis() - auth_ms;
-    let persistent = fit_header_lines(
-        build_persistent_header_with_auth(app, width, &auth, active),
-        width,
-    );
-    let persistent_ms = start.elapsed().as_millis() - auth_ms - active_ms;
-    let secondary = fit_header_lines(
-        build_header_lines_with_auth(app, width, &auth, active),
-        width,
-    );
-    let total_ms = start.elapsed().as_millis();
-    if total_ms >= 20 {
-        crate::logging::info(&format!(
-            "[TIMING] header_sections: total={total_ms}ms auth={auth_ms}ms active={active_ms}ms persistent={persistent_ms}ms secondary={}ms",
-            total_ms - auth_ms - active_ms - persistent_ms
-        ));
-    }
+    // Header row budget. `full` is the historical multi-row header (both the
+    // product/model row and the account/detail rows). `compact` keeps only the
+    // product/model/cwd line and drops the per-account detail rows, which is
+    // what narrow terminals, screen readers, and screenshot exports want. `off`
+    // renders no header at all.
+    let (persistent, secondary) = match crate::config::config().display.header_rows() {
+        HeaderRows::Off => (Vec::new(), Vec::new()),
+        HeaderRows::Compact => {
+            let persistent = fit_header_lines(
+                build_persistent_header_with_auth(app, width, &auth, active),
+                width,
+            );
+            let persistent_ms = start.elapsed().as_millis() - auth_ms - active_ms;
+            crate::logging::info(&format!(
+                "[TIMING] header_sections: total={persistent_ms}ms auth={auth_ms}ms active={active_ms}ms persistent={persistent_ms}ms secondary=0ms"
+            ));
+            (persistent, Vec::new())
+        }
+        HeaderRows::Full => {
+            let persistent = fit_header_lines(
+                build_persistent_header_with_auth(app, width, &auth, active),
+                width,
+            );
+            let secondary = fit_header_lines(
+                build_header_lines_with_auth(app, width, &auth, active),
+                width,
+            );
+            (persistent, secondary)
+        }
+    };
     (persistent, secondary)
 }
 
