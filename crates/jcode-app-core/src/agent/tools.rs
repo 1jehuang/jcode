@@ -34,9 +34,10 @@ pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutpu
 
     let original_chars = output.output.chars().count();
     let kept = crate::util::truncate_str(&output.output, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+    let kept_chars = kept.chars().count();
     output.output = format!(
         "{}\n\n[Tool output truncated by jcode: tool `{}` produced {} chars; kept first {} chars to protect the remote protocol, session history, and prompt cache. Redirect large logs to a file and read targeted sections.]",
-        kept, tool_name, original_chars, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY,
+        kept, tool_name, original_chars, kept_chars,
     );
     output
 }
@@ -51,9 +52,10 @@ pub(super) fn cap_sdk_tool_content_for_history(
     }
     let original_chars = content.chars().count();
     let kept = crate::util::truncate_str(&content, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+    let kept_chars = kept.chars().count();
     format!(
         "{}\n\n[Tool output truncated by jcode: tool `{}` produced {} chars; kept first {} chars to protect the remote protocol, session history, and prompt cache. Redirect large logs to a file and read targeted sections.]",
-        kept, tool_name, original_chars, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY,
+        kept, tool_name, original_chars, kept_chars,
     )
 }
 
@@ -259,6 +261,43 @@ mod tests {
         );
         assert!(capped.contains("Tool output truncated by jcode"));
         assert!(capped.contains("tool `custom` produced"));
+    }
+
+    #[test]
+    fn cap_tool_output_notice_kept_chars_match_multibyte_truncation() {
+        // truncate_str cuts on a char boundary at or below the byte cap, so
+        // multibyte output keeps fewer chars than the cap. The notice must
+        // report the chars actually kept, not the cap.
+        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        let capped = cap_tool_output_for_history("bash", ToolOutput::new(multibyte));
+        let kept_body = capped
+            .output
+            .split_once("\n\n[Tool output truncated")
+            .map(|(kept, _)| kept)
+            .unwrap_or("");
+        let kept_chars = kept_body.chars().count();
+        assert!(
+            capped
+                .output
+                .contains(&format!("kept first {kept_chars} chars")),
+            "notice must report the actually kept char count:
+{}",
+            capped.output.rsplit_once('.').unwrap_or(("", "")).1
+        );
+        assert!(kept_chars <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+    }
+
+    #[test]
+    fn cap_sdk_tool_content_notice_kept_chars_match_multibyte_truncation() {
+        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        let capped = cap_sdk_tool_content_for_history("custom", multibyte, false);
+        let kept_body = capped
+            .split_once("\n\n[Tool output truncated")
+            .map(|(kept, _)| kept)
+            .unwrap_or("");
+        let kept_chars = kept_body.chars().count();
+        assert!(capped.contains(&format!("kept first {kept_chars} chars")));
+        assert!(kept_chars <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
     }
 
     /// Env-mutating tests must not race each other or the default-gate test:
