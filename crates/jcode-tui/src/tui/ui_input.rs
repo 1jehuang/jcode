@@ -1773,7 +1773,7 @@ pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usi
         0,
         line_width,
         &number,
-        prompt,
+        prompt.to_string(),
         user_color(),
         prompt_len,
         &|_| false,
@@ -2018,15 +2018,15 @@ pub(crate) fn input_cursor_pos_from_screen(
 }
 
 #[cfg(test)]
-pub(crate) fn wrap_input_text<'a>(
+pub(crate) fn wrap_input_text(
     input: &str,
     cursor_pos: usize,
     line_width: usize,
     num_str: &str,
-    prompt_char: &'a str,
+    prompt_char: String,
     caret_color: Color,
     prompt_len: usize,
-) -> (Vec<Line<'a>>, usize, usize) {
+) -> (Vec<Line<'static>>, usize, usize) {
     wrap_input_text_with_images(
         input,
         cursor_pos,

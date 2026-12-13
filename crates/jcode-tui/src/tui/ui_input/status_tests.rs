@@ -113,7 +113,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
             input.len(),
             width,
             "1",
-            "> ",
+            "> ".to_string(),
             Color::White,
             3,
             &|_| true,

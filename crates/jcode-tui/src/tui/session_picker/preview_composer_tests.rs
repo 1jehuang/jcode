@@ -89,7 +89,7 @@ fn preview_composer_matches_live_wrapper_styles_and_narrow_width_behavior() {
                         0,
                         width as usize - 3,
                         "9",
-                        "> ",
+                        "> ".to_string(),
                         jcode_tui_style::theme::user_color(),
                         3,
                     );
