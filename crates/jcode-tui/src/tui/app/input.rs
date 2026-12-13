@@ -1587,8 +1587,7 @@ impl App {
         {
             // User-only blockers and live waits are neither resistance nor
             // completion. Do not spend work or assessment review budgets.
-            self.last_auto_poke_fingerprint = None;
-            self.auto_poke_attempts = 0;
+            self.peer_poke_fingerprint = None;
             self.push_display_message(DisplayMessage::system(format!(
                 "Auto-poke skipped: {}",
                 blockers.join(". ")
@@ -1633,8 +1632,7 @@ impl App {
             // Completing or removing a todo list ends the prior poke cycle. If
             // equivalent work appears later, it is a new cycle and deserves
             // one fresh nudge rather than being mistaken for the old stall.
-            self.last_auto_poke_fingerprint = None;
-            self.auto_poke_attempts = 0;
+            self.peer_poke_fingerprint = None;
             if todos.is_empty() && delivery_message.is_none() {
                 // No todo list exists yet for this session. Auto-poke is armed
                 // by default (`features.auto_poke`), so disarming here would
@@ -1805,27 +1803,12 @@ impl App {
         self.last_todo_ownership_fingerprint = None;
         let fingerprint =
             serde_json::to_string(&incomplete).unwrap_or_else(|_| poke_message.clone());
-        if self.last_auto_poke_fingerprint.as_ref() != Some(&fingerprint) {
-            self.auto_poke_attempts = 0;
-        }
-        if self.auto_poke_attempts >= crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS {
-            crate::logging::info(&format!(
-                "AUTO_POKE_DECISION action=idle reason=unchanged_todos incomplete={}",
-                incomplete.len()
-            ));
-            self.push_display_message(DisplayMessage::system(format!(
-                "Auto-poke skipped: open todos are unchanged after {} automatic retries.",
-                self.auto_poke_attempts
-            )));
+        if self.peer_poke_fingerprint.as_ref() == Some(&fingerprint) {
             return false;
         }
-
-        self.auto_poke_attempts += 1;
+        self.peer_poke_fingerprint = None;
         self.push_display_message(DisplayMessage::system(
-            crate::todo::followup::incomplete_poke_notice(
-                incomplete.len(),
-                self.auto_poke_attempts,
-            ),
+            crate::todo::followup::incomplete_poke_notice(incomplete.len()),
         ));
         // Auto-poke previously had no log trail, so a continuation that was
         // queued but never dispatched looked identical in the logs to a silent
@@ -1841,7 +1824,6 @@ impl App {
         // Open todos mean the model is still iterating; completion-gate
         // exhaustion should only trip when the gate itself stops moving.
         self.todo_completion_gate_attempts = 0;
-        self.last_auto_poke_fingerprint = Some(fingerprint);
         self.queued_messages.push(poke_message);
         self.pending_queued_dispatch = true;
         true
@@ -1905,8 +1887,7 @@ impl App {
         {
             // A peer owns continuation for this unchanged state. Do not send
             // competing retries from every attached window.
-            self.last_auto_poke_fingerprint = Some(fingerprint);
-            self.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
+            self.peer_poke_fingerprint = Some(fingerprint);
         }
     }
 

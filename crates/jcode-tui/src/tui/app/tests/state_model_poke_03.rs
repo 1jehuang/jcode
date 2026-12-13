@@ -44,7 +44,7 @@ fn test_cloud_handoff_defers_turn_end_auto_poke_without_disarming_it() {
             assert!(app.queued_messages.is_empty());
             assert!(!app.pending_queued_dispatch);
             assert!(app.auto_poke_incomplete_todos);
-            assert!(app.last_auto_poke_fingerprint.is_none());
+            assert!(app.peer_poke_fingerprint.is_none());
 
             // Cancellation restores normal scheduling, not a disabled poke.
             super::commands_cloud::handle_cloud_command(&mut app, "/cloud cancel", &session);

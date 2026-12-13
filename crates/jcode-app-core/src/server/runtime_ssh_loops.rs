@@ -129,7 +129,7 @@ fn read_state(path: &Path) -> Result<LoopState> {
 }
 
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
-/// /poke off or reset persisted retry budgets when another client attaches.
+/// /poke off or reset completion gates when another client attaches.
 pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Result<()> {
     let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     let path = state_path(session_id)?;
@@ -651,9 +651,7 @@ pub(super) async fn run_reserved_followups(
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
     initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
-    // Bound retries by unchanged todo state, not total productive turns. A long
-    // cloud campaign can legitimately make progress across hundreds of turns.
-    // The persisted policy still limits no-progress retries and quality gates.
+    // Actionable todos can continue indefinitely. Recheck controls and shutdown each turn.
     loop {
         let mut snapshot = snapshot(&session_id)?;
         if agent.graceful_shutdown_signal().is_set() {
@@ -729,8 +727,7 @@ pub(super) async fn run_reserved_followups(
             "AUTO_POKE_DECISION owner=daemon session={session_id} action=continue kind={:?}",
             followup.kind
         ));
-        // Persisted budgets are committed before the request. A daemon restart
-        // cannot turn a failing continuation into an unlimited retry loop.
+        // Completion gate state is committed before dispatch so it survives reloads.
         let result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
             agent,
             lease,
