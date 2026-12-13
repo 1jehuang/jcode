@@ -309,7 +309,15 @@ pub fn resolve_model(
         }
     }
 
-    let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+    // "default" is a placeholder from generic switch paths (`set_provider:
+    // cursor-acp` maps every provider onto one model string). It is not a
+    // Cursor model ID; treat it as "no preference" instead of failing
+    // against the live catalog.
+    let requested = requested
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("default"));
+
+    let Some(requested) = requested else {
         return current
             .map(ToString::to_string)
             .or_else(|| models.first().cloned())
@@ -1612,6 +1620,9 @@ fn build_prompt(system: &str, messages: &[Message]) -> Vec<Value> {
 }
 
 #[cfg(test)]
+mod resolve_model_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1714,48 +1725,6 @@ mod tests {
         static TEST_STATE_MUTEX: std::sync::LazyLock<tokio::sync::Mutex<()>> =
             std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
         &TEST_STATE_MUTEX
-    }
-
-    #[test]
-    fn exact_model_id_wins_and_preserves_settings() {
-        let models = ids(&["composer-2.5[fast=true]", "gpt-5.3-codex"]);
-        assert_eq!(
-            resolve_model(Some("composer-2.5[fast=true]"), &models, None).unwrap(),
-            "composer-2.5[fast=true]"
-        );
-    }
-
-    #[test]
-    fn bare_model_resolves_only_one_variant() {
-        let models = ids(&["gpt-5.6-sol[reasoning=medium,fast=false]"]);
-        assert_eq!(
-            resolve_model(Some("gpt-5.6-sol"), &models, None).unwrap(),
-            "gpt-5.6-sol[reasoning=medium,fast=false]"
-        );
-    }
-
-    #[test]
-    fn ambiguous_bare_model_is_rejected() {
-        let models = ids(&["composer-2.5[fast=true]", "composer-2.5[fast=false]"]);
-        let error = resolve_model(Some("composer-2.5"), &models, None).unwrap_err();
-        assert!(error.to_string().contains("ambiguous"));
-    }
-
-    #[test]
-    fn unsupported_model_is_rejected_without_fallback() {
-        let models = ids(&["gpt-5.3-codex"]);
-        let error =
-            resolve_model(Some("not-advertised"), &models, Some("gpt-5.3-codex")).unwrap_err();
-        assert!(error.to_string().contains("does not advertise"));
-    }
-
-    #[test]
-    fn omitted_model_uses_cursor_current_model() {
-        let models = ids(&["gpt-5.3-codex", "composer-2.5[fast=true]"]);
-        assert_eq!(
-            resolve_model(None, &models, Some("composer-2.5[fast=true]")).unwrap(),
-            "composer-2.5[fast=true]"
-        );
     }
 
     #[test]
