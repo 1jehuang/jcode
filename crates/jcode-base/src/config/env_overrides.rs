@@ -570,7 +570,7 @@ impl Config {
             &mut self.hooks.user_prompt_submit,
             "JCODE_HOOK_USER_PROMPT_SUBMIT",
         );
-        if let Ok(v) = std::env::var("JCODE_HOOK_USER_PROMPT_SUBMIT_TIMEOUT_MS")
+        if let Ok(v) = jcode_env::var("JCODE_HOOK_USER_PROMPT_SUBMIT_TIMEOUT_MS")
             && let Ok(parsed) = v.trim().parse::<u64>()
         {
             self.hooks.user_prompt_submit_timeout_ms = parsed;
