@@ -436,8 +436,16 @@ impl Agent {
     }
 
     pub(super) fn ensure_creation_policy_provider(&self) -> Result<()> {
+        // A deny list restricts the session just like an allowlist: a provider
+        // that runs its own tools never sees either one.
+        let restricted = self.session.tool_allowlist.is_some()
+            || self
+                .session
+                .tool_denylist
+                .as_ref()
+                .is_some_and(|denied| !denied.is_empty());
         anyhow::ensure!(
-            self.session.tool_allowlist.is_none()
+            !restricted
                 || !(self.provider.owns_agent_loop() || self.provider.handles_tools_internally()),
             "Restricted sessions require a provider that executes tools through Jcode"
         );
