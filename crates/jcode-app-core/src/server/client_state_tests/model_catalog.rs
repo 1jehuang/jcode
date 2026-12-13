@@ -14,10 +14,7 @@ async fn handle_get_model_catalog_preserves_live_service_tier() {
     }
 }
 
-#[expect(
-    clippy::await_holding_lock,
-    reason = "test intentionally keeps the agent busy lock held to exercise model-catalog fallback"
-)]
+#[allow(clippy::await_holding_lock)]
 async fn assert_model_catalog_service_tier(tier: Option<&'static str>, busy: bool) {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");

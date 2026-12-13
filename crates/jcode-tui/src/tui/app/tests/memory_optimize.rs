@@ -73,12 +73,12 @@ fn test_memory_optimize_pending_turn_blocks_poll() {
 struct RestoreSshRemote(Option<std::ffi::OsString>);
 impl RestoreSshRemote {
     fn set(value: &str) -> Self {
-        let guard = RestoreSshRemote(std::env::var_os("JCODE_SSH_REMOTE"));
+        let guard = RestoreSshRemote(jcode_env::var_os("JCODE_SSH_REMOTE"));
         crate::env::set_var("JCODE_SSH_REMOTE", value);
         guard
     }
     fn clear() -> Self {
-        let guard = RestoreSshRemote(std::env::var_os("JCODE_SSH_REMOTE"));
+        let guard = RestoreSshRemote(jcode_env::var_os("JCODE_SSH_REMOTE"));
         crate::env::remove_var("JCODE_SSH_REMOTE");
         guard
     }

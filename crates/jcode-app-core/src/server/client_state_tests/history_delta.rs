@@ -234,10 +234,7 @@ fn recent_history_scopes_tool_images_and_rebases_append_boundaries() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "serialize storage and exercise busy-agent fallback"
-)]
+#[allow(clippy::await_holding_lock)]
 async fn recent_history_live_and_busy_bootstrap_and_expansion() {
     use super::*;
     let _env = crate::storage::lock_test_env();
