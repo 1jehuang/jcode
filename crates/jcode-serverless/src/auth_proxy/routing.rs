@@ -45,7 +45,7 @@ impl TenantSecretVault {
         let mut state = stored.clone();
         let mut origins = Vec::new();
         for (slot, incoming) in &mut oauth {
-            let key = (tenant.clone(), slot.clone());
+            let key = crate::isolation::credential_key(&tenant, slot);
             let origin = (
                 hex::encode(Sha256::digest(credentials[slot].as_bytes())),
                 incoming.refresh_fingerprint(),
@@ -128,12 +128,13 @@ impl TenantSecretVault {
         if !self.persistence_ready() {
             return None;
         }
-        let secret = state.secrets.get(&(tenant.to_string(), slot.to_string()))?;
+        let key = crate::isolation::credential_key(tenant, slot);
+        let secret = state.secrets.get(&key)?;
         Some(serde_json::json!({
             "secret": secret.expose(),
-            "expires_at_unix_ms": state.oauth.get(&(tenant.to_string(), slot.to_string())).map(|o| o.expires_at_unix_ms),
-            "account_id": state.oauth.get(&(tenant.to_string(), slot.to_string())).and_then(|o| o.account_id.as_deref()),
-            "id_token": state.oauth.get(&(tenant.to_string(), slot.to_string())).and_then(|o| o.id_token.as_deref()),
+            "expires_at_unix_ms": state.oauth.get(&key).map(|o| o.expires_at_unix_ms),
+            "account_id": state.oauth.get(&key).and_then(|o| o.account_id.as_deref()),
+            "id_token": state.oauth.get(&key).and_then(|o| o.id_token.as_deref()),
             "routing_revision": state.revisions.get(tenant).copied().unwrap_or(0),
         }))
     }

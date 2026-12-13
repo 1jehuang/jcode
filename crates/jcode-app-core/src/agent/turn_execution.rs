@@ -539,6 +539,21 @@ impl Agent {
     }
 
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+        use crate::tool::Tool;
+        let mut tools = self.cached_tool_definitions().await;
+        // Effort can change without resetting the locked tool prefix.
+        if self.provider.reasoning_effort().as_deref() == Some("persistent")
+            && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
+            && self.provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
+            && self.validate_tool_allowed("clock").is_ok()
+            && !tools.iter().any(|tool| tool.name == "clock")
+        {
+            tools.push(crate::tool::clock::Clock.to_definition());
+        }
+        tools
+    }
+
+    async fn cached_tool_definitions(&mut self) -> Vec<ToolDefinition> {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -836,13 +851,14 @@ impl Agent {
     /// Announce MCP tools that became available after the tool list locked,
     /// by appending a note to the transcript before the next user message.
     ///
-    /// Only used on the fixed `mcp` search/call surface (providers
-    /// without native deferred loading, in any mode but `eager`). The cached
-    /// tool list must never change, so this appended note, which carries
-    /// each tool's input schema, is how the model learns about servers that
-    /// finished connecting mid-session. Each tool is announced once.
+    /// Only used on the fixed `mcp` search/call surface. Agents that own
+    /// their loop receive no local tools, so advertising local names would
+    /// tell them to call tools they cannot access (including on serverless).
     pub(crate) async fn announce_late_mcp_tools(&mut self) {
-        if self.mcp_tools_mode == crate::config::McpToolsMode::Eager || self.native_deferred_mcp() {
+        if self.provider.owns_agent_loop()
+            || self.mcp_tools_mode == crate::config::McpToolsMode::Eager
+            || self.native_deferred_mcp()
+        {
             return;
         }
         let current = self.build_filtered_tool_definitions_raw().await;
@@ -1257,85 +1273,6 @@ impl Agent {
         Ok(())
     }
 
-    /// Get conversation history for sync
-    pub fn get_history(&self) -> Vec<HistoryMessage> {
-        crate::session::render_messages(&self.session)
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect()
-    }
-
-    /// Borrow the in-memory session so history assembly need not re-read the
-    /// (possibly tens of MB) persisted snapshot.
-    pub(crate) fn session_for_history(&self) -> &crate::session::Session {
-        &self.session
-    }
-
-    pub fn get_history_and_rendered_images(
-        &self,
-    ) -> (Vec<HistoryMessage>, Vec<crate::session::RenderedImage>) {
-        let (messages, images) = crate::session::render_messages_and_images(&self.session);
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
-        (history, images)
-    }
-
-    pub fn get_history_and_rendered_images_with_compacted_history(
-        &self,
-        compacted_history_visible: usize,
-    ) -> (
-        Vec<HistoryMessage>,
-        Vec<crate::session::RenderedImage>,
-        Option<crate::session::RenderedCompactedHistoryInfo>,
-    ) {
-        let (messages, images, compacted_info) =
-            crate::session::render_messages_and_images_with_compacted_history(
-                &self.session,
-                compacted_history_visible,
-            );
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
-        (history, images, compacted_info)
-    }
-
-    pub fn get_tool_call_summaries(&self, limit: usize) -> Vec<crate::protocol::ToolCallSummary> {
-        crate::session::summarize_tool_calls(&self.session, limit)
-    }
-
     /// Start an interactive REPL
     pub async fn repl(&mut self) -> Result<()> {
         println!("J-Code - Coding Agent");
@@ -1422,6 +1359,9 @@ impl Agent {
         Ok(())
     }
 }
+
+#[path = "turn_history.rs"]
+mod turn_history;
 
 #[path = "turn_usage.rs"]
 mod turn_usage;

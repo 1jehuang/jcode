@@ -44,7 +44,12 @@ fn display_message_from_stored_message(
             super::remote_notifications::typed_file_activity_display_message(&text)
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
-        Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
+        Some(crate::session::StoredDisplayRole::System) => {
+            let shown = crate::todo::auto_poke_display_summary(&text)
+                .map(str::to_owned)
+                .unwrap_or(text);
+            Some(DisplayMessage::system(shown))
+        }
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }
@@ -120,20 +125,19 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
 }
 
 impl App {
-    /// Keep explicit provider overload notices in chat, while transport details
+    /// Keep overload and effort downgrade notices in chat, while transport details
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        const OVERLOAD_PREFIX: &str = "OpenAI reported server overload";
-        if detail.starts_with(OVERLOAD_PREFIX)
+        let mut notices =
+            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages
                 .iter()
                 .rev()
                 .take_while(|message| message.role != "user")
-                .any(|message| {
-                    message.role == "system" && message.content.starts_with(OVERLOAD_PREFIX)
-                })
+                .any(|message| message.role == "system" && message.content.starts_with(prefix))
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }

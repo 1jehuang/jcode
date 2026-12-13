@@ -8,6 +8,7 @@ mod billing;
 mod cost;
 mod idle;
 mod onboarding;
+mod onboarding_dash;
 use onboarding::onboarding_lines;
 mod runtime;
 mod session_columns;
@@ -48,37 +49,8 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
 
 Keys: tab panel · left/right tab · up/down row · enter view session · z zoom · u accounts · e environments · r refresh · q quit";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    Workers,
-    Runtime,
-}
-
-impl Panel {
-    pub const ALL: [Self; 2] = [Self::Workers, Self::Runtime];
-
-    pub fn tabs(self) -> &'static [&'static str] {
-        match self {
-            Self::Workers => &[
-                "Sessions",
-                "Clients",
-                "Workers",
-                "Tenants",
-                "Accounts",
-                "Environments",
-                "History",
-            ],
-            Self::Runtime => &[
-                "AWS Host",
-                "Vault",
-                "Auth Proxy",
-                "Endpoints",
-                "Cost",
-                "Onboarding",
-            ],
-        }
-    }
-}
+mod panel;
+pub use panel::Panel;
 
 pub struct View {
     pub focus: Panel,
@@ -307,6 +279,7 @@ fn now_unix_s() -> u64 {
 pub fn demo_snapshot() -> GatewayStatusSnapshot {
     let now = now_unix_s();
     GatewayStatusSnapshot {
+        draining: false,
         ok: true,
         version: "012345abc".to_string(),
         runtime_semver: Some("1.2.2".into()),
@@ -355,6 +328,11 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
             session_disk_bytes: [(
                 "jeremy".to_string(),
                 [("sess_jcode_main".to_string(), 1_572_864)].into(),
+            )]
+            .into(),
+            session_ram_bytes: [(
+                "jeremy".to_string(),
+                [("sess_jcode_main".to_string(), 44_040_192)].into(),
             )]
             .into(),
             ..Default::default()

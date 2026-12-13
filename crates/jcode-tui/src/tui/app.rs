@@ -113,6 +113,7 @@ mod remote;
 mod remote_header_hint;
 mod remote_notifications;
 mod replay;
+mod timed_loop;
 pub use replay::ReplayFacts;
 mod replay_export;
 mod response_output;
@@ -1133,9 +1134,8 @@ pub struct App {
     /// Todo state at the final-response handoff. Unchanged finished work must
     /// not re-enter quality gates on later turn-end or timer callbacks.
     final_response_todo_fingerprint: Option<String>,
-    /// Last incomplete state and its bounded automatic continuation budget.
-    last_auto_poke_fingerprint: Option<String>,
-    auto_poke_attempts: u8,
+    /// Open work for which another attached window owns continuation.
+    peer_poke_fingerprint: Option<String>,
     /// Set when the current turn ended with a provider guardrail/refusal stop
     /// (ServerEvent::ProviderGuardrail). Consumed by the Done handler to
     /// update `consecutive_guardrail_stops`.
@@ -1147,6 +1147,7 @@ pub struct App {
     /// every ~7s until manually interrupted).
     consecutive_guardrail_stops: u8,
     // When armed by /overnight, automatically continue guarded follow-up turns until wake/wrap.
+    timed_loop: Option<timed_loop::TimedLoop>,
     overnight_auto_poke: Option<OvernightAutoPokeState>,
     // Pending cross-provider resend after a failover warning/countdown.
     pending_provider_failover: Option<PendingProviderFailover>,

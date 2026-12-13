@@ -42,3 +42,45 @@ mod tool_image_decay;
 
 mod compaction_elision;
 mod export_sharing;
+
+#[test]
+fn serverless_external_store_does_not_touch_local_transcripts_or_sidecars() -> anyhow::Result<()> {
+    let _lock = lock_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let id = "hosted_fixture";
+    let mut session = Session::create_with_id(id.into(), None, None);
+    session.use_external_store();
+    assert!(!session.ensure_initial_session_context_message());
+    assert!(session.working_dir.is_none());
+    session.mark_active();
+    session.set_agent_model_override("swarm", Some("private".into()))?;
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "hosted transcript".into(),
+            cache_control: None,
+        }],
+    );
+    session.save()?;
+    session.clone().save_prepared()?;
+    session.mark_closed();
+    let snapshot = session_path(id)?;
+    assert!(!snapshot.exists());
+    assert!(!session_journal_path(id)?.exists());
+    assert!(
+        !snapshot
+            .with_file_name(format!("{id}.agent-models.meta"))
+            .exists()
+    );
+    let wire = serde_json::to_value(&session)?;
+    assert!(wire.get("externally_stored").is_none());
+    let mut resumed: Session = serde_json::from_value(wire)?;
+    resumed.use_external_store();
+    resumed.save_prepared()?;
+    assert!(!snapshot.exists());
+    let mut local = Session::create_with_id(id.into(), None, None);
+    local.save_prepared()?;
+    assert!(snapshot.exists());
+    Ok(())
+}

@@ -193,7 +193,7 @@ fn removed_item_blockers_never_pause_work() {
 }
 
 #[test]
-fn running_dependencies_pause_without_consuming_budget_or_reviews() {
+fn running_dependencies_pause_without_consuming_reviews() {
     let mut policy = FollowUpPolicy::new(true);
     let mut state = snapshot(vec![TodoItem {
         requires_user_auth: None,
@@ -201,15 +201,12 @@ fn running_dependencies_pause_without_consuming_budget_or_reviews() {
         waiting_on: vec!["build".into()],
         ..todo("validate", "in_progress")
     }]);
-    // First exhaust the actionable budget, then explicitly wait. Resolution
-    // must get a fresh budget even though the todo payload did not change.
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
+    for _ in 0..12 {
         assert_eq!(
             kind(&policy.decide(&state)),
             Some(FollowUpKind::IncompleteTodos)
         );
     }
-    assert_skipped(policy.decide(&state), "10 automatic retries");
     state.running_background_tasks = vec!["build".into()];
     state.long_session_review_due = true;
     for _ in 0..10 {
@@ -217,7 +214,7 @@ fn running_dependencies_pause_without_consuming_budget_or_reviews() {
     }
     state.running_background_tasks.clear();
     state.long_session_review_due = false;
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
+    for _ in 0..12 {
         assert_eq!(
             kind(&policy.decide(&state)),
             Some(FollowUpKind::IncompleteTodos)
@@ -285,7 +282,7 @@ fn disabled_policy_never_follows_up() {
 }
 
 #[test]
-fn pokes_count_down_ten_attempts_per_distinct_state() {
+fn unchanged_todos_keep_poking_until_disabled() {
     let mut policy = FollowUpPolicy::new(true);
     let open = snapshot(vec![todo("a", "pending"), todo("b", "in_progress")]);
     let first = policy.decide(&open);
@@ -293,55 +290,14 @@ fn pokes_count_down_ten_attempts_per_distinct_state() {
     assert_eq!(follow_up.kind, FollowUpKind::IncompleteTodos);
     assert!(is_auto_poke_message(&follow_up.message));
     assert!(follow_up.notice.contains("2 incomplete todos"));
-    assert!(follow_up.notice.contains("1/10: 9 left"));
-    for attempt in 2..=10 {
-        let next = policy.decide(&open).follow_up.unwrap();
-        assert_eq!(next.kind, FollowUpKind::IncompleteTodos);
-        assert!(
-            next.notice
-                .contains(&format!("{attempt}/10: {} left", 10 - attempt))
-        );
-    }
-    // Ten attempts without progress exhaust the budget, without disabling it.
-    assert_skipped(policy.decide(&open), "10 automatic retries");
-    assert_skipped(policy.decide(&open), "10 automatic retries");
-    assert!(policy.is_enabled());
-    // Progress re-arms the poke.
-    let progressed = snapshot(vec![todo("a", "completed"), todo("b", "in_progress")]);
-    assert!(
-        policy
-            .decide(&progressed)
-            .follow_up
-            .unwrap()
-            .notice
-            .contains("1/10: 9 left")
-    );
-}
-
-#[test]
-fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
-    let open = snapshot(vec![todo("a", "pending")]);
-    let mut policy = FollowUpPolicy::new(true);
-    for clear in [
-        TodoSnapshot::default(),
-        snapshot(vec![done("a", ConfidenceState::Verified)]),
-    ] {
-        for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
-            assert_eq!(
-                kind(&policy.decide(&open)),
-                Some(FollowUpKind::IncompleteTodos)
-            );
-        }
-        assert_skipped(policy.decide(&open), "10 automatic retries");
-        policy.decide(&clear);
-    }
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
+    assert!(follow_up.notice.contains("/poke off"));
+    assert!(!follow_up.notice.contains("left"));
+    for _ in 0..300 {
         assert_eq!(
             kind(&policy.decide(&open)),
             Some(FollowUpKind::IncompleteTodos)
         );
     }
-    assert_skipped(policy.decide(&open), "10 automatic retries");
     policy.reset_cycle();
     assert_eq!(
         kind(&policy.decide(&open)),
@@ -352,28 +308,6 @@ fn incomplete_budget_resets_after_clear_and_explicit_cycle_reset() {
     assert_skipped(policy.decide(&open), "auto-poke is off");
     let changed = snapshot(vec![todo("changed", "pending")]);
     assert_skipped(policy.decide(&changed), "auto-poke is off");
-}
-
-#[test]
-fn incomplete_budget_tracks_open_item_state_not_just_count() {
-    let mut budget = IncompleteTodoBudget::default();
-    let mut todos = vec![todo("a", "pending"), done("b", ConfidenceState::Verified)];
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
-        assert!(budget.allow_follow_up(&todos));
-    }
-    assert!(!budget.allow_follow_up(&todos));
-    // Unrelated completed-item wording does not buy more retries.
-    todos[1].content = "new completed wording".into();
-    assert!(!budget.allow_follow_up(&todos));
-    todos[0].status = "in_progress".into();
-    for _ in 0..INCOMPLETE_TODO_MAX_ATTEMPTS {
-        assert!(budget.allow_follow_up(&todos));
-    }
-    assert!(!budget.allow_follow_up(&todos));
-    todos[0].status = "cancelled".into();
-    assert!(budget.allow_follow_up(&todos));
-    todos[0].status = "in_progress".into();
-    assert!(budget.allow_follow_up(&todos));
 }
 
 #[test]
@@ -971,8 +905,13 @@ fn documented_stop_exempts_its_todos_from_validation_nudges() {
 }
 
 #[test]
-fn incomplete_budget_accepts_legacy_todo_item_fingerprint() {
-    let legacy = r#"{"fingerprint":[{"content":"x","status":"pending","priority":"high","id":"a"}],"attempts":2}"#;
-    let budget: IncompleteTodoBudget = serde_json::from_str(legacy).expect("legacy budget");
-    assert_eq!(budget.attempts_used(), 2);
+fn exhausted_legacy_budget_does_not_suppress_pokes_after_reload() {
+    let mut legacy = serde_json::to_value(FollowUpPolicy::new(true)).unwrap();
+    legacy["incomplete_budget"] =
+        serde_json::json!({"fingerprint":[["a","pending"]],"attempts":10});
+    let mut policy: FollowUpPolicy = serde_json::from_value(legacy).unwrap();
+    assert_eq!(
+        kind(&policy.decide(&snapshot(vec![todo("a", "pending")]))),
+        Some(FollowUpKind::IncompleteTodos)
+    );
 }
