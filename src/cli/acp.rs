@@ -1499,6 +1499,15 @@ impl AcpRuntime {
                     // working, and let the client decide whether to resend.
                     let reattach = self.reconnect_session(session).await;
                     cleanup_prompt_state(session).await;
+                    // The queued poke controls were promised a reply once the
+                    // interrupted turn finished. It never will: settle them
+                    // now so they cannot replay after unrelated later work.
+                    // After a successful reattach they run against the fresh
+                    // daemon; without one, the drain's dead-socket error
+                    // still replies to each queued request.
+                    self.log_poke_drain_failure(
+                        Box::pin(self.drain_queued_poke_commands(session)).await,
+                    );
                     return Err(match reattach {
                         Ok(()) => err.context(
                             "Jcode daemon restarted during this turn; the session was \
@@ -1512,6 +1521,12 @@ impl AcpRuntime {
                 }
                 Err(err) => {
                     cleanup_prompt_state(session).await;
+                    // Non-disconnect failures end this turn for good too;
+                    // queued controls get their reply from the drain instead
+                    // of waiting for a turn that will never finish.
+                    self.log_poke_drain_failure(
+                        Box::pin(self.drain_queued_poke_commands(session)).await,
+                    );
                     return Err(err);
                 }
             };
@@ -1772,6 +1787,17 @@ impl AcpRuntime {
         Ok(())
     }
 
+    /// The settle-drain in `stream_turn_until_done` runs on an error path:
+    /// its own failures (e.g. the daemon connection died again mid-drain) are
+    /// logged instead of propagating past the turn's original error.
+    fn log_poke_drain_failure(&self, result: anyhow::Result<()>) {
+        if let Err(err) = result {
+            crate::logging::warn(&format!(
+                "ACP: settling queued poke controls failed: {err:#}"
+            ));
+        }
+    }
+
     /// Replays poke controls queued while a prompt owned the reader. Each
     /// entry gets its daemon reply and an ACP response; a queued bare `/poke`
     /// can start a turn, which is streamed like any other. `prompt_running`
@@ -1964,50 +1990,6 @@ async fn cleanup_prompt_state(session: &DaemonSession) {
     session.prompt_running.store(false, Ordering::SeqCst);
 }
 
-/// Sends a `poke` runtime command and waits for its matching result. Reader
-/// ownership is required: non-matching events are dropped.
-async fn exchange_poke_control(
-    session: &DaemonSession,
-    arg: Option<String>,
-) -> Result<(u64, Value, String)> {
-    let args = arg.into_iter().collect::<Vec<_>>();
-    let id = session.next_id();
-    session
-        .send(&Request::RuntimeCommand {
-            id,
-            command: "poke".to_string(),
-            args,
-        })
-        .await?;
-    loop {
-        match session.read_event().await? {
-            ServerEvent::Ack { .. } => {}
-            ServerEvent::RuntimeCommandResult {
-                id: event_id,
-                data,
-                message,
-                ..
-            } if event_id == id => return Ok((id, data, message)),
-            ServerEvent::Error {
-                id: event_id,
-                message,
-                ..
-            } if event_id == id => anyhow::bail!(message),
-            // This reader-owner window spans the whole poke exchange, so any
-            // event not addressed to our request id would otherwise vanish
-            // silently (e.g. bg-task notifications between turns).
-            ServerEvent::Notification { message, .. } => {
-                crate::logging::warn(&format!(
-                    "ACP poke exchange dropped notification: {message}"
-                ));
-            }
-            other => {
-                crate::logging::warn(&format!("ACP poke exchange dropped event: {other:?}"));
-            }
-        }
-    }
-}
-
 async fn wait_for_done(session: &DaemonSession, request_id: u64) -> Result<()> {
     loop {
         match session.read_event().await? {
@@ -2138,6 +2120,8 @@ struct EventMapper {
 }
 
 mod event_mapper;
+mod poke;
+use poke::*;
 mod idle_drain;
 use idle_drain::*;
 mod notices;
