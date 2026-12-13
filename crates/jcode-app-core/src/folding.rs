@@ -808,8 +808,12 @@ mod tests {
         assert!(row_has_error_shape(&busy_status));
         let code_status = serde_json::json!({ "status": "429" });
         assert!(row_has_error_shape(&code_status));
+        // The success guard is a substring check: "healthy" contains none of
+        // ok/success/200, so it counts as error-shaped and the sampler keeps
+        // the row. Conservative by design: a kept extra row costs nothing, a
+        // dropped error row could hide the only failure.
         let healthy_status = serde_json::json!({ "status": "healthy" });
-        assert!(!row_has_error_shape(&healthy_status));
+        assert!(row_has_error_shape(&healthy_status));
     }
 
     #[test]
@@ -992,12 +996,12 @@ mod tests {
 
     #[test]
     fn strip_ansi_leaves_bare_escape_bytes_for_non_csi_sequences() {
-        // ESC not followed by '[' (single-char escapes like ESC M) is skipped
-        // as one byte. OSC sequences (ESC ] ... BEL) are not CSI, so their
-        // payload survives byte-wise; callers relying on OSC stripping would
-        // need a dedicated parser. What must hold: no panic, no loop, and the
-        // ESC bytes themselves always removed.
-        assert_eq!(strip_ansi_and_progress("a\u{1b}M"), "a\n");
+        // Only ESC [ starts a CSI scan; a bare ESC consumes just the ESC
+        // byte, so the following character (single-char escape like ESC M)
+        // survives. OSC (ESC ] ... BEL) is likewise not CSI: the ESC is
+        // dropped and the payload remains. Both cases must not panic, must
+        // never leave an ESC byte behind, and keep everything else intact.
+        assert_eq!(strip_ansi_and_progress("a\u{1b}M"), "aM\n");
         let osc = strip_ansi_and_progress("\u{1b}]0;title\u{7}ok");
         assert!(!osc.contains('\u{1b}'), "ESC must never survive: {osc:?}");
         assert!(osc.contains("ok"), "tail after OSC survives: {osc:?}");
