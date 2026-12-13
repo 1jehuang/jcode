@@ -887,6 +887,10 @@ impl ToolConfig {
                     "apply_patch",
                     "agentgrep",
                     "ls",
+                    // Folding swaps large tool outputs for a fold reference;
+                    // without fold_expand the model in a minimal session
+                    // could not recover the original content.
+                    "fold_expand",
                 ]
                 .into_iter()
                 .map(|name| name.to_string())
