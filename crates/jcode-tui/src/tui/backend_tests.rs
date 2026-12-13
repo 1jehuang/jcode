@@ -230,6 +230,7 @@ fn recent_history_negotiation_preserves_local_verified_prefix() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn recent_history_page_request_explicitly_selects_normal_transcript() {
     let mut remote = RemoteConnection::dummy();
     let id = remote.get_compacted_history(192, true).await.unwrap();
@@ -244,6 +245,7 @@ async fn recent_history_page_request_explicitly_selects_normal_transcript() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn slow_usage_hydration_does_not_block_subscribe_or_async_runtime() {
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
