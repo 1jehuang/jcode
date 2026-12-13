@@ -199,6 +199,28 @@ impl Provider for ServerlessRelayProvider {
 }
 
 #[tokio::test]
+async fn serverless_relay_manual_compaction_does_not_execute_another_turn() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = Arc::new(ServerlessRelayProvider::default());
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    for _ in 0..20 {
+        agent.add_message(Role::User, user_text("prior user"));
+        agent.add_message(Role::Assistant, user_text("prior reply"));
+    }
+    let before = agent.session.messages.len();
+    assert!(agent.request_manual_compaction().1);
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert_eq!(agent.session.messages.len(), before);
+    assert!(agent.session.compaction.is_some());
+    agent.add_message(Role::User, user_text("resume now"));
+    let messages = agent.native_agent_messages();
+    assert!(messages.len() < before);
+    assert!(
+        matches!(&messages.last().unwrap().content[0], ContentBlock::Text {text, ..} if text == "resume now")
+    );
+}
+
+#[tokio::test]
 async fn serverless_relay_does_not_announce_local_mcp_tools() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let registry = Registry::empty();
