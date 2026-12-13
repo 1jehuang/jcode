@@ -2024,7 +2024,7 @@ fn select_acp_skill(
     explicit_skill: Option<String>,
 ) -> (String, Option<String>, Option<String>) {
     if let Some(name) = explicit_skill {
-        let arguments = Some(text.clone());
+        let arguments = (!text.trim().is_empty()).then(|| text.clone());
         return (text, Some(name), arguments);
     }
     match resolve_acp_skill_invocation(skills, &text) {

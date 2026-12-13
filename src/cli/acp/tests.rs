@@ -587,6 +587,10 @@ fn explicit_skill_selection_passes_prompt_as_arguments() {
         )
     );
     assert_eq!(
+        select_acp_skill(&skills, "  \n".to_string(), Some("interrogate".to_string())),
+        ("  \n".to_string(), Some("interrogate".to_string()), None)
+    );
+    assert_eq!(
         select_acp_skill(&skills, "/interrogate why".to_string(), None),
         (
             "why".to_string(),
