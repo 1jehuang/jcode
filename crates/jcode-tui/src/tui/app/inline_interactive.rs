@@ -3226,6 +3226,9 @@ impl App {
             self.push_display_message(crate::tui::app::DisplayMessage::error(format!(
                 "Could not save the memory model marker: {error}. The selection was not persisted."
             )));
+            // The badge above was flipped before the save; re-sync it from the
+            // still-saved store so the open picker shows the persisted truth.
+            refresh_open_picker_memory_badges(self); // Greptile 4874516883
             return;
         }
         refresh_open_picker_memory_badges(self); // Greptile 4835005690
