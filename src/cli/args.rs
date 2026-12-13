@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 use super::provider_init::ProviderChoice;
 
@@ -14,23 +14,10 @@ pub(crate) use cloud_runtime::CloudRuntimeCommand;
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum TranscriptModeArg {
-    Insert,
-    Append,
-    Replace,
-    Send,
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum ProviderAuthArg {
-    /// Send the API key as Authorization: Bearer <key> (OpenAI-compatible default)
-    Bearer,
-    /// Send the API key in an API-key header (defaults to api-key)
-    ApiKey,
-    /// Do not send authentication, useful for localhost model servers
-    None,
-}
+mod telemetry_mobile;
+pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
+mod value_enums;
+pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
 
 #[derive(Parser, Debug)]
 #[command(name = "jcode")]
@@ -125,6 +112,23 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) socket: Option<String>,
 
+    /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
+    #[arg(long, global = true)]
+    pub(crate) serverless: bool,
+
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (default; JCODE_SERVERLESS=1 opts in)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
+
+    /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
+    #[arg(long, global = true)]
+    pub(crate) serverless_url: Option<String>,
+
+    /// Operator/dev mode: tunnel to a serverless runtime over SSH instead of HTTPS auth exchange
+    #[arg(long, global = true)]
+    pub(crate) serverless_host: Option<String>,
+
     /// Enable debug socket (broadcasts all TUI state changes)
     #[arg(long, global = true)]
     pub(crate) debug_socket: bool,
@@ -154,8 +158,8 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) disable_base_tools: bool,
 
-    /// MCP tool exposure mode: auto, eager, or deferred.
-    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred"])]
+    /// MCP tool exposure mode: auto, eager, deferred, or on-demand.
+    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
@@ -210,6 +214,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -281,17 +289,23 @@ pub(crate) enum Command {
         #[command(flatten)]
         google: GoogleLoginArgs,
 
-        /// OpenAI-compatible API base URL. Used with --provider openai-compatible/custom profiles.
+        /// API base / endpoint URL (OpenAI-compatible profiles, Azure endpoint).
         #[arg(long)]
         api_base: Option<String>,
 
-        /// OpenAI-compatible API key. If omitted, jcode prompts securely when needed.
+        /// API key for any API-key provider. Use `-` to read it from stdin.
+        /// If omitted, jcode prompts securely when needed.
         #[arg(long)]
         api_key: Option<String>,
 
-        /// Environment variable name to store/use for an OpenAI-compatible API key.
+        /// Read the API key from this environment variable (keeps secrets out of argv).
+        /// For openai-compatible, also records which variable to use at runtime.
         #[arg(long)]
         api_key_env: Option<String>,
+
+        /// AWS region for Bedrock (default us-east-2).
+        #[arg(long)]
+        region: Option<String>,
     },
 
     /// Log in to and manage your Jcode account
@@ -311,9 +325,21 @@ pub(crate) enum Command {
 
     /// Update jcode to the latest version
     Update {
-        /// Persist an update channel (stable permits returning from preview).
-        #[arg(long, value_parser = ["preview", "stable"])]
+        /// Persist an update channel (stable permits returning from prerelease/preview).
+        #[arg(long, value_parser = ["preview", "prerelease", "stable"])]
         channel: Option<String>,
+
+        /// Switch to prerelease builds, install the latest prerelease, and live-reload running sessions.
+        #[arg(long, alias = "preview", conflicts_with_all = ["channel", "stable"])]
+        prerelease: bool,
+
+        /// Switch back to stable releases, install the latest stable release, and live-reload running sessions.
+        #[arg(long, conflicts_with_all = ["channel", "prerelease"])]
+        stable: bool,
+
+        /// Only persist the selected update channel without checking, downloading, or reloading.
+        #[arg(long, hide = true)]
+        set_channel_only: bool,
     },
 
     /// Show build/version information in human or JSON form
@@ -435,6 +461,14 @@ pub(crate) enum Command {
         /// Do not show desktop notifications for push-to-talk
         #[arg(long)]
         no_voice_notifications: bool,
+
+        /// Do not use the Fn key as push-to-talk for always-on Jarvis
+        #[arg(long)]
+        no_jarvis_fn_key: bool,
+
+        /// Do not open an always-on Jarvis when Fn is held and none is running
+        #[arg(long)]
+        no_jarvis_fn_launch: bool,
 
         /// Do not handle open/reveal requests (clients open locally)
         #[arg(long)]
@@ -672,51 +706,15 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
-    },
-}
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum TelemetryCommand {
-    /// Show the current telemetry state without creating an installation ID
-    Status {
-        /// Emit JSON instead of human-readable text
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
+
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]
-        json: bool,
-    },
-    /// Enable usage telemetry, including provider OAuth account emails
-    Enable,
-    /// Disable all telemetry persistently
-    Disable,
-}
-
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MobileMessagesState {
-    On,
-    Off,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum MobileCommand {
-    /// Turn on transcript sync to your Jcode account (requires a subscription)
-    Enable,
-    /// Turn off sync and delete transcripts stored for mobile
-    Disable,
-    /// Show whether mobile sync is on
-    Status,
-    /// Run one sync pass now
-    Sync,
-    /// Allow or stop messages from the phone to sessions running on this
-    /// computer (on by default while mobile sync is enabled)
-    Messages {
-        #[arg(value_enum)]
-        state: MobileMessagesState,
-    },
-    /// Run sessions started or continued from the phone on this machine
-    /// (Jcode Cloud machines do this automatically)
-    Runner {
-        /// Handle queued commands, then exit instead of polling forever
-        #[arg(long)]
-        once: bool,
+        require_serverless_context: bool,
     },
 }
 
@@ -747,10 +745,43 @@ pub(crate) enum ServerCommand {
     #[command(hide = true)]
     Stdio,
 
-    /// Internal: serve workspace tool calls over stdin/stdout for a runtime
-    /// that runs elsewhere (`JCODE_EXEC_WORKER`). Holds no model credentials.
-    #[command(hide = true)]
-    ExecWorker,
+    /// Serve workspace tool calls for a remote runtime (`JCODE_EXEC_WORKER` over stdio,
+    /// or outbound reverse connection via `--connect`). Holds no model credentials.
+    ExecWorker {
+        /// Connect outbound to a remote serverless gateway (e.g. `18.234.83.103:8788`)
+        #[arg(long)]
+        connect: Option<String>,
+        /// Session ID to attach to when using `--connect`
+        #[arg(long)]
+        session: Option<String>,
+        /// Signed `X-Jcode-Tenant-Grant` token when using `--connect`
+        #[arg(long)]
+        grant: Option<String>,
+        /// Local workspace directory to expose to the remote runtime
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+        /// Execution environment name shown to the agent's `env` tool
+        /// (default: JCODE_EXEC_ENV_NAME or the hostname), e.g. `jcode-cloud`
+        #[arg(long)]
+        env_name: Option<String>,
+        /// Reconnect after disconnects instead of exiting
+        #[arg(long)]
+        persist: bool,
+    },
+
+    /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)
+    /// wired to the real Agent loop and reverse-connected exec-workers.
+    ServerlessGateway {
+        /// Listen address (default: JCODE_GATEWAY_BIND or 0.0.0.0:8788)
+        #[arg(long)]
+        bind: Option<String>,
+        /// Per-tenant isolated storage root (default: JCODE_GATEWAY_STORAGE_ROOT or /var/lib/jcode-serverless)
+        #[arg(long)]
+        storage_root: Option<std::path::PathBuf>,
+        /// Out-of-process Auth Proxy URL (default: JCODE_AUTH_PROXY_URL or http://127.0.0.1:8787)
+        #[arg(long)]
+        auth_proxy: Option<String>,
+    },
 
     /// Start the background server if it is not already running.
     Start {

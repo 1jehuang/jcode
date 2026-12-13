@@ -505,7 +505,7 @@ pub(crate) fn run_move(
                 repo: repo.clone(),
                 env: ENV_ALLOWLIST
                     .iter()
-                    .filter_map(|key| std::env::var(key).ok().map(|v| (key.to_string(), v)))
+                    .filter_map(|key| jcode_env::var(key).ok().map(|v| (key.to_string(), v)))
                     .collect(),
                 toolchain_hints: toolchain_hints(repo.as_ref().map(|r| Path::new(&r.root))),
                 not_transferred,
@@ -1451,7 +1451,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
-    let mut command = Command::new("git");
+    let mut command = jcode_env::command("git");
     command.arg("-C").arg(dir).args(args);
     for (key, value) in env {
         command.env(key, value);
@@ -1511,7 +1511,7 @@ fn common_remote_commit(target: &Target, host: &str, repo: &RepoManifest) -> Opt
         if candidates.is_empty() {
             return Ok(None);
         }
-        let mut child = Command::new("git")
+        let mut child = jcode_env::command("git")
             .arg("-C")
             .arg(&repo.root)
             .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
@@ -1662,7 +1662,7 @@ fn prepare_repo_snapshot(
         }
     }
     if !ignored.is_empty() {
-        let mut command = Command::new("tar");
+        let mut command = jcode_env::command("tar");
         command
             .arg("-cf")
             .arg(stage.join("ignored.tar"))
@@ -1899,7 +1899,7 @@ fn restore_repo_contents(
         git(&root, &["config", "user.email", email])?;
     }
     if ignored_tar.is_file() {
-        let mut command = Command::new("tar");
+        let mut command = jcode_env::command("tar");
         command.arg("-xf").arg(ignored_tar).arg("-C").arg(&root);
         run_ok(command, "restore ignored files")?;
     }
@@ -1924,7 +1924,7 @@ fn merge_back(
     if let Some(branch) = &remote.branch {
         specs.push(format!("+refs/heads/{branch}:{cloud_head_ref}"));
     }
-    let mut fetch = Command::new("git");
+    let mut fetch = jcode_env::command("git");
     fetch
         .arg("-C")
         .arg(root)
@@ -1998,7 +1998,7 @@ fn merge_back(
         ),
         Err(_) => {
             // merge-tree exits 1 on conflicts but still prints the tree.
-            let output = Command::new("git")
+            let output = jcode_env::command("git")
                 .arg("-C")
                 .arg(root)
                 .args([
@@ -2115,7 +2115,7 @@ pub(crate) fn run_cli(command: super::args::CloudCommand) -> Result<()> {
         remote_binary: t.remote_binary,
         transport: t
             .transport
-            .or_else(|| std::env::var("JCODE_CLOUD_TRANSPORT").ok())
+            .or_else(|| jcode_env::var("JCODE_CLOUD_TRANSPORT").ok())
             .filter(|s| !s.trim().is_empty()),
     };
     match command {
@@ -2276,7 +2276,7 @@ pub(crate) fn run_cli(command: super::args::CloudCommand) -> Result<()> {
             }
             if attach {
                 let exe = std::env::current_exe()?;
-                let mut command = Command::new(exe);
+                let mut command = jcode_env::command(exe);
                 command.arg("--resume").arg(&report.session_id);
                 let error = crate::platform::replace_process(&mut command);
                 bail!("failed to resume locally: {error}");
@@ -2375,7 +2375,7 @@ fn exec_attach(
     target: &Target,
 ) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let mut command = Command::new(exe);
+    let mut command = jcode_env::command(exe);
     command.arg("--ssh").arg(host);
     command.arg("--ssh-binary").arg(target.remote_binary());
     if let Some(root) = repo_root {
@@ -2401,7 +2401,7 @@ fn resolve_session_id(session_ref: Option<&str>) -> Result<String> {
         }
         return session::find_session_by_name_or_id(reference);
     }
-    if let Ok(id) = std::env::var("JCODE_SESSION_ID")
+    if let Ok(id) = jcode_env::var("JCODE_SESSION_ID")
         && !id.trim().is_empty()
     {
         return Ok(id);
@@ -2492,7 +2492,7 @@ fn configured_mcp_servers() -> Vec<String> {
 }
 
 fn local_host_label() -> String {
-    std::env::var("JCODE_CLOUD_HOST_LABEL")
+    jcode_env::var("JCODE_CLOUD_HOST_LABEL")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -2532,7 +2532,7 @@ fn tar_dir(dir: &Path, out: &Path, names: &[&str]) -> Result<()> {
         .copied()
         .filter(|n| dir.join(n).exists())
         .collect();
-    let mut command = Command::new("tar");
+    let mut command = jcode_env::command("tar");
     // Gzip: transcripts and memory JSON shrink ~50x, and upload bandwidth, not
     // latency, dominated the move. GNU tar on the receiver auto-detects it.
     command
@@ -2545,7 +2545,7 @@ fn tar_dir(dir: &Path, out: &Path, names: &[&str]) -> Result<()> {
 }
 
 fn untar(tarball: &Path, dir: &Path) -> Result<()> {
-    let mut command = Command::new("tar");
+    let mut command = jcode_env::command("tar");
     command
         .arg("--no-same-owner")
         .arg("-xf")
@@ -2573,7 +2573,7 @@ fn shell_quote(value: &str) -> String {
 }
 
 fn step(phase: &str, detail: &str) {
-    if std::env::var_os("JCODE_CLOUD_QUIET").is_none() {
+    if jcode_env::var_os("JCODE_CLOUD_QUIET").is_none() {
         eprintln!("[cloud {phase}] {detail}");
     }
 }
@@ -2607,7 +2607,7 @@ pub(crate) fn exec_handoff(handoff: crate::tui::CloudHandoff) -> Result<()> {
 
 fn handoff_command(handoff: crate::tui::CloudHandoff) -> Result<Command> {
     let exe = std::env::current_exe()?;
-    let mut command = Command::new(&exe);
+    let mut command = jcode_env::command(&exe);
     // Never inherit the previous SSH attach identity.
     for var in [
         "JCODE_SSH_REMOTE",
@@ -2638,7 +2638,7 @@ fn handoff_command(handoff: crate::tui::CloudHandoff) -> Result<Command> {
             working_dir,
         } => {
             command.arg("--ssh").arg(&host);
-            if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+            if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
                 command.arg("--ssh-binary").arg(binary);
             }
             if let Some(dir) = working_dir {

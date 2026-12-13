@@ -127,6 +127,15 @@ impl App {
         // A brand-new install has no jcode logins yet, so the real flow starts
         // at the login step, where it detects logins from other tools.
         self.begin_onboarding_flow_at_login();
+        crate::logging::info(&format!(
+            "onboarding rehearsal: started (phase={:?}, pending_login={}, pending_account_input={}, welcome_active={})",
+            self.onboarding_phase()
+                .map(super::onboarding_graph::node_for_phase)
+                .map(|n| n.label()),
+            self.pending_login.is_some(),
+            self.pending_account_input.is_some(),
+            self.onboarding_welcome_active(),
+        ));
         // Repaint every cell in place. A hard clear (ED2) blanks the whole
         // terminal for a frame before redrawing, which reads as a flash.
         self.request_full_repaint();

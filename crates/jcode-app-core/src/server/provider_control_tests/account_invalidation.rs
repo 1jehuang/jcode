@@ -13,8 +13,15 @@ async fn invalidate_openai_usage_acknowledges_after_clearing_pinned_daemon_coold
     let (tx, mut rx) = mpsc::unbounded_channel();
     for id in [51, 52] {
         handle_invalidate_openai_usage(id, Some(target.to_string()), &tx).await;
-        assert!(matches!(rx.try_recv(), Ok(ServerEvent::Done { id: ack }) if ack == id));
-        assert!(rx.try_recv().is_err());
+        let mut saw_done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ServerEvent::Done { id: ack } if ack == id => saw_done = true,
+                ServerEvent::AccountUsage { id: 0, .. } => {}
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert!(saw_done, "expected Done acknowledgement for id {id}");
         assert_eq!(
             crate::auth::codex::active_account_label().as_deref(),
             Some(other)
@@ -24,6 +31,20 @@ async fn invalidate_openai_usage_acknowledges_after_clearing_pinned_daemon_coold
         assert!(crate::provider::provider_unavailability_detail_for_account("openai").is_none());
         crate::auth::codex::set_active_account_override(Some(other.to_string()));
     }
+    let refreshed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(event) = rx.recv().await {
+            if matches!(event, ServerEvent::AccountUsage { id: 0, .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        refreshed,
+        "expected AccountUsage refresh after OpenAI reset invalidation"
+    );
     crate::provider::clear_openai_provider_unavailability_for_account_label(Some(other));
     crate::auth::codex::set_active_account_override(None);
 }
@@ -42,14 +63,35 @@ async fn invalidate_anthropic_usage_acknowledges_after_clearing_only_pinned_clau
     // Repeating the request is harmless: it only touches local state.
     for id in [61, 62] {
         handle_invalidate_anthropic_usage(id, Some(target.to_string()), &tx).await;
-        assert!(matches!(rx.try_recv(), Ok(ServerEvent::Done { id: ack }) if ack == id));
-        assert!(rx.try_recv().is_err());
+        let mut saw_done = false;
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                ServerEvent::Done { id: ack } if ack == id => saw_done = true,
+                ServerEvent::AccountUsage { id: 0, .. } => {}
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+        assert!(saw_done, "expected Done acknowledgement for id {id}");
         // The other login keeps its cooldown and stays the active account.
         assert!(crate::provider::provider_unavailability_detail_for_account("claude").is_some());
         crate::auth::claude::set_active_account_override(Some(target.to_string()));
         assert!(crate::provider::provider_unavailability_detail_for_account("claude").is_none());
         crate::auth::claude::set_active_account_override(Some(other.to_string()));
     }
+    let refreshed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(event) = rx.recv().await {
+            if matches!(event, ServerEvent::AccountUsage { id: 0, .. }) {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        refreshed,
+        "expected AccountUsage refresh after Anthropic reset invalidation"
+    );
     crate::provider::clear_claude_provider_unavailability_for_account_label(Some(other));
     crate::auth::claude::set_active_account_override(None);
 }

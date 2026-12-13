@@ -1,7 +1,7 @@
 //! Connected user sessions, not daemon-owned agents or persisted lifecycle state.
 use super::{ClientConnectionInfo, SwarmMember};
 use crate::protocol::ServerEvent;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -14,6 +14,25 @@ fn connected_user_ids(
         .filter(|id| !id.is_empty() && members.get(id).is_none_or(|member| !member.is_headless))
         .collect::<BTreeSet<_>>()
         .into_iter()
+        .collect()
+}
+
+fn connected_user_dirs(
+    user_ids: &[String],
+    members: &HashMap<String, SwarmMember>,
+) -> BTreeMap<String, String> {
+    user_ids
+        .iter()
+        .filter_map(|id| {
+            let dir = members
+                .get(id)?
+                .working_dir
+                .as_ref()?
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            (!dir.is_empty()).then(|| (id.clone(), dir))
+        })
         .collect()
 }
 
@@ -31,18 +50,26 @@ pub(super) async fn connection_presence_pong(
         .values()
         .map(|info| info.session_id.clone())
         .collect::<Vec<_>>();
-    let user_connected_session_ids = connected_user_ids(connected, &*members.read().await);
+    let members_guard = members.read().await;
+    let user_connected_session_ids = connected_user_ids(connected, &members_guard);
+    let user_connected_session_dirs =
+        connected_user_dirs(&user_connected_session_ids, &members_guard);
+    drop(members_guard);
     ServerEvent::Pong {
         id,
         native_ssh_protocol: Some(1),
         capabilities: vec![
+            "mcp_ready".into(),
             "session_tools".into(),
+            "session_tool_policy".into(),
             "soft_interrupt_ids".into(),
             "runtime_commands".into(),
             "session_connections".into(),
             crate::protocol::CLIENT_FOCUS_CAPABILITY.into(),
         ],
         user_connected_session_ids: Some(user_connected_session_ids),
+        user_connected_session_dirs: (!user_connected_session_dirs.is_empty())
+            .then_some(user_connected_session_dirs),
     }
 }
 
@@ -100,5 +127,30 @@ mod tests {
             vec!["idle", "ram"]
         );
         assert!(connected_user_ids(Vec::new(), &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn connected_user_dirs_reports_live_working_dirs_for_connected_users_only() {
+        let mut user_member = member("idle-user", false);
+        user_member.working_dir = Some(std::path::PathBuf::from("/workspace/jcode-desktop"));
+        let mut headless_member = member("headless", true);
+        headless_member.working_dir = Some(std::path::PathBuf::from("/workspace/headless"));
+        let members = HashMap::from([
+            ("idle-user".into(), user_member),
+            ("headless".into(), headless_member),
+            ("no-dir".into(), member("no-dir", false)),
+        ]);
+        let ids = connected_user_ids(
+            ["idle-user", "headless", "no-dir"].map(str::to_string),
+            &members,
+        );
+        assert_eq!(ids, vec!["idle-user", "no-dir"]);
+        assert_eq!(
+            connected_user_dirs(&ids, &members),
+            BTreeMap::from([(
+                "idle-user".to_string(),
+                "/workspace/jcode-desktop".to_string()
+            )])
+        );
     }
 }

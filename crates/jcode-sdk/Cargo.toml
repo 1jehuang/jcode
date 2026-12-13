@@ -6,6 +6,8 @@ publish = false
 description = "Rust SDK for the jcode harness API: connect, drive sessions, stream events"
 
 [dependencies]
+jcode-sys = { path = "../jcode-sys" }
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 jcode-harness-api = { path = "../jcode-harness-api" }
 jcode-applet-types = { path = "../jcode-applet-types" }
@@ -38,3 +40,6 @@ cloud = ["dep:ureq", "dep:jcode-logging"]
 ssh-native = ["cloud", "dep:russh", "dep:rand", "dep:tokio"]
 
 [dev-dependencies]
+
+[lints]
+workspace = true

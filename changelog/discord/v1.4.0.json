@@ -1,0 +1,9 @@
+{
+  "changelog_sha256": "62a2ff524d0a23dd57c15d760fa45145f5790978c3e014f7b39ef8cd891137cb",
+  "messages": [
+    "# jcode v1.4.0: ACP images, faster startup, and reliable recovery\n\n### Highlights\n- Antigravity now connects and signs in through its official ACP integration\n- ACP conversations support image attachments and durable session restoration\n\n### Visual & UI\n- Codemode tool calls show compact progress and results instead of inline source previews\n\n### Improvements\n- Sharing an OAuth account email in telemetry now requires explicit opt-in\n- Claude OAuth startup runs independent preflight requests concurrently to reduce response delays\n\n### Fixes\n- Restored ACP sessions retain their model identity and recover more reliably across reconnects\n- Antigravity login authenticates the official CLI directly, and authentication failures show the ACP error and a clear sign-in command\n- Background reload handoffs retain recoverable state when persistence fails and report failures instead of silently losing them\n- Partial direct-build artifacts remain draft-only until the complete multi-platform release passes its publication checks\n- Updated dependencies to address published cookie parsing and cryptographic implementation vulnerabilities\n- Disabled or banned account errors trigger account failover even when the provider omits an HTTP status code\n- Selecting a logged-out provider in /model starts its login flow instead of appearing unresponsive\n- Updating on Android/Termux downloads the prebuilt aarch64 release instead of compiling from source\n- New messages interrupt foreground background-task waits without stopping the background task\n\nDownload: <https://github.com/1jehuang/jcode/releases/tag/v1.4.0>"
+  ],
+  "attachments": [
+    "v1.4.0-before-after.png"
+  ]
+}

@@ -1,5 +1,21 @@
 # Harness details
 
+## Turn outcome and stdio cleanup
+
+A bridge advertising `turn_outcome` includes `success` in `turn_done`. Natural
+completion emits `true`. An abnormal stop emits `false` and `stop_reason` (the
+same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
+their earlier `turn_stopped` and `error` events rather than assuming success.
+Losing the transport is not a successful completion.
+
+For jobs that own a temporary session, launch `jcode api-bridge --stdio
+--cleanup-on-eof`, create a session on the fresh connection, and wait for
+`attached` before submitting work. Closing stdin then requests cancellation
+if work is pending and archives the session. Archiving is reversible, not
+deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
+detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
+This option does not reclaim an already lost daemon connection or kill a daemon.
+
 ## Session subprocess environment
 
 Clients can replace the current session's subprocess environment overrides using
@@ -122,6 +138,21 @@ Both return the effective budget. Live `token_usage` events also carry an option
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
 
+### Reading bridge usage events
+
+`token_usage` is a snapshot of the latest **provider request**, not a delta or a
+running turn total. One turn can make several requests as it uses tools. Replace
+live counters rather than summing events: providers may revise their counts while
+streaming. Older daemons may also repeat the last snapshot at completion.
+
+By default v1 uses numeric `input` and `output` on `token_usage`, whereas
+`tool_done.output` is text. Dispatch on `ev` before decoding event-specific
+fields. Raw JSON clients that need distinct field names can send
+`"named_token_usage":true` in `hello`. If `hello_ok.capabilities` includes
+`named_token_usage`, usage frames use `input_tokens` and `output_tokens`
+**instead of** `input` and `output`. Tool events remain unchanged. With an
+older bridge, fall back to decoding by `ev`.
+
 ## Token optimization
 
 `agentgrep` is jcode's grep tool, built for agents. Matches include file structure, such as functions and their locations, so an agent can understand the surrounding code without reading an entire file. Results are adaptively trimmed based on what the agent has already seen to reduce repeated context.
@@ -188,6 +219,24 @@ progress and does not dim a prerequisite-ready lane merely because its phase is
 later. This note describes the prerequisite gate, not the lane's lifecycle or
 other blockers.
 
+## Cancelling a todo
+
+The active plan uses three statuses: `pending`, `in_progress`, and `completed`.
+Cancel work you no longer intend to do with an action rather than another status:
+
+```json
+{"cancel":[{"name":"compiler-promotion","reason":"Superseded by publish-built-014"}]}
+```
+
+Cancellation removes the item from the plan and records why it was withdrawn.
+It does not count as successful completion. If another lane explicitly depends
+on that item, redirect its prerequisite to a replacement or explicitly clear
+that dependency before cancelling (or in the same edit).
+
+The cancellation history for a session lives at `todos/cancellations/<session-id>.json` under `JCODE_HOME`. It contains the item as it was before cancellation, the reason, and the timestamp.
+
+When space is tight, the collapsed pinned todo view prioritizes rows with live workers before showing `+N more`. This is a display choice only. Expanding the list restores plan order, and scheduling and dependencies are unchanged.
+
 ## Pausing a todo
 
 A todo has no "blocked" state. An unfinished todo keeps receiving automatic continuation unless one of these applies:
@@ -205,7 +254,7 @@ A todo has no "blocked" state. An unfinished todo keeps receiving automatic cont
     {"name": "Deploy to production", "requires_user_auth": {"reason": "Log in to the deploy dashboard"}}
   ],
   "goals": [
-    {"group": "migration", "cannot_complete": "Source data was deleted upstream", "closed_feedback_loop": "absent", "feedback_loop": "None possible", "feedback_loop_relevance": "indirect", "feedback_loop_coverage": "narrow", "feedback_loop_traceability": "unmapped"}
+    {"group": "migration", "delivery_state": "undelivered", "verification_state": "unchecked", "cannot_complete": "Source data was deleted upstream", "closed_feedback_loop": "absent", "feedback_loop": "None possible", "feedback_loop_relevance": "indirect", "feedback_loop_coverage": "narrow", "feedback_loop_traceability": "unmapped"}
   ]
 }
 ```
@@ -229,3 +278,5 @@ A hill-climbable task has a concrete objective and a repeatable way to measure p
 Jcode's todo assessments record the feedback loop, its coverage, how directly it tests the requested outcome, and the evidence for stopping. This distinguishes an implementation change from a validated user workflow.
 
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
+
+Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).

@@ -48,6 +48,7 @@ impl Client {
 
         let request = Request::Message {
             id,
+            jarvis_voice: false,
             content: content.to_string(),
             images: vec![],
             system_reminder: None,
@@ -82,6 +83,7 @@ impl Client {
 
         let request = Request::Subscribe {
             system_prompt: None,
+            tool_allowlist: None,
             supports_pdf_panels: false,
             supports_user_response: false,
             supports_server_failover: false,

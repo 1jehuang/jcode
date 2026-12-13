@@ -1,3 +1,6 @@
+#[path = "tui_lifecycle_startup_history.rs"]
+mod startup_history;
+
 #[path = "tui_lifecycle_keybindings.rs"]
 mod keybindings;
 #[path = "tui_lifecycle_reload_input.rs"]
@@ -11,104 +14,8 @@ use super::*;
 use crate::tui::{backend, keybind};
 
 #[cfg(test)]
-mod terminal_retry_tests {
-    use super::*;
-
-    #[test]
-    fn recovered_images_keep_stable_markers_with_existing_attachments() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let old = ("image/png".to_string(), "old-image".to_string());
-        let newer = ("image/png".to_string(), "newer-image".to_string());
-        for has_newer_draft in [true, false] {
-            let mut app = super::super::tests::create_test_app();
-            app.pending_images = vec![newer.clone(), old.clone()];
-            if has_newer_draft {
-                app.input = "New draft [image 1]".to_string();
-            }
-            let payload = super::super::FallbackResendPayload {
-                content: "Old [image 1] and [image 2]".to_string(),
-                images: vec![old.clone(), newer.clone()],
-                is_system: false,
-                system_reminder: None,
-                auto_retry: true,
-                retry_attempts: 1,
-                raw_input: None,
-            };
-            app.restore_failover_payload(payload.clone());
-            app.sync_model_picker_preview_from_input();
-            let expected = if has_newer_draft {
-                "New draft [image 1] [image 2]"
-            } else {
-                "Old [image 2] and [image 1]"
-            };
-            assert_eq!(app.input, expected);
-            assert_eq!(app.pending_images, vec![newer.clone(), old.clone()]);
-            app.restore_failover_payload(payload);
-            app.sync_model_picker_preview_from_input();
-            assert_eq!(app.input, expected, "repeated restoration is idempotent");
-            assert_eq!(app.pending_images, vec![newer.clone(), old.clone()]);
-        }
-    }
-
-    #[test]
-    fn terminal_remote_retry_stops_preserve_user_attachments() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        for stop in ["budget", "pause", "credential"] {
-            let mut app = super::super::tests::create_test_app();
-            let image = ("image/png".to_string(), "original-image".to_string());
-            app.last_submitted_input = Some("Inspect this screenshot".to_string());
-            app.rate_limit_pending_message = Some(PendingRemoteMessage {
-                content: "Expanded screenshot instructions".to_string(),
-                images: vec![image.clone()],
-                is_system: false,
-                system_reminder: None,
-                auto_retry: true,
-                retry_attempts: App::AUTO_RETRY_MAX_ATTEMPTS,
-                retry_at: Some(Instant::now()),
-            });
-            app.rate_limit_reset = Some(Instant::now());
-            match stop {
-                "budget" => assert!(!app.schedule_pending_remote_retry("interrupted")),
-                "pause" => app.pause_exhausted_auto_resume("Paused".to_string(), "Paused"),
-                "credential" => app.trip_credential_failure_breaker("401 unauthorized"),
-                _ => unreachable!(),
-            }
-            assert_eq!(app.input, "Inspect this screenshot [image 1]", "{stop}");
-            assert_eq!(app.pending_images, vec![image], "{stop}");
-            assert!(app.rate_limit_pending_message.is_none(), "{stop}");
-            assert!(app.rate_limit_reset.is_none(), "{stop}");
-        }
-    }
-
-    #[test]
-    fn terminal_remote_retry_preserves_draft_and_deduplicates_images() {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let _guard = rt.enter();
-        let mut app = super::super::tests::create_test_app();
-        let image = ("image/png".to_string(), "original-image".to_string());
-        app.input = "Keep my new draft [image 1]".to_string();
-        app.last_submitted_input = Some("Failed prompt".to_string());
-        app.pending_images.push(image.clone());
-        app.rate_limit_pending_message = Some(PendingRemoteMessage {
-            content: "Expanded failed prompt".to_string(),
-            images: vec![image.clone()],
-            is_system: false,
-            system_reminder: None,
-            auto_retry: true,
-            retry_attempts: App::AUTO_RETRY_MAX_ATTEMPTS,
-            retry_at: None,
-        });
-        app.pause_exhausted_auto_resume("Paused".to_string(), "Paused");
-        assert_eq!(app.input, "Keep my new draft [image 1]");
-        assert_eq!(app.pending_images, vec![image]);
-        assert!(app.display_messages().iter().any(|message| {
-            message.content.contains("Failed prompt")
-                && message.content.contains("draft text is preserved")
-        }));
-    }
-}
+#[path = "tui_lifecycle_terminal_retry_tests.rs"]
+mod terminal_retry_tests;
 
 impl App {
     pub(super) async fn begin_remote_send(
@@ -373,6 +280,11 @@ impl App {
             false,
         );
 
+        let initial_last_response_at = session
+            .messages
+            .iter()
+            .any(|m| m.role == crate::message::Role::Assistant)
+            .then(|| std::time::SystemTime::from(session.updated_at));
         let mut app = Self {
             provider,
             registry,
@@ -406,6 +318,7 @@ impl App {
             power_inhibitor: crate::power_inhibit::PowerInhibitor::new(),
             should_quit: false,
             queued_messages: Vec::new(),
+            queued_images: Vec::new(),
             queued_commands: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
@@ -419,6 +332,7 @@ impl App {
             context_info: crate::prompt::ContextInfo::default(),
             context_revision: 0,
             last_stream_activity: None,
+            last_response_at: initial_last_response_at,
             last_user_interaction: None,
             stream_message_ended: false,
             deferred_stream_done_id: None,
@@ -449,10 +363,10 @@ impl App {
             last_todo_ownership_fingerprint: None,
             todo_final_response_requested: false,
             final_response_todo_fingerprint: None,
-            last_auto_poke_fingerprint: None,
-            auto_poke_attempts: 0,
+            peer_poke_fingerprint: None,
             turn_guardrail_stopped: false,
             consecutive_guardrail_stops: 0,
+            timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
             automatic_failover_targets: Vec::new(),
@@ -529,6 +443,7 @@ impl App {
             remote_client_instance_id: crate::id::new_id("client"),
             remote_provider_name: None,
             remote_provider_model: None,
+            replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
             remote_provider_oauth_email: None,
@@ -542,6 +457,7 @@ impl App {
             startup_display_snapshot: None,
             advertised_history_base: None,
             model_catalog_after_history: false,
+            pending_initial_model_spec: None,
             remote_reasoning_effort: None,
             remote_service_tier: None,
             remote_available_service_tiers: None,
@@ -653,7 +569,9 @@ impl App {
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
+            pinned_plan_balance_row: None,
             justrust_status: Default::default(),
+            sync_wait_ratio: Default::default(),
             pinned_todos_rendered_hash: 0,
             pinned_todos_checked_at: None,
             pinned_todos_expanded: false,
@@ -687,6 +605,7 @@ impl App {
             pending_automatic_failover_request_id: None,
             pending_automatic_failover_started: None,
             pending_reasoning_effort: None,
+            suppress_next_reasoning_effort_message: false,
             remote_model_switch_in_flight: false,
             pending_prompt_after_model_switch: None,
             pending_prompt_before_history: None,
@@ -735,6 +654,7 @@ impl App {
             interleave_message: None,
             interleave_images: Vec::new(),
             pending_soft_interrupts: Vec::new(),
+            pending_soft_interrupt_images: Vec::new(),
             pending_soft_interrupt_requests: Vec::new(),
             sent_soft_interrupts: Vec::new(),
             soft_interrupt_recovery: None,
@@ -763,6 +683,7 @@ impl App {
             idle_hibernation: Default::default(),
             client_binary_mtime: std::env::current_exe()
                 .ok()
+                .filter(|p| !crate::build::is_dynamic_loader_path(p))
                 .and_then(|p| std::fs::metadata(&p).ok())
                 .and_then(|m| m.modified().ok()),
             rate_limit_reset: None,
@@ -770,6 +691,7 @@ impl App {
             consecutive_credential_failures: 0,
             last_stream_error: None,
             last_submitted_input: None,
+            restored_failed_input: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
@@ -894,6 +816,11 @@ impl App {
             false,
         );
 
+        let initial_last_response_at = session
+            .messages
+            .iter()
+            .any(|m| m.role == crate::message::Role::Assistant)
+            .then(|| std::time::SystemTime::from(session.updated_at));
         let mut app = Self {
             provider,
             registry,
@@ -927,6 +854,7 @@ impl App {
             power_inhibitor: crate::power_inhibit::PowerInhibitor::new(),
             should_quit: false,
             queued_messages: Vec::new(),
+            queued_images: Vec::new(),
             queued_commands: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
@@ -940,6 +868,7 @@ impl App {
             context_info,
             context_revision: 0,
             last_stream_activity: None,
+            last_response_at: initial_last_response_at,
             last_user_interaction: None,
             stream_message_ended: false,
             deferred_stream_done_id: None,
@@ -970,10 +899,10 @@ impl App {
             last_todo_ownership_fingerprint: None,
             todo_final_response_requested: false,
             final_response_todo_fingerprint: None,
-            last_auto_poke_fingerprint: None,
-            auto_poke_attempts: 0,
+            peer_poke_fingerprint: None,
             turn_guardrail_stopped: false,
             consecutive_guardrail_stops: 0,
+            timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
             automatic_failover_targets: Vec::new(),
@@ -1050,6 +979,7 @@ impl App {
             remote_client_instance_id: crate::id::new_id("client"),
             remote_provider_name: None,
             remote_provider_model: None,
+            replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
             remote_provider_oauth_email: None,
@@ -1063,6 +993,7 @@ impl App {
             startup_display_snapshot: None,
             advertised_history_base: None,
             model_catalog_after_history: false,
+            pending_initial_model_spec: None,
             remote_reasoning_effort: None,
             remote_service_tier: None,
             remote_available_service_tiers: None,
@@ -1174,7 +1105,9 @@ impl App {
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
+            pinned_plan_balance_row: None,
             justrust_status: Default::default(),
+            sync_wait_ratio: Default::default(),
             pinned_todos_rendered_hash: 0,
             pinned_todos_checked_at: None,
             pinned_todos_expanded: false,
@@ -1208,6 +1141,7 @@ impl App {
             pending_automatic_failover_request_id: None,
             pending_automatic_failover_started: None,
             pending_reasoning_effort: None,
+            suppress_next_reasoning_effort_message: false,
             remote_model_switch_in_flight: false,
             pending_prompt_after_model_switch: None,
             pending_prompt_before_history: None,
@@ -1256,6 +1190,7 @@ impl App {
             interleave_message: None,
             interleave_images: Vec::new(),
             pending_soft_interrupts: Vec::new(),
+            pending_soft_interrupt_images: Vec::new(),
             pending_soft_interrupt_requests: Vec::new(),
             sent_soft_interrupts: Vec::new(),
             soft_interrupt_recovery: None,
@@ -1284,6 +1219,7 @@ impl App {
             idle_hibernation: Default::default(),
             client_binary_mtime: std::env::current_exe()
                 .ok()
+                .filter(|p| !crate::build::is_dynamic_loader_path(p))
                 .and_then(|p| std::fs::metadata(&p).ok())
                 .and_then(|m| m.modified().ok()),
             rate_limit_reset: None,
@@ -1291,6 +1227,7 @@ impl App {
             consecutive_credential_failures: 0,
             last_stream_error: None,
             last_submitted_input: None,
+            restored_failed_input: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
@@ -1488,72 +1425,6 @@ impl App {
         }
     }
 
-    fn restore_remote_startup_history(&mut self, session_id: &str) {
-        let load_start = Instant::now();
-        let Ok(mut session) = Session::load_for_remote_startup(session_id) else {
-            return;
-        };
-
-        let render_start = Instant::now();
-        // Narrow scope so render intermediates (rendered messages, display
-        // message buffers) drop before we strip and retain the session.
-        {
-            let (rendered_messages, rendered_images) =
-                crate::session::render_messages_and_images(&session);
-            let display_messages =
-                jcode_tui_messages::display_messages_from_rendered_messages(rendered_messages);
-            self.replace_display_messages(display_messages);
-            self.remote_side_pane_images = rendered_images;
-            self.invalidate_side_pane_images_signature();
-        }
-        let render_ms = render_start.elapsed().as_millis();
-
-        let image_ms = 0;
-        self.set_side_panel_snapshot(
-            crate::side_panel::snapshot_for_session(session_id).unwrap_or_default(),
-        );
-        if self.remote_session_id.as_deref() != Some(session_id) {
-            self.remote_available_service_tiers = None;
-        }
-        self.remote_session_id = Some(session_id.to_string());
-        session.strip_transcript_for_remote_client();
-        // Strip clears transcript vectors but keeps capacity; free buffers.
-        session.messages.shrink_to_fit();
-        session.env_snapshots.shrink_to_fit();
-        session.memory_injections.shrink_to_fit();
-        session.replay_events.shrink_to_fit();
-        self.session = session;
-        // The full deserialized transcript (raw file + Session structs) was a
-        // large transient; return the freed arena pages to the OS now instead
-        // of waiting for the post-connect client_history_loaded release.
-        crate::process_memory::release_retained_heap("remote_startup_history_stripped");
-        self.autoreview_enabled = self
-            .session
-            .autoreview_enabled
-            .unwrap_or(crate::config::config().autoreview.enabled);
-        self.autojudge_enabled = self
-            .session
-            .autojudge_enabled
-            .unwrap_or(crate::config::config().autojudge.enabled);
-        if let Some(model) = self.session.model.clone() {
-            self.update_context_limit_for_model(&model, None);
-        }
-        self.follow_chat_bottom();
-        crate::logging::info(&format!(
-            "Remote startup fast restore: session={}, display_messages={}, images={}, load={}ms, render={}ms, images_render={}ms, total={}ms",
-            session_id,
-            self.display_messages.len(),
-            self.remote_side_pane_images.len(),
-            load_start
-                .elapsed()
-                .as_millis()
-                .saturating_sub(render_ms + image_ms),
-            render_ms,
-            image_ms,
-            load_start.elapsed().as_millis()
-        ));
-    }
-
     /// Create an App instance for remote mode (connecting to server)
     pub fn new_for_remote(resume_session: Option<String>) -> Self {
         Self::new_for_remote_with_options(resume_session, false)
@@ -1565,5 +1436,15 @@ impl App {
         self.server_spawning = true;
         self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);
         self.remote_startup_phase_started = Some(Instant::now());
+    }
+
+    /// Stage a CLI-requested model spec (`--provider`/`--model`) to apply once
+    /// after connecting to an already-running shared server.
+    pub fn set_initial_model_spec(&mut self, model_spec: String) {
+        self.pending_initial_model_spec = Some(model_spec);
+    }
+
+    pub(in crate::tui::app) fn take_pending_initial_model_spec(&mut self) -> Option<String> {
+        self.pending_initial_model_spec.take()
     }
 }

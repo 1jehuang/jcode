@@ -11,6 +11,38 @@ use ratatui::{
 use std::time::{Duration, Instant};
 use tokio::time::interval;
 
+#[path = "replay_live.rs"]
+mod live;
+
+/// Facts about a saved session that its transcript does not carry, recorded by
+/// whoever exported it (e.g. the serverless dashboard). Optional and display only.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct ReplayFacts {
+    /// Where the session ran, shown as the machine badge (e.g. "serverless").
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// Cumulative API-equivalent cost of the session in USD.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    pub live_progress: Option<crate::serverless::gateway::LiveTurnProgress>,
+    pub turn_started_at: Option<u64>,
+}
+
+impl App {
+    /// Attach exporter-supplied facts to an offline replay.
+    pub fn set_replay_facts(&mut self, facts: ReplayFacts) {
+        self.replay_facts = Some(facts);
+    }
+
+    pub(super) fn replay_facts(&self) -> Option<&ReplayFacts> {
+        self.replay_facts.as_ref()
+    }
+}
+
 pub(super) async fn run_replay(
     mut app: App,
     mut terminal: DefaultTerminal,
@@ -22,7 +54,19 @@ pub(super) async fn run_replay(
     let mut redraw_interval = interval(redraw_period);
     let mut remote = ReplayRemoteState::default();
 
-    let replay_events = crate::replay::timeline_to_replay_events(&timeline);
+    let mut replay_events = crate::replay::timeline_to_replay_events(&timeline);
+    let mut updates = None;
+    if app
+        .replay_facts()
+        .is_some_and(|f| f.live_progress.is_some())
+    {
+        // Dashboard snapshots are already in progress. Do not animate all the
+        // historical deltas before showing the current state.
+        live::render(&mut app, std::mem::take(&mut replay_events));
+        updates = jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE").map(std::path::PathBuf::from);
+    }
+    let mut last_update = None;
+    let mut poll = interval(Duration::from_millis(400));
     let mut event_index: usize = 0;
     let mut paused = false;
     let mut replay_speed = speed;
@@ -45,6 +89,15 @@ pub(super) async fn run_replay(
         let replay_done = event_index >= replay_events.len();
 
         tokio::select! {
+            _ = poll.tick(), if updates.is_some() && !paused => {
+                if let Some(path) = &updates
+                    && let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified())
+                    && last_update != Some(modified)
+                {
+                    last_update = Some(modified);
+                    if live::refresh(&mut app, path) { updates = None; }
+                }
+            }
             _ = redraw_interval.tick() => {
                 let ops = app.stream_buffer.flush();
                 app.apply_stream_ops(ops);
@@ -497,6 +550,15 @@ pub(super) fn apply_replay_event(
                     }
                     app.last_stream_activity = Some(Instant::now());
                 }
+            } else if let crate::protocol::ServerEvent::Done { .. } = server_event {
+                // The timeline numbers Done per finished reply, while
+                // StartProcessing advances per assistant message (tool rounds
+                // included). Settle the turn replay actually started, or the
+                // terminal is ignored as unrelated and the final reply is lost.
+                let done = crate::protocol::ServerEvent::Done {
+                    id: app.current_message_id.unwrap_or(*replay_turn_id),
+                };
+                app.handle_server_event(done, remote);
             } else {
                 app.handle_server_event(server_event.clone(), remote);
             }
@@ -521,7 +583,7 @@ mod tests {
     #[test]
     fn swarm_replay_composes_classic_images_into_distinct_panes() {
         const CHILD: &str = "JCODE_TEST_SWARM_REPLAY_CLASSIC_CHILD";
-        if std::env::var_os(CHILD).is_none() {
+        if jcode_env::var_os(CHILD).is_none() {
             // The renderer dependency is not cfg(test), so exercise its actual
             // Zellij detection in a child process rather than changing this
             // test runner's process-wide environment or global picker.
@@ -530,7 +592,7 @@ mod tests {
                 .name()
                 .expect("named test thread")
                 .to_owned();
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
+            let output = jcode_env::command(std::env::current_exe().unwrap())
                 .args(["--exact", &test_name, "--nocapture"])
                 .env(CHILD, "1")
                 .env("JCODE_HOME", home.path())
@@ -686,5 +748,53 @@ mod tests {
         assert!(matches!(scheduled[1].1, ReplayEvent::StartProcessing));
         assert!(matches!(scheduled[2].1, ReplayEvent::Server(_)));
         assert!(matches!(scheduled[3].1, ReplayEvent::Server(_)));
+    }
+
+    #[test]
+    fn final_reply_after_tool_rounds_is_committed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let t = |t, kind| TimelineEvent { t, kind };
+        let timeline = vec![
+            t(0, TimelineEventKind::UserMessage { text: "go".into() }),
+            t(10, TimelineEventKind::Thinking { duration: 1 }),
+            t(
+                20,
+                TimelineEventKind::ToolStart {
+                    name: "bash".into(),
+                    input: serde_json::json!({}),
+                },
+            ),
+            t(
+                30,
+                TimelineEventKind::ToolDone {
+                    name: "bash".into(),
+                    output: "ok".into(),
+                    is_error: false,
+                },
+            ),
+            t(40, TimelineEventKind::Thinking { duration: 1 }),
+            t(
+                50,
+                TimelineEventKind::StreamText {
+                    text: "FINAL REPLY".into(),
+                    speed: 80,
+                },
+            ),
+            t(60, TimelineEventKind::Done),
+        ];
+        let mut app =
+            super::App::new_for_replay_silent(crate::session::Session::create(None, None));
+        let mut remote = super::ReplayRemoteState::default();
+        let mut turn = 0;
+        for (_, event) in crate::replay::timeline_to_replay_events(&timeline) {
+            super::apply_replay_event(&mut app, &mut remote, &event, &mut turn, None);
+        }
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("FINAL REPLY")),
+            "final reply missing from replay transcript"
+        );
     }
 }

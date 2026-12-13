@@ -645,6 +645,11 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
+            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
+            (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
+            (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
+            (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
+            (Some(ActiveProvider::Gemini), _) => Some("code-assist-oauth".to_string()),
             _ => self.session.route_api_method.clone(),
         }
     }
@@ -711,26 +716,22 @@ impl App {
 
     /// The pool identity is independent of model availability. A failed source
     /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str) -> Option<(String, bool)> {
-        if let Some((method, label)) = api_method.split_once('@') {
-            let provider = match method {
-                "claude-oauth" => "claude",
-                "openai-oauth" => "openai",
-                _ => return None,
-            };
-            return Some((
-                crate::auth::account_pool::account_key(provider, Some(label)),
-                false,
-            ));
-        }
-        match api_method {
-            "claude-oauth" | "openai-oauth" | "" => None,
-            "claude-api" | "anthropic-api" | "anthropic-api-key" => {
-                Some(("anthropic-api".into(), true))
-            }
-            "openai-api" | "openai-api-key" => Some(("openai-api".into(), true)),
-            other => Some((other.into(), true)),
-        }
+    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
+        let api_key = if key.ends_with("-api") {
+            true
+        } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
+            false
+        } else {
+            crate::provider_catalog::login_providers()
+                .iter()
+                .find(|login| login.id == key)
+                .map(|login| {
+                    login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
+                })
+                .unwrap_or(true)
+        };
+        Some((key, api_key))
     }
 
     pub(super) fn clear_pending_fallback_offer(&mut self) {
@@ -963,8 +964,7 @@ impl App {
         // stand-in. Local sessions read the real provider. This keeps the cycle
         // and the picker consistent (both expose swarm).
         let efforts = if self.is_remote {
-            let (provider_name, provider_model) = self.remote_effort_identity();
-            inferred_reasoning_efforts(provider_name.as_deref(), provider_model.as_deref())
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1007,8 +1007,15 @@ impl App {
             return;
         }
 
+        let prev_model = self.provider.model();
         match self.provider.set_reasoning_effort(next_effort) {
             Ok(()) => {
+                let new_model = self.provider.model();
+                if new_model != prev_model {
+                    self.session.model = Some(new_model);
+                    self.invalidate_model_picker_cache();
+                    crate::tui::ui::prepare::invalidate_header_prep_cache();
+                }
                 let label = effort_display_label(next_effort);
                 let bar = effort_bar(next_index, len);
                 self.set_status_notice(format!("Effort: {} {}", label, bar));
@@ -1101,7 +1108,7 @@ impl App {
         {
             let compaction = self.registry.compaction();
             if let Ok(mut manager) = compaction.try_write() {
-                manager.set_budget(limit);
+                manager.set_budget_for_provider(limit, self.provider.name());
             };
         }
     }
@@ -1118,7 +1125,7 @@ impl App {
         self.context_warning_shown = false;
         let compaction = self.registry.compaction();
         if let Ok(mut manager) = compaction.try_write() {
-            manager.set_budget(limit);
+            manager.set_budget_for_provider(limit, self.provider.name());
         };
     }
 
@@ -1272,11 +1279,47 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
         self.sync_model_picker_preview_from_input();
         self.set_status_notice("Prompt restored to input after error");
+    }
+
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
+    }
+
+    /// Attach router chrome to the originating notice only, not to every
+    /// subsequent retry/fallback message that mentions the same failure.
+    pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
+        if (crate::provider::error_looks_like_credential_failure(cause)
+            || jcode_provider_core::is_definitive_usage_exhaustion(cause)
+            || cause.contains("selected account is missing from the cloud vault")
+            || cause.to_ascii_lowercase().contains("rate limit"))
+            && !self
+                .display_messages()
+                .iter()
+                .rev()
+                .take_while(|m| m.role != "user")
+                .any(|m| m.title.as_deref() == Some("Account router"))
+        {
+            notice.title = Some("Account router".into());
+        }
+        self.push_display_message(notice);
     }
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
@@ -1341,15 +1384,18 @@ impl App {
             if offered && self.pending_provider_failover.is_some() {
                 // The countdown notice already includes the compact cause.
             } else if offered {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {}",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!("Error: {}", visible_error)),
+                    &error,
+                );
             } else {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {} Run /fix to attempt recovery.",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!(
+                        "Error: {} Run /fix to attempt recovery.",
+                        visible_error
+                    )),
+                    &error,
+                );
             }
             super::commands::stop_auto_poke_for_non_retryable_error(self, &error);
             self.stop_overnight_auto_poke_for_non_retryable_error(&error);
@@ -1377,10 +1423,9 @@ impl App {
             }
         }
 
-        let observed_tokens = self
-            .current_stream_context_tokens()
-            .unwrap_or(self.context_limit);
-        manager.update_observed_input_tokens(observed_tokens);
+        if let Some(observed_tokens) = self.current_stream_context_tokens() {
+            manager.update_observed_input_tokens(observed_tokens);
+        }
 
         match manager.force_compact_with(&provider_messages, self.provider.clone()) {
             Ok(()) => Some(
@@ -1507,6 +1552,7 @@ impl App {
 
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);

@@ -147,7 +147,7 @@ pub use callback_io::{
 /// Perform OAuth login for Claude
 pub async fn login_claude(no_browser: bool) -> Result<OAuthTokens> {
     let (verifier, challenge) = generate_pkce();
-    if let Ok(code) = std::env::var("JCODE_CLAUDE_AUTH_CODE") {
+    if let Ok(code) = jcode_env::var("JCODE_CLAUDE_AUTH_CODE") {
         let trimmed = code.trim();
         if trimmed.is_empty() {
             anyhow::bail!("JCODE_CLAUDE_AUTH_CODE is set but empty");

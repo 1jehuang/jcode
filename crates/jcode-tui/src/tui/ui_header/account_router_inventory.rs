@@ -13,7 +13,7 @@ pub(super) fn inventory_lines(
     use jcode_provider_core::ActiveProvider;
     let mut entries = Vec::new();
     let mut quota_rows = std::collections::BTreeMap::new();
-    let runtime = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+    let runtime = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
     let current_provider = jcode_provider_core::parse_provider_hint(provider_name);
     // Preserve the stored login order for defaulted members. Explicit pool
     // positions below take precedence across providers, including API keys.
@@ -49,7 +49,10 @@ pub(super) fn inventory_lines(
             && credential == Some(ActiveCredential::OAuth);
         let usage =
             crate::usage::cached_account_usage_status_snapshot(usage_provider, &account.label);
+        // An expired login cannot serve (and is not uploaded to serverless),
+        // so old cached quota bars would wrongly suggest it is usable.
         let quotas = match usage.as_ref() {
+            _ if expired => Vec::new(),
             Some(usage) => {
                 remaining_bars(usage, crate::config::config().display.usage_display_used())
             }
@@ -61,7 +64,14 @@ pub(super) fn inventory_lines(
             format!("{name:<9} {}", masked_identity(account.email.as_deref())),
             is_current,
         );
-        if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
+        if expired {
+            row.spans
+                .push(Span::styled(" · ", Style::default().fg(dim_color())));
+            row.spans.push(Span::styled(
+                format!("login expired, /login {}", account.provider),
+                Style::default().fg(auth_dot_color(AuthState::Expired)),
+            ));
+        } else if quotas.is_empty() || usage.as_ref().is_some_and(|usage| usage.error.is_some()) {
             row.spans
                 .push(Span::styled(" · ", Style::default().fg(dim_color())));
             row.spans.push(Span::styled(
@@ -118,8 +128,18 @@ pub(super) fn inventory_lines(
         ("openrouter", "openrouter", auth.openrouter, true),
         ("cursor", "cursor", auth.cursor, false),
         ("copilot", "copilot", auth.copilot, false),
-        ("gemini", "gemini", auth.gemini, false),
-        ("antigravity", "antigravity", auth.antigravity, false),
+        // Code Assist OAuth only serves paid Cloud projects now; personal
+        // Google accounts route through the Antigravity row instead.
+        (
+            "gemini",
+            "gemini",
+            if jcode_env::var_os("GOOGLE_CLOUD_PROJECT").is_some() {
+                auth.gemini
+            } else {
+                AuthState::NotConfigured
+            },
+            false,
+        ),
     ] {
         if state != AuthState::NotConfigured {
             let is_current = current_provider.is_some()
@@ -136,6 +156,58 @@ pub(super) fn inventory_lines(
             ));
         }
     }
+    if auth.antigravity != AuthState::NotConfigured {
+        let key = "antigravity";
+        let is_current = current_provider.is_some()
+            && current_provider == jcode_provider_core::parse_provider_hint(key);
+        let quota = match inventory.antigravity.as_ref() {
+            Some(quota) => quota.clone(),
+            None => AntigravityQuota::default(),
+        };
+        let mut row = detail(
+            auth.antigravity,
+            format!(
+                "{:<9} {}",
+                "google",
+                masked_identity(quota.email.as_deref())
+            ),
+            is_current,
+        );
+        if quota.pools.is_empty() {
+            row.spans
+                .push(Span::styled(" · ", Style::default().fg(dim_color())));
+            row.spans.push(Span::styled(
+                "quota unknown",
+                Style::default().fg(dim_color()),
+            ));
+        }
+        let display_used = crate::config::config().display.usage_display_used();
+        let quotas = quota
+            .pools
+            .iter()
+            .map(|(label, used_milli, _)| {
+                let used_pct = ((*used_milli as u32 + 5) / 10).min(100) as u8;
+                let mut bar = crate::tui::info_widget::render_usage_limit_bar(
+                    label,
+                    used_pct,
+                    100u8.saturating_sub(used_pct),
+                    None,
+                    22,
+                    display_used,
+                );
+                if let Some(label_span) = bar.spans.first_mut() {
+                    label_span.content = format!("{label} ").into();
+                }
+                bar
+            })
+            .collect::<Vec<_>>();
+        quota_rows.insert(key.to_string(), quotas);
+        entries.push((
+            key.into(),
+            crate::auth::account_pool::default_member(key, false),
+            row,
+        ));
+    }
     let keys: Vec<_> = entries
         .iter()
         .map(|(key, default, _)| (key.clone(), *default))
@@ -147,6 +219,7 @@ pub(super) fn inventory_lines(
         .collect();
     tiers.sort_unstable();
     tiers.dedup();
+    let vault = serverless_vault_keys();
     let mut lines: Vec<_> = ordered
         .into_iter()
         .filter_map(|key| {
@@ -154,7 +227,16 @@ pub(super) fn inventory_lines(
                 .iter()
                 .find(|(candidate, _, _)| candidate == key)
                 .map(|(_, _, line)| {
-                    let row = priority_row(line.clone(), inventory.pool.priority(key), &tiers);
+                    let mut line = line.clone();
+                    if let Some(vault) = vault.as_ref() {
+                        let location = if vault.iter().any(|k| k == key) {
+                            Location::Both
+                        } else {
+                            Location::LocalOnly
+                        };
+                        insert_location_glyph(&mut line, location);
+                    }
+                    let row = priority_row(line, inventory.pool.priority(key), &tiers);
                     match quota_rows.remove(key) {
                         Some(quotas) => inline_account_row(row, quotas),
                         None => row,
@@ -162,10 +244,41 @@ pub(super) fn inventory_lines(
                 })
         })
         .collect();
+    // Vault credentials with no matching local row live only on the runtime.
+    if let Some(vault) = vault.as_ref() {
+        for key in vault {
+            if entries.iter().any(|(candidate, _, _)| candidate == key) {
+                continue;
+            }
+            let mut line = detail(AuthState::Available, vault_key_label(key), false);
+            insert_location_glyph(&mut line, Location::ServerlessOnly);
+            lines.push(line);
+        }
+    }
     if lines.is_empty() {
-        lines.push(Line::raw(
+        lines.push(Line::from(Span::styled(
             "No auto-routing accounts · /login to add credential",
-        ));
+            Style::default().fg(dim_color()),
+        )));
+    }
+    if jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+    {
+        let host = jcode_env::var(crate::serverless_client::SERVERLESS_URL_ENV)
+            .unwrap_or_else(|_| crate::serverless_client::DEFAULT_SERVERLESS_URL.to_string());
+        let host = host
+            .strip_prefix("https://")
+            .or_else(|| host.strip_prefix("http://"))
+            .unwrap_or(&host)
+            .to_string();
+        lines.insert(
+            0,
+            Line::from(Span::styled(
+                format!("serverless {host}"),
+                Style::default().fg(dim_color()),
+            )),
+        );
     }
     lines
 }
@@ -304,7 +417,79 @@ pub(super) fn load_inventory() -> Inventory {
         logins,
         pool,
         expired,
+        antigravity: load_antigravity_quota(),
     }
+}
+
+/// Summarize Antigravity's per-model quotas into the shared pools Google
+/// meters them by. Models that share a remaining fraction and reset time draw
+/// from one pool, so a row shows a handful of limits instead of every model.
+fn load_antigravity_quota() -> Option<AntigravityQuota> {
+    if !crate::auth::antigravity::official_cli_available() {
+        return None;
+    }
+    // ACP owns the account session and does not expose an account identity.
+    // Never extract legacy OAuth tokens while probing header inventory.
+    let email = None;
+    let models = match crate::provider::antigravity::load_persisted_catalog() {
+        Some(catalog) => catalog.models,
+        None => Vec::new(),
+    };
+    Some(AntigravityQuota {
+        email,
+        pools: antigravity_quota_pools(&models),
+    })
+}
+
+pub(super) fn antigravity_quota_pools(
+    models: &[crate::provider::antigravity::CatalogModel],
+) -> Vec<(String, u16, Option<String>)> {
+    type QuotaPoolGroup<'a> = (
+        (u16, Option<String>),
+        Vec<&'a crate::provider::antigravity::CatalogModel>,
+    );
+    let mut groups: Vec<QuotaPoolGroup<'_>> = Vec::new();
+    for model in models {
+        let Some(remaining) = model.remaining_fraction_milli else {
+            continue;
+        };
+        if model.id.starts_with("tab_") || model.id.starts_with("chat_") {
+            continue;
+        }
+        let key = (remaining, model.reset_time.clone());
+        match groups.iter_mut().find(|(candidate, _)| *candidate == key) {
+            Some((_, members)) => members.push(model),
+            None => groups.push((key, vec![model])),
+        }
+    }
+    let mut pools: Vec<_> = groups
+        .into_iter()
+        .map(|((remaining, reset), members)| {
+            let has = |prefix: &str| members.iter().any(|m| m.id.starts_with(prefix));
+            let label = if has("claude") {
+                "Claude"
+            } else if members.iter().all(|m| m.id.starts_with("gemini-4-argon")) {
+                "Argon"
+            } else if has("gemini") {
+                "Gemini"
+            } else {
+                "Other"
+            };
+            (
+                label.to_string(),
+                1000u16.saturating_sub(remaining.min(1000)),
+                reset,
+            )
+        })
+        .collect();
+    let order = |label: &str| match label {
+        "Gemini" => 0,
+        "Argon" => 1,
+        "Claude" => 2,
+        _ => 3,
+    };
+    pools.sort_by_key(|(label, _, _)| order(label));
+    pools
 }
 
 /// Render every reported quota through the info widget's shared limit renderer.
@@ -412,4 +597,124 @@ pub(super) fn remote_inventory_lines(
         }
     }
     lines
+}
+
+/// Env var the serverless client sets to the account-pool keys it uploaded
+/// to the runtime vault (`claude:<label>`, `anthropic-api`, `gemini`, ...).
+pub(super) use crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV;
+
+/// Where a credential lives when a serverless runtime is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Location {
+    /// Only on this machine; the runtime cannot use it.
+    LocalOnly,
+    /// Only in the runtime vault.
+    ServerlessOnly,
+    /// On this machine and uploaded to the runtime vault.
+    Both,
+}
+
+impl Location {
+    pub(super) fn glyph(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "⌂",
+            Self::ServerlessOnly => "☁",
+            Self::Both => "⇅",
+        }
+    }
+}
+
+/// Uploaded vault keys, or `None` when detached or inventory is unreadable.
+fn serverless_vault_keys() -> Option<Vec<String>> {
+    let attached = jcode_env::var(crate::serverless_client::SERVERLESS_GRANT_ENV)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if !attached {
+        return None;
+    }
+    decode_vault_inventory(jcode_env::var(SERVERLESS_VAULT_KEYS_ENV))
+}
+
+fn decode_vault_inventory(raw: Result<String, std::env::VarError>) -> Option<Vec<String>> {
+    match raw {
+        Ok(raw) => Some(parse_vault_keys(&raw)),
+        Err(std::env::VarError::NotPresent) => Some(Vec::new()),
+        // Unknown inventory: do not label every local credential as local-only.
+        Err(std::env::VarError::NotUnicode(_)) => None,
+    }
+}
+
+pub(super) fn parse_vault_keys(raw: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for key in raw.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        if !keys.iter().any(|k| k == key) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+fn vault_key_label(key: &str) -> String {
+    match key.split_once(':') {
+        Some((provider, label)) => {
+            let provider = if provider == "claude" {
+                "anthropic"
+            } else {
+                provider
+            };
+            format!("{provider:<9} {label}")
+        }
+        None => match key.strip_suffix("-api") {
+            Some(provider) => format!("{provider:<9} API key"),
+            None => key.to_string(),
+        },
+    }
+}
+
+/// Replace the status dot with the location glyph, keeping the dot's color so
+/// the glyph carries health (color) and location (shape).
+pub(super) fn insert_location_glyph(line: &mut Line<'static>, location: Location) {
+    // Fold the glyph into the dot span (same color) so the identity stays at
+    // span index 2, which priority dimming, quota inlining and fitting rely on.
+    if let Some(dot) = line.spans.get_mut(1) {
+        dot.content = location.glyph().into();
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_vault_inventory_is_not_an_empty_vault() {
+        use std::env::VarError;
+        assert_eq!(
+            decode_vault_inventory(Err(VarError::NotPresent)),
+            Some(vec![])
+        );
+        assert_eq!(
+            decode_vault_inventory(Err(VarError::NotUnicode("invalid".into()))),
+            None
+        );
+    }
+
+    #[test]
+    fn vault_keys_parse_dedup_and_trim() {
+        assert_eq!(
+            parse_vault_keys(" claude:a, anthropic-api,,claude:a ,gemini"),
+            vec!["claude:a", "anthropic-api", "gemini"]
+        );
+    }
+
+    #[test]
+    fn location_glyph_replaces_dot_and_keeps_color() {
+        let mut line = detail(AuthState::Available, "anthropic API key".into(), false);
+        let dot_color = line.spans[1].style.fg;
+        insert_location_glyph(&mut line, Location::Both);
+        assert_eq!(line.spans[1].content, "⇅");
+        assert_eq!(line.spans[1].style.fg, dot_color);
+        assert!(line.spans[2].content.contains("anthropic"));
+        assert_eq!(vault_key_label("claude:work"), "anthropic work");
+        assert_eq!(vault_key_label("openai-api"), "openai    API key");
+    }
 }

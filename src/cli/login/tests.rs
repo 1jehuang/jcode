@@ -4,8 +4,8 @@ use super::*;
 fn novita_login_saves_private_key_and_rejects_empty_replacement() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_key = std::env::var_os("NOVITA_API_KEY");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_key = jcode_env::var_os("NOVITA_API_KEY");
     crate::env::set_var("JCODE_HOME", temp.path());
     let profile = crate::provider_catalog::NOVITA_PROFILE;
     login_openai_compatible_flow(
@@ -22,7 +22,7 @@ fn novita_login_saves_private_key_and_rejects_empty_replacement() {
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("NOVITA_API_KEY=novita_test_key"));
     // File only (#1386): the key must not be copied into the process env.
-    assert_eq!(std::env::var_os("NOVITA_API_KEY"), prev_key);
+    assert_eq!(jcode_env::var_os("NOVITA_API_KEY"), prev_key);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -77,7 +77,7 @@ fn scriptable_resume_command_matches_input_kind() {
 fn load_pending_login_removes_expired_record() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let path = pending_login_path("openai", None).expect("pending path");
@@ -103,7 +103,7 @@ fn load_pending_login_removes_expired_record() {
 fn load_pending_login_accepts_legacy_format() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let path = pending_login_path("gemini", None).expect("pending path");
@@ -235,7 +235,7 @@ struct ScopedLoginTestHome(Option<std::ffi::OsString>);
 
 impl ScopedLoginTestHome {
     fn new(path: &Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self(previous)
     }
@@ -421,8 +421,8 @@ fn scoped_concurrent_begin_and_cancel_never_resurrect_pending_state() {
 async fn complete_saved_muse_subscription_login_uses_code_only_path() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_opt_in = std::env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_opt_in = jcode_env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::set_var(auth::muse::EXPERIMENTAL_ENV_VAR, "1");
 
@@ -490,8 +490,8 @@ async fn complete_saved_muse_subscription_login_uses_code_only_path() {
 async fn cancelling_muse_subscription_login_during_polling_prevents_credential_persistence() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_opt_in = std::env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_opt_in = jcode_env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::set_var(auth::muse::EXPERIMENTAL_ENV_VAR, "1");
 
@@ -557,8 +557,8 @@ async fn cancelling_muse_subscription_login_during_polling_prevents_credential_p
 async fn replacing_muse_subscription_login_during_polling_prevents_credential_persistence() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_opt_in = std::env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_opt_in = jcode_env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::set_var(auth::muse::EXPERIMENTAL_ENV_VAR, "1");
 
@@ -628,8 +628,8 @@ async fn replacing_muse_subscription_login_during_polling_prevents_credential_pe
 async fn complete_scriptable_muse_subscription_login_fails_if_already_cancelled() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_opt_in = std::env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_opt_in = jcode_env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::set_var(auth::muse::EXPERIMENTAL_ENV_VAR, "1");
 
@@ -667,7 +667,7 @@ async fn complete_scriptable_muse_subscription_login_fails_if_already_cancelled(
 #[tokio::test]
 async fn muse_device_login_slow_down_accumulates_delay_code_only() {
     let _guard = crate::storage::lock_test_env();
-    let prev_opt_in = std::env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
+    let prev_opt_in = jcode_env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
     crate::env::set_var(auth::muse::EXPERIMENTAL_ENV_VAR, "1");
 
     let poll_intervals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -722,7 +722,7 @@ async fn muse_device_login_slow_down_accumulates_delay_code_only() {
 #[tokio::test]
 async fn muse_device_login_slow_down_accumulates_delay_challenge_loop() {
     let _guard = crate::storage::lock_test_env();
-    let prev_opt_in = std::env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
+    let prev_opt_in = jcode_env::var_os(auth::muse::EXPERIMENTAL_ENV_VAR);
     crate::env::set_var(auth::muse::EXPERIMENTAL_ENV_VAR, "1");
 
     let poll_intervals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -784,4 +784,72 @@ async fn muse_device_login_slow_down_accumulates_delay_challenge_loop() {
     assert!(delays.windows(2).all(|w| w[0] < w[1]));
 
     set_or_clear_env(auth::muse::EXPERIMENTAL_ENV_VAR, prev_opt_in);
+}
+
+#[test]
+fn obtain_api_key_prefers_flag_then_env_var() {
+    let options = LoginOptions {
+        openai_compatible_api_key: Some("  sk-flag  ".into()),
+        openai_compatible_api_key_env: Some("JCODE_TEST_UNUSED_KEY".into()),
+        ..Default::default()
+    };
+    assert_eq!(obtain_api_key(&options, "Test").unwrap(), "sk-flag");
+
+    let var = "JCODE_TEST_LOGIN_KEY_FROM_ENV";
+    // SAFETY: unique variable name only read by this test.
+    jcode_env::set_var(var, " sk-env ");
+    let options = LoginOptions {
+        openai_compatible_api_key_env: Some(var.into()),
+        ..Default::default()
+    };
+    assert_eq!(obtain_api_key(&options, "Test").unwrap(), "sk-env");
+    jcode_env::remove_var(var);
+    assert!(obtain_api_key(&options, "Test").is_err());
+
+    let options = LoginOptions {
+        openai_compatible_api_key_env: Some("BAD NAME".into()),
+        ..Default::default()
+    };
+    assert!(obtain_api_key(&options, "Test").is_err());
+}
+
+#[tokio::test]
+async fn antigravity_scriptable_login_is_explicitly_unsupported() {
+    let provider = crate::provider_catalog::resolve_login_provider("antigravity").unwrap();
+    let options = LoginOptions::default();
+    let begin = start_scriptable_login(provider, None, &options)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(begin.contains("does not support --print-auth-url"));
+    assert!(begin.contains("agy acp --login"));
+    let complete = complete_scriptable_login(provider, None, &options, None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(complete.contains("does not support scriptable"));
+    assert!(complete.contains("agy acp --login"));
+}
+
+#[test]
+fn every_api_key_provider_accepts_api_key_flag_and_oauth_ones_do_not() {
+    for id in [
+        "anthropic-api",
+        "openai-api",
+        "openrouter",
+        "bedrock",
+        "azure",
+        "cursor",
+        "gemini",
+        "openai-compatible",
+    ] {
+        let provider = crate::provider_catalog::resolve_login_provider(id)
+            .unwrap_or_else(|| panic!("resolve {id}"));
+        assert!(target_accepts_api_key(provider.target), "{id}");
+    }
+    for id in ["claude", "openai", "copilot", "antigravity"] {
+        let provider = crate::provider_catalog::resolve_login_provider(id)
+            .unwrap_or_else(|| panic!("resolve {id}"));
+        assert!(!target_accepts_api_key(provider.target), "{id}");
+    }
 }

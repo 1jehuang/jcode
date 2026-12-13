@@ -84,7 +84,7 @@ fn compacted_synthetic_user_envelopes_do_not_count_as_prompts() {
     for value in [
         "<system-reminder>internal continuation</system-reminder>",
         "[Attached image associated with the preceding tool result: diagram]",
-        "You have 1 incomplete todo. Continue working, or update the todo tool.\nActionable todos:\n- capture: Capture input",
+        "You have 1 incomplete todo. Keep working on them.\nActionable todos:\n- capture: Capture input",
         "[Scheduled task]\nbackground work",
     ] {
         session.add_message(Role::User, vec![text(value)]);
@@ -138,4 +138,24 @@ fn compacted_background_wakes_match_effective_display_role() {
     assert!(stored_message_is_user_turn(
         session.messages.last().unwrap()
     ));
+}
+
+#[test]
+fn todo_adoption_reminder_is_a_compact_system_row_on_resume() {
+    let mut session = Session::create_with_id("todo-reminder".into(), None, None);
+    session.add_message(Role::User, vec![text("Use the todo tool")]);
+    let reminder = crate::todo::TODO_ADOPTION_NUDGE_MESSAGE;
+    for role in [None, Some(StoredDisplayRole::System)] {
+        session.add_message_with_display_role(Role::User, vec![text(reminder)], role);
+    }
+    let rows = render_messages(&session);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].role, "user");
+    for row in &rows[1..] {
+        assert_eq!(row.role, "system");
+        assert_eq!(
+            row.content,
+            crate::todo::auto_poke_display_summary(reminder).unwrap()
+        );
+    }
 }

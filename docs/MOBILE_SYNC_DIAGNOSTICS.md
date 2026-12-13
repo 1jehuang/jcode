@@ -42,8 +42,9 @@ jcode mobile status
 jcode mobile sync
 ```
 
-If sync is off, sign in to the same Jcode account and explicitly opt in with
-`jcode mobile enable`. Do not enable or backfill transcripts without consent.
+If sync is off, sign in to the same Jcode account. A running daemon enables
+sync automatically for entitled accounts unless the user ran
+`jcode mobile disable`, in which case `jcode mobile enable` re-enables it.
 `mobile status` reports local persisted configuration, not proof of the version
 or configuration held by an already running daemon. Likewise a new CLI binary
 alone is not proof the long-lived daemon was updated.

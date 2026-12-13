@@ -5,7 +5,7 @@ use ratatui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 
 /// Border layout: `Claude limits` top-left with one bar per window in the
-/// body; cost-based providers put the dollar total on the top border.
+/// body. Cost-based providers show token counts instead.
 pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed {
     let Some(info) = &data.usage_info else {
         return Framed::default();
@@ -62,14 +62,8 @@ pub(super) fn render_usage_widget(data: &InfoWidgetData, inner: Rect) -> Framed 
             ),
             Style::default().fg(rgb(140, 140, 150)),
         )])])
-        .title(Line::from(vec![
-            Span::styled("💰 ", Style::default().fg(rgb(140, 180, 255))),
-            Span::styled(
-                format!("${:.4}", info.total_cost),
-                Style::default().fg(rgb(180, 180, 190)).bold(),
-            ),
-        ]))
-        .footer(frame::dim(cost_rate(info))),
+        .title(frame::label("API tokens"))
+        .footer(frame::dim(token_output_share(info))),
         _ => {
             let five_hr_used = (info.five_hour * 100.0).round().clamp(0.0, 100.0) as u8;
             let seven_day_used = (info.seven_day * 100.0).round().clamp(0.0, 100.0) as u8;
@@ -160,15 +154,6 @@ fn token_output_share(info: &UsageInfo) -> String {
     }
 }
 
-fn cost_rate(info: &UsageInfo) -> String {
-    let total = info.input_tokens as f64 + info.output_tokens as f64;
-    if total > 0.0 && info.total_cost.is_finite() {
-        format!("${:.4}/1K avg", f64::from(info.total_cost) / total * 1000.0)
-    } else {
-        "avg n/a".into()
-    }
-}
-
 fn usage_limit_reached_line() -> Line<'static> {
     Line::from(Span::styled(
         "Usage limit reached",
@@ -202,8 +187,7 @@ pub(super) fn render_usage_compact(
     if matches!(info.provider, UsageProvider::CostBased) {
         return vec![Line::from(vec![Span::styled(
             format!(
-                "${:.4} · {} in + {} out",
-                info.total_cost,
+                "{} in + {} out",
                 format_tokens(info.input_tokens),
                 format_tokens(info.output_tokens)
             ),
@@ -536,9 +520,7 @@ mod tests {
             total_cost: 0.04,
             ..Default::default()
         };
-        assert_eq!(cost_rate(&info), "$0.0100/1K avg");
         assert_eq!(token_output_share(&info), "25% output");
-        assert_eq!(cost_rate(&UsageInfo::default()), "avg n/a");
         for (available, limit_reached) in [(false, false), (true, true)] {
             let data = InfoWidgetData {
                 usage_info: Some(UsageInfo {

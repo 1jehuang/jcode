@@ -1,6 +1,4 @@
-use super::ClientConnectionInfo;
-use super::SessionAgents;
-use super::server_has_newer_binary;
+use super::{ClientConnectionInfo, SessionAgents, server_has_newer_binary};
 use crate::agent::Agent;
 use crate::bus::Bus;
 use crate::message::{ContentBlock, Role};
@@ -451,7 +449,8 @@ pub(super) fn recent_history_window(
         })
         .sum::<usize>();
     let is_prompt = |message: &&HistoryMessage| {
-        message.role == "user" && !crate::session::is_attached_image_label_text(&message.content)
+        matches!(message.role.as_str(), "user" | "jarvis_user")
+            && !crate::session::is_attached_image_label_text(&message.content)
     };
     let excluded_prompts = messages[..start].iter().filter(is_prompt).count();
     let hidden_user_prompts = archived_prompts + excluded_prompts;
@@ -707,8 +706,7 @@ fn session_interrupted_by_reload(session: &Session) -> bool {
     let last_is_user = session
         .messages
         .last()
-        .map(|message| message.role == Role::User)
-        .unwrap_or(false);
+        .is_some_and(|message| message.role == Role::User && !message.has_context_display_role());
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
     let pending_turn = last_is_user
         || session

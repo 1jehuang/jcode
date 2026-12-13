@@ -254,7 +254,7 @@ mod durable_error_tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let mut agent = Agent::new(Arc::new(NoNetworkProvider), Registry::empty());
         agent.add_message_with_display_role(

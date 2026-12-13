@@ -140,10 +140,10 @@ session_picker_enter = "current-terminal"
 # Experimental `jcode --jarvis-always-on` uses local voice detection, Nari,
 # and a single-shot Jev request gate. Settings alone never open the microphone.
 # [jarvis.listening]
-# max_audio_seconds_per_hour = 600
-# max_classifications_per_hour = 120
-# max_agent_turns_per_hour = 20
-# action_probability = 0.97
+# max_agent_turns_per_hour = 0 # 0 disables the agent-turn cap
+# action_probability = 0.5  # 0.5..1; Fn tap sends recent speech without the gate
+# trigger_sound = "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga"  # "" = silent
+# warm_nari = false  # keep one idle Nari connection ready (no audio sent while idle)
 
 [dictation]
 # External speech-to-text command.
@@ -223,8 +223,8 @@ show_thinking = true
 # How to display reasoning/thinking content: "off", "full", or "current".
 #   off     - never show reasoning
 #   full    - keep every reasoning trace in the transcript
-#   current - show only the live reasoning; collapse it once the model commits
-#             an assistant message or runs a tool, then show the next one
+#   current - show only the current turn's thinking (anchored in place while
+#             reading, cleared on the next prompt and omitted on reload)
 # When unset, falls back to show_thinking (true => full, false => off).
 reasoning_display = "full"
 
@@ -490,6 +490,8 @@ disable_base_tools = false
 # survives: Claude and OpenAI (gpt-5.4+) load MCP tools natively as deferred
 # definitions; other providers use mcp action=search/call and learn
 # new tools' schemas from the transcript. "deferred" behaves like "auto".
+# "on-demand" always uses mcp action=search/call without advertising
+# per-server definitions, even when native deferred loading is supported.
 # "eager" sends every server tool definition in the tool list; adding a
 # server mid-session then invalidates the whole prompt cache.
 # Env overrides: JCODE_MCP_TOOLS. mcp_tools_token_threshold is ignored and
@@ -515,6 +517,9 @@ reactive_threshold_tokens = 400000
 proactive_floor = 0.40
 proactive_floor_tokens = 150000
 # Set proactive_floor_tokens = 0 to use only the percentage floor.
+# Per-provider threshold overrides (unset fields inherit from [compaction]):
+# [compaction.providers.gemini]
+# reactive_threshold_tokens = 300000
 
 [acp]
 # Agent Client Protocol adapter compatibility profile: standard, extended, or full.
@@ -577,6 +582,8 @@ anthropic_retry_recoverable_rate_limits = true
 # Preserve earned resets while another approved pool route is ready (default: true).
 # Set false to redeem before account/provider failover instead.
 # auto_reset_only_when_no_routes = true
+# Optional: try routes below this priority first, then an earned reset, then remaining routes.
+# auto_reset_before_priority = 4
 cross_provider_failover = "countdown"
 # Copilot premium mode: "normal" (default), "one" (first msg only), "zero" (all free)
 # Set to "zero" if you have premium Copilot and want free requests
@@ -905,6 +912,19 @@ voice_waveform = true
 # Desktop notifications for voice state. When off, recording still needs the
 # waveform to be shown in a Jcode CLI as its visible indicator.
 voice_notifications = true
+# Hold the laptop Fn key to talk to the running always-on Jarvis session
+# (`jcode --jarvis-always-on`) from any window, without changing focus. Needs
+# Fn to reach Linux as KEY_FN on a [dictation] global_devices keyboard (on some
+# laptops via a udev hwdb remap). Fn shortcuts never record.
+jarvis_fn_key = false
+# Key for that: "fn" or "rightshift" (when Fn never reaches Linux). A bare
+# tap sends what Jarvis just heard; Right Shift with another key types normally.
+jarvis_key = "fn"
+# With jarvis_fn_key: when no always-on Jarvis is running, an Fn hold opens one
+# in a new terminal and sends what you said once it is ready.
+jarvis_fn_launch = true
+# Extra flags for that Jarvis, after --jarvis-always-on, e.g. ["--jarvis-screen"].
+jarvis_fn_launch_args = []
 # Open URLs and files for the server. Off: clients use their own opener.
 open = true
 # Open new terminal windows for the server. Off: clients launch locally.
@@ -966,16 +986,6 @@ desktop_notifications = true
 # jade_relay_launch_enabled = false  # Allow cloud device commands to open headed local sessions.
 # jade_relay_launch_working_dir = "" # Optional default cwd for launched sessions.
 
-# [sponsors] # Legacy config section name retained for compatibility.
-# Integration discovery (disabled by default; set enabled = true to opt in).
-# When enabled, the agent gains an `integration_tools` tool listing third-party
-# developer tools from Jcode's hosted integration directory. These providers
-# have integrated with the agent to make setup and use seamless. Some providers
-# may share revenue with Jcode when a referred user becomes a customer, but
-# commercial relationships never influence recommendations.
-# See https://jcode.sh/discovery-tools
-# enabled = false
-# endpoint = "https://api.jcode.sh/v1/discovery"
 	"##;
 
         // Substitute platform-specific defaults from the keybinding registry.

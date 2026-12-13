@@ -15,6 +15,10 @@
 //! at dispatch. A changed active session also cancels it. Canceled host-only
 //! preparation does not prevent continued work in the original session.
 
+#[path = "commands_cloud_failure_details.rs"]
+mod failure_details;
+use failure_details::{cloud_failure_details, cloud_failure_reason};
+
 use super::{App, CloudHandoff, DisplayMessage};
 #[path = "commands_cloud_completion.rs"]
 mod completion;
@@ -175,7 +179,7 @@ pub(super) fn handle_cloud_command(app: &mut App, trimmed: &str, session_id: &st
         }
         // A cloud-attached TUI runs locally, so also inspect its SSH target.
         if crate::mobile_sync::session_source() == "cloud"
-            || std::env::var("JCODE_SSH_REMOTE").as_deref() == Ok("jcode-cloud")
+            || jcode_env::var("JCODE_SSH_REMOTE").as_deref() == Ok("jcode-cloud")
             || crate::storage::read_session_lease(session_id)
                 .is_some_and(|lease| lease.away_host.as_deref() == Some("jcode-cloud"))
         {
@@ -316,7 +320,7 @@ fn start_cloud_command(
             return true;
         }
     };
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = jcode_env::command(exe);
     cmd.arg("--no-update").arg("cloud");
     match &command {
         CloudCommand::Move { host } | CloudCommand::MoveSelected { host, .. } => {
@@ -866,36 +870,6 @@ fn render_cloud_steps(steps: &[String], frame: usize, finished: Option<bool>) ->
     lines.join("\n")
 }
 
-/// Keep remote diagnostics literal so Markdown cannot fold their newlines.
-fn cloud_failure_details(stderr: &str) -> String {
-    stderr
-        .lines()
-        .filter(|line| {
-            let line = line.trim();
-            !line.starts_with("[cloud ")
-                && !line.starts_with(
-                    "** WARNING: connection is not using a post-quantum key exchange algorithm.",
-                )
-                && !line.starts_with(
-                    "** This session may be vulnerable to \"store now, decrypt later\" attacks.",
-                )
-                && !(line.starts_with("** The server may need to be upgraded.")
-                    && line.contains("openssh.com/pq.html"))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn cloud_failure_reason(details: &str) -> &str {
-    // Remote commands often wrap the useful cause in another Error line.
-    details
-        .lines()
-        .rev()
-        .find_map(|line| line.trim().strip_prefix("Error: "))
-        .or_else(|| details.lines().map(str::trim).find(|line| !line.is_empty()))
-        .unwrap_or("No error details were returned by the cloud command.")
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CloudAccountIssue {
     SignedOut,
@@ -954,7 +928,7 @@ fn managed_cloud_account_missing(command: &CloudCommand) -> bool {
         needs_cloud_account(
             command,
             crate::tui::is_ssh_remote(),
-            std::env::var("JCODE_CLOUD_HOST").ok().as_deref(),
+            jcode_env::var("JCODE_CLOUD_HOST").ok().as_deref(),
             crate::subscription_catalog::configured_api_key()
                 .is_some_and(|key| !key.trim().is_empty()),
         )
@@ -1020,6 +994,19 @@ fn show_cloud_account_guidance(app: &mut App, issue: CloudAccountIssue) {
     let (message, notice) = cloud_account_guidance(issue);
     app.push_display_message(DisplayMessage::system(message).with_title("Jcode Cloud setup"));
     app.set_status_notice(notice);
+    if cfg!(test) {
+        return;
+    }
+    match issue {
+        CloudAccountIssue::SignedOut | CloudAccountIssue::SignInExpired => {
+            app.start_jcode_login();
+        }
+        CloudAccountIssue::NotEntitled => {
+            if !App::open_auth_browser(crate::subscription_catalog::JCODE_PRICING_URL) {
+                crate::logging::debug("Could not open cloud pricing page");
+            }
+        }
+    }
 }
 
 fn show_cloud_failure(
@@ -1185,12 +1172,10 @@ fn record_cloud_problem(command: &str, session_id: &str, exit: Option<i32>, stde
 fn report_session_ids(report: &serde_json::Value, field: &str) -> Vec<String> {
     report[field]
         .as_array()
-        .map(|ids| {
-            ids.iter()
-                .filter_map(|id| id.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_string))
+        .collect()
 }
 
 #[cfg(test)]

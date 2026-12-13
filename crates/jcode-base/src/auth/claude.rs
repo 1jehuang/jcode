@@ -330,9 +330,7 @@ pub fn load_auth_file() -> Result<JcodeAuthFile> {
     }
 
     if relabel_accounts(&mut auth) {
-        crate::logging::info(
-            "Renaming Claude accounts to animal labels (claude-otter, claude-fox, ...)",
-        );
+        crate::logging::info("Migrating legacy Claude account labels");
         save_auth_file(&auth)?;
     }
 
@@ -510,7 +508,17 @@ pub fn preferred_external_auth_source() -> Option<ExternalClaudeAuthSource> {
         ExternalClaudeAuthSource::OpenCode,
     ]
     .into_iter()
-    .find(|source| source.path().map(|path| path.exists()).unwrap_or(false))
+    .find(|source| match source {
+        ExternalClaudeAuthSource::ClaudeCode => {
+            source.path().map(|path| path.exists()).unwrap_or(false)
+        }
+        ExternalClaudeAuthSource::OpenCode => {
+            source.path().map(|path| path.exists()).unwrap_or(false)
+                && crate::auth::external::source_has_anthropic_oauth(
+                    crate::auth::external::ExternalAuthSource::OpenCode,
+                )
+        }
+    })
 }
 
 pub fn has_unconsented_external_auth() -> Option<ExternalClaudeAuthSource> {
@@ -635,11 +643,25 @@ pub fn load_credentials() -> Result<ClaudeCredentials> {
         expired_candidates.push(("opencode", creds));
     }
 
+    if let Some(tokens) = crate::auth::external::load_anthropic_oauth_tokens() {
+        let creds = ClaudeCredentials {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires_at: tokens.expires_at,
+            scopes: Vec::new(),
+            subscription_type: Some("max".to_string()),
+        };
+        if creds.expires_at > now_ms {
+            return Ok(creds);
+        }
+        expired_candidates.push(("external", creds));
+    }
+
     if let Some((_source, creds)) = expired_candidates.into_iter().next() {
         return Ok(creds);
     }
 
-    anyhow::bail!("No Claude OAuth credentials found (checked Claude Code, jcode, OpenCode)")
+    anyhow::bail!("No Claude OAuth credentials found (checked Claude Code, jcode, external auth)")
 }
 
 /// Load credentials for a specific jcode account by label.
@@ -705,7 +727,7 @@ fn load_claude_code_credentials() -> Result<ClaudeCredentials> {
 /// JSON blob `claude setup-token` produces. We also tolerate a bare access
 /// token string for forward compatibility.
 fn load_claude_code_env_credentials() -> Option<ClaudeCredentials> {
-    let raw = std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV).ok()?;
+    let raw = jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV).ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -759,10 +781,10 @@ fn load_claude_code_keychain_credentials() -> Option<ClaudeCredentials> {
 #[cfg(target_os = "macos")]
 fn read_claude_code_keychain_blob() -> Option<String> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Duration;
 
-    let mut child = Command::new("/usr/bin/security")
+    let mut child = jcode_env::command("/usr/bin/security")
         .args([
             "find-generic-password",
             "-s",
@@ -816,7 +838,7 @@ fn read_claude_code_keychain_blob() -> Option<String> {
 /// reading the secret value. The secret is only read during an approved
 /// import or at runtime load.
 pub fn native_credentials_present() -> bool {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -832,8 +854,8 @@ pub fn native_credentials_present() -> bool {
 /// reading (and therefore without unlocking/prompting for) its secret value.
 #[cfg(target_os = "macos")]
 fn claude_code_keychain_item_exists() -> bool {
-    use std::process::{Command, Stdio};
-    Command::new("/usr/bin/security")
+    use std::process::Stdio;
+    jcode_env::command("/usr/bin/security")
         .args(["find-generic-password", "-s", CLAUDE_CODE_KEYCHAIN_SERVICE])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -867,10 +889,16 @@ pub fn native_source_allowed() -> bool {
     crate::config::Config::external_auth_source_allowed(CLAUDE_CODE_NATIVE_AUTH_SOURCE_ID)
 }
 
+/// Whether unapproved Claude Code native credentials (macOS Keychain or
+/// `CLAUDE_CODE_OAUTH_TOKEN`) are present and ready for import.
+pub fn has_unconsented_native_auth() -> bool {
+    native_credentials_present() && !native_source_allowed()
+}
+
 /// Human-facing name for the Claude Code native credential source, reflecting
 /// where the credentials actually live on this platform.
 pub fn native_source_display_name() -> &'static str {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {
@@ -887,7 +915,7 @@ pub fn native_source_display_name() -> &'static str {
 /// expect a location string. The Keychain/env credentials have no real file
 /// path, so this returns a descriptive pseudo-location.
 pub fn native_source_path_hint() -> PathBuf {
-    if std::env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
+    if jcode_env::var(CLAUDE_CODE_OAUTH_TOKEN_ENV)
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
     {

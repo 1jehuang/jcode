@@ -135,7 +135,7 @@ fn resolve_theme_mode_without_terminal_query() -> ThemeMode {
 }
 
 fn configured_theme() -> String {
-    std::env::var("JCODE_THEME")
+    jcode_env::var("JCODE_THEME")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| crate::config::config().display.theme.clone())
@@ -159,13 +159,13 @@ pub(super) fn runtime_queries_enabled() -> bool {
         && std::io::stdout().is_terminal()
         && terminal_background_query_supported(
             // These optional hints must be valid UTF-8 to match known terminal names.
-            std::env::var_os("TERM")
+            jcode_env::var_os("TERM")
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str),
-            std::env::var_os("TERM_PROGRAM")
+            jcode_env::var_os("TERM_PROGRAM")
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str),
-            std::env::var_os("LC_TERMINAL")
+            jcode_env::var_os("LC_TERMINAL")
                 .as_deref()
                 .and_then(std::ffi::OsStr::to_str),
         )
@@ -202,9 +202,9 @@ fn detect_terminal_theme() -> Option<ThemeMode> {
         return None;
     }
     if !terminal_background_query_supported(
-        std::env::var("TERM").ok().as_deref(),
-        std::env::var("TERM_PROGRAM").ok().as_deref(),
-        std::env::var("LC_TERMINAL").ok().as_deref(),
+        jcode_env::var("TERM").ok().as_deref(),
+        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+        jcode_env::var("LC_TERMINAL").ok().as_deref(),
     ) {
         crate::logging::info(
             "Skipping terminal background query for a terminal without OSC query support",
@@ -261,7 +261,7 @@ fn detect_terminal_theme() -> Option<ThemeMode> {
 /// Identity of the terminal we are talking to, for caching purposes. Keep it
 /// coarse: the emulator identity, not the individual window or session.
 fn terminal_identity() -> String {
-    let value = |name: &str| std::env::var(name).unwrap_or_default();
+    let value = |name: &str| jcode_env::var(name).unwrap_or_default();
     format!(
         "{}|{}|{}",
         value("TERM"),

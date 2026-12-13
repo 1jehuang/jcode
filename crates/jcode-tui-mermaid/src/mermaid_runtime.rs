@@ -72,11 +72,11 @@ pub(super) fn detect_multiplexer(
 
 fn detect_multiplexer_from_env() -> Multiplexer {
     detect_multiplexer(
-        std::env::var("TERM").ok().as_deref(),
-        std::env::var("TMUX").ok().as_deref(),
-        std::env::var("STY").ok().as_deref(),
-        std::env::var("ZELLIJ").ok().as_deref(),
-        std::env::var("HERDR_ENV").ok().as_deref(),
+        jcode_env::var("TERM").ok().as_deref(),
+        jcode_env::var("TMUX").ok().as_deref(),
+        jcode_env::var("STY").ok().as_deref(),
+        jcode_env::var("ZELLIJ").ok().as_deref(),
+        jcode_env::var("HERDR_ENV").ok().as_deref(),
     )
 }
 
@@ -101,7 +101,7 @@ pub(super) fn adjust_protocol_for_multiplexer(
 }
 
 fn zellij_kitty_images_enabled() -> bool {
-    std::env::var("JCODE_ZELLIJ_KITTY_IMAGES")
+    jcode_env::var("JCODE_ZELLIJ_KITTY_IMAGES")
         .ok()
         .as_deref()
         .and_then(parse_env_bool)
@@ -160,7 +160,7 @@ fn tmux_has_native_sixel() -> bool {
     if detect_multiplexer_from_env() != Multiplexer::Tmux {
         return false;
     }
-    let Ok(output) = std::process::Command::new("tmux")
+    let Ok(output) = jcode_env::command("tmux")
         .args([
             "display-message",
             "-p",
@@ -307,10 +307,10 @@ pub(super) fn infer_protocol_from_env(
 /// True when we are running in real iTerm2 (not WezTerm, which also speaks the
 /// iTerm2 protocol correctly) and the user has not opted image output back in.
 pub(super) fn real_iterm2_without_opt_in() -> bool {
-    let term_program = std::env::var("TERM_PROGRAM")
+    let term_program = jcode_env::var("TERM_PROGRAM")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let lc_terminal = std::env::var("LC_TERMINAL")
+    let lc_terminal = jcode_env::var("LC_TERMINAL")
         .unwrap_or_default()
         .to_ascii_lowercase();
     if term_program.contains("wezterm") || lc_terminal.contains("wezterm") {
@@ -318,7 +318,7 @@ pub(super) fn real_iterm2_without_opt_in() -> bool {
     }
     let is_iterm = term_program.contains("iterm")
         || lc_terminal.contains("iterm")
-        || std::env::var("TERM")
+        || jcode_env::var("TERM")
             .unwrap_or_default()
             .to_ascii_lowercase()
             .contains("iterm");
@@ -327,7 +327,7 @@ pub(super) fn real_iterm2_without_opt_in() -> bool {
 
 /// Whether the user explicitly opted iTerm2 image output back in.
 pub(super) fn iterm2_images_opt_in() -> bool {
-    std::env::var("JCODE_ITERM2_IMAGES")
+    jcode_env::var("JCODE_ITERM2_IMAGES")
         .ok()
         .as_deref()
         .and_then(parse_env_bool)
@@ -368,10 +368,10 @@ fn fast_picker() -> Picker {
     let mut picker = Picker::from_fontsize(font_size);
     picker.set_protocol_type(ProtocolType::Halfblocks);
     if let Some(protocol) = infer_protocol_from_env(
-        std::env::var("TERM").ok().as_deref(),
-        std::env::var("TERM_PROGRAM").ok().as_deref(),
-        std::env::var("LC_TERMINAL").ok().as_deref(),
-        std::env::var("KITTY_WINDOW_ID").ok().as_deref(),
+        jcode_env::var("TERM").ok().as_deref(),
+        jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+        jcode_env::var("LC_TERMINAL").ok().as_deref(),
+        jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
     ) {
         picker.set_protocol_type(protocol);
     }
@@ -445,13 +445,13 @@ pub(crate) fn prewarm_svg_font_db_async() {
 pub fn init_picker() {
     PICKER.get_or_init(|| {
         let env_protocol = infer_protocol_from_env(
-            std::env::var("TERM").ok().as_deref(),
-            std::env::var("TERM_PROGRAM").ok().as_deref(),
-            std::env::var("LC_TERMINAL").ok().as_deref(),
-            std::env::var("KITTY_WINDOW_ID").ok().as_deref(),
+            jcode_env::var("TERM").ok().as_deref(),
+            jcode_env::var("TERM_PROGRAM").ok().as_deref(),
+            jcode_env::var("LC_TERMINAL").ok().as_deref(),
+            jcode_env::var("KITTY_WINDOW_ID").ok().as_deref(),
         );
         let multiplexer = detect_multiplexer_from_env();
-        let probe_override = std::env::var("JCODE_MERMAID_PICKER_PROBE")
+        let probe_override = jcode_env::var("JCODE_MERMAID_PICKER_PROBE")
             .ok()
             .as_deref()
             .and_then(parse_env_bool);
@@ -459,7 +459,7 @@ pub fn init_picker() {
             probe_override,
             env_protocol,
             multiplexer,
-            std::env::var("TERM_PROGRAM").ok().as_deref(),
+            jcode_env::var("TERM_PROGRAM").ok().as_deref(),
         );
         crate::log_info(&format!(
             "Mermaid picker init: mode={:?} multiplexer={} env_protocol={:?} probe_override={:?}",
@@ -599,6 +599,13 @@ pub fn get_cached_png(hash: u64) -> Option<(PathBuf, u32, u32)> {
 /// Register a local markdown image, rasterizing SVGs for terminal protocols.
 /// SVG cache keys include the source bytes so edited graphs never reuse old pixels.
 pub fn register_markdown_image(path: &Path) -> Option<u64> {
+    register_markdown_image_with_dims(path).map(|(hash, _, _)| hash)
+}
+
+/// Register a local Markdown image (raster or SVG) in the render cache and
+/// return `(hash, width, height)` in pixels so inline chat renderers can size
+/// the terminal placeholder box accurately.
+pub fn register_markdown_image_with_dims(path: &Path) -> Option<(u64, u32, u32)> {
     if !path.extension()?.eq_ignore_ascii_case("svg") {
         let (width, height) = image::image_dimensions(path).map_or_else(
             |error| {
@@ -607,7 +614,8 @@ pub fn register_markdown_image(path: &Path) -> Option<u64> {
             },
             Some,
         )?;
-        return Some(register_external_image(path, width, height));
+        let hash = register_external_image(path, width, height);
+        return Some((hash, width, height));
     }
 
     let bytes = fs::read(path).map_or_else(
@@ -674,7 +682,8 @@ pub fn register_markdown_image(path: &Path) -> Option<u64> {
         },
         Some,
     )?;
-    Some(register_external_image(&output, width, height))
+    let hash = register_external_image(&output, width, height);
+    Some((hash, width, height))
 }
 
 /// Register an external image file (e.g. from file_read) in the render cache

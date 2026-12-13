@@ -78,7 +78,7 @@ fn lease_remaining(
         .filter(|left| !left.is_zero())
 }
 fn environment_marker(name: &str) -> Option<String> {
-    match std::env::var(name) {
+    match jcode_env::var(name) {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
         Err(std::env::VarError::NotUnicode(_)) => {
@@ -154,7 +154,7 @@ fn safe_status(raw: &[u8]) -> Option<String> {
     }
 }
 async fn fulfill(session: &str, input: &Value) -> anyhow::Result<String> {
-    let mut command = tokio::process::Command::new(
+    let mut command = jcode_env::tokio_command(
         std::env::current_exe().context("locate resource callback executable")?,
     );
     command
@@ -222,8 +222,12 @@ impl Drop for FulfillProcessGroup {
     fn drop(&mut self) {
         // The CLI and its SSH transport are isolated in this group. Cancel all
         // descendants too, including when this future is aborted on a switch.
-        unsafe {
-            libc::kill(-(self.0 as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn(&format!(
+                "Failed to stop resource callback process group: {error}"
+            ));
         }
     }
 }

@@ -150,8 +150,7 @@ fn gzip_allocation_benchmark() {
         }
     }
     for (input, (name, _)) in inputs.iter().enumerate() {
-        for policy in 0..5 {
-            let values = &mut timings[input][policy];
+        for (policy, values) in timings[input].iter_mut().enumerate() {
             values.sort_by(f64::total_cmp);
             eprintln!(
                 "{name} policy={policy} median_ms={:.3} min_ms={:.3} max_ms={:.3} n={}",
@@ -165,6 +164,10 @@ fn gzip_allocation_benchmark() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Serialize process-global uplink sampler state against synchronous tests on separate test runtimes"
+)]
 async fn json_uploads_match_original_wire_bytes_and_headers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _guard = UPLINK_TEST_LOCK
@@ -396,12 +399,37 @@ fn sampler_records_rate_after_skip_window() {
 }
 
 #[test]
-fn ewma_moves_toward_new_samples() {
+fn buffered_bursts_do_not_hide_congestion_or_disable_auto_compression() {
     let _guard = UPLINK_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    reset_uplink_for_tests(Some(100e6));
-    record_uplink_sample(10e6);
-    let est = uplink_estimate_bps().unwrap();
-    assert!(est < 100e6 && est > 10e6);
+    reset_uplink_for_tests(None);
+    let bytes = 256 * 1024;
+    record_external_uplink_sample(bytes, Duration::from_micros(150));
+    assert_eq!(uplink_estimate_bps(), None);
+    reset_uplink_for_tests(Some(600e6));
+    record_external_uplink_sample(bytes, Duration::from_secs(39));
+    let slow = uplink_estimate_bps().unwrap();
+    assert!((50_000.0..55_000.0).contains(&slow));
+    record_external_uplink_sample(bytes, Duration::from_micros(800));
+    assert_eq!(uplink_estimate_bps(), Some(slow));
+    record_external_uplink_sample(bytes, Duration::from_millis(15));
+    let estimate = uplink_estimate_bps().unwrap();
+    assert!(estimate > slow && estimate < 2.0 * slow);
+    assert!(should_compress_stream_message(
+        139_312,
+        CompressionMode::Auto
+    ));
+    for uplink in [estimate, DEFAULT_UPLINK_BPS] {
+        assert!(matches!(
+            decide(
+                &jsonish(139_312),
+                CompressionMode::Auto,
+                Some(BodyEncoding::Gzip),
+                uplink
+            )
+            .0,
+            Decision::Gzip { .. }
+        ));
+    }
     reset_uplink_for_tests(None);
 }
 

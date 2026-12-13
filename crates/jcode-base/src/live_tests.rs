@@ -691,11 +691,11 @@ pub struct LiveVerificationPaths {
 
 impl LiveVerificationPaths {
     pub fn resolve() -> Result<Self> {
-        let events = std::env::var(LEDGER_ENV)
+        let events = jcode_env::var(LEDGER_ENV)
             .ok()
             .map(PathBuf::from)
             .unwrap_or(crate::storage::app_config_dir()?.join("live-tests/events.jsonl"));
-        let coverage = std::env::var(COVERAGE_ENV)
+        let coverage = jcode_env::var(COVERAGE_ENV)
             .ok()
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -1739,11 +1739,11 @@ fn provider_has_credential(provider_id: &str) -> bool {
         "gemini" | "google" => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
         // Antigravity authenticates only via cached Google OAuth tokens, not an
         // env var; report a credential when those tokens are present on disk.
-        "antigravity" => return crate::auth::antigravity::has_cached_auth(),
+        "antigravity" => return crate::auth::antigravity::official_cli_available(),
         _ => &[],
     };
     env_candidates.iter().any(|key| {
-        std::env::var(key)
+        jcode_env::var(key)
             .map(|v| !v.trim().is_empty())
             .unwrap_or(false)
     })
@@ -2465,7 +2465,7 @@ mod tests {
 
     impl EnvGuard {
         fn set(key: &'static str, value: &Path) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value.as_os_str());
             Self { key, previous }
         }

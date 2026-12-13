@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use jcode_message_types::{ContentBlock, Message, Role};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -534,12 +535,21 @@ pub fn build_emergency_summary_text(
         summary_parts.push(existing.to_string());
     }
 
+    let reason = if pre_tokens >= token_budget as u64 {
+        format!(
+            "The conversation had ~{}k tokens which exceeded the {}k limit.",
+            pre_tokens / 1000,
+            token_budget / 1000,
+        )
+    } else {
+        format!(
+            "The conversation had ~{}k tokens when the provider rejected it for context overflow.",
+            pre_tokens / 1000,
+        )
+    };
     summary_parts.push(format!(
-        "**[Emergency compaction]**: {} messages were dropped to recover from context overflow. \
-         The conversation had ~{}k tokens which exceeded the {}k limit.",
-        dropped_count,
-        pre_tokens / 1000,
-        token_budget / 1000,
+        "**[Emergency compaction]**: {} messages were dropped to recover from context overflow. {}",
+        dropped_count, reason,
     ));
 
     let mut file_mentions = Vec::new();
@@ -734,6 +744,65 @@ pub fn strip_all_images_in_contents<C: AsRef<[ContentBlock]> + AsMut<[ContentBlo
     stripped
 }
 
+fn has_explicit_context_marker(lower: &str) -> bool {
+    lower.contains("context length")
+        || lower.contains("context_length_exceeded")
+        || lower.contains("prompt_too_large")
+        || lower.contains("context is too large")
+        || lower.contains("context window")
+        || lower.contains("maximum context")
+        || lower.contains("max context")
+        || lower.contains("prompt is too long")
+        || lower.contains("input is too long")
+}
+
+fn has_rate_limit_marker(lower: &str) -> bool {
+    [
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "tokens per min",
+        "tokens/min",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+        || has_http_status(lower, "429")
+}
+
+// Match a leading status or the HTTP/API error wrappers used by providers,
+// not incidental numbers such as "token limit exceeded by 413 tokens".
+fn has_http_status(lower: &str, code: &str) -> bool {
+    lower.match_indices(code).any(|(i, _)| {
+        let prefix = lower[..i].trim_end();
+        let suffix = &lower[i + code.len()..];
+        (prefix.is_empty()
+            || ["http", "api error", "api error (", "status", "status:"]
+                .iter()
+                .any(|p| prefix.ends_with(p)))
+            && !suffix.starts_with(|c: char| c.is_ascii_alphanumeric())
+    })
+}
+
+/// Whether token compaction is appropriate, rather than shrinking the serialized
+/// body or waiting for a provider rate limit to reset.
+pub fn is_context_limit_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    if has_rate_limit_marker(&lower) {
+        return false;
+    }
+    if has_explicit_context_marker(&lower) {
+        return true;
+    }
+    if has_payload_size_marker(&lower) {
+        return false;
+    }
+    lower.contains("token limit")
+        || lower.contains("too many tokens")
+        || lower.contains("length limit")
+        || lower.contains("maximum tokens")
+        || (lower.contains("exceeded") && lower.contains("tokens"))
+}
+
 /// Whether a provider error indicates the *serialized request body* was too
 /// large (HTTP 413), as distinct from exceeding the model's token context
 /// window. Anthropic surfaces this as `request_too_large` / "Request exceeds the
@@ -743,13 +812,22 @@ pub fn strip_all_images_in_contents<C: AsRef<[ContentBlock]> + AsMut<[ContentBlo
 /// byte-size recovery rather than ordinary context compaction.
 pub fn is_request_payload_too_large_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
+    !has_explicit_context_marker(&lower)
+        && !has_rate_limit_marker(&lower)
+        && has_payload_size_marker(&lower)
+}
+
+fn has_payload_size_marker(lower: &str) -> bool {
     lower.contains("request_too_large")
         || lower.contains("request too large")
         || lower.contains("payload too large")
         || lower.contains("request entity too large")
         || lower.contains("request exceeds the maximum size")
         || lower.contains("exceeds the maximum size")
-        || contains_independent_status_code(&lower, "413")
+        || has_http_status(lower, "413")
+        // Preserve status-only upstream errors without treating a count of 413
+        // tokens as the HTTP status in an otherwise ordinary token-limit error.
+        || (contains_independent_status_code(lower, "413") && !lower.contains("tokens"))
 }
 
 /// Whether `haystack` contains `code` as a standalone status code rather than as
@@ -831,20 +909,8 @@ pub fn strip_large_images_in_contents<C: AsRef<[ContentBlock]> + AsMut<[ContentB
     stripped
 }
 
-/// Inline tool-result images (computer-use and browser screenshots) are decayed
-/// once the transcript holds more than this many of them. See
-/// [`decay_old_tool_images_in_contents`].
-pub const TOOL_IMAGE_DECAY_TRIGGER_COUNT: usize = 12;
-
-/// Inline tool-result images are also decayed once their combined base64
-/// payload exceeds this many characters.
+/// Trigger on actual byte pressure, not image count, to preserve cached history.
 pub const TOOL_IMAGE_DECAY_TRIGGER_CHARS: usize = 48 * 1024 * 1024;
-
-/// After decay, at most this many of the newest tool-result images keep their
-/// inline data. The gap to the trigger count is hysteresis: decay rewrites
-/// older messages (invalidating provider prompt caches and forcing a full
-/// snapshot write), so it only runs every few screenshots instead of on each.
-pub const TOOL_IMAGE_DECAY_KEEP_COUNT: usize = 6;
 
 /// After decay, the retained tool-result images fit within this many base64
 /// characters, except that the newest image is always kept regardless of size.
@@ -855,11 +921,10 @@ pub const TOOL_IMAGE_DECAY_KEEP_CHARS: usize = 24 * 1024 * 1024;
 ///
 /// Only images in messages that carry a `ToolResult` are considered, so images
 /// the user pasted are untouched. Nothing happens until the tool images exceed
-/// [`TOOL_IMAGE_DECAY_TRIGGER_COUNT`] or [`TOOL_IMAGE_DECAY_TRIGGER_CHARS`].
-/// Then every tool image except the newest [`TOOL_IMAGE_DECAY_KEEP_COUNT`]
-/// (that also fit within [`TOOL_IMAGE_DECAY_KEEP_CHARS`]) is replaced with a
-/// short text marker. The newest image always survives so the model still sees
-/// the screenshot it just asked for.
+/// [`TOOL_IMAGE_DECAY_TRIGGER_CHARS`]. Older images outside the retained byte
+/// budget ([`TOOL_IMAGE_DECAY_KEEP_CHARS`]) are replaced with a short text
+/// marker. The newest image always survives so the model still sees the
+/// screenshot it just asked for.
 ///
 /// Returns the number of images replaced.
 pub fn decay_old_tool_images_in_contents<C: AsRef<[ContentBlock]> + AsMut<[ContentBlock]>>(
@@ -883,19 +948,18 @@ pub fn decay_old_tool_images_in_contents<C: AsRef<[ContentBlock]> + AsMut<[Conte
         }
     }
 
-    if images.len() <= TOOL_IMAGE_DECAY_TRIGGER_COUNT && total <= TOOL_IMAGE_DECAY_TRIGGER_CHARS {
+    if total <= TOOL_IMAGE_DECAY_TRIGGER_CHARS {
         return 0;
     }
 
-    let mut kept_count = 0usize;
+    let mut kept_any = false;
     let mut kept_chars = 0usize;
     let mut stripped = 0usize;
     for (ci, bi, payload_len) in images.into_iter().rev() {
-        let keep = kept_count == 0
-            || (kept_count < TOOL_IMAGE_DECAY_KEEP_COUNT
-                && kept_chars.saturating_add(payload_len) <= TOOL_IMAGE_DECAY_KEEP_CHARS);
+        let keep =
+            !kept_any || kept_chars.saturating_add(payload_len) <= TOOL_IMAGE_DECAY_KEEP_CHARS;
         if keep {
-            kept_count += 1;
+            kept_any = true;
             kept_chars = kept_chars.saturating_add(payload_len);
             continue;
         }

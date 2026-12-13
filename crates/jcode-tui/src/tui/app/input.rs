@@ -1,5 +1,13 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
+#[path = "input_dropped_files.rs"]
+mod dropped_files;
+use dropped_files::{dropped_image_files, format_dropped_path};
+
+#[path = "input_submission_limits.rs"]
+mod submission_limits;
+use submission_limits::{input_exceeds_submit_limit, merge_turn_reminders};
+
 mod terminal_reports;
 mod word_boundaries;
 
@@ -47,51 +55,14 @@ pub(super) fn floor_char_boundary(text: &str, index: usize) -> usize {
     index
 }
 
-/// Remove reasoning-marked lines from committed transcript text. Reasoning lines
-/// are wrapped in emphasis containing the invisible [`REASONING_SENTINEL`]
-/// (see `jcode_tui_markdown::reasoning_line_markup`). Trailing blank lines left
-/// behind are trimmed so the remaining answer renders cleanly.
-pub(super) fn strip_reasoning_lines(content: &str) -> String {
-    let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
-    let mut out_lines: Vec<&str> = Vec::new();
-    for line in content.split('\n') {
-        if line.contains(sentinel) {
-            continue;
-        }
-        out_lines.push(line);
-    }
-    // Collapse runs of blank lines created by removed reasoning blocks, and trim
-    // leading/trailing blank lines.
-    let mut result = String::with_capacity(content.len());
-    let mut prev_blank = true; // suppress leading blanks
-    for line in out_lines {
-        let is_blank = line.trim().is_empty();
-        if is_blank && prev_blank {
-            continue;
-        }
-        if !result.is_empty() {
-            result.push('\n');
-        }
-        result.push_str(line);
-        prev_blank = is_blank;
-    }
-    result.trim_end().to_string()
-}
+mod reasoning_transcript;
+pub(super) use reasoning_transcript::strip_reasoning_lines;
 
 fn mission_turn_reminder(session_id: &str) -> Option<String> {
     crate::mission::active_system_reminder(session_id)
         .map_err(|err| crate::logging::warn(&format!("failed to load active mission: {err}")))
         .ok()
         .flatten()
-}
-
-fn merge_turn_reminders(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(format!("{}\n\n{}", a, b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
 }
 
 pub(super) fn extract_input_shell_command(input: &str) -> Option<&str> {
@@ -107,18 +78,6 @@ pub(super) struct PreparedInput {
 // Roughly 500k English words at ~6 bytes/word including spaces. This is still
 // low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
-
-fn oversized_message_notice(size: usize) -> String {
-    format!(
-        "Message is too large to send ({} bytes). Save it as a file or attach it instead. Your input was preserved.",
-        crate::util::format_number(size)
-    )
-}
-
-fn input_exceeds_submit_limit(input: &str) -> Option<String> {
-    let size = input.len();
-    (size > MAX_SUBMITTED_TEXT_BYTES).then(|| oversized_message_notice(size))
-}
 
 pub(super) fn paste_from_clipboard(app: &mut App) {
     app.set_status_notice("Reading clipboard...");
@@ -154,7 +113,13 @@ fn spawn_clipboard_paste(app: &App, kind: ClipboardPasteKind) {
     let session_id = active_clipboard_session_id(app);
     let task_kind = kind.clone();
     spawn_blocking_or_thread(move || {
+        let started = std::time::Instant::now();
         let content = read_clipboard_for_paste(&task_kind);
+        crate::logging::info(&format!(
+            "clipboard_paste: read {:?} in {}ms",
+            std::mem::discriminant(&content),
+            started.elapsed().as_millis()
+        ));
         publish_clipboard_result(session_id, task_kind, content);
     });
 }
@@ -171,10 +136,16 @@ where
 }
 
 fn read_clipboard_text() -> Option<String> {
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Some(text) = read_wayland_clipboard_text()
-    {
-        return Some(text);
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok() {
+        match read_wayland_clipboard_text() {
+            WaylandText::Text(text) => return Some(text),
+            // wl-paste answered authoritatively: there is no text (e.g. an
+            // image-only clipboard). Falling through to arboard here goes via
+            // XWayland and can block for seconds waiting on a selection
+            // conversion that never arrives, which made image paste slow.
+            WaylandText::NoText => return None,
+            WaylandText::Unavailable => {}
+        }
     }
 
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
@@ -183,26 +154,38 @@ fn read_clipboard_text() -> Option<String> {
     clipboard.get_text().ok()
 }
 
-fn read_wayland_clipboard_text() -> Option<String> {
-    let types_output = std::process::Command::new("wl-paste")
-        .arg("--list-types")
-        .output()
-        .ok()?;
+enum WaylandText {
+    Text(String),
+    NoText,
+    Unavailable,
+}
+
+fn read_wayland_clipboard_text() -> WaylandText {
+    let Ok(types_output) = jcode_env::command("wl-paste").arg("--list-types").output() else {
+        return WaylandText::Unavailable;
+    };
     if !types_output.status.success() {
-        return None;
+        return WaylandText::Unavailable;
     }
 
     let types = String::from_utf8_lossy(&types_output.stdout);
-    let wl_type = preferred_wayland_text_type(&types)?;
-    let output = std::process::Command::new("wl-paste")
+    let Some(wl_type) = preferred_wayland_text_type(&types) else {
+        return WaylandText::NoText;
+    };
+    let Ok(output) = jcode_env::command("wl-paste")
         .args(["--type", wl_type, "--no-newline"])
         .output()
-        .ok()?;
+    else {
+        return WaylandText::Unavailable;
+    };
     if !output.status.success() {
-        return None;
+        return WaylandText::Unavailable;
     }
 
-    String::from_utf8(output.stdout).ok()
+    match String::from_utf8(output.stdout) {
+        Ok(text) => WaylandText::Text(text),
+        Err(_) => WaylandText::NoText,
+    }
 }
 
 fn preferred_wayland_text_type(types: &str) -> Option<&'static str> {
@@ -410,27 +393,6 @@ pub(super) fn handle_paste(app: &mut App, text: String) {
     } else {
         handle_text_paste(app, text);
     }
-}
-
-fn format_dropped_path(path: &std::path::Path, quote_for_batch: bool) -> String {
-    let value = path.to_string_lossy();
-    if quote_for_batch
-        && value
-            .chars()
-            .any(|ch| ch.is_whitespace() || matches!(ch, '\\' | '\'' | '"'))
-    {
-        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        value.into_owned()
-    }
-}
-
-fn dropped_image_files(text: &str) -> Option<Vec<(String, Vec<u8>)>> {
-    let paths = parse_dropped_paths(text)?;
-    paths
-        .into_iter()
-        .map(|path| load_dropped_image(&path))
-        .collect()
 }
 
 /// Terminal emulators normally send file drops as bracketed paste, but some send
@@ -1153,7 +1115,22 @@ pub(super) fn expand_paste_placeholders(app: &App, input: &str) -> String {
 
 pub(super) fn queue_message(app: &mut App) {
     let prepared = take_prepared_input(app);
-    app.queued_messages.push(prepared.expanded);
+    stage_queued_input(app, prepared);
+}
+
+pub(super) fn stage_queued_input(app: &mut App, prepared: PreparedInput) {
+    let mut text = prepared.expanded;
+    offset_image_markers(&mut text, prepared.images.len(), app.queued_images.len());
+    app.queued_messages.push(text);
+    app.queued_images.extend(prepared.images);
+}
+
+pub(super) fn offset_image_markers(text: &mut String, count: usize, offset: usize) {
+    if offset > 0 {
+        for i in (1..=count).rev() {
+            *text = text.replace(&format!("[image {i}]"), &format!("[image {}]", offset + i));
+        }
+    }
 }
 
 /// True for composer text that runs as a client command rather than a prompt:
@@ -1274,7 +1251,11 @@ pub(super) fn retrieve_pending_message_for_edit(app: &mut App) -> bool {
         had_pending = true;
     }
     if !app.queued_messages.is_empty() {
-        parts.extend(std::mem::take(&mut app.queued_messages));
+        for mut text in std::mem::take(&mut app.queued_messages) {
+            offset_image_markers(&mut text, app.queued_images.len(), app.pending_images.len());
+            parts.push(text);
+        }
+        app.pending_images.append(&mut app.queued_images);
         if !app.has_queued_followups() {
             app.pending_queued_dispatch = false;
         }
@@ -1447,6 +1428,10 @@ impl App {
             return false;
         }
         if self.guardrail_stops_exhausted_at_turn_end() {
+            self.stop_timed_loop();
+            if !self.auto_poke_incomplete_todos && self.overnight_auto_poke.is_none() {
+                self.show_local_poke_skip("the provider repeatedly refused the request");
+            }
             self.stop_auto_continuation_after_guardrail();
             return false;
         }
@@ -1454,12 +1439,21 @@ impl App {
         // makes its dispatch safety check see new unsent work and cancel the
         // transfer, even though the user did not submit anything else.
         if self.cloud_handoff_blocks_work() {
+            self.show_local_poke_skip("a cloud handoff is in progress");
             return false;
         }
         // The user's own next prompt goes first. A poke queued now would be
         // merged into it (or sent ahead of it) after an Esc redirect.
         if self.has_pending_user_followup() {
+            self.show_local_poke_skip("your queued message goes first");
             return false;
+        }
+        if self.timed_loop.is_some() {
+            if !final_response_delivered || self.all_open_todos_are_paused() {
+                self.stop_timed_loop();
+            } else {
+                return self.queue_loop_turn();
+            }
         }
         if self.is_remote {
             // Ordinary todo follow-ups belong to the daemon. Explicit local
@@ -1467,13 +1461,22 @@ impl App {
             // campaign ownership is migrated as well.
             return self.schedule_overnight_poke_followup_if_needed();
         }
-        if self.all_open_todos_are_paused() {
-            self.last_auto_poke_fingerprint = None;
-            self.auto_poke_attempts = 0;
-            return false;
-        }
         self.schedule_auto_poke_followup_after_response(final_response_delivered)
-            || self.schedule_overnight_poke_followup_if_needed()
+            || (!self.all_open_todos_are_paused()
+                && self.schedule_overnight_poke_followup_if_needed())
+    }
+
+    fn show_local_poke_skip(&mut self, reason: &str) {
+        // Connected clients receive the daemon's decision. Playback never
+        // consults live todo state or adds notices to a recorded turn.
+        if !self.is_remote && !self.is_replay && !crate::tui::is_ssh_remote() {
+            let open = super::commands::incomplete_poke_todos(self);
+            if !open.is_empty() {
+                self.push_display_message(DisplayMessage::system(format!(
+                    "Auto-poke skipped: {reason}."
+                )));
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1508,47 +1511,99 @@ impl App {
         // the all-complete branch never runs for an agent that adds open work
         // straight afterwards. Re-arm before the guard below, otherwise one
         // breaker trip silences auto-poke for the rest of the session.
-        if self.auto_poke_default_on {
-            let has_open_work = super::commands::poke_todos(self)
-                .iter()
-                .any(super::commands::is_incomplete_poke_todo);
-            if has_open_work {
-                self.auto_poke_incomplete_todos = true;
-            }
+        let todos = super::commands::poke_todos(self);
+        let has_open_work = todos.iter().any(super::commands::is_incomplete_poke_todo);
+        if self.auto_poke_default_on && has_open_work {
+            self.auto_poke_incomplete_todos = true;
         }
-        if !self.auto_poke_incomplete_todos
-            || self.pending_queued_dispatch
-            || self.pending_turn
-            || self.has_queued_followups()
-        {
+        let unavailable = if !self.auto_poke_incomplete_todos {
+            Some("auto-poke is off. Use /poke on to enable it")
+        } else if self.pending_turn {
+            Some("another turn is pending")
+        } else if self.pending_queued_dispatch || self.has_queued_followups() {
+            Some("a follow-up is already queued")
+        } else {
+            None
+        };
+        if let Some(reason) = unavailable {
+            if has_open_work {
+                self.push_display_message(DisplayMessage::system(format!(
+                    "Auto-poke skipped: {reason}."
+                )));
+            }
             return false;
         }
 
-        let todos = super::commands::poke_todos(self);
-        let incomplete: Vec<_> = todos
-            .iter()
-            .filter(|todo| super::commands::is_incomplete_poke_todo(todo))
-            .filter(|todo| !self.todo_is_paused_for_auto_followup(todo))
-            .cloned()
-            .collect();
-        if incomplete.is_empty() && todos.iter().any(super::commands::is_incomplete_poke_todo) {
-            // User-only blockers and live waits are neither resistance nor
-            // completion. Do not spend work or assessment review budgets.
-            self.last_auto_poke_fingerprint = None;
-            self.auto_poke_attempts = 0;
-            return false;
-        }
         let todo_session_id = self
             .remote_session_id
             .as_deref()
             .unwrap_or(&self.session.id)
             .to_string();
         let goals = crate::todo::load_goals(&todo_session_id).unwrap_or_default();
+        let mut incomplete = Vec::new();
+        let mut blockers = Vec::new();
+        for todo in todos
+            .iter()
+            .filter(|t| super::commands::is_incomplete_poke_todo(t))
+        {
+            let reason = if let Some(auth) = todo
+                .requires_user_auth
+                .as_ref()
+                .filter(|_| crate::todo::todo_requires_user_auth(todo))
+            {
+                Some(format!("needs your authorization: {}", auth.reason.trim()))
+            } else if let Some(worker) = todo.assigned_to.as_deref().filter(|worker| {
+                *worker != todo_session_id
+                    && self.remote_swarm_members.iter().any(|member| {
+                        member.session_id == *worker
+                            && jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+            }) {
+                Some(format!("worker {worker} is running"))
+            } else if let Some(reason) = crate::todo::todo_cannot_complete_reason(todo, &goals) {
+                Some(format!("goal cannot be completed: {reason}"))
+            } else {
+                todo.waiting_on
+                    .iter()
+                    .find(|task| {
+                        self.running_todo_await_dependency(task)
+                            || self.running_todo_background_dependency(task).is_some()
+                    })
+                    .map(|task| format!("waiting for running task {task}"))
+            };
+            if let Some(reason) = reason {
+                blockers.push(format!("{}: {reason}", todo.content));
+            } else {
+                incomplete.push(todo.clone());
+            }
+        }
+        let delivery_message = incomplete
+            .is_empty()
+            .then(|| crate::todo::undelivered_goal_message(&todos, &goals))
+            .flatten();
+        if delivery_message.is_none()
+            && incomplete.is_empty()
+            && todos.iter().any(super::commands::is_incomplete_poke_todo)
+        {
+            // User-only blockers and live waits are neither resistance nor
+            // completion. Do not spend work or assessment review budgets.
+            self.peer_poke_fingerprint = None;
+            self.push_display_message(DisplayMessage::system(format!(
+                "Auto-poke skipped: {}",
+                blockers.join(". ")
+            )));
+            return false;
+        }
         let plan = crate::todo::load_plan(&todo_session_id).unwrap_or_default();
         let todo_fingerprint =
             serde_json::to_string(&(&todo_session_id, &todos, &plan, &goals)).ok();
         if self.final_response_todo_fingerprint.is_some() {
             if self.final_response_todo_fingerprint == todo_fingerprint {
+                if has_open_work {
+                    self.push_display_message(DisplayMessage::system(
+                        "Auto-poke skipped: the final response already covered this unchanged todo state.",
+                    ));
+                }
                 // Check before timed reviews too: elapsed time alone does not
                 // start a new todo cycle.
                 return false;
@@ -1577,9 +1632,8 @@ impl App {
             // Completing or removing a todo list ends the prior poke cycle. If
             // equivalent work appears later, it is a new cycle and deserves
             // one fresh nudge rather than being mistaken for the old stall.
-            self.last_auto_poke_fingerprint = None;
-            self.auto_poke_attempts = 0;
-            if todos.is_empty() {
+            self.peer_poke_fingerprint = None;
+            if todos.is_empty() && delivery_message.is_none() {
                 // No todo list exists yet for this session. Auto-poke is armed
                 // by default (`features.auto_poke`), so disarming here would
                 // silently kill the feature for the whole session after the
@@ -1588,6 +1642,7 @@ impl App {
                 // simply do nothing this turn.
                 crate::logging::info("AUTO_POKE_DECISION action=idle reason=no_todos incomplete=0");
                 self.todo_final_response_requested = false;
+                self.todo_completion_gate_attempts = 0;
                 self.last_todo_ownership_fingerprint = None;
                 self.todo_gate_digest_delivered = false;
                 return false;
@@ -1609,12 +1664,14 @@ impl App {
                     return true;
                 }
             }
-            let ownership_needs_followup = quality_reviews_enabled
-                && !crate::todo::completed_groups_have_sufficient_delivery(&todos, &goals);
+            let ownership_needs_followup = delivery_message.is_some()
+                || (quality_reviews_enabled
+                    && !crate::todo::completed_groups_have_sufficient_delivery(&todos, &goals));
             let gate_budget_left =
                 self.todo_completion_gate_attempts < Self::TODO_COMPLETION_GATE_MAX_ATTEMPTS;
-            let ownership_message =
-                crate::todo::build_todo_ownership_continuation_message(&todos, &goals);
+            let ownership_message = delivery_message.unwrap_or_else(|| {
+                crate::todo::build_todo_ownership_continuation_message(&todos, &goals)
+            });
             // Only a different actionable gap merits another ownership turn.
             // Reworded evidence, confidence updates and descriptive assessment
             // changes must not re-arm a nudge the agent already received.
@@ -1631,6 +1688,11 @@ impl App {
                 crate::logging::info(
                     "AUTO_POKE_DECISION action=idle reason=unchanged_ownership_assessment",
                 );
+                if has_open_work {
+                    self.push_display_message(DisplayMessage::system(
+                        "Auto-poke skipped: the delivery gap is unchanged after the previous reminder.",
+                    ));
+                }
                 return false;
             }
             if ownership_needs_followup && gate_budget_left {
@@ -1741,22 +1803,13 @@ impl App {
         self.last_todo_ownership_fingerprint = None;
         let fingerprint =
             serde_json::to_string(&incomplete).unwrap_or_else(|_| poke_message.clone());
-        if self.last_auto_poke_fingerprint.as_ref() != Some(&fingerprint) {
-            self.auto_poke_attempts = 0;
-        }
-        if self.auto_poke_attempts >= crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS {
-            crate::logging::info(&format!(
-                "AUTO_POKE_DECISION action=idle reason=unchanged_todos incomplete={}",
-                incomplete.len()
-            ));
+        if self.peer_poke_fingerprint.as_ref() == Some(&fingerprint) {
             return false;
         }
-
-        self.push_display_message(DisplayMessage::system(format!(
-            "👉 {} incomplete todo{}. We poked it for you. /poke off to stop.",
-            incomplete.len(),
-            if incomplete.len() == 1 { "" } else { "s" },
-        )));
+        self.peer_poke_fingerprint = None;
+        self.push_display_message(DisplayMessage::system(
+            crate::todo::followup::incomplete_poke_notice(incomplete.len()),
+        ));
         // Auto-poke previously had no log trail, so a continuation that was
         // queued but never dispatched looked identical in the logs to a silent
         // model. Emit a decision line on every arm so the queue -> send handoff
@@ -1771,8 +1824,6 @@ impl App {
         // Open todos mean the model is still iterating; completion-gate
         // exhaustion should only trip when the gate itself stops moving.
         self.todo_completion_gate_attempts = 0;
-        self.last_auto_poke_fingerprint = Some(fingerprint);
-        self.auto_poke_attempts += 1;
         self.queued_messages.push(poke_message);
         self.pending_queued_dispatch = true;
         true
@@ -1832,12 +1883,11 @@ impl App {
             self.pending_queued_dispatch = false;
         }
         if let Some(fingerprint) = self.current_incomplete_poke_fingerprint()
-            && text.starts_with("You have ")
+            && crate::todo::unwrap_auto_poke_reminder(text).starts_with("You have ")
         {
             // A peer owns continuation for this unchanged state. Do not send
             // competing retries from every attached window.
-            self.last_auto_poke_fingerprint = Some(fingerprint);
-            self.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
+            self.peer_poke_fingerprint = Some(fingerprint);
         }
     }
 
@@ -2168,6 +2218,27 @@ pub(super) fn delete_input_word_back(app: &mut App) {
     app.sync_model_picker_preview_from_input();
 }
 
+pub(super) fn handle_ctrl_alt_word_navigation(
+    app: &mut App,
+    code: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    if modifiers != (KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return false;
+    }
+    match code {
+        KeyCode::Char('h') => {
+            app.cursor_pos = app.find_word_boundary_back();
+            true
+        }
+        KeyCode::Char('l') => {
+            app.cursor_pos = app.find_word_boundary_forward();
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn handle_alt_key(app: &mut App, code: KeyCode) -> bool {
     match code {
         // Alt/Option+Left/Right move by word, matching Alt+B / Alt+F.
@@ -2486,9 +2557,6 @@ pub(super) fn handle_pre_control_shortcuts(
     if app.open_resume_key_matches(code, modifiers) {
         app.record_keybinding_fast(super::shortcut_hints::LearnableAction::Resume);
         app.open_session_picker();
-        if let Some(picker) = app.session_picker_overlay.as_ref() {
-            picker.borrow_mut().activate_search();
-        }
         return true;
     }
     if let Some(direction) = app.model_switch_keys.direction_for(code, modifiers) {
@@ -2526,6 +2594,9 @@ pub(super) fn handle_pre_control_shortcuts(
         return true;
     }
     if app.handle_diff_pane_focus_key(code, modifiers) {
+        return true;
+    }
+    if handle_ctrl_alt_word_navigation(app, code, modifiers) {
         return true;
     }
     if modifiers.contains(KeyModifiers::ALT) && handle_alt_key(app, code) {
@@ -2599,35 +2670,9 @@ pub(super) fn handle_visible_copy_shortcut(
     false
 }
 
-fn visible_copy_shortcut_key(code: KeyCode, modifiers: KeyModifiers) -> Option<char> {
-    if let Some(key) =
-        crate::tui::keybind::shortcut_char_for_macos_option_shift_key(code, modifiers)
-    {
-        return Some(key);
-    }
-
-    let KeyCode::Char(c) = code else {
-        return None;
-    };
-
-    modifiers.contains(KeyModifiers::ALT).then_some(c)
-}
-
-/// Alt+Shift+I toggles inline transcript images between expanded and
-/// collapsed label stubs. Only active when the transcript actually has
-/// inline images, so the chord stays inert otherwise.
-fn handle_inline_image_toggle_shortcut(app: &mut App, key: char) -> bool {
-    if !key.eq_ignore_ascii_case(&'i') {
-        return false;
-    }
-    use crate::tui::TuiState as _;
-    if app.side_pane_images_signature().0 == 0 {
-        return false;
-    }
-    app.record_copy_badge_key_press('i');
-    app.toggle_inline_images();
-    true
-}
+#[path = "image_shortcuts.rs"]
+mod image_shortcuts;
+use image_shortcuts::{handle_inline_image_toggle_shortcut, visible_copy_shortcut_key};
 
 pub(super) fn handle_expand_edit_badge_shortcut(app: &mut App, key: char) -> bool {
     if !key.eq_ignore_ascii_case(&'e') {
@@ -3922,6 +3967,7 @@ impl App {
         // Remember the typed prompt so we can restore it to the input box if this
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
         self.last_submitted_input = Some(raw_input.clone());
+        self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;
 
@@ -4072,14 +4118,11 @@ impl App {
                     &combined,
                     self.provider.reasoning_effort().as_deref(),
                 );
-                self.add_provider_message(Message::user(&combined));
-                self.session.add_message(
-                    Role::User,
-                    vec![ContentBlock::Text {
-                        text: combined.clone(),
-                        cache_control: None,
-                    }],
-                );
+                let message =
+                    Message::user_with_images(&combined, std::mem::take(&mut self.queued_images));
+                self.session
+                    .add_message(Role::User, message.content.to_vec());
+                self.add_provider_message(message);
             }
             self.append_turn_system_reminder(turn_reminder);
             self.session_save_pending = true;

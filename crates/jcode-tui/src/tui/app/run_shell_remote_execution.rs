@@ -34,7 +34,10 @@ impl App {
             // Each pass connects afresh, possibly to an older server. Poll
             // todos again until this server shows that it pushes them.
             self.remote_todos_pushed = false;
-            if self.display_messages.is_empty() {
+            // On the first iteration only, initialize the startup phase if not already set.
+            // After the first connection attempt, `connect_with_retry` manages the phase
+            // (StartingServer, Reconnecting, etc.) and we must not overwrite it here.
+            if remote_state.reconnect_attempts == 0 && self.display_messages.is_empty() {
                 if self.server_spawning {
                     self.set_remote_startup_phase(super::super::RemoteStartupPhase::StartingServer);
                 } else {

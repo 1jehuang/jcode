@@ -1,14 +1,26 @@
+#![deny(unsafe_code)]
 use chrono::{DateTime, Utc};
 use jcode_provider_gemini::CodeAssistGenerateResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-/// Known-good model id used when the backend default is unknown. The literal
-/// alias `"default"` is rejected by `generateContent` with HTTP 404, so we must
-/// always resolve it to a real model id before issuing a request.
-pub const DEFAULT_FALLBACK_MODEL: &str = "gemini-3-flash";
+/// Default Antigravity model id (`gemini-4-neon-low`) used when resolving the
+/// literal `"default"` alias or when no live catalog has been fetched yet. The
+/// literal alias `"default"` is rejected by `generateContent` with HTTP 404, so
+/// we must always resolve it to a real model id before issuing a request.
+pub const DEFAULT_FALLBACK_MODEL: &str = "gemini-4-neon-low";
 pub const AVAILABLE_MODELS: &[&str] = &[
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-high",
+    "gemini-4-argon-low",
+    "gemini-4-argon-medium",
+    "gemini-4-argon-high",
     "claude-opus-4-6-thinking",
     "claude-sonnet-4-6",
     "gemini-3.1-pro-high",
@@ -32,7 +44,10 @@ pub const DEFAULT_ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
 /// environments that need a different Cloud Code host.
 pub const ENDPOINT_ENV: &str = "JCODE_ANTIGRAVITY_ENDPOINT";
 const VERSION_ENV: &str = "JCODE_ANTIGRAVITY_VERSION";
-pub const ANTIGRAVITY_VERSION: &str = "1.18.3";
+pub const ANTIGRAVITY_VERSION: &str = "2.30.0";
+// Google gates the Gemini 4 catalog (Neon, Argon, Hydrogen tiers) on the Hub
+// client identity: `antigravity/<v>` gets the legacy free catalog and 404s on
+// `gemini-4-neon-*`, while `antigravity/hub/<v>` gets the full paid catalog.
 pub const X_GOOG_API_CLIENT: &str = "google-cloud-sdk vscode_cloudshelleditor/0.1";
 const CATALOG_REFRESH_TTL_HOURS: i64 = 6;
 
@@ -47,7 +62,7 @@ const CATALOG_REFRESH_TTL_HOURS: i64 = 6;
 /// host would fail request construction with an opaque `reqwest` builder
 /// error. See [`is_valid_endpoint_base`].
 pub fn antigravity_endpoint() -> String {
-    std::env::var(ENDPOINT_ENV)
+    jcode_env::var(ENDPOINT_ENV)
         .ok()
         .map(|value| value.trim().trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty())
@@ -79,6 +94,15 @@ pub fn fetch_models_api_url() -> String {
 /// Full URL for the `generateContent` RPC against the resolved endpoint.
 pub fn generate_content_api_url() -> String {
     format!("{}/v1internal:generateContent", antigravity_endpoint())
+}
+
+/// Full URL for the SSE streaming `streamGenerateContent` RPC against the
+/// resolved endpoint.
+pub fn stream_generate_content_api_url() -> String {
+    format!(
+        "{}/v1internal:streamGenerateContent?alt=sse",
+        antigravity_endpoint()
+    )
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -197,7 +221,7 @@ pub fn metadata_platform() -> &'static str {
 }
 
 pub fn antigravity_version() -> String {
-    std::env::var(VERSION_ENV)
+    jcode_env::var(VERSION_ENV)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -206,11 +230,11 @@ pub fn antigravity_version() -> String {
 
 pub fn antigravity_user_agent() -> String {
     if cfg!(target_os = "windows") {
-        format!("antigravity/{} windows/amd64", antigravity_version())
+        format!("antigravity/hub/{} windows/amd64", antigravity_version())
     } else if cfg!(target_arch = "aarch64") {
-        format!("antigravity/{} darwin/arm64", antigravity_version())
+        format!("antigravity/hub/{} darwin/arm64", antigravity_version())
     } else {
-        format!("antigravity/{} darwin/amd64", antigravity_version())
+        format!("antigravity/hub/{} darwin/amd64", antigravity_version())
     }
 }
 
@@ -477,7 +501,8 @@ pub fn is_retryable_empty_turn(response: &CodeAssistGenerateResponse) -> bool {
         .map(|content| {
             content.parts.iter().any(|part| {
                 part.function_call.is_some()
-                    || part.text.as_deref().is_some_and(|text| !text.is_empty())
+                    || (!part.is_thought()
+                        && part.text.as_deref().is_some_and(|text| !text.is_empty()))
             })
         })
         .unwrap_or(false);
@@ -508,19 +533,11 @@ pub fn is_pseudo_tool_call_turn(response: &CodeAssistGenerateResponse) -> bool {
         .and_then(|candidate| candidate.content.as_ref())
         .is_some_and(|content| {
             content.parts.iter().any(|part| {
-                let Some(text) = part.text.as_deref() else {
-                    return false;
-                };
-                let Some(call) = text.trim_start().strip_prefix("[previous tool call]") else {
-                    return false;
-                };
-                let call = call.trim_start();
-                let name_len = call
-                    .chars()
-                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
-                    .map(char::len_utf8)
-                    .sum::<usize>();
-                name_len > 0 && call[name_len..].trim_start().starts_with('(')
+                !part.is_thought()
+                    && part
+                        .text
+                        .as_deref()
+                        .is_some_and(jcode_provider_gemini::stream::is_pseudo_tool_call_text)
             })
         })
 }
@@ -671,9 +688,7 @@ mod endpoint_tests {
     #[test]
     fn antigravity_endpoint_defaults_to_daily_host() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
         assert_eq!(antigravity_endpoint(), DEFAULT_ENDPOINT);
         assert_eq!(
             fetch_models_api_url(),
@@ -688,80 +703,56 @@ mod endpoint_tests {
     #[test]
     fn antigravity_endpoint_honors_env_override_and_trims_trailing_slash() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(ENDPOINT_ENV, " https://example.googleapis.com/ ");
-        }
+        jcode_env::set_var(ENDPOINT_ENV, " https://example.googleapis.com/ ");
         assert_eq!(antigravity_endpoint(), "https://example.googleapis.com");
         assert_eq!(
             fetch_models_api_url(),
             "https://example.googleapis.com/v1internal:fetchAvailableModels"
         );
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 
     #[test]
     fn antigravity_endpoint_ignores_blank_env_override() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(ENDPOINT_ENV, "   ");
-        }
+        jcode_env::set_var(ENDPOINT_ENV, "   ");
         assert_eq!(antigravity_endpoint(), DEFAULT_ENDPOINT);
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 
     #[test]
     fn antigravity_endpoint_falls_back_on_scheme_less_override() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(ENDPOINT_ENV, "example.googleapis.com");
-        }
+        jcode_env::set_var(ENDPOINT_ENV, "example.googleapis.com");
         assert_eq!(antigravity_endpoint(), DEFAULT_ENDPOINT);
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 
     #[test]
     fn antigravity_endpoint_falls_back_on_override_with_query_string() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(
-                ENDPOINT_ENV,
-                "https://example.googleapis.com?not=a-base-url",
-            );
-        }
+        jcode_env::set_var(
+            ENDPOINT_ENV,
+            "https://example.googleapis.com?not=a-base-url",
+        );
         assert_eq!(antigravity_endpoint(), DEFAULT_ENDPOINT);
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 
     #[test]
     fn antigravity_endpoint_falls_back_on_override_with_fragment() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(ENDPOINT_ENV, "https://example.googleapis.com#frag");
-        }
+        jcode_env::set_var(ENDPOINT_ENV, "https://example.googleapis.com#frag");
         assert_eq!(antigravity_endpoint(), DEFAULT_ENDPOINT);
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 
     #[test]
     fn antigravity_endpoint_accepts_valid_http_override() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(ENDPOINT_ENV, "http://localhost:8080");
-        }
+        jcode_env::set_var(ENDPOINT_ENV, "http://localhost:8080");
         assert_eq!(antigravity_endpoint(), "http://localhost:8080");
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 
     fn sample_catalog(endpoint: Option<&str>) -> PersistedCatalog {
@@ -787,18 +778,14 @@ mod endpoint_tests {
     #[test]
     fn catalog_with_no_recorded_endpoint_matches_any_current_endpoint() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
         assert!(catalog_matches_current_endpoint(&sample_catalog(None)));
     }
 
     #[test]
     fn catalog_stamped_with_current_endpoint_matches() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
         assert!(catalog_matches_current_endpoint(&sample_catalog(Some(
             DEFAULT_ENDPOINT
         ))));
@@ -807,15 +794,11 @@ mod endpoint_tests {
     #[test]
     fn catalog_stamped_with_stale_endpoint_does_not_match_after_override() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var(ENDPOINT_ENV, "https://example.googleapis.com");
-        }
+        jcode_env::set_var(ENDPOINT_ENV, "https://example.googleapis.com");
         // Cached from the old default before the override was set.
         assert!(!catalog_matches_current_endpoint(&sample_catalog(Some(
             DEFAULT_ENDPOINT
         ))));
-        unsafe {
-            std::env::remove_var(ENDPOINT_ENV);
-        }
+        jcode_env::remove_var(ENDPOINT_ENV);
     }
 }

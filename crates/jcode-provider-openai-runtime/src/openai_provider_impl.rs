@@ -3,73 +3,21 @@ use super::openai_stream_runtime::{
     recover_opaque_ws_rejection, stream_response, stream_response_websocket_persistent,
     try_persistent_ws_continuation,
 };
+use super::response_request::canonical_request_fields;
 use super::*;
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
+
+#[cfg(test)]
+#[path = "openai_canonical_logging_tests.rs"]
+mod canonical_logging_tests;
 
 /// Whether a model catalog fetch error is an auth rejection (401/403) that a
 /// token force-refresh may fix, as opposed to a network/server failure.
 fn catalog_error_is_auth_rejection(err: &anyhow::Error) -> bool {
     err.downcast_ref::<jcode_base::provider::ModelCatalogHttpStatus>()
         .is_some_and(|status| status.0 == 401 || status.0 == 403)
-}
-
-#[cfg(test)]
-#[test]
-fn borrowed_request_fingerprint_fields_match_owned_fields() {
-    use jcode_provider_core::fingerprint::stable_hash_json;
-
-    fn fingerprint(value: &Value) -> (u64, usize) {
-        (
-            stable_hash_json(value),
-            serde_json::to_vec(value).unwrap().len(),
-        )
-    }
-
-    for request in [
-        serde_json::json!({}),
-        serde_json::json!({"tools": null, "instructions": null}),
-        serde_json::json!({"tools": [], "instructions": ""}),
-        serde_json::json!({"tools": [{"name": "read", "schema": {"type": "object"}}], "instructions": "日本語\n"}),
-        serde_json::json!({"tools": {"unexpected": true}, "instructions": ["structured"]}),
-    ] {
-        let owned_tools = request
-            .get("tools")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!([]));
-        let owned_instructions = request.get("instructions").cloned();
-        let empty_tools = serde_json::json!([]);
-        let borrowed_tools = request.get("tools").unwrap_or(&empty_tools);
-        let borrowed_instructions = request.get("instructions");
-        assert_eq!(fingerprint(borrowed_tools), fingerprint(&owned_tools));
-        assert_eq!(
-            borrowed_instructions.map(fingerprint),
-            owned_instructions.as_ref().map(fingerprint)
-        );
-        // Full requests fall back to the caller's tool count, continuations to zero.
-        for fallback_count in [0, 7] {
-            assert_eq!(
-                borrowed_tools
-                    .as_array()
-                    .map(Vec::len)
-                    .unwrap_or(fallback_count),
-                owned_tools
-                    .as_array()
-                    .map(Vec::len)
-                    .unwrap_or(fallback_count)
-            );
-        }
-        if let Some(tools) = request.get("tools") {
-            assert!(std::ptr::eq(borrowed_tools, tools));
-        } else {
-            assert_eq!(borrowed_tools, &serde_json::json!([]));
-        }
-        assert_eq!(
-            borrowed_instructions.is_some(),
-            request.get("instructions").is_some()
-        );
-    }
 }
 
 #[async_trait]
@@ -216,8 +164,14 @@ impl Provider for OpenAIProvider {
                 native_web_search::downgrade_web_search_calls(&mut input);
             }
         }
+        let mut request = self.response_request(input, tools, system).await;
+        Self::apply_codex_budget(&mut request, messages);
+        let input = request["input"]
+            .as_array()
+            .context("OpenAI request input is not an array")?;
+        // The builder can prepend a developer item. The continuation cursor
+        // must count the same wire items that are hashed for prefix checks.
         let input_item_count = input.len();
-        let request = self.response_request(&input, tools, system).await;
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
@@ -229,7 +183,8 @@ impl Provider for OpenAIProvider {
             .transport_mode
             .try_read()
             .map(|g| *g)
-            .unwrap_or(OpenAITransportMode::HTTPS);
+            .unwrap_or(OpenAITransportMode::HTTPS)
+            .for_request(&request);
         let use_websocket_transport = match transport_mode_snapshot {
             OpenAITransportMode::HTTPS => false,
             OpenAITransportMode::WebSocket => true,
@@ -262,29 +217,16 @@ impl Provider for OpenAIProvider {
             .as_array()
             .map(|tools| tools.len())
             .unwrap_or(tools.len());
-        let canonical_payload = serde_json::json!({
-            "model": request.get("model"),
-            "instructions": request.get("instructions"),
-            "input": &input,
-            "tools": request.get("tools"),
-            "tool_choice": request.get("tool_choice"),
-            "parallel_tool_calls": request.get("parallel_tool_calls"),
-            "reasoning": request.get("reasoning"),
-            "context_management": request.get("context_management"),
-            "include": request.get("include"),
-            "service_tier": request.get("service_tier"),
-            "prompt_cache_key": request.get("prompt_cache_key"),
-            "prompt_cache_retention": request.get("prompt_cache_retention"),
-        });
+        let canonical_fields = canonical_request_fields(&request);
         let prompt_cache_key_hash = request
             .get("prompt_cache_key")
             .map(jcode_provider_core::fingerprint::stable_hash_json);
-        jcode_provider_core::fingerprint::log_provider_canonical_input(
+        jcode_provider_core::fingerprint::log_provider_canonical_input_fields(
             "openai",
             &model_id,
             "openai_responses_full",
-            &canonical_payload,
-            &input,
+            &canonical_fields,
+            input,
             request_instructions,
             Some(request_tools),
             Some(request_tool_count),
@@ -386,6 +328,18 @@ impl Provider for OpenAIProvider {
 
         tokio::spawn(async move {
             let stream_task = async move {
+                let Some(input) = request["input"].as_array() else {
+                    if tx
+                        .send(Err(anyhow::anyhow!("OpenAI request input is not an array")))
+                        .await
+                        .is_err()
+                    {
+                        jcode_base::logging::debug(
+                            "OpenAI stream consumer closed before request validation error could be delivered",
+                        );
+                    }
+                    return;
+                };
                 let mut retry_diagnostics =
                     super::openai_retry_diagnostics::OpenAIRetryDiagnostics::default();
                 // Attempt persistent WebSocket continuation first
@@ -401,7 +355,7 @@ impl Provider for OpenAIProvider {
                             &persistent_ws,
                             &credentials,
                             &request,
-                            &input,
+                            input,
                             input_item_count,
                             &attempt_tx,
                         ),
@@ -487,11 +441,6 @@ impl Provider for OpenAIProvider {
                         }
                     }
                 }
-
-                // The retry request already owns the full input. The separate
-                // array is needed only for the continuation attempt above, not
-                // throughout a fresh HTTPS/WS response or its retries.
-                drop(input);
 
                 // Normal path: fresh connection with full input (with retry logic)
                 let mut last_error = None;
@@ -603,7 +552,7 @@ impl Provider for OpenAIProvider {
                         stream_response_websocket_persistent(
                             Arc::clone(&credentials),
                             account_label.clone(),
-                            request.clone(),
+                            &request,
                             attempt_tx,
                             Arc::clone(&persistent_ws),
                             input_item_count,
@@ -994,11 +943,12 @@ impl Provider for OpenAIProvider {
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let requested = effort.trim().to_ascii_lowercase();
         if !requested.is_empty()
+            && requested != "persistent"
             && jcode_provider_core::canonical_reasoning_effort(&requested).is_none()
             && !jcode_base::prompt::is_swarm_effort(&requested)
         {
             anyhow::bail!(
-                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|swarm",
+                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm",
                 effort
             );
         }
@@ -1050,15 +1000,7 @@ impl Provider for OpenAIProvider {
             .read()
             .map(|efforts| efforts.get(&model).cloned())
             .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
-        if let Some(advertised) = advertised {
-            let mut efforts: Vec<&'static str> = advertised
-                .iter()
-                .filter_map(|effort| jcode_provider_core::canonical_reasoning_effort(effort))
-                .collect();
-            efforts.push("swarm");
-            return efforts;
-        }
-        jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
+        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.as_deref())
     }
 
     fn service_tier(&self) -> Option<String> {

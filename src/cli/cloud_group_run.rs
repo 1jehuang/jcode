@@ -136,7 +136,7 @@ pub(crate) fn run_migrate(
                 repo: None,
                 env: ENV_ALLOWLIST
                     .iter()
-                    .filter_map(|key| match std::env::var(key) {
+                    .filter_map(|key| match jcode_env::var(key) {
                         Ok(value) => Some(Ok((key.to_string(), value))),
                         Err(std::env::VarError::NotPresent) => None,
                         Err(std::env::VarError::NotUnicode(_)) => Some(Err(anyhow::anyhow!(

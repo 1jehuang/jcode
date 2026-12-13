@@ -35,13 +35,13 @@ pub(crate) struct EnvVarGuard {
 
 impl EnvVarGuard {
     pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     pub(crate) fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
         Self { key, previous }
     }
@@ -981,7 +981,7 @@ fn max_tokens_env_overrides_profile_default() {
 #[test]
 fn test_configured_api_base_accepts_https() {
     let _lock = ENV_LOCK.lock();
-    let prev = std::env::var("JCODE_OPENROUTER_API_BASE").ok();
+    let prev = jcode_env::var("JCODE_OPENROUTER_API_BASE").ok();
     jcode_base::env::set_var(
         "JCODE_OPENROUTER_API_BASE",
         "https://api.groq.com/openai/v1/",
@@ -997,7 +997,7 @@ fn test_configured_api_base_accepts_https() {
 #[test]
 fn test_configured_api_base_rejects_insecure_http_remote() {
     let _lock = ENV_LOCK.lock();
-    let prev = std::env::var("JCODE_OPENROUTER_API_BASE").ok();
+    let prev = jcode_env::var("JCODE_OPENROUTER_API_BASE").ok();
     jcode_base::env::set_var("JCODE_OPENROUTER_API_BASE", "http://example.com/v1");
     assert_eq!(configured_api_base(), DEFAULT_API_BASE);
     if let Some(value) = prev {
@@ -1179,7 +1179,7 @@ fn autodetected_profile_seeds_default_model_and_cache_namespace() {
     let provider = OpenRouterProvider::new().expect("provider");
     assert_eq!(provider.model.blocking_read().clone(), "glm-4.5");
     assert_eq!(
-        std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
+        jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE")
             .ok()
             .as_deref(),
         Some("zai")
@@ -1541,8 +1541,8 @@ fn openrouter_chat_request_sends_unified_reasoning_effort() {
 }
 
 fn live_openrouter_models() -> Vec<String> {
-    std::env::var("JCODE_LIVE_OPENROUTER_MODELS")
-        .or_else(|_| std::env::var("JCODE_OPENROUTER_MODEL"))
+    jcode_env::var("JCODE_LIVE_OPENROUTER_MODELS")
+        .or_else(|_| jcode_env::var("JCODE_OPENROUTER_MODEL"))
         .unwrap_or_else(|_| "anthropic/claude-sonnet-4.6".to_string())
         .split([',', '\n'])
         .map(str::trim)
@@ -1593,9 +1593,9 @@ async fn live_openrouter_unified_reasoning_smoke() -> Result<()> {
     };
 
     let models = live_openrouter_models();
-    let effort = std::env::var("JCODE_LIVE_OPENROUTER_REASONING_EFFORT")
+    let effort = jcode_env::var("JCODE_LIVE_OPENROUTER_REASONING_EFFORT")
         .unwrap_or_else(|_| "low".to_string());
-    let max_tokens = std::env::var("JCODE_LIVE_OPENROUTER_MAX_TOKENS")
+    let max_tokens = jcode_env::var("JCODE_LIVE_OPENROUTER_MAX_TOKENS")
         .ok()
         .and_then(|value| value.trim().parse::<u32>().ok())
         .unwrap_or(1024);

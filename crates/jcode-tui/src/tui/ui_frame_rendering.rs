@@ -29,6 +29,7 @@ impl BodyCacheState {
                     && entry.key.swarm_members_signature == key.swarm_members_signature
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|(_, entry)| entry.msg_count)
             .map(|(idx, entry)| (false, idx, entry.msg_count));
@@ -54,6 +55,7 @@ impl BodyCacheState {
                     && entry.key.swarm_members_signature == key.swarm_members_signature
                     && entry.key.latex_rendering == key.latex_rendering
                     && entry.key.show_link_urls == key.show_link_urls
+                    && entry.key.last_response_age_label == key.last_response_age_label
             })
             .max_by_key(|(_, entry)| entry.msg_count)
             .map(|(idx, entry)| (true, idx, entry.msg_count));

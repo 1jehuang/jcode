@@ -59,7 +59,7 @@ fn swarm_file_lock(swarm_id: &str) -> Arc<StdMutex<()>> {
 
 fn dormant_plan_retention() -> Duration {
     Duration::from_secs(
-        std::env::var("JCODE_SWARM_DORMANT_PLAN_RETENTION_SECS")
+        jcode_env::var("JCODE_SWARM_DORMANT_PLAN_RETENTION_SECS")
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .filter(|value| *value > 0)
@@ -157,7 +157,7 @@ fn state_dir() -> PathBuf {
 /// resolver; otherwise use a process-local temp directory.
 #[cfg(test)]
 fn state_dir() -> PathBuf {
-    if std::env::var_os("JCODE_RUNTIME_DIR").is_some() {
+    if jcode_env::var_os("JCODE_RUNTIME_DIR").is_some() {
         storage::durable_state_dir().join(SWARM_STATE_DIR)
     } else {
         std::env::temp_dir()

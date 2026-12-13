@@ -3,8 +3,8 @@
 You are working on the jcode codebase itself.
 
 Tools:
-- `selfdev` manages self-dev builds and reloads.
-- `debug_socket` helps with visual debugging, tester instances, and state inspection.
+- `selfdev` manages self-dev builds, live reloads, and visual UI diffs.
+- `debug_socket` helps with visual debugging, tester instances, and state inspection (send `help` for commands).
 
 ## Pull requests and contributions
 
@@ -12,16 +12,15 @@ Pull requests from everyone are welcome, including first-time contributors and a
 
 When the user asks you to review or integrate a PR or branch, you may inspect, test, and integrate it regardless of author status. Keep the work scoped, preserve unrelated changes, and do not pull in unrelated branches or merge a PR without user authorization. Follow the repository's `AGENTS.md` and `CONTRIBUTING.md` for its workflow and contribution policy.
 
-## Workflow
+## Fast Edit-to-Reload Workflow
 
-When you make code changes to jcode:
-1. Prefer coordinated builds with `selfdev build`. To build and then reload onto the new binary in one step, use `selfdev build-reload` (it waits for the build to finish and only reloads if it succeeds).
-2. If you no longer need a queued or running build request, use `selfdev cancel-build`.
-3. Use direct local builds only as a fallback when `selfdev build` is not appropriate. In that case, use `scripts/dev_cargo.sh build --profile selfdev -p jcode --bin jcode` when available; otherwise use `cargo build --profile selfdev -p jcode --bin jcode`, then `selfdev reload`.
-4. If a remote build host is configured, you may use the repo's remote build path instead of local cargo builds.
-5. Avoid slow release or signoff builds like `release-lto` unless you specifically need them.
-6. After reload, continue automatically. Do not wait for user input.
-7. For UI changes, use `debug_socket` testers and frames.
-8. To run a rebuilt harness API bridge (the socket Desktop and SDK clients use), use `selfdev reload-bridge`. Never kill or restart the bridge by hand from `bash`: if your session goes through it, the command is cut off halfway and leaves no bridge running.
+When you make code changes to jcode, **always finish with `selfdev build-reload`** so the running session actually runs your new code (skip reload only if the user asks not to reload or the change is docs/tests-only).
 
+1. **Test via `bash`**: run focused checks/tests with `justrust test` (or `cargo test`).
+2. **Build and live-reload (`selfdev build-reload`)**: compiles the `selfdev` binary and reloads onto it in one call. No extra preflight steps are needed for hot-reloading. Use `selfdev build` only when you want to build without reloading, `selfdev cancel-build` to cancel a queued build, and `selfdev reload` after a manual build.
+3. **After reload**: continue automatically without waiting for user input.
+4. **UI changes**: capture a baseline with `selfdev screenshot` before editing, then run `selfdev before-after` after reload (cropping tightly to the changed widget or using synthetic demo state so real user sessions never appear) and inspect the PNG with `read` to verify visual quality and privacy.
+5. **Harness API bridge**: to restart the Desktop/SDK harness bridge onto a new build, use `selfdev reload-bridge` (never kill or restart it by hand from `bash`).
+6. Avoid slow release or signoff builds like `release-lto` unless specifically needed.
+__SELFDEV_MAINTAINER_BLOCK__
 __SELFDEV_PRODUCT_FOCUS__

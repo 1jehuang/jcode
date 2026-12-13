@@ -26,24 +26,9 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 type ClientConnections = Arc<RwLock<HashMap<String, ClientConnectionInfo>>>;
 
-/// Serialize spawn admission through member registration within one swarm.
-/// Without a reservation or lock, many recursive agents can all observe the same
-/// free slot and burst past the configured limit before any child is registered.
-/// Weak entries avoid retaining locks for swarms that are no longer active.
-fn spawn_admission_lock(swarm_id: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<StdMutex<HashMap<String, Weak<Mutex<()>>>>> = OnceLock::new();
-    let locks = LOCKS.get_or_init(|| StdMutex::new(HashMap::new()));
-    let mut locks = locks
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    locks.retain(|_, lock| lock.strong_count() > 0);
-    if let Some(lock) = locks.get(swarm_id).and_then(Weak::upgrade) {
-        return lock;
-    }
-    let lock = Arc::new(Mutex::new(()));
-    locks.insert(swarm_id.to_string(), Arc::downgrade(&lock));
-    lock
-}
+#[path = "spawn_admission.rs"]
+mod spawn_admission;
+use spawn_admission::spawn_admission_lock;
 
 /// Look up the most recent terminal env snapshot for the live client connection
 /// driving `session_id`, so spawn hooks target that client's terminal instead
@@ -1000,6 +985,13 @@ pub(super) async fn handle_comm_stop(
     let (removed_swarm_id, removed_name) = {
         let mut members = swarm_members.write().await;
         if let Some(member) = members.remove(&target_session) {
+            if let Some(swarm) = &member.swarm_id {
+                super::swarm_mutation_state::record_explicit_stop(
+                    swarm,
+                    &target_session,
+                    member.friendly_name.as_deref(),
+                );
+            }
             (member.swarm_id, member.friendly_name)
         } else {
             (None, None)

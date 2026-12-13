@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use std::sync::Arc;
 
 /// A soft interrupt message queued for injection at the next safe point.
@@ -15,6 +16,7 @@ pub struct SoftInterruptMessage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoftInterruptSource {
+    JarvisUser,
     User,
     System,
     BackgroundTask,

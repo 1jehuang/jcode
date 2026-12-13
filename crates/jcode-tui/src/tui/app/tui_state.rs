@@ -1,3 +1,7 @@
+#[path = "tui_state_snapshot_policy.rs"]
+mod snapshot_policy;
+use snapshot_policy::{reusable_context_snapshot, startup_usage_slot_pending};
+
 use super::*;
 #[path = "tui_state_widget_usage.rs"]
 mod widget_usage;
@@ -9,43 +13,7 @@ use std::time::Duration;
 
 const CONTEXT_SNAPSHOT_TTL: Duration = Duration::from_millis(250);
 
-/// Remote transcript and prompt inputs are versioned by server-event handling.
-/// Expiring an unchanged remote snapshot only rescans the same history and
-/// serializes every tool input again. Local state retains the short TTL since
-/// provider/compaction inputs can change outside display-message revisions.
-fn reusable_context_snapshot<'a>(
-    app: &App,
-    age: Duration,
-    cached: &'a CachedContextSnapshot,
-    session_key: &str,
-    message_count: usize,
-    compaction: (usize, usize, bool),
-) -> Option<&'a crate::tui::ContextSnapshot> {
-    ((app.is_remote || age < CONTEXT_SNAPSHOT_TTL)
-        && cached.session_key == session_key
-        && cached.is_remote == app.is_remote
-        && cached.display_messages_version == app.display_messages_version
-        && cached.context_revision == app.context_revision
-        && cached.message_count == message_count
-        && (
-            cached.compaction_count,
-            cached.compaction_summary_chars,
-            cached.is_compacting,
-        ) == compaction)
-        .then_some(&cached.snapshot)
-}
-
 const REMOTE_STARTUP_HEADER_DEBOUNCE: Duration = Duration::from_millis(400);
-
-fn startup_usage_slot_pending(
-    is_remote: bool,
-    runtime_pending: bool,
-    usage_received: bool,
-) -> bool {
-    // Cached account rows can arrive before History binds this session to an
-    // account. Keep the sidebar slot until both pieces are authoritative.
-    is_remote && (runtime_pending || !usage_received)
-}
 
 /// How long a routine `LoadingSession` phase may keep showing the known model
 /// hint before the header falls back to the "loading session…" label. History
@@ -143,9 +111,11 @@ fn remote_oauth_widget_usage(
             .map(crate::tui::app::helpers::mask_email),
         primary_limit_label: snapshot.five_hour_ratio.and(snapshot.primary_label.clone()),
         five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
-        // The wire snapshot has one reset timestamp, belonging to the primary
-        // window (or secondary when primary is absent), not both windows.
-        five_hour_resets_at: snapshot.five_hour_ratio.and(snapshot.resets_at.clone()),
+        // The cache stores the first available reset, not which window it belongs to.
+        five_hour_resets_at: snapshot
+            .five_hour_ratio
+            .filter(|_| snapshot.seven_day_ratio.is_none())
+            .and(snapshot.resets_at.clone()),
         secondary_limit_label: snapshot
             .seven_day_ratio
             .and(snapshot.secondary_label.clone()),
@@ -173,7 +143,7 @@ impl App {
         if crate::tui::is_ssh_remote() {
             return None;
         }
-        std::env::var("JCODE_PROVIDER")
+        jcode_env::var("JCODE_PROVIDER")
             .ok()
             .or_else(|| crate::config::config().provider.default_provider.clone())
             .map(|provider| provider.trim().to_string())
@@ -185,7 +155,7 @@ impl App {
             return None;
         }
         Self::sanitize_remote_model_hint(
-            std::env::var("JCODE_MODEL")
+            jcode_env::var("JCODE_MODEL")
                 .ok()
                 .or_else(|| crate::config::config().provider.default_model.clone()),
         )
@@ -218,20 +188,83 @@ impl App {
         (provider, model)
     }
 
+    /// Available reasoning efforts for the active remote provider/model.
+    ///
+    /// For Antigravity, uses the live remote catalog routes when available so
+    /// newly discovered models expose their exact sibling effort tiers, falling
+    /// back to static inference during the pre-catalog bootstrap window.
+    pub(super) fn remote_available_efforts(&self) -> Vec<&'static str> {
+        let (provider_name, provider_model) = self.remote_effort_identity();
+        if provider_name
+            .as_deref()
+            .is_some_and(|p| p.to_ascii_lowercase().contains("antigravity"))
+            && let Some(model) = provider_model.as_deref()
+            && !model.trim().is_empty()
+            && !model.trim().eq_ignore_ascii_case("default")
+        {
+            let catalog_models: Vec<&str> = self
+                .remote_model_options
+                .iter()
+                .filter(|route| {
+                    route.available && route.provider.eq_ignore_ascii_case("antigravity")
+                })
+                .map(|route| route.model.as_str())
+                .collect();
+            if !catalog_models.is_empty() {
+                return jcode_provider_core::antigravity_efforts_from_catalog(
+                    model,
+                    catalog_models,
+                );
+            }
+        }
+        if !crate::tui::is_ssh_remote()
+            && let Some(provider) = provider_name.as_deref()
+            && matches!(
+                provider.to_ascii_lowercase().as_str(),
+                "openai" | "codex" | "openai-oauth"
+            )
+            && let Some(model) = provider_model.as_deref()
+        {
+            let key = jcode_provider_core::model_id::canonical(model);
+            if let Some(snapshot) = crate::provider::cached_openai_reasoning_efforts()
+                && let Some(levels) = snapshot.get(&key)
+            {
+                return jcode_provider_core::reasoning::openai_model_efforts(&key, Some(levels));
+            }
+        }
+        inferred_reasoning_efforts(provider_name.as_deref(), provider_model.as_deref())
+    }
+
     /// Best-known current reasoning effort for the remote session. Falls back
     /// to the configured provider-family default when the server has not
     /// reported one yet, so pre-settle effort cycling starts from the value the
     /// session will actually use instead of assuming the maximum.
     pub(super) fn remote_reasoning_effort_hint(&self) -> Option<String> {
         if crate::tui::is_ssh_remote() {
-            return self.remote_reasoning_effort.clone();
+            return self.remote_reasoning_effort.clone().or_else(|| {
+                let (provider, model) = self.remote_effort_identity();
+                if provider
+                    .as_deref()
+                    .is_some_and(|p| p.to_ascii_lowercase().contains("antigravity"))
+                {
+                    model.as_deref().and_then(|m| {
+                        jcode_provider_core::split_antigravity_model_effort(m)
+                            .map(|(_, effort)| effort.to_string())
+                    })
+                } else {
+                    None
+                }
+            });
         }
         self.remote_reasoning_effort.clone().or_else(|| {
             let (provider, model) = self.remote_effort_identity();
             let provider = provider.unwrap_or_default().to_ascii_lowercase();
             let model = model.unwrap_or_default().to_ascii_lowercase();
             let cfg = &crate::config::config().provider;
-            if provider.contains("anthropic")
+            if provider.contains("antigravity") {
+                jcode_provider_core::split_antigravity_model_effort(&model)
+                    .map(|(_, effort)| effort.to_string())
+            } else if provider.contains("anthropic")
                 || provider.contains("claude")
                 || model.starts_with("claude-")
             {
@@ -420,6 +453,11 @@ impl App {
         // pin maps onto the right dual-auth provider. Explicit reads do no disk
         // I/O, so the common per-frame path stays cheap; auto mode returns `None`
         // here and falls through to the cached heuristic below.
+        if self.provider.name() == "serverless" {
+            // The gateway may fail over. Its resolved credential supersedes the
+            // requested pin, and an unknown credential stays unknown.
+            return self.provider.active_resolved_credential().map(Into::into);
+        }
         if let Some(resolved) = self.provider.active_explicit_credential() {
             return Some(resolved.into());
         }
@@ -550,6 +588,14 @@ impl App {
 }
 
 impl crate::tui::TuiState for App {
+    fn remote_machine(&self) -> Option<String> {
+        if self.is_replay {
+            // A replay shows where the recorded session ran, never this viewer.
+            return self.replay_facts().and_then(|f| f.machine.clone());
+        }
+        crate::tui::ssh_remote_host().or_else(crate::tui::serverless_runtime_label)
+    }
+
     fn hibernation_frame(&self) -> Option<&ratatui::buffer::Buffer> {
         self.idle_hibernation.frame.as_ref()
     }
@@ -639,6 +685,14 @@ impl crate::tui::TuiState for App {
         self.justrust_status.row()
     }
 
+    fn plan_balance_row(&self) -> Option<&str> {
+        self.pinned_plan_balance_row.as_deref()
+    }
+
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio.row()
+    }
+
     fn background_task_rows(&self) -> &[crate::tui::BackgroundTaskRow] {
         self.background_task_rows_ref()
     }
@@ -648,13 +702,37 @@ impl crate::tui::TuiState for App {
             PendingLogin::Exchanging { .. } => {
                 Some("Login only: exchanging credentials · not sent to AI · please wait")
             }
+            PendingLogin::AutoApiKey => {
+                Some("Login only: paste any API key · not sent to AI · /cancel")
+            }
+            PendingLogin::ApiKeyChooseProvider { .. } => {
+                Some("Login only: enter provider number or name · not sent to AI · /cancel")
+            }
+            PendingLogin::ApiKeyProfile { .. }
+            | PendingLogin::CursorApiKey
+            | PendingLogin::AzureApiKey { .. } => {
+                Some("Login only: paste API key · not sent to AI · /cancel")
+            }
             PendingLogin::OpenAiAccount { .. }
             | PendingLogin::Gemini { .. }
-            | PendingLogin::Antigravity { .. } => {
+            | PendingLogin::Antigravity { .. }
+            | PendingLogin::AntigravityCli { .. } => {
                 Some("Login only: paste callback URL · not sent to AI · /cancel")
             }
             _ => Some("Login only: authentication input · not sent to AI · /cancel"),
         }
+    }
+
+    fn login_input_is_secret(&self) -> bool {
+        matches!(
+            self.pending_login.as_ref(),
+            Some(
+                PendingLogin::AutoApiKey
+                    | PendingLogin::ApiKeyProfile { .. }
+                    | PendingLogin::CursorApiKey
+                    | PendingLogin::AzureApiKey { .. }
+            )
+        )
     }
 
     fn input(&self) -> &str {
@@ -875,6 +953,11 @@ impl crate::tui::TuiState for App {
         Some(self.app_started.elapsed())
     }
 
+    fn time_since_last_response(&self) -> Option<std::time::Duration> {
+        self.last_response_at
+            .and_then(|ts| std::time::SystemTime::now().duration_since(ts).ok())
+    }
+
     fn client_focused(&self) -> bool {
         App::client_focused(self)
     }
@@ -997,6 +1080,10 @@ impl crate::tui::TuiState for App {
 
     fn connected_clients(&self) -> Option<usize> {
         self.remote_client_count
+    }
+
+    fn jarvis_transcript(&self) -> Option<&std::collections::VecDeque<crate::tui::JarvisCaption>> {
+        Some(self.jarvis_listener.captions())
     }
 
     fn voice_input_status(&self) -> Option<(bool, String)> {
@@ -1394,11 +1481,33 @@ impl crate::tui::TuiState for App {
             // Replay has no historical snapshots for account quotas, repository
             // status, cloud status, or prompt sizing. Unknown is not today's
             // value, and cumulative token totals are not the current context.
+            // Exporter-recorded cumulative cost is a historical fact, unlike
+            // quotas or context size, so it may be shown.
+            let usage_info = self
+                .replay_facts()
+                .and_then(|f| f.cost_usd)
+                .filter(|c| c.is_finite() && *c >= 0.0)
+                .map(|cost| crate::tui::info_widget::UsageInfo {
+                    provider: crate::tui::info_widget::UsageProvider::CostBased,
+                    available: true,
+                    total_cost: cost as f32,
+                    input_tokens: self
+                        .replay_facts()
+                        .and_then(|f| f.input_tokens)
+                        .unwrap_or(0),
+                    output_tokens: self
+                        .replay_facts()
+                        .and_then(|f| f.output_tokens)
+                        .unwrap_or(0),
+                    ..Default::default()
+                });
             return crate::tui::info_widget::InfoWidgetData {
                 model: self.session.model.clone(),
                 provider_name: self.remote_provider_name.clone(),
                 session_name: self.session.short_name.clone(),
                 working_dir: self.session.working_dir.clone(),
+                reasoning_effort: self.session.reasoning_effort.clone(),
+                usage_info,
                 historical_context: true,
                 ..Default::default()
             };
@@ -1849,7 +1958,7 @@ impl crate::tui::TuiState for App {
             if crate::tui::is_ssh_remote() {
                 return None;
             }
-            return self.provider.oauth_account_label();
+            return self.provider.serving_oauth_account_label();
         }
         // SSH must avoid host-local credentials, not daemon-reported identity.
         remote_oauth_account_label(
@@ -2429,7 +2538,15 @@ fn open_swarm_agent_window_with_launcher(
 ) -> anyhow::Result<bool> {
     let exe = super::launch_client_executable();
     let cwd = crate::session::Session::load_startup_stub(session_id)
-        .ok()
+        .map_or_else(
+            |error| {
+                crate::logging::debug(&format!(
+                    "Could not load agent window working directory: {error}"
+                ));
+                None
+            },
+            Some,
+        )
         .and_then(|session| session.working_dir)
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_dir())
@@ -2453,43 +2570,15 @@ fn spawn_swarm_agent_window(
         is_ssh_remote,
         jcode_app_core::terminal_launch::spawn_command_in_new_terminal,
         |exe, session_id, cwd| {
-            let socket = std::env::var("JCODE_SOCKET").ok();
+            let socket = jcode_env::var("JCODE_SOCKET").ok();
             super::spawn_in_new_terminal(exe, session_id, cwd, socket.as_deref())
         },
     )
 }
 
-fn swarm_agent_terminal_command(
-    exe: &std::path::Path,
-    session_id: &str,
-    context: &jcode_app_core::session_launch::SessionSpawnContext,
-) -> jcode_app_core::terminal_launch::TerminalCommand {
-    let title = jcode_app_core::session_launch::resumed_window_title(session_id);
-    let mut args = vec!["--fresh-spawn".into(), "--resume".into(), session_id.into()];
-    if let Some(socket) = context
-        .runtime_env
-        .iter()
-        .find(|(key, _)| key == "JCODE_SOCKET")
-        .map(|(_, value)| value)
-    {
-        args.extend(["--socket".into(), socket.clone()]);
-    }
-    let mut command = jcode_app_core::terminal_launch::TerminalCommand::new(exe, args)
-        .title(title)
-        .fresh_spawn()
-        .kind("resume")
-        .session_id(session_id);
-    for (key, value) in &context.extra_env {
-        command = command.spawn_env(key.clone(), value.clone());
-    }
-    if !context.runtime_env.is_empty() {
-        command = command.runtime_env(context.runtime_env.clone());
-    }
-    if !context.client_terminal_env.is_empty() {
-        command = command.client_terminal_env(context.client_terminal_env.clone());
-    }
-    command
-}
+#[path = "swarm_terminal_command.rs"]
+mod swarm_terminal_command;
+use swarm_terminal_command::swarm_agent_terminal_command;
 
 fn spawn_swarm_agent_window_with_launchers(
     exe: &std::path::Path,
@@ -2663,35 +2752,8 @@ fn has_inline_swarm_descendants(
     })
 }
 
-impl App {
-    fn inline_swarm_members_unticked(&self) -> Vec<crate::protocol::SwarmMemberStatus> {
-        if self.debug_force_inline_gallery {
-            return self.remote_swarm_members.clone();
-        }
-        if !self.swarm_enabled {
-            return Vec::new();
-        }
-        // Scope the inline gallery to the subtree this session actually spawned.
-        // Other sessions can share the same swarm (e.g. same repo) without this
-        // session having spawned them; showing those would be noise. The spawn
-        // tree is reconstructed from each member's `report_back_to_session_id`
-        // parent edge.
-        let self_id = if self.is_remote {
-            self.remote_session_id.as_deref()
-        } else {
-            Some(self.session.id.as_str())
-        };
-        match self_id {
-            Some(self_id) => filter_inline_swarm_subtree(&self.remote_swarm_members, self_id),
-            // Session identity is not known yet (e.g. right after connect,
-            // before the History event sets `remote_session_id`). Showing all
-            // swarm members here caused the inline strip to flash on startup
-            // and then disappear once the subtree filter kicked in. Hide the
-            // strip until we know who we are.
-            None => Vec::new(),
-        }
-    }
-}
+#[path = "tui_state_inline_swarm.rs"]
+mod inline_swarm;
 
 #[cfg(test)]
 #[path = "tui_state_context_cache_tests.rs"]

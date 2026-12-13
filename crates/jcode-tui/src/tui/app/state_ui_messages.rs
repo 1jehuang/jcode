@@ -1,3 +1,7 @@
+#[path = "state_ui_messages_tool_durations.rs"]
+mod tool_durations;
+use tool_durations::carry_over_tool_durations;
+
 use super::state_ui_history_marker::parse_compacted_history_marker;
 #[path = "state_ui_messages_compacted_history.rs"]
 mod compacted_history;
@@ -33,11 +37,19 @@ fn display_message_from_stored_message(
         return Some(swarm);
     }
     match message.display_role {
+        Some(crate::session::StoredDisplayRole::JarvisUser) => {
+            Some(DisplayMessage::jarvis_user(text))
+        }
         Some(crate::session::StoredDisplayRole::FileActivity) => {
             super::remote_notifications::typed_file_activity_display_message(&text)
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
-        Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
+        Some(crate::session::StoredDisplayRole::System) => {
+            let shown = crate::todo::auto_poke_display_summary(&text)
+                .map(str::to_owned)
+                .unwrap_or(text);
+            Some(DisplayMessage::system(shown))
+        }
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }
@@ -113,20 +125,19 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
 }
 
 impl App {
-    /// Keep explicit provider overload notices in chat, while transport details
+    /// Keep overload and effort downgrade notices in chat, while transport details
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        const OVERLOAD_PREFIX: &str = "OpenAI reported server overload";
-        if detail.starts_with(OVERLOAD_PREFIX)
+        let mut notices =
+            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages
                 .iter()
                 .rev()
                 .take_while(|message| message.role != "user")
-                .any(|message| {
-                    message.role == "system" && message.content.starts_with(OVERLOAD_PREFIX)
-                })
+                .any(|message| message.role == "system" && message.content.starts_with(prefix))
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }
@@ -134,6 +145,7 @@ impl App {
     }
 
     pub fn push_display_message(&mut self, mut message: DisplayMessage) {
+        message.normalize_jarvis_role();
         if is_background_task_lifecycle_message(&message.content) {
             if matches!(message.role.as_str(), "user" | "system") {
                 message.role = "background_task".to_string();
@@ -148,6 +160,9 @@ impl App {
         // Keep Ctrl+L's spacer as a clear boundary when new content arrives.
         // The renderer packs only the content after it while following the tail,
         // so sending a prompt does not restore the pre-clear conversation.
+        if self.try_collapse_reload_notice(&message) {
+            return;
+        }
         if self.try_coalesce_repeated_display_message(&message) {
             return;
         }
@@ -158,6 +173,9 @@ impl App {
         // proves earlier assistant messages belong to completed work.
         // Provider-native tool rows (hosted web search) are emitted mid-stream
         // by the same attempt, so they count as attempt output, not a fence.
+        if message.role == "assistant" {
+            self.last_response_at = Some(std::time::SystemTime::now());
+        }
         if message.role == "assistant" || is_attempt_provider_native_row(&message) {
             self.attempt_committed_assistant_messages += 1;
         } else {
@@ -177,6 +195,7 @@ impl App {
 
     pub(super) fn replace_display_messages(&mut self, mut messages: Vec<DisplayMessage>) {
         messages.retain_mut(|message| {
+            message.normalize_jarvis_role();
             if !is_background_task_lifecycle_message(&message.content) {
                 return true;
             }
@@ -278,6 +297,13 @@ impl App {
             .as_deref()
             .unwrap_or(&self.session.id);
         crate::todo::todo_requires_user_auth(todo)
+            || todo.assigned_to.as_deref().is_some_and(|assigned| {
+                assigned != session_id
+                    && self.remote_swarm_members.iter().any(|member| {
+                        member.session_id == assigned
+                            && jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+            })
             || crate::todo::todo_goal_cannot_complete(
                 todo,
                 &crate::todo::load_goals(session_id).unwrap_or_default(),
@@ -614,6 +640,32 @@ impl App {
                 .is_some_and(|title| title == "Reload" || title.starts_with("Reload: "))
     }
 
+    /// Reconnect/reload produces several back-to-back status notices
+    /// ("Reconnected successfully", "Reload complete - continuing",
+    /// "Server reloaded; resuming interrupted work"). Keep only one line:
+    /// drop a redundant later notice, or replace a plain UI notice with the
+    /// more informative resume directive. Returns true if `message` was handled.
+    fn try_collapse_reload_notice(&mut self, message: &DisplayMessage) -> bool {
+        let Some(new_rank) = reload_notice_rank(message) else {
+            return false;
+        };
+        let Some(last) = self.display_messages.last() else {
+            return false;
+        };
+        let Some(last_rank) = reload_notice_rank(last) else {
+            return false;
+        };
+        if new_rank <= last_rank {
+            return true;
+        }
+        if last_rank == 1 {
+            // Plain UI-only notice: swap it for the resume directive.
+            self.display_messages.pop();
+            self.bump_display_messages_version();
+        }
+        false
+    }
+
     fn try_coalesce_repeated_display_message(&mut self, message: &DisplayMessage) -> bool {
         if !Self::is_repeat_compactable_display_message(message) {
             return false;
@@ -686,6 +738,7 @@ impl App {
         // block started so a stale offset can't slice the new stream.
         self.reasoning_block_start = None;
         self.turn_reasoning_traces.clear();
+        self.last_response_at = None;
         if !self.display_messages.is_empty() {
             self.display_messages.clear();
             self.bump_display_messages_version();
@@ -1152,35 +1205,23 @@ impl App {
     }
 }
 
-/// History pages do not carry tool durations, but the already-loaded tail
-/// often learned them from live tool-finish events. Tool durations are part of
-/// the message cache hash, so dropping them made every reloaded tool row look
-/// changed: the prepend could not reuse the prepared tail and re-rendered the
-/// whole transcript on the scroll frame (hundreds of ms on long sessions), and
-/// the visible duration badges vanished. Restore them by tool call id.
-fn carry_over_tool_durations(previous: &[DisplayMessage], incoming: &mut [DisplayMessage]) {
-    let known: std::collections::HashMap<&str, f32> = previous
-        .iter()
-        .filter(|message| message.role == "tool")
-        .filter_map(|message| {
-            let tool = message.tool_data.as_ref()?;
-            let seconds = message.duration_secs?;
-            (!tool.id.is_empty()).then_some((tool.id.as_str(), seconds))
-        })
-        .collect();
-    if known.is_empty() {
-        return;
+/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
+fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
+    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
+        return None;
     }
-    for message in incoming.iter_mut() {
-        if message.role != "tool" || message.duration_secs.is_some() {
-            continue;
-        }
-        if let Some(seconds) = message
-            .tool_data
-            .as_ref()
-            .and_then(|tool| known.get(tool.id.as_str()))
-        {
-            message.duration_secs = Some(*seconds);
-        }
+    let content = message.content.as_str();
+    if content.starts_with("✓ Reconnected successfully")
+        || content.starts_with("Reload complete - continuing")
+    {
+        return Some(1);
     }
+    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
+    if content.starts_with("[auto] Your session was interrupted by a server reload")
+        || stripped.starts_with("Reload succeeded (")
+        || stripped.starts_with("Reload complete.")
+    {
+        return Some(2);
+    }
+    None
 }

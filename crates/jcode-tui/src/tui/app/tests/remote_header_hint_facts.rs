@@ -315,7 +315,7 @@ fn configured_route_seeds_first_frame_facts_without_a_hint() {
     // and the static window of a known model. Before, the raw route id leaked
     // into the status line as `Oauth:claude Opus 5.5` next to a 200k window.
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_MODEL");
+    let prev = jcode_env::var_os("JCODE_MODEL");
     crate::env::set_var("JCODE_MODEL", "claude-oauth:claude-opus-5-5");
     let mut app = create_test_app();
     app.is_remote = true;
@@ -353,7 +353,7 @@ fn new_session_route_facts_ignore_ambient_active_provider_env() {
     let _guard = crate::storage::lock_test_env();
     let saved: Vec<_> = ["JCODE_MODEL", "JCODE_PROVIDER", "JCODE_ACTIVE_PROVIDER"]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect();
     crate::env::set_var("JCODE_MODEL", "gpt-5.4");
     crate::env::set_var("JCODE_PROVIDER", "openai");

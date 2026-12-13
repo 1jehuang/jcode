@@ -41,6 +41,7 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
         | StreamEvent::ToolUseEnd
         | StreamEvent::ToolUseSignature(_)
         | StreamEvent::ToolResult { .. }
+        | StreamEvent::SoftInterruptRelayed { .. }
         | StreamEvent::GeneratedImage { .. }
         | StreamEvent::ThinkingDelta(_)
         | StreamEvent::ThinkingSignatureDelta(_)

@@ -18,6 +18,7 @@ pub use window_closures::{clear_window_closed, recent_window_closures, record_wi
 
 mod agent_models;
 mod crash;
+mod initial_context;
 pub use agent_models::AgentModelOverrides;
 mod journal;
 mod load_telemetry;
@@ -27,6 +28,7 @@ mod model;
 mod parallel_messages;
 mod persistence;
 pub mod prewarm;
+mod reload_handoff;
 mod render;
 mod storage_paths;
 pub use crash::{
@@ -54,6 +56,9 @@ pub use render::{
 };
 pub use storage_paths::session_journal_path_from_snapshot;
 pub(crate) mod resume_cache;
+pub use reload_handoff::{
+    has_reload_handoff, prune_expired_reload_handoffs, remove_reload_handoff, save_reload_handoff,
+};
 #[cfg(test)]
 pub(crate) use storage_paths::session_path_in_dir;
 use storage_paths::{estimate_json_bytes, persist_vector_mode_label};
@@ -80,6 +85,8 @@ pub struct Session {
     /// Full assembled system prompt replacement, including an intentionally empty prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_allowlist: Option<Vec<String>>,
     /// Durable logical input turn identity for per-route usage deduplication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_usage_turn_id: Option<String>,
@@ -130,6 +137,10 @@ pub struct Session {
     /// Build hash this session is testing (if canary)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub testing_build: Option<String>,
+    /// Execution runtime this session was created under, e.g. "serverless".
+    /// Lets the resume list mark sessions that ran outside the local machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     /// Working directory (for self-dev detection)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
@@ -172,18 +183,27 @@ pub struct Session {
     pub migration_epoch: u64,
     #[serde(skip)]
     persist_state: SessionPersistState,
+    /// Set by the gateway, never by the transcript or client.
+    #[serde(skip)]
+    externally_stored: bool,
     #[serde(skip)]
     provider_messages_cache: Vec<Message>,
     #[serde(skip)]
     provider_message_prefix_hashes_cache: Vec<u64>,
     #[serde(skip)]
     provider_messages_cache_len: usize,
-    #[serde(skip)]
+    // Handoffs can request inference immediately, before any append invalidates
+    // the empty, non-serialized message and prefix-hash caches.
+    #[serde(skip, default = "uncached_provider_messages")]
     provider_messages_cache_mode: PersistVectorMode,
     #[serde(skip)]
     memory_profile_cache: SessionMemoryProfileCache,
     #[serde(skip)]
     memory_profile_dirty: bool,
+}
+
+fn uncached_provider_messages() -> PersistVectorMode {
+    PersistVectorMode::Full
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +217,8 @@ struct SessionStartupStub {
     custom_title: Option<String>,
     #[serde(default)]
     system_prompt: Option<String>,
+    #[serde(default)]
+    tool_allowlist: Option<Vec<String>>,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     #[serde(default)]
@@ -227,6 +249,8 @@ struct SessionStartupStub {
     is_canary: bool,
     #[serde(default)]
     testing_build: Option<String>,
+    #[serde(default)]
+    runtime: Option<String>,
     #[serde(default)]
     working_dir: Option<String>,
     #[serde(default)]
@@ -261,7 +285,7 @@ fn current_working_dir_string() -> Option<String> {
 }
 
 fn env_flag_enabled(name: &str) -> bool {
-    std::env::var(name)
+    jcode_env::var(name)
         .map(|v| {
             let trimmed = v.trim();
             !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -277,11 +301,32 @@ fn is_zero_u64(value: &u64) -> bool {
     *value == 0
 }
 
+/// Runtime label for new sessions, from the environment `--serverless` sets.
+fn current_runtime_label() -> Option<String> {
+    let value = match jcode_env::var("JCODE_SERVERLESS_RUNTIME") {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            crate::logging::debug("Ignoring non-Unicode JCODE_SERVERLESS_RUNTIME label");
+            return None;
+        }
+    };
+    let value = value.trim();
+    (!value.is_empty()).then(|| {
+        if value.to_ascii_lowercase().contains("serverless") {
+            value.to_string()
+        } else {
+            format!("serverless · {value}")
+        }
+    })
+}
+
 impl Session {
     fn session_from_startup_stub(stub: SessionStartupStub) -> Self {
         let mut session = Self::create_with_id(stub.id, stub.parent_id, stub.title);
         session.custom_title = stub.custom_title;
         session.system_prompt = stub.system_prompt;
+        session.tool_allowlist = stub.tool_allowlist;
         session.created_at = stub.created_at;
         session.updated_at = stub.updated_at;
         session.compaction = stub.compaction;
@@ -298,6 +343,7 @@ impl Session {
         session.autojudge_enabled = stub.autojudge_enabled;
         session.is_canary = stub.is_canary;
         session.testing_build = stub.testing_build;
+        session.runtime = stub.runtime;
         session.working_dir = stub.working_dir;
         session.original_working_dir = stub.original_working_dir;
         session.short_name = stub.short_name;
@@ -322,6 +368,7 @@ impl Session {
         let mut session = Self::create_with_id(snapshot.id, snapshot.parent_id, snapshot.title);
         session.custom_title = snapshot.custom_title;
         session.system_prompt = snapshot.system_prompt;
+        session.tool_allowlist = snapshot.tool_allowlist;
         session.created_at = snapshot.created_at;
         session.updated_at = snapshot.updated_at;
         session.messages = snapshot.messages;
@@ -339,6 +386,7 @@ impl Session {
         session.autojudge_enabled = snapshot.autojudge_enabled;
         session.is_canary = snapshot.is_canary;
         session.testing_build = snapshot.testing_build;
+        session.runtime = snapshot.runtime;
         session.working_dir = snapshot.working_dir;
         session.original_working_dir = snapshot.original_working_dir;
         session.short_name = snapshot.short_name;
@@ -528,6 +576,7 @@ impl Session {
             title: self.title.clone(),
             custom_title: self.custom_title.clone(),
             system_prompt: self.system_prompt.clone(),
+            tool_allowlist: self.tool_allowlist.clone(),
             updated_at: self.updated_at,
             compaction: self.compaction.clone(),
             compaction_unchanged: false,
@@ -546,6 +595,7 @@ impl Session {
             autojudge_enabled: self.autojudge_enabled,
             is_canary: self.is_canary,
             testing_build: self.testing_build.clone(),
+            runtime: self.runtime.clone(),
             working_dir: self.working_dir.clone(),
             original_working_dir: self.original_working_dir.clone(),
             short_name: self.short_name.clone(),
@@ -734,6 +784,7 @@ impl Session {
         self.title = meta.title;
         self.custom_title = meta.custom_title;
         self.system_prompt = meta.system_prompt;
+        self.tool_allowlist = meta.tool_allowlist;
         self.updated_at = meta.updated_at;
         if !meta.compaction_unchanged {
             self.compaction = meta.compaction;
@@ -754,6 +805,7 @@ impl Session {
         self.autojudge_enabled = meta.autojudge_enabled;
         self.is_canary = meta.is_canary;
         self.testing_build = meta.testing_build;
+        self.runtime = meta.runtime;
         self.working_dir = meta.working_dir;
         self.original_working_dir = meta.original_working_dir;
         self.short_name = meta.short_name;
@@ -771,10 +823,18 @@ impl Session {
         parent_id: Option<String>,
         title: Option<String>,
     ) -> Self {
+        let short_name = extract_session_name(&session_id).map(|s| s.to_string());
+        Self::create_named(session_id, parent_id, title, short_name)
+    }
+
+    fn create_named(
+        session_id: String,
+        parent_id: Option<String>,
+        title: Option<String>,
+        short_name: Option<String>,
+    ) -> Self {
         let now = Utc::now();
         let is_debug = default_is_test_session();
-        // Try to extract short name from ID if it's a memorable ID
-        let short_name = extract_session_name(&session_id).map(|s| s.to_string());
         let mut session = Self {
             id: session_id,
             parent_id,
@@ -784,6 +844,7 @@ impl Session {
             updated_at: now,
             messages: Vec::new(),
             system_prompt: None,
+            tool_allowlist: None,
             model_usage_turn_id: None,
             compaction: None,
             provider_session_id: None,
@@ -799,6 +860,7 @@ impl Session {
             autojudge_enabled: None,
             is_canary: false,
             testing_build: None,
+            runtime: current_runtime_label(),
             working_dir: current_working_dir_string(),
             original_working_dir: None,
             short_name,
@@ -813,6 +875,7 @@ impl Session {
             replay_events: Vec::new(),
             migration_epoch: 0,
             persist_state: SessionPersistState::default(),
+            externally_stored: false,
             provider_messages_cache: Vec::new(),
             provider_message_prefix_hashes_cache: Vec::new(),
             provider_messages_cache_len: 0,
@@ -825,7 +888,6 @@ impl Session {
     }
 
     pub fn create(parent_id: Option<String>, title: Option<String>) -> Self {
-        let now = Utc::now();
         // Keep memorable identities distinct across all currently active
         // sessions. This naturally covers swarm members and survives a server
         // reload because active PID markers retain their encoded short names.
@@ -834,54 +896,15 @@ impl Session {
             .filter_map(|session_id| extract_session_name(&session_id).map(str::to_string))
             .collect::<HashSet<_>>();
         let (id, short_name) = new_memorable_session_id_avoiding(&used_names);
-        let is_debug = default_is_test_session();
-        let mut session = Self {
-            id,
-            parent_id,
-            title,
-            custom_title: None,
-            created_at: now,
-            updated_at: now,
-            messages: Vec::new(),
-            system_prompt: None,
-            model_usage_turn_id: None,
-            compaction: None,
-            provider_session_id: None,
-            provider_key: None,
-            model: None,
-            route_api_method: None,
-            reasoning_effort: None,
-            context_cap: None,
-            subagent_model: None,
-            agent_model_overrides: AgentModelOverrides::new(),
-            improve_mode: None,
-            autoreview_enabled: None,
-            autojudge_enabled: None,
-            is_canary: false,
-            testing_build: None,
-            working_dir: current_working_dir_string(),
-            original_working_dir: None,
-            short_name: Some(short_name),
-            status: SessionStatus::Active,
-            last_pid: Some(std::process::id()),
-            last_active_at: Some(now),
-            is_debug,
-            saved: false,
-            save_label: None,
-            env_snapshots: Vec::new(),
-            memory_injections: Vec::new(),
-            replay_events: Vec::new(),
-            migration_epoch: 0,
-            persist_state: SessionPersistState::default(),
-            provider_messages_cache: Vec::new(),
-            provider_message_prefix_hashes_cache: Vec::new(),
-            provider_messages_cache_len: 0,
-            provider_messages_cache_mode: PersistVectorMode::Full,
-            memory_profile_cache: SessionMemoryProfileCache::default(),
-            memory_profile_dirty: false,
-        };
-        session.reset_persist_state(false);
-        session
+        Self::create_named(id, parent_id, title, Some(short_name))
+    }
+
+    /// The authenticated gateway owns snapshots and lifecycle, including after
+    /// restoring a continuation. Do not write a second host-local transcript.
+    pub fn use_external_store(&mut self) {
+        self.externally_stored = true;
+        self.working_dir = None;
+        self.original_working_dir = None;
     }
 
     /// Mark this session as a debug/test session
@@ -973,82 +996,6 @@ impl Session {
         }
     }
 
-    pub fn has_session_context_message(&self) -> bool {
-        self.messages.iter().any(|message| {
-            message.content.iter().any(|block| match block {
-                ContentBlock::Text { text, .. } => text.starts_with(SESSION_CONTEXT_PREFIX),
-                _ => false,
-            })
-        })
-    }
-
-    /// Persist an immutable session-context snapshot as the first provider-visible
-    /// transcript item for new sessions. Existing non-empty sessions are left
-    /// untouched so their historical context is never rewritten with newer state.
-    pub fn ensure_initial_session_context_message(&mut self) -> bool {
-        if !self.messages.is_empty() || self.has_session_context_message() {
-            return false;
-        }
-
-        // Preserve an explicitly bound session directory. Shared-server clients
-        // provide their cwd before this message is created, and replacing it with
-        // the daemon process cwd would leak the directory that launched the server.
-        if self.working_dir.is_none() {
-            self.working_dir = current_working_dir_string();
-        }
-
-        let context =
-            crate::prompt::build_session_context(self.working_dir.as_deref().map(Path::new));
-        let wrapped = format!("<system-reminder>\n{}\n</system-reminder>", context.trim());
-        self.add_message_with_display_role(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: wrapped,
-                cache_control: None,
-            }],
-            Some(StoredDisplayRole::System),
-        );
-        true
-    }
-
-    /// Refresh the initial immutable session-context message if the session has
-    /// not started a real conversation yet. This covers remote/client-server
-    /// startup where the server creates an Agent before the subscribing client
-    /// sends the terminal working directory that tools will use.
-    pub fn refresh_initial_session_context_message(&mut self) -> bool {
-        if self.messages.iter().any(is_visible_conversation_message) {
-            return false;
-        }
-
-        let Some(message) = self.messages.iter_mut().find(|message| {
-            message.content.iter().any(|block| match block {
-                ContentBlock::Text { text, .. } => text.starts_with(SESSION_CONTEXT_PREFIX),
-                _ => false,
-            })
-        }) else {
-            return false;
-        };
-
-        let context =
-            crate::prompt::build_session_context(self.working_dir.as_deref().map(Path::new));
-        let wrapped = format!("<system-reminder>\n{}\n</system-reminder>", context.trim());
-        for block in &mut message.content {
-            if let ContentBlock::Text { text, .. } = block
-                && text.starts_with(SESSION_CONTEXT_PREFIX)
-            {
-                if *text == wrapped {
-                    return false;
-                }
-                *text = wrapped;
-                self.mark_memory_profile_dirty();
-                self.mark_messages_full_dirty();
-                return true;
-            }
-        }
-
-        false
-    }
-
     /// Get the display name for this session (short memorable name if available)
     pub fn display_name(&self) -> &str {
         self.short_name
@@ -1106,13 +1053,17 @@ request in this new forked session, using the inherited conversation only as con
     /// Mark session as closed normally
     pub fn mark_closed(&mut self) {
         self.status = SessionStatus::Closed;
-        unregister_active_pid(&self.id);
+        if !self.externally_stored {
+            unregister_active_pid(&self.id);
+        }
     }
 
     /// Mark session as crashed
     pub fn mark_crashed(&mut self, message: Option<String>) {
         self.status = SessionStatus::Crashed { message };
-        unregister_active_pid(&self.id);
+        if !self.externally_stored {
+            unregister_active_pid(&self.id);
+        }
     }
 
     /// Mark session as having an error
@@ -1123,6 +1074,9 @@ request in this new forked session, using the inherited conversation only as con
     /// Why this in-memory copy may not run turns or persist on this machine
     /// because the session migrated (see `jcode_storage::session_lease`).
     pub fn migration_lease_block(&self) -> Option<crate::storage::SessionLeaseBlock> {
+        if self.externally_stored {
+            return None;
+        }
         crate::storage::session_lease_block(&self.id, self.migration_epoch)
     }
 
@@ -1147,6 +1101,9 @@ request in this new forked session, using the inherited conversation only as con
 
     /// Write this session's on-disk presence markers for its owning PID.
     pub fn register_presence_markers(&self) {
+        if self.externally_stored {
+            return;
+        }
         let pid = self.last_pid.unwrap_or_else(std::process::id);
         register_active_pid(&self.id, pid);
         self.sync_internal_presence_flag();
@@ -1157,8 +1114,7 @@ request in this new forked session, using the inherited conversation only as con
         self.status = SessionStatus::Active;
         self.last_pid = Some(pid);
         self.last_active_at = Some(Utc::now());
-        register_active_pid(&self.id, pid);
-        self.sync_internal_presence_flag();
+        self.register_presence_markers();
     }
 
     /// Keep the on-disk internal-session flag in sync with this session's
@@ -1167,6 +1123,9 @@ request in this new forked session, using the inherited conversation only as con
     /// are hidden from user-facing presence UIs like the menu bar (issue
     /// #508).
     fn sync_internal_presence_flag(&self) {
+        if self.externally_stored {
+            return;
+        }
         let internal = self.is_debug || self.parent_id.is_some();
         crate::storage::set_session_internal(&self.id, internal);
     }
@@ -1702,68 +1661,8 @@ mod redaction;
 #[cfg(test)]
 use redaction::redact_json_value;
 
-#[derive(Debug, Deserialize)]
-struct RemoteStartupSessionSnapshot {
-    id: String,
-    #[serde(default)]
-    parent_id: Option<String>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    custom_title: Option<String>,
-    #[serde(default)]
-    system_prompt: Option<String>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
-    #[serde(default, deserialize_with = "parallel_messages::deserialize")]
-    messages: Vec<StoredMessage>,
-    #[serde(default)]
-    compaction: Option<std::sync::Arc<StoredCompactionState>>,
-    #[serde(default)]
-    provider_session_id: Option<String>,
-    #[serde(default)]
-    provider_key: Option<String>,
-    #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
-    route_api_method: Option<String>,
-    #[serde(default)]
-    reasoning_effort: Option<String>,
-    #[serde(default)]
-    context_cap: Option<usize>,
-    #[serde(default)]
-    subagent_model: Option<String>,
-    #[serde(default)]
-    agent_model_overrides: AgentModelOverrides,
-    #[serde(default)]
-    improve_mode: Option<SessionImproveMode>,
-    #[serde(default)]
-    autoreview_enabled: Option<bool>,
-    #[serde(default)]
-    autojudge_enabled: Option<bool>,
-    #[serde(default)]
-    is_canary: bool,
-    #[serde(default)]
-    testing_build: Option<String>,
-    #[serde(default)]
-    working_dir: Option<String>,
-    #[serde(default)]
-    original_working_dir: Option<String>,
-    #[serde(default)]
-    short_name: Option<String>,
-    #[serde(default)]
-    status: SessionStatus,
-    #[serde(default)]
-    last_pid: Option<u32>,
-    #[serde(default)]
-    last_active_at: Option<DateTime<Utc>>,
-    #[serde(default)]
-    is_debug: bool,
-    #[serde(default)]
-    saved: bool,
-    #[serde(default)]
-    save_label: Option<String>,
-}
+mod remote_startup_snapshot;
+use remote_startup_snapshot::RemoteStartupSessionSnapshot;
 
 #[cfg(test)]
 #[path = "session_tests/mod.rs"]

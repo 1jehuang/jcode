@@ -424,18 +424,16 @@ mod shared_snapshot_tests {
         struct RestoreHome(Option<std::ffi::OsString>);
         impl Drop for RestoreHome {
             fn drop(&mut self) {
-                unsafe {
-                    match &self.0 {
-                        Some(home) => std::env::set_var("JCODE_HOME", home),
-                        None => std::env::remove_var("JCODE_HOME"),
-                    }
+                match &self.0 {
+                    Some(home) => jcode_env::set_var("JCODE_HOME", home),
+                    None => jcode_env::remove_var("JCODE_HOME"),
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         let first_home = tempfile::tempdir().unwrap();
         let second_home = tempfile::tempdir().unwrap();
-        unsafe { std::env::set_var("JCODE_HOME", first_home.path()) };
+        jcode_env::set_var("JCODE_HOME", first_home.path());
         let (cache, config) = catalog();
         cache.save();
         let first = McpSchemaCache::load();
@@ -453,7 +451,7 @@ mod shared_snapshot_tests {
         assert!(!Arc::ptr_eq(&first.servers, &changed.servers));
         assert!(changed.tools_for("alpha", &config).unwrap().is_empty());
         assert_eq!(first.tools_for("alpha", &config).unwrap().len(), 32);
-        unsafe { std::env::set_var("JCODE_HOME", second_home.path()) };
+        jcode_env::set_var("JCODE_HOME", second_home.path());
         cache.save();
         let other_path = McpSchemaCache::load();
         assert!(!Arc::ptr_eq(&first.servers, &other_path.servers));

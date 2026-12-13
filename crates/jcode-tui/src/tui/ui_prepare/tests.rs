@@ -24,6 +24,7 @@ fn header_invalidation_discards_composed_account_quota_frames() {
         swarm_members_signature: 0,
         latex_rendering: crate::config::LatexRenderingMode::default(),
         show_link_urls: false,
+        last_response_age_label: None,
     };
     {
         let mut cache = full_prep_cache().lock().unwrap();

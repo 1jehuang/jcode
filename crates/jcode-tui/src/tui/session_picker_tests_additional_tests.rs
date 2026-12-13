@@ -76,8 +76,12 @@ fn copy_shortcut_and_result_are_visible() {
         false,
         SessionStatus::Closed,
     )]);
+    // Exercise the full footer independently of the resume canvas, whose
+    // bounded 52-cell card intentionally truncates lower-priority shortcuts.
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
-    terminal.draw(|frame| picker.render(frame)).unwrap();
+    terminal
+        .draw(|frame| picker.render_session_list(frame, frame.area()))
+        .unwrap();
     let text: String = terminal
         .backend()
         .buffer()
@@ -85,7 +89,10 @@ fn copy_shortcut_and_result_are_visible() {
         .iter()
         .map(|cell| cell.symbol())
         .collect();
-    assert!(text.contains("y copy ID"));
+    assert!(
+        text.contains("y copy ID"),
+        "footer missing copy shortcut: {text}"
+    );
     picker
         .handle_overlay_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();

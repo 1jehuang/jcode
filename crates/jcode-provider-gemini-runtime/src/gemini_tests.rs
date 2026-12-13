@@ -8,19 +8,19 @@ pub(super) struct EnvVarGuard {
 
 impl EnvVarGuard {
     pub(super) fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     pub(super) fn set_value(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     pub(super) fn unset(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
         Self { key, previous }
     }
@@ -1064,4 +1064,19 @@ fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
             state.session_id
         );
     });
+}
+
+#[test]
+fn http_retry_policy_retries_interactions_high_demand_503() {
+    let body = "gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary.";
+    assert!(
+        gemini_http_retry_delay(
+            "interactions",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            body,
+            0,
+            None,
+        )
+        .is_some()
+    );
 }

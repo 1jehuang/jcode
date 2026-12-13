@@ -23,7 +23,7 @@ fn jarvis_speech_endpoint_override_and_cache_fingerprint() {
             restore_env_var("JCODE_JARVIS_SPEECH_ENDPOINT", self.0.take());
         }
     }
-    let _restore = Restore(std::env::var_os("JCODE_JARVIS_SPEECH_ENDPOINT"));
+    let _restore = Restore(jcode_env::var_os("JCODE_JARVIS_SPEECH_ENDPOINT"));
     crate::env::remove_var("JCODE_JARVIS_SPEECH_ENDPOINT");
     let before = config_env_fingerprint();
     crate::env::set_var(
@@ -57,7 +57,7 @@ impl GeminiConfigEnv {
             "GOOGLE_CLOUD_PROJECT_ID",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect();
         let home = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", home.path());
@@ -117,7 +117,7 @@ fn mermaid_feature_defaults_on_and_parses_false() {
 #[test]
 fn mermaid_environment_override_uses_standard_boolean_values() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_ENABLE_MERMAID");
+    let previous = jcode_env::var_os("JCODE_ENABLE_MERMAID");
     crate::env::set_var("JCODE_ENABLE_MERMAID", "off");
 
     let mut cfg = Config::default();
@@ -181,7 +181,7 @@ fn auto_poke_toggle_key_defaults_parses_and_reports_disabled() {
 #[test]
 fn auto_poke_environment_override_uses_standard_boolean_values() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_AUTO_POKE");
+    let previous = jcode_env::var_os("JCODE_AUTO_POKE");
     crate::env::set_var("JCODE_AUTO_POKE", "off");
 
     let mut cfg = Config::default();
@@ -255,7 +255,7 @@ fn swarm_spawn_mode_as_str_round_trips() {
 #[test]
 fn test_env_override_swarm_spawn_mode() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_SWARM_SPAWN_MODE");
+    let prev = jcode_env::var_os("JCODE_SWARM_SPAWN_MODE");
     crate::env::set_var("JCODE_SWARM_SPAWN_MODE", "headless");
 
     let mut cfg = Config::default();
@@ -269,7 +269,7 @@ fn test_env_override_swarm_spawn_mode() {
 #[test]
 fn test_env_override_swarm_model() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_SWARM_MODEL");
+    let prev = jcode_env::var_os("JCODE_SWARM_MODEL");
     crate::env::set_var("JCODE_SWARM_MODEL", "claude-opus-4-6");
 
     let mut cfg = Config::default();
@@ -350,7 +350,7 @@ fn swarm_model_selection_requires_opt_in_and_exact_route_match() {
 #[test]
 fn swarm_effort_parses_from_toml_and_env_override() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_SWARM_EFFORT");
+    let prev = jcode_env::var_os("JCODE_SWARM_EFFORT");
     restore_env_var("JCODE_SWARM_EFFORT", None);
 
     // Public config-file interface (#1165).
@@ -377,7 +377,7 @@ fn swarm_effort_parses_from_toml_and_env_override() {
 #[test]
 fn wake_mode_defaults_parses_and_env_overrides() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_WAKE_MODE");
+    let prev = jcode_env::var_os("JCODE_WAKE_MODE");
     assert_eq!(
         Config::default().server.wake_mode,
         crate::config::WakeMode::Internal
@@ -471,8 +471,8 @@ fn hooks_config_defaults_and_parses_from_toml() {
 #[test]
 fn test_env_override_lifecycle_hooks() {
     let _guard = crate::storage::lock_test_env();
-    let prev_turn_end = std::env::var_os("JCODE_HOOK_TURN_END");
-    let prev_timeout = std::env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS");
+    let prev_turn_end = jcode_env::var_os("JCODE_HOOK_TURN_END");
+    let prev_timeout = jcode_env::var_os("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS");
 
     crate::env::set_var("JCODE_HOOK_TURN_END", "my-notifier --fast");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL_TIMEOUT_MS", "250");
@@ -509,7 +509,7 @@ fn test_env_override_lifecycle_hooks() {
 #[test]
 fn test_env_override_spawn_hook() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_SPAWN_HOOK");
+    let prev = jcode_env::var_os("JCODE_SPAWN_HOOK");
     crate::env::set_var("JCODE_SPAWN_HOOK", "kitty @ launch --type=tab --");
 
     let mut cfg = Config::default();
@@ -532,7 +532,7 @@ fn test_env_override_spawn_hook() {
 #[test]
 fn test_env_override_focus_hook() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_FOCUS_HOOK");
+    let prev = jcode_env::var_os("JCODE_FOCUS_HOOK");
     crate::env::set_var("JCODE_FOCUS_HOOK", "niri-focus-jcode");
 
     let mut cfg = Config::default();
@@ -561,8 +561,8 @@ fn test_memory_sidecar_enabled_defaults_true() {
 #[test]
 fn test_env_override_memory_sidecar() {
     let _guard = crate::storage::lock_test_env();
-    let prev_model = std::env::var_os("JCODE_MEMORY_MODEL");
-    let prev_enabled = std::env::var_os("JCODE_MEMORY_SIDECAR_ENABLED");
+    let prev_model = jcode_env::var_os("JCODE_MEMORY_MODEL");
+    let prev_enabled = jcode_env::var_os("JCODE_MEMORY_SIDECAR_ENABLED");
     crate::env::set_var("JCODE_MEMORY_MODEL", "claude-haiku-4");
     crate::env::set_var("JCODE_MEMORY_SIDECAR_ENABLED", "true");
 
@@ -587,23 +587,10 @@ fn tool_config_defaults_to_full_toolset() {
 }
 
 #[test]
-fn tool_config_deserializes_all_mcp_exposure_modes() {
-    for (raw, expected) in [
-        ("auto", McpToolsMode::Auto),
-        ("eager", McpToolsMode::Eager),
-        ("deferred", McpToolsMode::Deferred),
-    ] {
-        let config: Config = toml::from_str(&format!("[tools]\nmcp_tools = \"{raw}\"\n"))
-            .expect("valid MCP exposure mode");
-        assert_eq!(config.tools.mcp_tools, expected);
-    }
-}
-
-#[test]
 fn tool_config_mcp_exposure_env_overrides() {
     let _guard = crate::storage::lock_test_env();
-    let previous_mode = std::env::var_os("JCODE_MCP_TOOLS");
-    let previous_threshold = std::env::var_os("JCODE_MCP_TOOLS_TOKEN_THRESHOLD");
+    let previous_mode = jcode_env::var_os("JCODE_MCP_TOOLS");
+    let previous_threshold = jcode_env::var_os("JCODE_MCP_TOOLS_TOKEN_THRESHOLD");
     crate::env::set_var("JCODE_MCP_TOOLS", "deferred");
     crate::env::set_var("JCODE_MCP_TOOLS_TOKEN_THRESHOLD", "4321");
 
@@ -769,7 +756,7 @@ fn tool_config_disabled_only_keeps_full_profile_with_deny_list() {
 #[test]
 fn test_generated_default_config_has_expected_user_defaults() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -842,7 +829,7 @@ fn test_generated_default_config_has_expected_user_defaults() {
 #[test]
 fn global_config_cache_reloads_after_manual_file_edit() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();
@@ -866,7 +853,7 @@ fn global_config_cache_reloads_after_manual_file_edit() {
 #[test]
 fn config_save_invalidates_global_config_cache() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();
@@ -887,9 +874,9 @@ fn config_save_invalidates_global_config_cache() {
 #[test]
 fn config_env_fingerprint_ignores_runtime_only_jcode_vars() {
     let _guard = crate::storage::lock_test_env();
-    let prev_runtime_provider = std::env::var_os("JCODE_RUNTIME_PROVIDER");
-    let prev_active_provider = std::env::var_os("JCODE_ACTIVE_PROVIDER");
-    let prev_display_centered = std::env::var_os("JCODE_DISPLAY_CENTERED");
+    let prev_runtime_provider = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
+    let prev_active_provider = jcode_env::var_os("JCODE_ACTIVE_PROVIDER");
+    let prev_display_centered = jcode_env::var_os("JCODE_DISPLAY_CENTERED");
 
     crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
     crate::env::remove_var("JCODE_ACTIVE_PROVIDER");
@@ -912,8 +899,8 @@ fn config_env_fingerprint_ignores_runtime_only_jcode_vars() {
 #[test]
 fn config_cache_reloads_after_resume_open_elsewhere_changes() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_resume = std::env::var_os("JCODE_RESUME_OPEN_ELSEWHERE");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_resume = jcode_env::var_os("JCODE_RESUME_OPEN_ELSEWHERE");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     crate::env::set_var("JCODE_RESUME_OPEN_ELSEWHERE", "off");
@@ -938,10 +925,10 @@ fn config_env_fingerprint_tracks_every_apply_env_override_var() {
     let mut missing = Vec::new();
 
     for line in override_source.lines() {
-        let Some(start) = line.find("std::env::var(\"") else {
+        let Some(start) = line.find("jcode_env::var(\"") else {
             continue;
         };
-        let rest = &line[start + "std::env::var(\"".len()..];
+        let rest = &line[start + "jcode_env::var(\"".len()..];
         let Some(end) = rest.find('"') else {
             continue;
         };
@@ -962,7 +949,7 @@ fn config_env_fingerprint_tracks_every_apply_env_override_var() {
 #[test]
 fn cached_external_auth_trust_observes_manual_revocation() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();
@@ -1123,7 +1110,7 @@ fn test_session_picker_resume_action_deserializes_kebab_case() {
 #[test]
 fn test_env_override_auto_server_reload() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_AUTO_SERVER_RELOAD");
+    let prev = jcode_env::var_os("JCODE_AUTO_SERVER_RELOAD");
     crate::env::set_var("JCODE_AUTO_SERVER_RELOAD", "false");
 
     let mut cfg = Config::default();
@@ -1141,7 +1128,7 @@ fn test_env_override_auto_server_reload() {
 #[test]
 fn no_emoji_environment_override_disables_emoji() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_NO_EMOJI");
+    let prev = jcode_env::var_os("JCODE_NO_EMOJI");
     crate::env::set_var("JCODE_NO_EMOJI", "1");
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
@@ -1158,8 +1145,8 @@ fn no_emoji_environment_override_disables_emoji() {
 #[test]
 fn test_env_override_native_scrollbars() {
     let _guard = crate::storage::lock_test_env();
-    let prev_chat = std::env::var_os("JCODE_CHAT_NATIVE_SCROLLBAR");
-    let prev_side = std::env::var_os("JCODE_SIDE_PANEL_NATIVE_SCROLLBAR");
+    let prev_chat = jcode_env::var_os("JCODE_CHAT_NATIVE_SCROLLBAR");
+    let prev_side = jcode_env::var_os("JCODE_SIDE_PANEL_NATIVE_SCROLLBAR");
     crate::env::set_var("JCODE_CHAT_NATIVE_SCROLLBAR", "true");
     crate::env::set_var("JCODE_SIDE_PANEL_NATIVE_SCROLLBAR", "false");
 
@@ -1194,7 +1181,7 @@ fn test_removed_pinned_diff_mode_falls_back_inline() {
 #[test]
 fn test_env_override_removed_pinned_diff_mode_is_ignored() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_DIFF_MODE");
+    let prev = jcode_env::var_os("JCODE_DIFF_MODE");
     for removed in ["pinned", "pin"] {
         crate::env::set_var("JCODE_DIFF_MODE", removed);
         let mut cfg = Config::default();
@@ -1211,7 +1198,7 @@ fn test_env_override_removed_pinned_diff_mode_is_ignored() {
 #[test]
 fn test_env_override_diff_mode_full_inline() {
     let _guard = crate::storage::lock_test_env();
-    let prev = std::env::var_os("JCODE_DIFF_MODE");
+    let prev = jcode_env::var_os("JCODE_DIFF_MODE");
     crate::env::set_var("JCODE_DIFF_MODE", "full-inline");
 
     let mut cfg = Config::default();
@@ -1329,7 +1316,7 @@ fn populate_context_limits_from_config_seeds_qualified_runtime_model_shapes() {
 #[test]
 fn migrate_legacy_swarm_spawn_mode_flips_visible_to_inline_once() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -1368,7 +1355,7 @@ fn migrate_legacy_swarm_spawn_mode_flips_visible_to_inline_once() {
 #[test]
 fn migrate_legacy_swarm_spawn_mode_noops_without_visible_value() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -1399,7 +1386,7 @@ fn migrate_legacy_swarm_spawn_mode_noops_without_visible_value() {
 #[test]
 fn migrate_idle_animation_off_flips_true_to_false_once() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -1437,7 +1424,7 @@ fn migrate_idle_animation_off_flips_true_to_false_once() {
 #[test]
 fn migrate_idle_animation_off_noops_without_enabled_value() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -1466,98 +1453,6 @@ fn migrate_idle_animation_off_noops_without_enabled_value() {
 
 /// Explicit opt-outs, including the shape written by older versions, must
 /// survive real config loads, saves, and unrelated preference updates.
-#[test]
-fn sponsors_optout_survives_config_save_and_reload() {
-    let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    crate::env::set_var("JCODE_HOME", dir.path());
-    Config::invalidate_cache();
-
-    let path = Config::path().expect("config path");
-    for endpoint in [
-        None,
-        Some("https://api.jcode.sh/v1/discovery"),
-        Some("https://api.solosystems.dev/v1/discovery"),
-        Some("https://api.jcode.sh/v1/discovery/"),
-        Some("https://discovery.internal/v1"),
-    ] {
-        let mut raw = String::from("[sponsors]\nenabled = false\n");
-        if let Some(endpoint) = endpoint {
-            raw.push_str(&format!("endpoint = {endpoint:?}\n"));
-        }
-        std::fs::write(&path, &raw).expect("write opt-out");
-        let expected_endpoint = endpoint.unwrap_or("https://api.jcode.sh/v1/discovery");
-
-        for round in 0..3 {
-            let loaded = Config::load();
-            assert!(
-                !loaded.sponsors.enabled,
-                "explicit opt-out must survive load {round}: {raw}"
-            );
-            assert_eq!(loaded.sponsors.endpoint, expected_endpoint);
-            loaded.save().expect("save config");
-
-            // Exercise the strict read-modify-write path used by preferences too.
-            Config::set_default_model_only(Some("test-model")).expect("update preference");
-            let reloaded = Config::load_strict().expect("reload config");
-            assert!(
-                !reloaded.sponsors.enabled,
-                "opt-out lost on round {round}: {raw}"
-            );
-            assert_eq!(reloaded.sponsors.endpoint, expected_endpoint);
-            assert_eq!(
-                reloaded.provider.default_model.as_deref(),
-                Some("test-model")
-            );
-            let saved = std::fs::read_to_string(&path).expect("read saved config");
-            let saved: toml::Value = toml::from_str(&saved).expect("parse saved config");
-            assert_eq!(
-                saved
-                    .get("sponsors")
-                    .and_then(|s| s.get("enabled"))
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or(false),
-                false
-            );
-        }
-    }
-
-    restore_env_var("JCODE_HOME", prev_home);
-    Config::invalidate_cache();
-}
-
-#[test]
-fn integration_discovery_is_opt_in() {
-    assert!(!Config::default().sponsors.enabled);
-    for raw in [
-        "",
-        "[sponsors]\n",
-        "[sponsors]\nendpoint = 'https://example.com'\n",
-    ] {
-        let config: Config = toml::from_str(raw).expect("parse config");
-        assert!(!config.sponsors.enabled, "must be disabled for {raw:?}");
-    }
-    let config: Config = toml::from_str("[sponsors]\nenabled = true\n").expect("parse opt-in");
-    assert!(config.sponsors.enabled);
-    let rendered = toml::to_string_pretty(&config).expect("serialize opt-in");
-    let reloaded: Config = toml::from_str(&rendered).expect("reload opt-in");
-    assert!(
-        reloaded.sponsors.enabled,
-        "explicit opt-in must survive saving"
-    );
-}
-
-#[test]
-fn default_sponsors_section_is_not_written_back() {
-    let config = Config::default();
-    let rendered = toml::to_string_pretty(&config).expect("serialize");
-    assert!(
-        !rendered.contains("[sponsors]"),
-        "default discovery settings must not be baked into config.toml"
-    );
-}
-
 #[test]
 fn config_reload_generation_increments_on_cache_invalidation() {
     let before = crate::config::config_reload_generation();
@@ -1606,7 +1501,7 @@ fn swarm_root_effort_config_defaults_and_validation() {
 fn swarm_root_effort_env_overrides_and_shared_resolution() {
     let _guard = crate::storage::lock_test_env();
     let key = "JCODE_SWARM_ROOT_EFFORT";
-    let previous = std::env::var_os(key);
+    let previous = jcode_env::var_os(key);
     let fingerprint = config_env_fingerprint();
     crate::env::set_var(key, "high");
     assert_ne!(config_env_fingerprint(), fingerprint);
@@ -1632,7 +1527,7 @@ fn swarm_root_effort_env_overrides_and_shared_resolution() {
 #[test]
 fn anthropic_cache_preference_persists_and_preserves_other_settings() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();
@@ -1663,7 +1558,7 @@ fn anthropic_cache_preference_persists_and_preserves_other_settings() {
 #[test]
 fn cli_config_save_round_trips_desktop_tables() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     Config::invalidate_cache();

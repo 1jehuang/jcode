@@ -28,6 +28,19 @@ struct Input {
     output: Option<String>,
     #[serde(default)]
     timeout_seconds: Option<u64>,
+    /// Fixture flags forwarded to scripts/screenshot.py, e.g. ["--accounts"].
+    #[serde(default)]
+    screenshot_args: Option<Vec<String>>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    auto_crop: Option<bool>,
+    #[serde(default)]
+    attach_to_release: Option<bool>,
 }
 
 #[async_trait]
@@ -43,10 +56,16 @@ impl Tool for DesktopSelfDevTool {
     fn parameters_schema(&self) -> Value {
         json!({"type":"object", "required":["action"], "properties": {
             "intent": super::intent_schema_property(),
-            "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","inspect"], "description":"reload rebuilds/reloads Desktop. reload-bridge restarts the harness API bridge onto this checkout's newest build. Never restart the bridge by hand from bash: this session talks through it."},
+            "action": {"type":"string", "enum":["status","build","reload","reload-bridge","test","screenshot","before-after","inspect"], "description":"reload rebuilds/reloads Desktop. reload-bridge restarts the harness API bridge onto this checkout's newest build. Never restart the bridge by hand from bash: this session talks through it. For UI changes: screenshot a baseline before editing, then before-after composes a side-by-side diff PNG."},
             "instance": {"type":"string", "enum":INSTANCES, "description":"Required if several Desktops run. single-panel hosts all --single-panel windows."},
             "command": {"type":"string", "description":"Test command, run in the Desktop checkout. Default cargo test."},
-            "output": {"type":"string", "description":"Screenshot path under target/. Default desktop-selfdev.png. Uses private Xvfb."},
+            "output": {"type":"string", "description":"Screenshot or before-after PNG path under target/. Default desktop-selfdev.png / desktop-before-after.png. Uses private Xvfb."},
+            "screenshot_args": {"type":"array", "items":{"type":"string"}, "description":"scripts/screenshot.py fixture flags (--flag or --flag=value) for screenshot/before-after, e.g. [\"--accounts\"]. Use the same flags for baseline and after."},
+            "before": {"type":"string", "description":"before-after: baseline PNG path under target/ from an earlier screenshot."},
+            "after": {"type":"string", "description":"before-after: after PNG under target/. Omit to capture a fresh offline screenshot now."},
+            "title": {"type":"string", "description":"before-after: header title, also the release attachment name."},
+            "auto_crop": {"type":"boolean", "description":"before-after: crop tightly around changed pixels."},
+            "attach_to_release": {"type":"boolean", "description":"before-after: save to changelog/discord/desktop-<title>.png so the next Desktop release announcement attaches it. Commit it after checking with read."},
             "timeout_seconds": {"type":"integer", "minimum":1, "maximum":600, "description":"Default 120. For longer jobs use bash."}
         }})
     }
@@ -62,8 +81,14 @@ impl Tool for DesktopSelfDevTool {
         if input.command.is_some() && input.action != "test" {
             bail!("command is supported only for test");
         }
-        if input.output.is_some() && input.action != "screenshot" {
-            bail!("output is supported only for screenshot");
+        if input.output.is_some() && !matches!(input.action.as_str(), "screenshot" | "before-after")
+        {
+            bail!("output is supported only for screenshot and before-after");
+        }
+        if input.screenshot_args.is_some()
+            && !matches!(input.action.as_str(), "screenshot" | "before-after")
+        {
+            bail!("screenshot_args is supported only for screenshot and before-after");
         }
         match input.action.as_str() {
             #[cfg(unix)]
@@ -78,6 +103,7 @@ impl Tool for DesktopSelfDevTool {
                 let spec = command_spec(&root, &input, "debug", None)?;
                 return run_command(&root, spec, timeout).await;
             }
+            "before-after" | "before_after" => return before_after(&root, &input, timeout).await,
             other => bail!("Unknown desktop_selfdev action: {other}"),
         }
         let endpoint = select_instance(input.instance.as_deref())?;
@@ -89,21 +115,27 @@ impl Tool for DesktopSelfDevTool {
             return Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
                 "mode":"desktop", "repo":root,
                 "instance": host.as_ref().map(|h| json!({"socket":h.path,"pid":h.pid,"profile":h.profile})),
-                "default_build_profile":"debug", "reload_completion_verifiable":false,
-                "note":"Instance metadata only. Host R protocol acknowledges enqueueing, not build/reload completion. Inspect lists UI preview states, not full app state."
+                "default_build_profile":"debug", "reload_completion_verifiable":true,
+                "note":"Instance metadata only. Host C protocol acknowledges reload completion (falls back to R on older hosts). Inspect lists UI preview states, not full app state."
             }))?));
         }
-        // Desktop's R protocol always rebuilds and reloads. Keep build-reload
-        // callable for older transcripts without advertising a duplicate action.
+        // Desktop's C protocol rebuilds, reloads, and replies with completion status
+        // (falling back to legacy R on older hosts). Keep build-reload callable for
+        // older transcripts without advertising a duplicate action.
         if matches!(input.action.as_str(), "reload" | "build-reload") {
             let host = host.as_mut().context(
                 "No Desktop instance is running. Start Desktop from this checkout first.",
             )?;
-            host.reload().await?;
+            let completed = host.reload(&root, timeout).await?;
+            let message = if completed {
+                "Host rebuilt and reloaded the Desktop UI cleanly."
+            } else {
+                "Host acknowledged legacy R (queued rebuild-and-reload). Restart the Desktop host once to enable completion acknowledgement."
+            };
             return Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
                 "action":input.action,"socket":host.path,"pid":host.pid,
-                "acknowledged":true,"completed":false,
-                "message":"Host acknowledged R: the same rebuild-and-reload request as Ctrl+R, without focusing the window. Build success and UI generation are not verified by this protocol."
+                "acknowledged":true,"completed":completed,
+                "message":message
             }))?));
         }
         let profile = host.as_ref().map(|h| h.profile.as_str()).unwrap_or("debug");
@@ -172,11 +204,10 @@ fn command_spec(
             {
                 bail!("Screenshot output must be a relative path under target without . or ..");
             }
-            let target = root.join("target");
-            let output = target.join(output);
-            // Refuse existing symlink components, including target, before the script writes.
-            reject_symlink_components(&output)?;
-            ("python3", vec!["scripts/screenshot.py".into(), output.display().to_string()], "Build current debug Desktop and capture a private Xvfb/offline fixture. Independent of the live host, not a capture of its window.".into())
+            let output = target_path(root, output)?;
+            let mut args = vec!["scripts/screenshot.py".into(), output.display().to_string()];
+            args.extend(screenshot_flags(input)?);
+            ("python3", args, "Build current debug Desktop and capture a private Xvfb/offline fixture. Independent of the live host, not a capture of its window.".into())
         }
         "inspect" => {
             let pid = pid.context("No verified Desktop instance for inspection. Start Desktop with --hot-reload first.")?;
@@ -190,6 +221,164 @@ fn command_spec(
         args,
         note,
     })
+}
+
+/// Resolve a relative path under the Desktop checkout's target/, refusing escapes and symlinks.
+fn target_path(root: &Path, relative: &Path) -> Result<PathBuf> {
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        bail!(
+            "Path must be relative under target without . or ..: {}",
+            relative.display()
+        );
+    }
+    let path = root.join("target").join(relative);
+    // Refuse existing symlink components, including target, before anything writes.
+    reject_symlink_components(&path)?;
+    Ok(path)
+}
+
+fn screenshot_flags(input: &Input) -> Result<Vec<String>> {
+    let flags = input.screenshot_args.clone().unwrap_or_default();
+    for flag in &flags {
+        let name = flag.split('=').next().unwrap_or("");
+        if !name.starts_with("--")
+            || name.len() < 3
+            || !name[2..]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            || name == "--binary"
+        {
+            bail!(
+                "Invalid screenshot flag {flag:?}. Use scripts/screenshot.py fixture flags like --accounts."
+            );
+        }
+    }
+    Ok(flags)
+}
+
+fn release_slug(title: &str) -> String {
+    let slug: String = title
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug: String = slug.chars().take(60).collect();
+    if slug.is_empty() {
+        "ui-change".into()
+    } else {
+        slug
+    }
+}
+
+/// Desktop analogue of CLI `selfdev before-after`: compose a baseline and a
+/// fresh offline screenshot into one side-by-side diff PNG.
+async fn before_after(root: &Path, input: &Input, timeout: u64) -> Result<ToolOutput> {
+    let before = input
+        .before
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .context(
+            "`before` is required: capture a baseline first with action=screenshot before editing",
+        )?;
+    let before = target_path(root, Path::new(before.trim()))?;
+    if !before.is_file() {
+        bail!("`before` file not found: {}", before.display());
+    }
+    let mut capture = None;
+    let after = match input.after.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(after) => target_path(root, Path::new(after.trim()))?,
+        None => {
+            let after = target_path(root, Path::new("desktop-selfdev-after.png"))?;
+            let mut args = vec!["scripts/screenshot.py".into(), after.display().to_string()];
+            args.extend(screenshot_flags(input)?);
+            let spec = CommandSpec {
+                program: "python3".into(),
+                args,
+                note: "Capture the after state on a private Xvfb with offline fixtures.".into(),
+            };
+            let (ok, report) = run_command_status(root, spec, timeout).await?;
+            if !ok {
+                return Ok(ToolOutput::new(report));
+            }
+            capture = Some(report);
+            after
+        }
+    };
+    if !after.is_file() {
+        bail!("`after` file not found: {}", after.display());
+    }
+    let attach = input.attach_to_release.unwrap_or(false);
+    let output = if attach {
+        if input.output.is_some() {
+            bail!("output and attach_to_release are mutually exclusive");
+        }
+        let dir = root.join("changelog").join("discord");
+        reject_symlink_components(&dir)?;
+        std::fs::create_dir_all(&dir)?;
+        let slug = release_slug(input.title.as_deref().unwrap_or("ui-change"));
+        dir.join(format!("desktop-{slug}.png"))
+    } else {
+        target_path(
+            root,
+            Path::new(
+                input
+                    .output
+                    .as_deref()
+                    .unwrap_or("desktop-before-after.png"),
+            ),
+        )?
+    };
+    let mut args = vec![
+        "scripts/compose_before_after.py".into(),
+        "--before".into(),
+        before.display().to_string(),
+        "--after".into(),
+        after.display().to_string(),
+        "--output".into(),
+        output.display().to_string(),
+    ];
+    if let Some(title) = input.title.as_deref().filter(|s| !s.trim().is_empty()) {
+        args.extend(["--title".into(), title.trim().into()]);
+    }
+    if input.auto_crop == Some(true) {
+        args.push("--auto-crop".into());
+    }
+    let spec = CommandSpec {
+        program: "python3".into(),
+        args,
+        note: "Compose a side-by-side before/after diff PNG.".into(),
+    };
+    let (ok, report) = run_command_status(root, spec, timeout).await?;
+    if !ok {
+        return Ok(ToolOutput::new(report));
+    }
+    let release_note = if attach {
+        " Saved under changelog/discord/: commit and push it after checking, and the next Desktop release announcement attaches it."
+    } else {
+        ""
+    };
+    Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
+        "png": output,
+        "before": before,
+        "after": after,
+        "after_capture": capture,
+        "compose": report,
+        "next": format!("Call read on {} and verify the diff renders cleanly and shows no private data.{release_note}", output.display()),
+    }))?))
 }
 
 fn reject_symlink_components(path: &Path) -> Result<()> {
@@ -227,14 +416,14 @@ fn select_instance(name: Option<&str>) -> Result<Option<PathBuf>> {
             None => bail!("instance must be one of: {}", INSTANCES.join(", ")),
         },
     };
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    let runtime = jcode_env::var_os("XDG_RUNTIME_DIR");
     let mut paths = Vec::new();
     for name in names {
         let filename = instance_socket_name(name);
         let path = if let Some(runtime) = &runtime {
             PathBuf::from(runtime).join(filename)
         } else {
-            let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
+            let user = jcode_env::var("USER").unwrap_or_else(|_| "user".into());
             if user.is_empty() || user.contains('/') || user.contains('\\') {
                 bail!("Unsafe USER value for Desktop instance discovery");
             }
@@ -281,7 +470,7 @@ async fn connect_host(root: &Path, path: &Path) -> Result<Host> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     reject_symlink_components(path)?;
     let meta = std::fs::symlink_metadata(path)?;
-    let uid = unsafe { libc::geteuid() };
+    let uid = jcode_sys::geteuid();
     if !meta.file_type().is_socket() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
         bail!(
             "Refusing unsafe Desktop instance socket: {}",
@@ -328,35 +517,10 @@ fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, PathBuf)> {
 
 #[cfg(target_os = "macos")]
 fn peer_process(stream: &tokio::net::UnixStream) -> Result<(u32, PathBuf)> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStringExt;
-    let mut pid: libc::pid_t = 0;
-    let mut len = std::mem::size_of_val(&pid) as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&mut pid as *mut libc::pid_t).cast(),
-            &mut len,
-        )
-    };
-    if result != 0 || pid <= 0 {
-        bail!(
-            "Cannot authenticate Desktop peer PID: {}",
-            std::io::Error::last_os_error()
-        );
-    }
-    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let size = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    if size <= 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    buffer.truncate(buffer.iter().position(|b| *b == 0).unwrap_or(size as usize));
-    Ok((
-        pid as u32,
-        PathBuf::from(std::ffi::OsString::from_vec(buffer)),
-    ))
+    let pid = jcode_sys::peer_pid(stream).context("Cannot authenticate Desktop peer PID")?;
+    anyhow::ensure!(pid > 0, "Invalid Desktop peer PID");
+    let path = jcode_sys::proc_pidpath(pid)?;
+    Ok((pid as u32, path))
 }
 
 fn host_profile(root: &Path, exe: &Path) -> Result<String> {
@@ -393,23 +557,58 @@ async fn connect_host(_root: &Path, _path: &Path) -> Result<Host> {
 }
 
 impl Host {
-    async fn reload(&mut self) -> Result<()> {
+    /// Request a rebuild-and-reload and wait for completion via the `C` protocol.
+    /// Returns `Ok(true)` when the host confirmed completion, `Ok(false)` when
+    /// falling back to legacy fire-and-forget `R` on an older host, or `Err` if
+    /// the rebuild/reload failed or timed out.
+    async fn reload(&mut self, root: &Path, timeout_secs: u64) -> Result<bool> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            use tokio::io::AsyncWriteExt;
-            tokio::time::timeout(Duration::from_secs(3), async {
-                self.stream.write_all(b"R").await?;
-                let mut response = [0; 3];
-                self.stream.read_exact(&mut response).await?;
-                if &response != b"ok\n" {
-                    bail!("Invalid Desktop reload acknowledgement");
-                }
-                Ok::<_, anyhow::Error>(())
-            }).await.context("Desktop reload acknowledgement timed out. Request may have been queued, do not blindly retry.")??;
-            Ok(())
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let line = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+                self.stream.write_all(b"C").await?;
+                let mut reader = BufReader::new(&mut self.stream);
+                let mut line = String::new();
+                reader.read_line(&mut line).await?;
+                Ok::<_, anyhow::Error>(line)
+            })
+            .await
+            .context("Desktop reload completion timed out.")??;
+
+            if line.is_empty() {
+                // Older host closed the connection without replying to unknown 'C'.
+                // Fall back to legacy 'R' on a fresh verified connection.
+                let mut legacy = connect_host(root, &self.path).await?;
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    legacy.stream.write_all(b"R").await?;
+                    let mut response = [0; 3];
+                    legacy.stream.read_exact(&mut response).await?;
+                    if &response != b"ok\n" {
+                        bail!("Invalid Desktop reload acknowledgement");
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await
+                .context("Desktop reload acknowledgement timed out. Request may have been queued, do not blindly retry.")??;
+                return Ok(false);
+            }
+
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed == "ok" {
+                return Ok(true);
+            }
+            if let Some(err) = trimmed.strip_prefix("err:") {
+                bail!("Desktop reload failed: {err}");
+            }
+            bail!("Invalid Desktop reload completion response: {trimmed}");
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        bail!("Desktop reload requires Linux or macOS instance verification")
+        {
+            bail!(
+                "Desktop reload for {} with timeout {timeout_secs}s requires Linux or macOS instance verification",
+                root.display()
+            );
+        }
     }
 }
 
@@ -440,14 +639,26 @@ struct ProcessGroup(u32);
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
-        unsafe {
-            libc::kill(-(self.0 as i32), libc::SIGKILL);
+        if let Err(error) = jcode_sys::kill(-(self.0 as i32), libc::SIGKILL)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            crate::logging::warn("Could not terminate Desktop process group");
         }
     }
 }
 
 async fn run_command(root: &Path, spec: CommandSpec, timeout: u64) -> Result<ToolOutput> {
-    let mut command = tokio::process::Command::new(&spec.program);
+    Ok(ToolOutput::new(
+        run_command_status(root, spec, timeout).await?.1,
+    ))
+}
+
+async fn run_command_status(
+    root: &Path,
+    spec: CommandSpec,
+    timeout: u64,
+) -> Result<(bool, String)> {
+    let mut command = jcode_env::tokio_command(&spec.program);
     command
         .args(&spec.args)
         // The Desktop checkout's .cargo/config.toml supplies its own
@@ -487,10 +698,13 @@ async fn run_command(root: &Path, spec: CommandSpec, timeout: u64) -> Result<Too
             root.display()
         ),
     };
-    Ok(ToolOutput::new(serde_json::to_string_pretty(&json!({
-        "program":spec.program,"args":spec.args,"cwd":root,"note":spec.note,
-        "success":status.success(),"exit_code":status.code(),"stdout":stdout,"stderr":stderr
-    }))?))
+    Ok((
+        status.success(),
+        serde_json::to_string_pretty(&json!({
+            "program":spec.program,"args":spec.args,"cwd":root,"note":spec.note,
+            "success":status.success(),"exit_code":status.code(),"stdout":stdout,"stderr":stderr
+        }))?,
+    ))
 }
 
 #[cfg(test)]

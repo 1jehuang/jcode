@@ -6,28 +6,7 @@ use super::{
 use serde::Deserialize;
 use std::time::Instant;
 
-pub(super) fn mask_email(email: &str) -> String {
-    let trimmed = email.trim();
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return trimmed.to_string();
-    };
-
-    if local.is_empty() {
-        return format!("***@{}", domain);
-    }
-
-    let mut chars = local.chars();
-    let first = chars.next().unwrap_or('*');
-    let last = chars.last().unwrap_or(first);
-
-    let masked_local = if local.chars().count() <= 2 {
-        format!("{}*", first)
-    } else {
-        format!("{}***{}", first, last)
-    };
-
-    format!("{}@{}", masked_local, domain)
-}
+pub(super) use crate::auth::account_store::mask_email;
 
 /// Normalize a provider-supplied reset timestamp to RFC3339. Values arrive as
 /// RFC3339 strings or epoch numbers (seconds, or milliseconds when too large
@@ -53,7 +32,6 @@ pub(super) fn reset_timestamp_from_json_value(value: &serde_json::Value) -> Opti
 }
 
 pub(super) fn openai_provider_display_name(
-    label: &str,
     email: Option<&str>,
     account_count: usize,
     is_active: bool,
@@ -67,7 +45,8 @@ pub(super) fn openai_provider_display_name(
         format!("OpenAI (ChatGPT){}", email_suffix)
     } else {
         let active_marker = if is_active { " ✦" } else { "" };
-        format!("OpenAI - {}{}{}", label, email_suffix, active_marker)
+        let name = crate::auth::account_store::masked_account_name(email);
+        format!("OpenAI - {name}{active_marker}")
     }
 }
 

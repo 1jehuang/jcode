@@ -21,6 +21,56 @@ impl SessionPicker {
             .collect()
     }
 
+    pub(super) fn fit_footer_help(segments: &[String], max_width: usize) -> String {
+        use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+        if max_width < 3 || segments.is_empty() {
+            return String::new();
+        }
+        let inner_max = max_width - 2; // leading and trailing space
+        let sep = " · ";
+        let sep_width = sep.width();
+
+        let mut out = String::new();
+        let mut used = 0usize;
+        for seg in segments {
+            let seg_w = seg.width();
+            if out.is_empty() {
+                if seg_w <= inner_max {
+                    out.push_str(seg);
+                    used = seg_w;
+                } else {
+                    let mut truncated = String::new();
+                    let mut w = 0usize;
+                    let limit = inner_max.saturating_sub(1);
+                    for ch in seg.chars() {
+                        let cw = ch.width().unwrap_or(0);
+                        if w + cw > limit {
+                            break;
+                        }
+                        truncated.push(ch);
+                        w += cw;
+                    }
+                    if !truncated.is_empty() {
+                        truncated.push('…');
+                    }
+                    return format!(" {truncated} ");
+                }
+            } else if used + sep_width + seg_w <= inner_max {
+                out.push_str(sep);
+                out.push_str(seg);
+                used += sep_width + seg_w;
+            } else {
+                break;
+            }
+        }
+        if out.is_empty() {
+            String::new()
+        } else {
+            format!(" {out} ")
+        }
+    }
+
     fn running_spinner_frame() -> usize {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -276,6 +326,21 @@ impl SessionPicker {
                 Style::default().fg(rgb(120, 210, 255)),
             ));
         }
+        if let Some(runtime) = session
+            .server_name
+            .as_deref()
+            .filter(|name| name.to_ascii_lowercase().starts_with("serverless"))
+        {
+            // Same palette as the overscroll line's serverless badge.
+            line1_spans.push(Span::styled(
+                "  ☁ ",
+                Style::default().fg(rgb(142, 134, 178)),
+            ));
+            line1_spans.push(Span::styled(
+                runtime.to_string(),
+                Style::default().fg(rgb(162, 154, 194)),
+            ));
+        }
         if in_batch_restore {
             line1_spans.push(Span::styled(
                 "  [BATCH]",
@@ -320,6 +385,11 @@ impl SessionPicker {
                     .add_modifier(Modifier::BOLD),
             ));
         }
+        let (match_hint_line, transcript_only_match) =
+            Self::search_match_hint_line(session, &highlight_tokens);
+        if transcript_only_match {
+            detail_spans.push(Span::styled("  · transcript", Style::default().fg(dimmer)));
+        }
         // A running turn is a state, not an age: show a spinner instead of
         // a stale "x ago" that would count up while the agent is busy.
         if self.session_is_streaming(session) {
@@ -333,11 +403,64 @@ impl SessionPicker {
             detail_spans.push(Span::styled(activity, Style::default().fg(dim)));
         }
         let mut rows = vec![line1, Line::from(detail_spans)];
+        if let Some(hint_line) = match_hint_line {
+            rows.push(hint_line);
+        }
         if let Some(reason_line) = Self::crash_reason_line(session) {
             rows.push(reason_line);
         }
 
         rows
+    }
+
+    fn search_match_hint_line(
+        session: &SessionInfo,
+        highlight_tokens: &[String],
+    ) -> (Option<Line<'static>>, bool) {
+        if highlight_tokens.is_empty() {
+            return (None, false);
+        }
+        let title_lower = session.title.to_lowercase();
+        let label_lower = session
+            .save_label
+            .as_deref()
+            .map(str::to_lowercase)
+            .unwrap_or_default();
+        let title_covers_all = highlight_tokens.iter().all(|token| {
+            title_lower.contains(token.as_str()) || label_lower.contains(token.as_str())
+        });
+        if title_covers_all {
+            return (None, false);
+        }
+        let label_style = Style::default().fg(rgb(130, 140, 155));
+        let text_style = Style::default().fg(rgb(155, 165, 180));
+        if let Some(intention) = session.user_intention.as_deref() {
+            let lower = intention.to_lowercase();
+            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
+                let compact = intention.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut spans = vec![Span::styled("  intent: ", label_style)];
+                spans.extend(Self::highlight_spans(
+                    &compact,
+                    highlight_tokens,
+                    text_style,
+                ));
+                return (Some(Line::from(spans)), false);
+            }
+        }
+        if let Some(prompt) = session.first_user_prompt.as_deref() {
+            let lower = prompt.to_lowercase();
+            if highlight_tokens.iter().any(|t| lower.contains(t.as_str())) {
+                let compact = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut spans = vec![Span::styled("  prompt: ", label_style)];
+                spans.extend(Self::highlight_spans(
+                    &compact,
+                    highlight_tokens,
+                    text_style,
+                ));
+                return (Some(Line::from(spans)), false);
+            }
+        }
+        (None, true)
     }
 
     fn render_session_item(
@@ -687,33 +810,76 @@ impl SessionPicker {
 
         title_parts.push(Span::styled(" ", Style::default()));
 
-        let mut help = if let Some(notice) = self.copy_notice {
-            format!(" {notice} ")
+        let help_segments: Vec<String> = if let Some(notice) = self.copy_notice {
+            vec![notice.to_string()]
         } else if self.search_submission_pending() {
-            " confirming best match… · waits ≤1s · ↑↓ take control · Esc cancel ".to_string()
+            vec![
+                "confirming best match…".to_string(),
+                "waits ≤1s".to_string(),
+                "↑↓ take control".to_string(),
+                "Esc cancel".to_string(),
+            ]
         } else if self.search_active && self.loading_message.is_some() {
-            " type to filter · loading… · Esc clear · Ctrl+C cancel ".to_string()
+            vec![
+                "type to filter".to_string(),
+                "loading…".to_string(),
+                "Esc clear".to_string(),
+                "Ctrl+C cancel".to_string(),
+            ]
         } else if self.loading_message.is_some() {
-            " / search · s/S filter · Esc cancel ".to_string()
+            vec![
+                "/ search".to_string(),
+                "s/S filter".to_string(),
+                "Esc cancel".to_string(),
+            ]
         } else if self.search_busy_visible() && self.search_selection.following() {
-            " finding best match… · auto-focus ≤1s · ↑↓ take control · Enter confirm ".to_string()
+            vec![
+                "finding best match…".to_string(),
+                "auto-focus ≤1s".to_string(),
+                "↑↓ take control".to_string(),
+                "Enter confirm".to_string(),
+            ]
         } else if self.search_busy_visible() {
-            " searching in background… · selection held · ↑↓ nav · Enter confirm ".to_string()
+            vec![
+                "searching in background…".to_string(),
+                "selection held".to_string(),
+                "↑↓ nav".to_string(),
+                "Enter confirm".to_string(),
+            ]
         } else if self.search_active {
-            " type to filter · Ctrl+J/K or ↑↓ nav · Ctrl+W word-del · Esc cancel ".to_string()
+            vec![
+                "Enter open".to_string(),
+                "Esc clear".to_string(),
+                "Ctrl+W del word".to_string(),
+                "Ctrl+J/K move".to_string(),
+            ]
         } else {
+            let mut segs = Vec::with_capacity(8);
+            if self.selected_live_claude_target().is_some() {
+                segs.push("T take over Claude".to_string());
+            }
             match crate::config::config().keybindings.session_picker_enter {
                 crate::config::SessionPickerResumeAction::CurrentTerminal => {
-                    " y copy ID · Space select · Enter in place · Ctrl+Enter new terminal · d debug · / search · h/l focus · ↑↓ · q ".to_string()
+                    segs.push("Enter open".to_string());
+                    segs.push("Ctrl+Enter new terminal".to_string());
                 }
                 crate::config::SessionPickerResumeAction::NewTerminal => {
-                    " y copy ID · Space select · Enter new terminal · Ctrl+Enter in place · d debug · / search · h/l focus · ↑↓ · q ".to_string()
+                    segs.push("Enter new terminal".to_string());
+                    segs.push("Ctrl+Enter open here".to_string());
                 }
             }
+            segs.push("q close".to_string());
+            segs.push("Space select".to_string());
+            segs.push("y copy ID".to_string());
+            if self.show_test_sessions {
+                segs.push("d hide debug".to_string());
+            } else if self.hidden_test_count > 0 {
+                segs.push("d show hidden".to_string());
+            }
+            segs.push("h/l pane".to_string());
+            segs
         };
-        if self.selected_live_claude_target().is_some() && !self.search_active {
-            help = format!(" T take over live Claude ·{}", help);
-        }
+        let help = Self::fit_footer_help(&help_segments, area.width.saturating_sub(2) as usize);
 
         let border_dim: Color = rgb(70, 70, 70);
         let border_focus: Color = rgb(130, 130, 160);
@@ -808,16 +974,11 @@ impl SessionPicker {
             return;
         };
 
-        let omitted = if info.omitted_crashed_count > 0 {
-            format!(" · {} older skipped", info.omitted_crashed_count)
-        } else {
-            String::new()
-        };
-        let title = format!(
-            " R restore shown group · {} relevant crashed session(s) detected{} ",
-            info.session_ids.len(),
-            omitted
-        );
+        let mut title_segments = vec![format!("R restore ({} crashed)", info.session_ids.len())];
+        if info.omitted_crashed_count > 0 {
+            title_segments.push(format!("{} older skipped", info.omitted_crashed_count));
+        }
+        let title = Self::fit_footer_help(&title_segments, area.width.saturating_sub(2) as usize);
         let names = info.display_names.join(", ");
         let body = vec![
             Line::from(vec![
@@ -848,7 +1009,7 @@ impl SessionPicker {
 pub(super) fn compact_dir(dir: &str) -> String {
     const MAX: usize = 28;
     let dir = dir.trim_end_matches('/');
-    let dir = match dirs::home_dir() {
+    let dir = match jcode_env::home_dir() {
         Some(home) => {
             let home = home.to_string_lossy();
             match dir.strip_prefix(home.as_ref()) {
@@ -878,4 +1039,56 @@ pub(super) fn compact_dir(dir: &str) -> String {
         return format!("…/{head}…");
     }
     format!("…/{joined}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn fit_footer_help_drops_whole_segments_instead_of_clipping_mid_shortcut() {
+        let segments: Vec<String> = [
+            "Enter open",
+            "Ctrl+Enter new terminal",
+            "q close",
+            "Space select",
+            "y copy ID",
+            "d show hidden",
+            "h/l pane",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        let narrow = SessionPicker::fit_footer_help(&segments, 50);
+        assert!(
+            narrow.width() <= 50,
+            "got width {}: {narrow:?}",
+            narrow.width()
+        );
+        assert!(narrow.contains("Enter open"), "got: {narrow:?}");
+        assert!(
+            narrow.contains("Ctrl+Enter new terminal"),
+            "got: {narrow:?}"
+        );
+        assert!(narrow.contains("q close"), "got: {narrow:?}");
+        assert!(!narrow.ends_with("Ctrl+ "), "got: {narrow:?}");
+
+        let wide = SessionPicker::fit_footer_help(&segments, 140);
+        assert!(wide.contains("y copy ID"), "got: {wide:?}");
+        assert!(wide.contains("h/l pane "), "got: {wide:?}");
+    }
+
+    #[test]
+    fn fit_footer_help_truncates_single_overlong_segment_with_ellipsis() {
+        let segments = vec!["Copied session ID to clipboard".to_string()];
+        let fitted = SessionPicker::fit_footer_help(&segments, 16);
+        assert!(
+            fitted.width() <= 16,
+            "got width {}: {fitted:?}",
+            fitted.width()
+        );
+        assert!(fitted.ends_with("… "), "got: {fitted:?}");
+    }
 }

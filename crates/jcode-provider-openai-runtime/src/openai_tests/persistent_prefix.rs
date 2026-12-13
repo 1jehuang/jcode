@@ -2,6 +2,20 @@
 // No persistent state is fabricated: every cursor/hash is learned from a response.
 type PrefixTestSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
+// A cold model catalog may be fetched before the Responses handshake.
+async fn prefix_test_accept(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    loop {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        let mut head = [0; 32];
+        let n = tcp.peek(&mut head).await.unwrap();
+        if !head[..n].starts_with(b"GET /v1/models ") {
+            return tcp;
+        }
+        tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"data\":[]}").await.unwrap();
+    }
+}
+
 async fn prefix_test_request(socket: &mut PrefixTestSocket) -> Value {
     loop {
         match socket
@@ -46,7 +60,7 @@ async fn prefix_test_complete(provider: &OpenAIProvider, messages: &[ChatMessage
     assert_eq!(text, id);
     let guard = provider.persistent_ws.lock().await;
     let state = guard.as_ref().expect("completed response retained");
-    let input = build_responses_input(messages);
+    let input = prefix_fixture_input(&provider.model(), messages);
     assert_eq!(state.last_response_id, id);
     assert_eq!(state.last_input_item_count, input.len());
     assert_eq!(
@@ -55,9 +69,24 @@ async fn prefix_test_complete(provider: &OpenAIProvider, messages: &[ChatMessage
     );
 }
 
+fn prefix_fixture_input(model: &str, messages: &[ChatMessage]) -> Vec<Value> {
+    let mut input = build_responses_input(messages);
+    if model == "gpt-6.3-astra" {
+        input.insert(
+            0,
+            serde_json::json!({"role":"developer", "content":"prefix fixture"}),
+        );
+    }
+    input
+}
+
 async fn prefix_test_provider() -> OpenAIProvider {
     let provider = OpenAIProvider::new(prewarm_test_credentials());
     *provider.credentials.write().await = prewarm_test_credentials();
+    jcode_base::provider::populate_account_models_for_scope(
+        &provider.catalog_scope(),
+        vec!["gpt-5.6-sol".into(), "gpt-6.3-astra".into()],
+    );
     provider.set_model("gpt-5.6-sol").unwrap();
     provider.set_transport("websocket").unwrap();
     provider
@@ -65,6 +94,8 @@ async fn prefix_test_provider() -> OpenAIProvider {
 
 async fn persistent_prefix_changed_output_case(had_real_output: bool) {
     let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -121,7 +152,7 @@ async fn persistent_prefix_changed_output_case(had_real_output: bool) {
     );
 
     let mut server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
+        let tcp = prefix_test_accept(&listener).await;
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let first = prefix_test_request(&mut socket).await;
         assert!(first.get("previous_response_id").is_none());
@@ -138,7 +169,7 @@ async fn persistent_prefix_changed_output_case(had_real_output: bool) {
                 other => panic!("changed prefix reused old socket: {other:?}"),
             }
         }
-        let (tcp, _) = listener.accept().await.unwrap();
+        let tcp = prefix_test_accept(&listener).await;
         let mut fresh = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let request = prefix_test_request(&mut fresh).await;
         assert_eq!(request["type"], "response.create");
@@ -182,7 +213,18 @@ async fn persistent_prefix_mutated_tool_output_with_growing_input_replays_full_i
 
 #[tokio::test]
 async fn persistent_prefix_append_only_reuses_socket_and_refreshes_hashes_each_turn() {
+    prefix_append_only_case("gpt-5.6-sol").await;
+}
+
+#[tokio::test]
+async fn persistent_prefix_counts_developer_item_in_astra_cursor() {
+    prefix_append_only_case("gpt-6.3-astra").await;
+}
+
+async fn prefix_append_only_case(model: &str) {
     let _lock = jcode_base::storage::lock_test_env();
+    let home = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -207,11 +249,11 @@ async fn persistent_prefix_append_only_reuses_socket_and_refreshes_hashes_each_t
     }
     let inputs: Vec<_> = turns
         .iter()
-        .map(|turn| build_responses_input(turn))
+        .map(|turn| prefix_fixture_input(model, turn))
         .collect();
     let mut server = tokio::spawn(async move {
         // Exactly one accept: reconnecting cannot satisfy this fixture.
-        let (tcp, _) = listener.accept().await.unwrap();
+        let tcp = prefix_test_accept(&listener).await;
         let mut socket = tokio_tungstenite::accept_async(tcp).await.unwrap();
         let mut cursor = 0;
         for (i, input) in inputs.iter().enumerate() {
@@ -235,6 +277,8 @@ async fn persistent_prefix_append_only_reuses_socket_and_refreshes_hashes_each_t
         }
     });
     let provider = prefix_test_provider().await;
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("low").unwrap();
     let outcome = tokio::time::timeout(Duration::from_secs(5), async {
         for (i, turn) in turns.iter().enumerate() {
             prefix_test_complete(&provider, turn, &format!("resp_append_{i}")).await;

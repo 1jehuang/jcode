@@ -69,11 +69,9 @@ pub(super) fn restored_session_was_interrupted(
     previous_status: &crate::session::SessionStatus,
     agent: &Agent,
 ) -> bool {
-    let last_is_user = agent
-        .last_message_role()
-        .as_ref()
-        .map(|role| *role == crate::message::Role::User)
-        .unwrap_or(false);
+    let last_is_user = agent.messages().last().is_some_and(|message| {
+        message.role == crate::message::Role::User && !message.has_context_display_role()
+    });
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
     let pending_turn = last_is_user
         || agent
@@ -520,7 +518,7 @@ fn apply_or_defer_subscribe_working_dir(
     working_dir: &str,
     session_id: &str,
 ) {
-    let home = dirs::home_dir();
+    let home = jcode_env::home_dir();
     if let Ok(mut agent_guard) = agent.try_lock() {
         match subscribe_working_dir_replacement(
             agent_guard.working_dir(),
@@ -680,7 +678,11 @@ pub(super) async fn handle_subscribe(
                 .try_lock()
                 .ok()
                 .and_then(|guard| guard.working_dir().map(str::to_string));
-            effective_subscribe_working_dir(current.as_deref(), dir, dirs::home_dir().as_deref())
+            effective_subscribe_working_dir(
+                current.as_deref(),
+                dir,
+                jcode_env::home_dir().as_deref(),
+            )
         };
         let new_path = PathBuf::from(&bound_dir);
         let mut old_swarm_id: Option<String> = None;
@@ -866,7 +868,7 @@ pub(super) async fn handle_subscribe(
                 Some(PathBuf::from(effective_subscribe_working_dir(
                     current.as_deref(),
                     dir,
-                    dirs::home_dir().as_deref(),
+                    jcode_env::home_dir().as_deref(),
                 )))
             }
             None => agent
@@ -963,25 +965,9 @@ pub(super) async fn handle_subscribe(
     prewarm_idle_agent(agent);
 }
 
-fn prewarm_idle_agent(agent: &Arc<Mutex<Agent>>) -> bool {
-    // Poll local preparation once, without holding the agent across a yield.
-    // If a registry/provider lock would wait, abandon this optional attempt.
-    // Only the provider's network task can outlive this call.
-    let Ok(guard) = agent.try_lock() else {
-        return false;
-    };
-    guard.prewarm_provider().now_or_never().is_some()
-}
-
-async fn subscribe_should_mark_ready(
-    client_session_id: &str,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-) -> bool {
-    let members = swarm_members.read().await;
-    members
-        .get(client_session_id)
-        .is_none_or(|member| member.status != "running")
-}
+#[path = "subscription_readiness.rs"]
+mod subscription_readiness;
+use subscription_readiness::{prewarm_idle_agent, subscribe_should_mark_ready};
 
 /// Outcome of moving a temporary connection member onto a resumed session id.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

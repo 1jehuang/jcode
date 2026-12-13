@@ -146,6 +146,60 @@ function Get-LatestJcodeReleaseTag {
     Write-Err "Failed to determine latest version"
 }
 
+function Test-JcodeReleaseHasArtifact([string]$ReleaseTag, [string]$ArtifactName) {
+    try {
+        $sumsUrl = "https://github.com/$Repo/releases/download/$ReleaseTag/SHA256SUMS"
+        $resp = Invoke-WebRequest -UseBasicParsing -Uri $sumsUrl
+        $text = ConvertFrom-JcodeWebContent -Content $resp.Content
+        if (-not $text) { return $false }
+        $pattern = [regex]::Escape($ArtifactName) + '\.(zip|tar\.gz|exe)\b'
+        return [regex]::IsMatch($text, $pattern)
+    } catch {
+        return $false
+    }
+}
+
+function Resolve-JcodeFallbackReleaseTag([string]$LatestTag, [string]$ArtifactName, [string]$ExistingVersion) {
+    if (Test-JcodeReleaseHasArtifact $LatestTag $ArtifactName) {
+        return $LatestTag
+    }
+    Write-Info "Release $LatestTag has no published $ArtifactName asset yet; looking for the newest release that does..."
+    $existingVer = $null
+    if ($ExistingVersion -and ($ExistingVersion -match '(\d+\.\d+\.\d+)')) {
+        try { $existingVer = [version]$Matches[1] } catch {}
+    }
+    for ($page = 1; $page -le 5; $page++) {
+        try {
+            $url = "https://api.github.com/repos/$Repo/releases?per_page=100&page=$page"
+            $releases = Invoke-RestMethod -UseBasicParsing -Uri $url -Headers @{ 'User-Agent' = 'jcode-installer' }
+        } catch {
+            break
+        }
+        if (-not $releases -or $releases.Count -eq 0) { break }
+        $reachedExisting = $false
+        foreach ($rel in $releases) {
+            if ($rel.draft -or $rel.prerelease) { continue }
+            $tag = [string]$rel.tag_name
+            if ($tag -eq $LatestTag) { continue }
+            if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { continue }
+            if ($existingVer) {
+                try {
+                    if ([version]$Matches[1] -le $existingVer) {
+                        $reachedExisting = $true
+                        break
+                    }
+                } catch {}
+            }
+            if (Test-JcodeReleaseHasArtifact $tag $ArtifactName) {
+                Write-Info "Using $tag (newest release with a published $ArtifactName asset)."
+                return $tag
+            }
+        }
+        if ($reachedExisting -or $releases.Count -lt 100) { break }
+    }
+    return $LatestTag
+}
+
 function Get-JcodeReleaseDownloadBases([string]$ReleaseTag) {
     $bases = New-Object System.Collections.Generic.List[string]
     try {
@@ -290,7 +344,7 @@ function Get-JcodeManagedPathKeys([string]$InstallDir) {
             [void]$keys.Add($key)
         }
     }
-    return $keys
+    return ,$keys
 }
 
 function Resolve-JcodePathUpdate {
@@ -468,7 +522,7 @@ function Install-JcodeLauncher {
     $oldLauncher = Join-Path $launcherDir (".jcode-launcher-old-{0}.exe" -f $operationId)
     $movedExistingLauncher = $false
     try {
-        Copy-Item -Path $SourcePath -Destination $tempLauncher -Force
+        Copy-Item -LiteralPath $SourcePath -Destination $tempLauncher -Force
         if (Test-Path -LiteralPath $LauncherPath) {
             # Windows will not overwrite a loaded executable, but it does allow
             # the directory entry to be renamed while the process keeps running
@@ -504,6 +558,17 @@ function Install-JcodeLauncher {
     }
 
     return $LauncherPath
+}
+
+# Client reload and session resume prefer current over the PATH launcher. Publish
+# both channels, even on reinstall, so they cannot revive an older release.
+function Publish-JcodeReleaseChannels([string]$BuildsDir, [string]$VersionNum, [string]$DestBin, [string]$LauncherPath) {
+    foreach ($channel in @('stable', 'current')) {
+        $channelBin = Join-Path (Join-Path $BuildsDir $channel) 'jcode.exe'
+        Install-JcodeLauncher -SourcePath $DestBin -LauncherPath $channelBin | Out-Null
+        Set-Content -LiteralPath (Join-Path $BuildsDir "$channel-version") -Value $VersionNum -Encoding ASCII
+    }
+    Install-JcodeLauncher -SourcePath $DestBin -LauncherPath $LauncherPath | Out-Null
 }
 
 function Resolve-OptionalPath([string]$PathValue) {
@@ -949,26 +1014,29 @@ if (-not $Version) {
     } else {
         Write-Info "Fetching latest release..."
         $Version = Get-LatestJcodeReleaseTag
+        if ($Version) {
+            $existingLauncher = Join-Path $InstallDir "jcode.exe"
+            $existingVerText = ""
+            if (Test-Path $existingLauncher) {
+                try { $existingVerText = & $existingLauncher --version 2>$null | Select-Object -First 1 } catch {}
+            }
+            $Version = Resolve-JcodeFallbackReleaseTag $Version $Artifact $existingVerText
+        }
     }
 }
 
 if (-not $Version) { Write-Err "Failed to determine latest version" }
 
 $VersionNum = $Version.TrimStart('v')
-$DownloadBases = Get-JcodeReleaseDownloadBases $Version
 
 $BuildsDir = Join-Path (Get-JcodeLocalAppDataDir) "jcode\builds"
-$StableDir = Join-Path $BuildsDir "stable"
 $VersionDir = Join-Path $BuildsDir "versions\$VersionNum"
 $LauncherPath = Join-Path $InstallDir "jcode.exe"
 
-$Existing = ""
-if (Test-Path $LauncherPath) {
-    try { $Existing = & $LauncherPath --version 2>$null | Select-Object -First 1 } catch {}
-}
+$Existing = Get-JcodeVersionFromBinary $LauncherPath
 
 if ($Existing) {
-    if ($Existing -match [regex]::Escape($VersionNum)) {
+    if ($Existing -eq "v$VersionNum") {
         Write-Info "jcode $Version is already installed - reinstalling"
     } else {
         Write-Info "Updating jcode $Existing -> $Version"
@@ -978,7 +1046,7 @@ if ($Existing) {
 }
 Write-Info "  launcher: $LauncherPath"
 
-foreach ($d in @($InstallDir, $StableDir, $VersionDir)) {
+foreach ($d in @($InstallDir, $VersionDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
@@ -992,13 +1060,14 @@ $DownloadedAssetName = $null
 
 if ($ResolvedArtifactExePath) {
     Write-Info "Using local artifact exe: $ResolvedArtifactExePath"
-    Copy-Item -Path $ResolvedArtifactExePath -Destination $DownloadPath -Force
+    Copy-Item -LiteralPath $ResolvedArtifactExePath -Destination $DownloadPath -Force
     $DownloadMode = "bin"
 } elseif ($ResolvedArtifactTgzPath) {
     Write-Info "Using local artifact archive: $ResolvedArtifactTgzPath"
-    Copy-Item -Path $ResolvedArtifactTgzPath -Destination $DownloadPath -Force
+    Copy-Item -LiteralPath $ResolvedArtifactTgzPath -Destination $DownloadPath -Force
     $DownloadMode = "tar"
 } else {
+    $DownloadBases = Get-JcodeReleaseDownloadBases $Version
     foreach ($candidate in @(
         @{ Name = "$Artifact.exe"; Mode = "bin" },
         @{ Name = "$Artifact.tar.gz"; Mode = "tar" }
@@ -1023,6 +1092,7 @@ if (-not $ResolvedArtifactExePath -and -not $ResolvedArtifactTgzPath -and $Downl
 }
 
 $DestBin = Join-Path $VersionDir "jcode.exe"
+$CandidateBin = Join-Path $TempDir "candidate.exe"
 
 if ($DownloadMode -eq "tar") {
     Write-Info "Extracting..."
@@ -1031,9 +1101,9 @@ if ($DownloadMode -eq "tar") {
     if (-not (Test-Path $SrcBin)) {
         Write-Err "Downloaded archive did not contain expected binary: $Artifact.exe"
     }
-    Move-Item -Path $SrcBin -Destination $DestBin -Force
+    Move-Item -LiteralPath $SrcBin -Destination $CandidateBin -Force
 } elseif ($DownloadMode -eq "bin") {
-    Move-Item -Path $DownloadPath -Destination $DestBin -Force
+    Move-Item -LiteralPath $DownloadPath -Destination $CandidateBin -Force
 } else {
     if (-not $BuildFromSource) {
         $releaseUrl = "https://github.com/$Repo/releases/tag/$Version"
@@ -1084,15 +1154,13 @@ if ($DownloadMode -eq "tar") {
 
     $BuiltBin = Join-Path $SrcDir "target\release\jcode.exe"
     if (-not (Test-Path $BuiltBin)) { Write-Err "Built binary not found at $BuiltBin" }
-    Copy-Item -Path $BuiltBin -Destination $DestBin -Force
+    Copy-Item -LiteralPath $BuiltBin -Destination $CandidateBin -Force
 }
 
-Assert-JcodeBinaryCandidate -BinaryPath $DestBin -ExpectedVersion $Version | Out-Null
+Assert-JcodeBinaryCandidate -BinaryPath $CandidateBin -ExpectedVersion $Version | Out-Null
+Install-JcodeLauncher -SourcePath $CandidateBin -LauncherPath $DestBin | Out-Null
 
-$StableBin = Join-Path $StableDir "jcode.exe"
-Copy-Item -Path $DestBin -Destination $StableBin -Force
-Set-Content -Path (Join-Path $BuildsDir "stable-version") -Value $VersionNum
-Install-JcodeLauncher -SourcePath $StableBin -LauncherPath $LauncherPath | Out-Null
+Publish-JcodeReleaseChannels $BuildsDir $VersionNum $DestBin $LauncherPath
 } finally {
     Get-Item -LiteralPath $TempDir -ErrorAction SilentlyContinue |
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

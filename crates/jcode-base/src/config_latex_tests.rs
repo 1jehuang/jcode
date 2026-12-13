@@ -28,7 +28,7 @@ fn latex_rendering_defaults_to_image_and_parses_all_modes() {
 #[test]
 fn latex_rendering_environment_override_accepts_aliases() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_LATEX_RENDERING");
+    let previous = jcode_env::var_os("JCODE_LATEX_RENDERING");
     crate::env::set_var("JCODE_LATEX_RENDERING", "png");
     let mut cfg = Config::default();
     cfg.apply_env_overrides();
@@ -45,9 +45,9 @@ fn latex_rendering_environment_override_accepts_aliases() {
 fn set_latex_rendering_roundtrips_through_config_toml() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
-    let previous_latex = std::env::var_os("JCODE_LATEX_RENDERING");
+    let previous_latex = jcode_env::var_os("JCODE_LATEX_RENDERING");
     crate::env::remove_var("JCODE_LATEX_RENDERING");
 
     // Seed a non-default sibling key so the test can catch a rewrite that

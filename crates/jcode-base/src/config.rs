@@ -10,9 +10,10 @@ pub use jcode_config_types::{
     GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
     LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, NamedProviderAuth,
     NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
-    NotificationsConfig, PowerConfig, ProviderConfig, ReasoningDisplayMode, ResumeOpenElsewhere,
-    ResumeTimeMode, SafetyConfig, SessionConfig, SessionPickerResumeAction, SponsorsConfig,
-    SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig, WebSearchEngine,
+    NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
+    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
+    SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig,
+    WebSearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -28,95 +29,7 @@ const CONFIG_CACHE_CHECK_INTERVAL: Duration = if cfg!(test) {
 };
 
 #[cfg(test)]
-#[test]
-fn kagi_websearch_documented_config_parses() {
-    let docs = include_str!("../../../docs/kagi-web-search.md");
-    let example = docs
-        .split("```toml\n")
-        .nth(1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
-    let config: Config = toml::from_str(example).unwrap();
-    assert_eq!(config.websearch.engine, WebSearchEngine::Kagi);
-    assert!(!config.websearch.native_enabled());
-    assert!(config.websearch.fallback_engines.is_empty());
-    assert_eq!(config.websearch.kagi_api_key_env, "KAGI_API_KEY");
-    let encoded = toml::to_string(&config.websearch).unwrap();
-    let decoded: WebSearchConfig = toml::from_str(&encoded).unwrap();
-    assert_eq!(decoded.engine, WebSearchEngine::Kagi);
-    assert_eq!(decoded.kagi_api_key_env, "KAGI_API_KEY");
-}
-
-#[cfg(test)]
-#[test]
-fn custom_websearch_config_toml_roundtrip() {
-    let input = r#"
-engine = "custom"
-prefer_native = false
-fallback_engines = []
-[custom]
-endpoint = "https://search.example.test/api"
-method = "POST"
-query_param = "search"
-count_param = "limit"
-params = { format = "json" }
-body = { options = { safe = true } }
-headers = { Accept = "application/json" }
-header_env = { Authorization = "SEARCH_AUTH" }
-results_pointer = "/data/hits"
-title_pointer = "/name"
-url_pointer = "/link"
-snippet_pointer = "/summary"
-"#;
-    let config: WebSearchConfig = toml::from_str(input).unwrap();
-    assert_eq!(config.engine, WebSearchEngine::Custom);
-    assert!(!config.native_enabled());
-    assert_eq!(
-        WebSearchEngine::parse("custom"),
-        Some(WebSearchEngine::Custom)
-    );
-    assert!(WebSearchEngine::Custom.is_local());
-    assert_eq!(WebSearchEngine::Custom.as_str(), "custom");
-    let encoded = toml::to_string(&config).unwrap();
-    let decoded: WebSearchConfig = toml::from_str(&encoded).unwrap();
-    assert_eq!(
-        serde_json::to_value(config).unwrap(),
-        serde_json::to_value(decoded).unwrap()
-    );
-    let no_count: CustomWebSearchConfig =
-        toml::from_str("endpoint = 'https://example.test'").unwrap();
-    assert!(no_count.count_param.is_none());
-    assert_eq!(no_count.method, CustomWebSearchMethod::Get);
-    assert!(WebSearchConfig::default().custom.is_none());
-}
-
-#[cfg(test)]
-#[test]
-fn agents_jev_models_parse_and_default_unset() {
-    let config: AgentsConfig = toml::from_str(
-        r#"
-memory_jev_model = "typesafe/jev-1.14"
-browser_jev_model = "typesafe/jev-1.14"
-voice_jev_model = "typesafe/jev-1.14"
-"#,
-    )
-    .unwrap();
-    assert_eq!(
-        config.memory_jev_model.as_deref(),
-        Some("typesafe/jev-1.14")
-    );
-    assert_eq!(
-        config.browser_jev_model.as_deref(),
-        Some("typesafe/jev-1.14")
-    );
-    assert_eq!(config.voice_jev_model.as_deref(), Some("typesafe/jev-1.14"));
-    let defaults = AgentsConfig::default();
-    assert!(defaults.memory_jev_model.is_none());
-    assert!(defaults.browser_jev_model.is_none());
-    assert!(defaults.voice_jev_model.is_none());
-}
+mod documented_examples_tests;
 
 const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_HIBERNATION_IDLE_SECS",
@@ -454,7 +367,7 @@ pub fn config() -> &'static Config {
     if let Some(reason) = reload_reason {
         crate::logging::info(&format!("CONFIG_RELOAD {}", reason));
         // A config reload can change config-derived system prompt sections
-        // (feature toggles, sponsors, ...), which legitimately invalidates the
+        // (feature toggles, ...), which legitimately invalidates the
         // KV cache prefix of warm sessions. Document it so a subsequent
         // harness-attributed cache miss is surfaced with this cause instead of
         // as an unexplained prompt mutation.
@@ -542,7 +455,7 @@ fn env_value_fingerprint(value: &str) -> String {
 }
 
 fn config_env_fingerprint() -> Vec<(String, String)> {
-    let mut values = std::env::vars_os()
+    let mut values = jcode_env::vars_os()
         .filter_map(|(key, value)| {
             let key = key.to_string_lossy().to_string();
             if CONFIG_ENV_KEYS.contains(&key.as_str()) {
@@ -736,20 +649,32 @@ pub struct Config {
     /// Auto-judge configuration
     pub autojudge: AutoJudgeConfig,
 
-    /// Partner discovery configuration. Skipped when it matches the shipped
-    /// default so saving config never bakes today's default into the file (see
-    /// [`sponsors_is_default`]).
-    #[serde(skip_serializing_if = "sponsors_is_default")]
-    pub sponsors: SponsorsConfig,
-
     /// Global "launch a new jcode" hotkeys (macOS). Baked once by auto-import.
     pub launch_hotkeys: LaunchHotkeysConfig,
+
+    /// Self-development mode configuration (`[selfdev]`).
+    #[serde(default, skip_serializing_if = "SelfDevConfig::is_default")]
+    pub selfdev: SelfDevConfig,
 
     /// `[desktop.*]` tables owned by Jcode Desktop (voice, workspace,
     /// appearance, ...). The CLI never interprets them, but it must round-trip
     /// them verbatim so a CLI settings save never wipes Desktop preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<toml::Table>,
+}
+
+/// Self-development mode configuration (`[selfdev]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelfDevConfig {
+    /// Enable maintainer-only self-dev workflow (prerelease publishing, Discord UI diffs, release notes).
+    pub maintainer: bool,
+}
+
+impl SelfDevConfig {
+    pub fn is_default(&self) -> bool {
+        !self.maintainer
+    }
 }
 
 /// Controls who owns autonomous wake execution.
@@ -817,6 +742,9 @@ pub enum McpToolsMode {
     Eager,
     /// Same as `Auto` (kept for existing configs).
     Deferred,
+    /// Use the fixed `mcp` search/call surface on every provider.
+    #[serde(rename = "on-demand")]
+    OnDemand,
 }
 
 impl McpToolsMode {
@@ -825,6 +753,7 @@ impl McpToolsMode {
             Self::Auto => "auto",
             Self::Eager => "eager",
             Self::Deferred => "deferred",
+            Self::OnDemand => "on-demand",
         }
     }
 
@@ -833,6 +762,7 @@ impl McpToolsMode {
             "auto" => Some(Self::Auto),
             "eager" => Some(Self::Eager),
             "deferred" => Some(Self::Deferred),
+            "on-demand" => Some(Self::OnDemand),
             _ => None,
         }
     }
@@ -1007,6 +937,21 @@ pub struct CompanionConfig {
     pub voice_waveform: bool,
     /// Show desktop notifications for companion voice state.
     pub voice_notifications: bool,
+    /// Hold the laptop Fn key (Linux, `KEY_FN` on a `global_devices` keyboard)
+    /// to talk to the running always-on Jarvis session from any window.
+    /// Fn shortcuts (Fn+F-keys, Fn+arrows) never record. Off by default.
+    pub jarvis_fn_key: bool,
+    /// Key used by `jarvis_fn_key`: `"fn"` (default) or `"rightshift"`.
+    /// Right Shift helps on laptops whose Fn never reaches Linux. Tap and
+    /// hold work the same; Right Shift with another key types normally.
+    pub jarvis_key: String,
+    /// With `jarvis_fn_key`, an Fn hold while no always-on Jarvis runs opens
+    /// one in a new terminal, records meanwhile, and sends the words once it
+    /// is ready.
+    pub jarvis_fn_launch: bool,
+    /// Extra flags for a Jarvis opened by `jarvis_fn_launch`, after
+    /// `--jarvis-always-on`, e.g. `["--jarvis-screen"]`.
+    pub jarvis_fn_launch_args: Vec<String>,
     /// Open URLs and files for the server.
     pub open: bool,
     /// Open new terminal windows for the server.
@@ -1024,6 +969,10 @@ impl Default for CompanionConfig {
             voice: true,
             voice_waveform: true,
             voice_notifications: true,
+            jarvis_fn_key: false,
+            jarvis_key: "fn".to_string(),
+            jarvis_fn_launch: true,
+            jarvis_fn_launch_args: Vec::new(),
             open: true,
             spawn_terminal: true,
             lid: true,
@@ -1037,6 +986,10 @@ impl Default for CompanionConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct JarvisConfig {
+    /// Expand Jarvis requests into readable transcript, status, context and instruction sections.
+    pub show_raw_requests: bool,
+    /// Show the original user payload instead of the clean or expanded presentation.
+    pub show_exact_request_payload: bool,
     pub speech: JarvisSpeechConfig,
     pub listening: JarvisListeningConfig,
 }
@@ -1046,19 +999,22 @@ pub struct JarvisConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JarvisListeningConfig {
-    pub max_audio_seconds_per_hour: u64,
-    pub max_classifications_per_hour: u32,
     pub max_agent_turns_per_hour: u32,
     pub action_probability: f64,
+    /// Sound played when speech triggers Jarvis. Empty string disables it.
+    pub trigger_sound: String,
+    /// Keep one idle Nari connection ready so speech onset skips the handshake.
+    /// It carries no audio while idle.
+    pub warm_nari: bool,
 }
 
 impl Default for JarvisListeningConfig {
     fn default() -> Self {
         Self {
-            max_audio_seconds_per_hour: 600,
-            max_classifications_per_hour: 120,
-            max_agent_turns_per_hour: 20,
-            action_probability: 0.97,
+            max_agent_turns_per_hour: 0,
+            action_probability: 0.5,
+            trigger_sound: "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga".into(),
+            warm_nari: false,
         }
     }
 }
@@ -1087,47 +1043,7 @@ impl Default for JarvisSpeechConfig {
 }
 
 #[cfg(test)]
-mod jarvis_config_tests {
-    use super::*;
-
-    #[test]
-    fn listening_limits_are_bounded_defaults_and_can_be_overridden() {
-        let limits = Config::default().jarvis.listening;
-        assert_eq!(limits.max_audio_seconds_per_hour, 600);
-        assert_eq!(limits.max_classifications_per_hour, 120);
-        assert_eq!(limits.max_agent_turns_per_hour, 20);
-        let config: Config = toml::from_str(
-            "[jarvis.listening]\nmax_agent_turns_per_hour = 3\naction_probability = 0.99",
-        )
-        .unwrap();
-        assert_eq!(config.jarvis.listening.max_agent_turns_per_hour, 3);
-        assert_eq!(config.jarvis.listening.action_probability, 0.99);
-    }
-
-    #[test]
-    fn jarvis_endpoint_is_optional_and_serializes() {
-        assert!(Config::default().jarvis.speech.endpoint.is_none());
-        let config: Config = toml::from_str(
-            "[jarvis.speech]\nendpoint = 'http://127.0.0.1:8765/v1/audio/speech'\nmodel = 'custom-model'\nvoice = 'custom-voice'\napi_key_env = 'MY_TTS_KEY'",
-        ).unwrap();
-        assert_eq!(
-            config.jarvis.speech.endpoint.as_deref(),
-            Some("http://127.0.0.1:8765/v1/audio/speech")
-        );
-        assert_eq!(config.jarvis.speech.model, "custom-model");
-        assert_eq!(config.jarvis.speech.voice, "custom-voice");
-        assert_eq!(
-            config.jarvis.speech.api_key_env.as_deref(),
-            Some("MY_TTS_KEY")
-        );
-        let roundtrip: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
-        assert_eq!(
-            roundtrip.jarvis.speech.endpoint,
-            config.jarvis.speech.endpoint
-        );
-        assert!(CONFIG_ENV_KEYS.contains(&"JCODE_JARVIS_SPEECH_ENDPOINT"));
-    }
-}
+mod jarvis_config_tests;
 
 /// External dictation / speech-to-text integration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1184,14 +1100,9 @@ mod env_overrides;
 mod tests;
 
 #[cfg(test)]
+#[path = "config_mcp_tests.rs"]
+mod mcp_tests;
+
+#[cfg(test)]
 #[path = "config_color_tests.rs"]
 mod color_tests;
-
-/// Whether integration discovery settings carry no information beyond the shipped
-/// default, so `[sponsors]` can be left out of written config files.
-///
-/// Explicit opt-ins must be serialized so unrelated preference saves cannot
-/// silently disable discovery on the next load.
-fn sponsors_is_default(sponsors: &SponsorsConfig) -> bool {
-    !sponsors.enabled && sponsors.endpoint == SponsorsConfig::default().endpoint
-}

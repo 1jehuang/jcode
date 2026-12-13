@@ -9,3 +9,12 @@ chrono = { version = "0.4", features = ["serde"] }
 jcode-message-types = { path = "../jcode-message-types" }
 memchr = "2"
 serde = { version = "1", features = ["derive", "rc"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+jcode-sys = { path = "../jcode-sys" }
+
+[dev-dependencies]
+jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+
+[lints]
+workspace = true

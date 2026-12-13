@@ -280,3 +280,47 @@ fn cache_affinity_https_matches_websocket_session_header() {
         }
     }
 }
+
+/// Regression (Getty, 2026-12-04): a transient "unable to verify model access
+/// right now. please retry" error was recorded as model unavailability, so the
+/// next turn silently swapped the selected gpt-6.2-sol for gpt-6-astra. It must
+/// be retried on the same model and never recorded as a denial.
+#[test]
+fn transient_model_access_check_is_retried_not_recorded_as_unavailable() {
+    let body = r#"{"error":{"message":"Unable to verify model access right now. Please retry. The model gpt-6.2-sol is temporarily unavailable."}}"#;
+    for status in [
+        StatusCode::FORBIDDEN,
+        StatusCode::BAD_REQUEST,
+        StatusCode::NOT_FOUND,
+    ] {
+        assert_eq!(classify_unavailable_model_error(status, body), None);
+    }
+    assert!(is_retryable_error(&body.to_ascii_lowercase()));
+
+    let scope = "transient-model-access-regression";
+    maybe_record_runtime_model_unavailable_from_stream_error(scope, "gpt-6.2-sol", body);
+    assert_ne!(
+        jcode_base::provider::model_availability_for_scope(scope, "gpt-6.2-sol").state,
+        jcode_base::provider::AccountModelAvailabilityState::Unavailable
+    );
+
+    // A stale transient record from an older build must not force a fallback.
+    jcode_base::provider::record_model_unavailable_for_scope(
+        scope,
+        "gpt-6.2-sol",
+        "model denied by OpenAI API (status 403): unable to verify model access right now. please retry",
+    );
+    assert_ne!(
+        jcode_base::provider::model_availability_for_scope(scope, "gpt-6.2-sol").state,
+        jcode_base::provider::AccountModelAvailabilityState::Unavailable
+    );
+
+    // Definitive denials still count.
+    assert!(
+        classify_unavailable_model_error(
+            StatusCode::FORBIDDEN,
+            "Your account does not have access to model gpt-6.2-sol"
+        )
+        .is_some()
+    );
+}

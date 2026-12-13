@@ -343,6 +343,27 @@ fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
     }
 }
 
+const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user sent a message. The task is still running in the background. Respond to the user first, then wait again if still needed.";
+
+async fn user_input_wait_output(
+    manager: &background::BackgroundTaskManager,
+    task_id: &str,
+) -> ToolOutput {
+    let task = manager.status(task_id).await;
+    let mut output = format!("{USER_INPUT_WAIT_NOTE}\n\n");
+    if let Some(task) = &task {
+        output.push_str(&format_task_details(task));
+    }
+    ToolOutput::new(output)
+        .with_title(format!("bg wait {}", task_id))
+        .with_metadata(json!({
+            "task_id": task_id,
+            "wait_reason": "user_message",
+            "timed_out": false,
+            "status": task.as_ref().map(|task| status_label(&task.status)),
+        }))
+}
+
 fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static str {
     match reason {
         background::BackgroundTaskWaitReason::AlreadyFinished => "already_finished",
@@ -354,68 +375,9 @@ fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static s
     }
 }
 
-async fn filtered_tasks(
-    manager: &background::BackgroundTaskManager,
-    ctx: &ToolContext,
-    params: &BgInput,
-    default_session_only: bool,
-) -> Vec<background::TaskStatusFile> {
-    let mut tasks = manager.list().await;
-    let session_only = params.session_only.unwrap_or(default_session_only);
-    let filter = parse_status_filter(params.status_filter.as_ref());
-    tasks.retain(|task| {
-        (!session_only || task.session_id == ctx.session_id) && task_matches_filter(task, &filter)
-    });
-    tasks
-}
-
-async fn resolve_task_ids(
-    manager: &background::BackgroundTaskManager,
-    ctx: &ToolContext,
-    params: &BgInput,
-    action: &str,
-    allow_multiple: bool,
-) -> Result<Vec<String>> {
-    let task_ids = params.task_ids.as_deref().unwrap_or(&[]);
-    if !task_ids.is_empty() {
-        if !allow_multiple && task_ids.len() > 1 {
-            return Err(anyhow::anyhow!(
-                "action '{}' accepts only one task_id; got {} task_ids",
-                action,
-                task_ids.len()
-            ));
-        }
-        return Ok(task_ids.to_vec());
-    }
-    if let Some(task_id) = params.task_id.clone() {
-        return Ok(vec![task_id]);
-    }
-
-    let mut tasks = filtered_tasks(manager, ctx, params, true).await;
-    if params.latest.unwrap_or(false) {
-        return tasks
-            .first()
-            .map(|task| vec![task.task_id.clone()])
-            .ok_or_else(|| anyhow::anyhow!("No matching background tasks found for latest=true"));
-    }
-
-    tasks.retain(|task| task.status == BackgroundTaskStatus::Running);
-    match tasks.as_slice() {
-        [task] => Ok(vec![task.task_id.clone()]),
-        [] => Err(anyhow::anyhow!(
-            "task_id is required for {} action unless exactly one matching running task exists in this session. Try `bg action=\"list\" status_filter=\"running\" session_only=true` or pass latest=true.",
-            action
-        )),
-        _ => Err(anyhow::anyhow!(
-            "Multiple matching running tasks found; pass task_id, task_ids, or latest=true. Matching task IDs: {}",
-            tasks
-                .iter()
-                .map(|task| task.task_id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
-}
+#[path = "bg_selection.rs"]
+mod selection;
+use selection::{filtered_tasks, resolve_task_ids};
 
 fn task_label(task: &background::TaskStatusFile) -> String {
     crate::message::background_task_display_label(&task.tool_name, task.display_name.as_deref())
@@ -556,9 +518,18 @@ impl Tool for BgTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        Self::execute_with_manager(background::global(), input, ctx).await
+    }
+}
+
+impl BgTool {
+    async fn execute_with_manager(
+        manager: &background::BackgroundTaskManager,
+        input: Value,
+        ctx: ToolContext,
+    ) -> Result<ToolOutput> {
         let params: BgInput = serde_json::from_value(input)?;
         let action = resolve_action(&params)?;
-        let manager = background::global();
 
         match action.as_str() {
             "list" => {
@@ -661,6 +632,29 @@ impl Tool for BgTool {
                 })?;
                 let (rendered, truncated) = output_preview(&output, tail);
                 let status = manager.status(&task_id).await;
+                let rendered = if let Some(ref info) = status
+                    && info.status != crate::bus::BackgroundTaskStatus::Running
+                {
+                    let mut header = format!(
+                        "[task {} · status: {}",
+                        task_id,
+                        format!("{:?}", info.status).to_lowercase()
+                    );
+                    if let Some(code) = info.exit_code {
+                        header.push_str(&format!(" · exit: {}", code));
+                    }
+                    if let Some(ref err) = info.error {
+                        header.push_str(&format!(" · error: {}", err));
+                    }
+                    header.push(']');
+                    if rendered.is_empty() {
+                        header
+                    } else {
+                        format!("{header}\n\n{rendered}")
+                    }
+                } else {
+                    rendered
+                };
                 Ok(ToolOutput::new(rendered)
                     .with_title(format!("bg {} {}", action, task_id))
                     .with_metadata(json!({
@@ -689,6 +683,10 @@ impl Tool for BgTool {
             }
 
             "cleanup" => {
+                anyhow::ensure!(
+                    !super::remote_exec::reserved_worker_scope(&ctx.session_id),
+                    "Global background cleanup is unavailable in hosted sessions"
+                );
                 let max_age = params.max_age_hours.unwrap_or(24);
                 let filter = parse_status_filter(params.status_filter.as_ref());
                 let dry_run = params.dry_run.unwrap_or(false);
@@ -766,7 +764,8 @@ impl Tool for BgTool {
                     } else {
                         "any"
                     };
-                    let (reason, tasks) = wait_many_polling(
+                    let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                    let polled = wait_many_polling(
                         manager,
                         &ctx.session_id,
                         &task_ids,
@@ -775,10 +774,25 @@ impl Tool for BgTool {
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
                         mode,
-                    )
-                    .await?;
+                    );
+                    let (reason, tasks) = tokio::select! {
+                        result = polled => result?,
+                        _ = user_input, if capped_wait > 0 => {
+                            let mut tasks = Vec::new();
+                            for task_id in &task_ids {
+                                if let Some(task) = manager.status(task_id).await {
+                                    tasks.push(task);
+                                }
+                            }
+                            ("user_message".to_string(), tasks)
+                        }
+                    };
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if reason == "user_message" {
+                        output.push_str(USER_INPUT_WAIT_NOTE);
+                        output.push_str("\n\n");
+                    }
                     for task in &tasks {
                         output.push_str(&format!(
                             "- {} · {} · {}\n",
@@ -815,15 +829,20 @@ impl Tool for BgTool {
                     .unwrap_or_else(|| "Waiting for background task".to_string());
                 let wait_guard =
                     blocking.then(|| crate::wait_registry::register(&ctx.session_id, &wait_reason));
-                let wait_result = manager
-                    .wait(
+                let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                let wait_result = tokio::select! {
+                    result = manager.wait(
                         &task_id,
                         wait_duration,
                         params
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
-                    )
-                    .await;
+                    ) => result,
+                    _ = user_input, if blocking => {
+                        drop(wait_guard);
+                        return Ok(user_input_wait_output(manager, &task_id).await);
+                    }
+                };
                 drop(wait_guard);
                 match wait_result {
                     Some(wait_result) => {
@@ -918,6 +937,10 @@ impl Tool for BgTool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bg_ownership_tests.rs"]
+mod ownership_tests;
 
 #[cfg(test)]
 mod tests {

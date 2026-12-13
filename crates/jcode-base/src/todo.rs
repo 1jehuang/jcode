@@ -120,6 +120,38 @@ pub fn load_goals(session_id: &str) -> Result<Vec<TodoGoal>> {
     storage::read_json(&path).or_else(|_| Ok(Vec::new()))
 }
 
+/// Summary of a session's persisted todo state for picker display and search.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SessionTodoSummary {
+    pub title: Option<String>,
+    pub user_intention: Option<String>,
+    pub todo_statuses: Vec<String>,
+}
+
+/// Load todo state for a session once and derive its title hint, user intention,
+/// and non-cancelled todo statuses.
+pub fn load_session_todo_summary(session_id: &str) -> SessionTodoSummary {
+    let todos = load_todos(session_id).unwrap_or_default();
+    let plan = load_plan(session_id).unwrap_or_default();
+    let title = derive_session_title(&todos, &plan);
+    let user_intention = plan
+        .user_intention
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
+    let todo_statuses = todos
+        .into_iter()
+        .filter(|todo| !todo_status_is_cancelled(&todo.status))
+        .map(|todo| todo.status)
+        .collect();
+    SessionTodoSummary {
+        title,
+        user_intention,
+        todo_statuses,
+    }
+}
+
 /// Load todo state for a session and derive its best title hint.
 pub fn load_session_title(session_id: &str) -> Option<String> {
     let todos = load_todos(session_id).ok()?;
@@ -245,7 +277,7 @@ mod tests {
     #[test]
     fn gate_observations_round_trip_and_clear() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -290,7 +322,7 @@ mod tests {
     #[test]
     fn gate_observation_log_is_capped() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -335,7 +367,7 @@ mod tests {
     #[test]
     fn long_session_review_is_private_durable_and_one_shot() {
         let _guard = storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
         let session = "long-review-one-shot";
@@ -374,7 +406,7 @@ mod tests {
     #[test]
     fn plan_intent_fields_round_trip_through_storage() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -490,7 +522,13 @@ fn sync_lanes_after_save(session_id: &str, todos: &[TodoItem]) {
                         .map(|old| (old.waiting_on.clone(), old.waiting_reason.clone()))
                         .unwrap_or_default();
                 }
-                if lane.is_empty() || current == lane {
+                // A stale link must never clear a worker that has moved to another lane.
+                if current == lane
+                    || (lane.is_empty()
+                        && current
+                            .iter()
+                            .any(|item| stages::lane_id(item) != link.lane))
+                {
                     return Ok(());
                 }
                 write_todos(&link.worker, &lane)?;
@@ -596,7 +634,7 @@ mod lane_sync_tests {
     #[test]
     fn launched_lane_mirrors_both_ways_through_real_todo_files() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());
 
@@ -681,6 +719,12 @@ mod lane_sync_tests {
             "changed: add lexer + parser tests"
         );
 
+        // Withdrawing the entire lane must clear the worker's active plan too.
+        let remaining: Vec<_> = edited.into_iter().filter(|todo| todo.id == "u1").collect();
+        save_todos(boss, &remaining).unwrap();
+        assert!(load_todos(fox).unwrap().is_empty());
+        assert_eq!(load_todos(boss).unwrap(), remaining);
+
         match previous_home {
             Some(value) => crate::env::set_var("JCODE_HOME", value),
             None => crate::env::remove_var("JCODE_HOME"),
@@ -690,7 +734,7 @@ mod lane_sync_tests {
     #[test]
     fn worker_replacement_save_persists_assigned_lane_and_phase_on_both_sides() {
         let _guard = crate::storage::lock_test_env();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         let dir = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", dir.path());
 

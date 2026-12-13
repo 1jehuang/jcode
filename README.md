@@ -5,8 +5,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/jcode-mark-inverse.svg">
-  <img src="assets/brand/jcode-mark.svg" alt="jcode halftone donut logo" width="160">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/jcode-mark-dark.png">
+  <img src="assets/brand/jcode-mark.png" alt="jcode drafted torus logo" width="160">
 </picture>
 
 # jcode
@@ -50,6 +50,23 @@
 # macOS & Linux
 curl -fsSL https://jcode.sh/install | bash
 ```
+
+**Windows:** Open PowerShell (not Git Bash) and run:
+
+```powershell
+irm https://jcode.sh/install.ps1 | iex
+jcode
+```
+
+The installer picks x64 or ARM64 automatically. You can use your existing terminal. See [Windows setup and troubleshooting](docs/WINDOWS.md) if `jcode` is not found.
+
+Want to switch to prereleases (Linux x86_64) and live-update running sessions? Run:
+
+```bash
+curl -fsSL https://jcode.sh/install | bash -s -- --prerelease
+```
+
+Already on a recent build? You can also run `jcode update --prerelease` (or `/update prerelease` inside jcode), and switch back anytime with `jcode update --stable` (or `/update stable`). See [Update channels](docs/UPDATE_CHANNELS.md) and [Linux self-dev prereleases](RELEASING.md#linux-self-dev-prereleases).
 
 <div align="center">
 

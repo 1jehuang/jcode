@@ -1,3 +1,6 @@
+#[path = "state_ui_input_helpers_onboarding_state.rs"]
+mod onboarding_state;
+
 use super::*;
 #[path = "state_ui_input_helpers_onboarding.rs"]
 mod onboarding;
@@ -152,12 +155,14 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::public("/goals", "Legacy alias for /initiatives"),
     RegisteredCommand::public("/swarm", "Toggle swarm feature"),
+    RegisteredCommand::public("/loop", "Repeat current task for <hours> | status | stop"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
     RegisteredCommand::public("/context", "Show the full session context snapshot"),
     RegisteredCommand::public(
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
     ),
+    RegisteredCommand::public("/id", "Show and copy server, client, and session ID info"),
     RegisteredCommand::public("/version", "Show current version"),
     RegisteredCommand::public("/changelog", "Show recent changes in this build"),
     RegisteredCommand::public("/info", "Show session info and tokens"),
@@ -199,7 +204,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/restart", "Restart with current binary"),
     RegisteredCommand::public("/rebuild", "Background rebuild and auto reload"),
     RegisteredCommand::public("/selfdev", "Open a new self-dev jcode session"),
-    RegisteredCommand::public("/update", "Background update and auto reload"),
+    RegisteredCommand::public(
+        "/update",
+        "Update and live-reload (optional: prerelease|stable)",
+    ),
     RegisteredCommand::public("/update-sim", "Preview update UI safely (Alt+_)"),
     RegisteredCommand::hidden(
         "/update-rehearsal",
@@ -835,9 +843,11 @@ impl App {
         }
 
         if prefix.starts_with("/effort ") {
-            let efforts = [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
-            ];
+            let efforts = if self.is_remote {
+                self.remote_available_efforts()
+            } else {
+                self.provider.available_efforts()
+            };
             return self.rank_suggestions(
                 input,
                 efforts
@@ -975,19 +985,28 @@ impl App {
                 "/account openai effort".into(),
                 "Set OpenAI reasoning effort preference",
             ));
-            if let Ok(accounts) = crate::auth::claude::list_accounts() {
-                for account in accounts {
+            let accounts =
+                super::auth::account_targets(self.is_remote || crate::tui::is_ssh_remote());
+            let tags: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    (
+                        account.provider,
+                        crate::auth::account_store::masked_account_name(account.email.as_deref()),
+                    )
+                })
+                .collect();
+            for (provider, tag) in &tags {
+                if tag.contains('@')
+                    && tags
+                        .iter()
+                        .filter(|(p, t)| p == provider && t == tag)
+                        .count()
+                        == 1
+                {
                     suggestions.push((
-                        format!("/account claude switch {}", account.label),
-                        "Switch to this Claude account",
-                    ));
-                }
-            }
-            if let Ok(accounts) = crate::auth::codex::list_accounts() {
-                for account in accounts {
-                    suggestions.push((
-                        format!("/account openai switch {}", account.label),
-                        "Switch to this OpenAI account",
+                        format!("/account {provider} switch {tag}"),
+                        "Switch to this saved account",
                     ));
                 }
             }
@@ -1445,20 +1464,6 @@ impl App {
             return false;
         }
         !self.suggestion_prompts().is_empty()
-    }
-
-    /// Whether the guided onboarding flow is in a phase that should take over
-    /// the welcome screen body (login, OpenAI-login prompt, or continue prompt).
-    /// The transcript-pick phase uses the session-picker overlay instead, and
-    /// the suggestions phase is the default welcome body.
-    fn onboarding_flow_drives_welcome(&self) -> bool {
-        use crate::tui::app::onboarding_flow::OnboardingPhase;
-        matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::Login { .. })
-                | Some(OnboardingPhase::LoginOpenAi { .. })
-                | Some(OnboardingPhase::ContinuePrompt { .. })
-        )
     }
 
     /// Get suggestion prompts for new users on the initial empty screen.

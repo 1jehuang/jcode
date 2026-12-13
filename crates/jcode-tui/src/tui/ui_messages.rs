@@ -1,3 +1,13 @@
+#[path = "ui_messages_overnight_progress.rs"]
+mod overnight_progress;
+use overnight_progress::{
+    format_overnight_task_counts, push_wrapped_kv_line, render_overnight_progress_line,
+};
+
+#[path = "ui_messages_todo_summary.rs"]
+mod todo_summary;
+use todo_summary::{render_finished_todo_summary, todo_card_goal_for_group, todo_card_line};
+
 #[path = "ui_messages/gmail_drafts.rs"]
 mod gmail_drafts;
 use gmail_drafts::*;
@@ -5,8 +15,10 @@ use gmail_drafts::*;
 mod tool_rendering;
 pub(crate) use tool_rendering::render_tool_message;
 
+#[path = "ui_messages/mcp_announcement.rs"]
+mod mcp_announcement;
 #[path = "ui_messages/todo_completion.rs"]
-mod todo_completion;
+pub(crate) mod todo_completion;
 #[cfg(test)]
 #[path = "ui_messages/todo_payload_cache_tests.rs"]
 mod todo_payload_cache_tests;
@@ -14,7 +26,7 @@ mod todo_payload_cache_tests;
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
 pub(crate) use todo_stages::animate_lane_spinners;
-use todo_stages::{agent_roster_spans, push_stage_lines, push_stage_pips, render_todo_item_line};
+use todo_stages::{agent_roster_spans, push_stage_pips, render_todo_item_line};
 
 use super::*;
 #[path = "ui_messages_cache.rs"]
@@ -31,18 +43,10 @@ use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
 const MAX_INLINE_DIFF_LINES: usize = 12;
-const MAX_DISCOVERY_DETAIL_LINES: usize = 2;
-const MAX_DISCOVERY_SETUP_LINES: usize = 3;
 
 fn prefer_width_stable_system_glyphs() -> bool {
-    std::env::var("TERM_PROGRAM")
-        .ok()
-        .map(|value| value.eq_ignore_ascii_case("kitty"))
-        .unwrap_or(false)
-        || std::env::var("TERM")
-            .ok()
-            .map(|value| value.to_ascii_lowercase().contains("kitty"))
-            .unwrap_or(false)
+    jcode_env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("kitty"))
+        || jcode_env::var("TERM").is_ok_and(|value| value.to_ascii_lowercase().contains("kitty"))
 }
 
 fn width_stable_system_title<'a>(normal: &'a str, stable: &'a str) -> &'a str {
@@ -98,6 +102,7 @@ fn render_single_line_system_notice(
     let line_width = centered_wrap_width(width.saturating_sub(4), centered, 96);
     // Summarize internal recovery directives only for display. The stored
     // message and the model's instructions must retain their full semantics.
+    let reload_summary: String;
     let content = if msg
         .content
         .starts_with("[auto] Your session was interrupted by a server reload")
@@ -112,7 +117,12 @@ fn render_single_line_system_notice(
                 .starts_with(prefix)
         })
     {
-        "Reload complete. Resuming your task."
+        reload_summary = reload_build_transition(&msg.content)
+            .map(|(before, after)| {
+                format!("Reload complete. Resuming your task. Build {before} → {after}")
+            })
+            .unwrap_or_else(|| "Reload complete. Resuming your task.".to_string());
+        reload_summary.as_str()
     } else if msg.content.starts_with("Reload complete - continuing") {
         "Reload complete - continuing."
     } else if msg.content.starts_with("📡 Network appears offline") {
@@ -145,7 +155,22 @@ fn render_single_line_system_notice(
     } else {
         system_message_color()
     };
-    let line = Line::from(Span::styled(compact, color));
+    // A trailing "· ~N tok" cost (e.g. late MCP tool announcements) is
+    // colored by severity so context bloat stands out.
+    let token_suffix = compact
+        .rfind(" · ~")
+        .map(|idx| (idx, &compact[idx + " · ~".len()..]))
+        .and_then(|(idx, tail)| parse_approx_token_count(tail).map(|n| (idx, n)));
+    let line = match token_suffix {
+        Some((idx, tokens)) => Line::from(vec![
+            Span::styled(compact[..idx + " · ".len()].to_string(), color),
+            Span::styled(
+                compact[idx + " · ".len()..].to_string(),
+                Style::default().fg(token_cost_color(tokens)),
+            ),
+        ]),
+        None => Line::from(Span::styled(compact.clone(), color)),
+    };
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
         &line, line_width,
     )];
@@ -153,9 +178,34 @@ fn render_single_line_system_notice(
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     for span in &mut lines[0].spans {
-        span.style.fg = Some(color);
+        let is_token = token_suffix.is_some()
+            && span.content.starts_with('~')
+            && span.content.ends_with(" tok");
+        if !is_token {
+            span.style.fg = Some(color);
+        }
     }
     Some(lines)
+}
+
+/// Parse a `format_approx_token_count` string ("812 tok", "3.2k tok", "14k tok").
+fn parse_approx_token_count(text: &str) -> Option<usize> {
+    let number = text.trim().strip_suffix(" tok")?;
+    if let Some(k) = number.strip_suffix('k') {
+        let value: f64 = k.parse().ok()?;
+        Some((value * 1000.0) as usize)
+    } else {
+        number.parse().ok()
+    }
+}
+
+/// Severity color for injected context cost.
+fn token_cost_color(tokens: usize) -> Color {
+    match tokens {
+        0..=499 => todo_score_color(),
+        500..=1_999 => todo_warning_color(),
+        _ => todo_failure_color(),
+    }
 }
 
 /// Assistant message text.
@@ -376,6 +426,33 @@ pub(super) fn needs_message_separator(msg: &DisplayMessage) -> bool {
         && !is_kv_cache_footer(msg)
 }
 
+pub(crate) fn is_routine_swarm_await_result(msg: &DisplayMessage) -> bool {
+    if !matches!(msg.effective_role(), "system" | "background_task" | "swarm") {
+        return false;
+    }
+    let summary = if msg
+        .content
+        .trim_start()
+        .starts_with("🐝 **Swarm await finished**")
+    {
+        compact_swarm_await_summary(&msg.content)
+    } else if msg.title.as_deref() == Some("🐝 Swarm await") {
+        msg.content.to_string()
+    } else {
+        return false;
+    };
+    let Some((_, statuses)) = summary.split_once(" matched · ") else {
+        return false;
+    };
+    !summary.starts_with("recovered")
+        && !summary.starts_with("timed out")
+        && statuses.split(", ").all(|status| {
+            status.split_once(' ').is_some_and(|(count, state)| {
+                count.parse::<usize>().is_ok() && matches!(state, "ready" | "completed" | "running")
+            })
+        })
+}
+
 pub(crate) fn is_swarm_await_started(msg: &DisplayMessage) -> bool {
     matches!(msg.effective_role(), "system" | "background_task" | "swarm")
         && msg
@@ -391,6 +468,29 @@ pub(super) fn starts_with_reasoning(content: &str) -> bool {
     content.trim_start().starts_with("*\u{2063}")
 }
 
+pub(crate) const OAUTH_LOGIN_DETAILS_MARKER: &str = "\n\n<!-- oauth-details -->\n\n";
+
+/// Parse a compact OAuth/device sign-in markdown link line such as
+/// `[Open Claude sign-in](https://...)` into `(label, url)`.
+pub(crate) fn parse_oauth_sign_in_link(line: &str) -> Option<(&str, &str)> {
+    let rest = line.strip_prefix('[')?;
+    let (label, url_part) = rest.split_once("](")?;
+    let url = url_part.strip_suffix(')')?;
+    if label.starts_with("Open ") && label.ends_with(" sign-in") && !url.is_empty() {
+        Some((label, url))
+    } else {
+        None
+    }
+}
+
+/// Whether `msg` is a collapsible OAuth or device-code login progress card.
+pub(crate) fn is_oauth_login_progress_card(msg: &DisplayMessage) -> bool {
+    msg.role == "system"
+        && msg.title.is_some()
+        && jcode_tui_messages::parse_collapsible_swarm_content(&msg.content)
+            .is_some_and(|parsed| parsed.body.contains(OAUTH_LOGIN_DETAILS_MARKER))
+}
+
 pub(crate) fn render_system_message(
     msg: &DisplayMessage,
     width: u16,
@@ -402,25 +502,43 @@ pub(crate) fn render_system_message(
     if let Some(lines) = todo_completion::render(msg, width, _diff_mode) {
         return lines;
     }
-    if msg.title.as_deref() == Some("OpenAI login")
+    if let Some(lines) = mcp_announcement::render(msg, width) {
+        return lines;
+    }
+    if let Some(title) = msg.title.as_deref()
         && let Some(parsed) = jcode_tui_messages::parse_collapsible_swarm_content(&msg.content)
+        && let Some((summary, details)) = parsed.body.split_once(OAUTH_LOGIN_DETAILS_MARKER)
     {
-        let (summary, details) = parsed
-            .body
-            .split_once("\n\n<!-- oauth-details -->\n\n")
-            .unwrap_or((parsed.body, ""));
         let mut lines = vec![Line::from(Span::styled(
-            "OpenAI login",
+            title.to_string(),
             Style::default().fg(system_message_color()).bold(),
         ))];
         // Generic markdown links append the full destination visibly. Keep this
         // label short, and resolve its click from the owning message instead.
         for line in summary.lines() {
-            if line.starts_with("[Open OpenAI sign-in](") {
+            if let Some((label, _url)) = parse_oauth_sign_in_link(line) {
                 lines.push(Line::from(Span::styled(
-                    "Open OpenAI sign-in",
+                    label.to_string(),
                     Style::default().fg(super::accent_color()).underlined(),
                 )));
+            } else if let Some(rest) = line.strip_prefix("Code: ") {
+                let mut parts = rest.splitn(2, "  ");
+                let code = parts.next().unwrap_or(rest);
+                let suffix = parts.next();
+                let mut spans = vec![
+                    Span::styled("Code: ", Style::default().fg(system_message_color())),
+                    Span::styled(
+                        code.to_string(),
+                        Style::default().fg(super::accent_color()).bold(),
+                    ),
+                ];
+                if let Some(extra) = suffix {
+                    spans.push(Span::styled(
+                        format!("  {extra}"),
+                        Style::default().fg(system_message_color()),
+                    ));
+                }
+                lines.push(Line::from(spans));
             } else {
                 lines.push(Line::from(Span::styled(
                     line.to_string(),
@@ -1023,7 +1141,7 @@ pub(crate) fn render_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, true)
+    render_todos_message_with_cap(msg, width, diff_mode, true, false)
 }
 
 /// Dedicated composer chrome, one non-wrapping row per todo awaiting the
@@ -1122,12 +1240,22 @@ pub(super) fn todo_blocker_notes(payload: Option<&str>) -> Vec<Line<'static>> {
 /// Todo card for the pinned band at the top of the viewport. The band owns
 /// its full rows (info widgets never dock beside it), so the card spans the
 /// whole available width instead of the transcript's readability cap.
+#[cfg(test)]
 pub(crate) fn render_pinned_todos_message(
     msg: &DisplayMessage,
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, false)
+    pinned_todo_rows(msg, width, diff_mode, false)
+}
+
+pub(super) fn pinned_todo_rows(
+    msg: &DisplayMessage,
+    width: u16,
+    diff_mode: crate::config::DiffDisplayMode,
+    active_first: bool,
+) -> Vec<Line<'static>> {
+    render_todos_message_with_cap(msg, width, diff_mode, false, active_first)
         .into_iter()
         .map(|line| super::truncate_line_with_ellipsis_to_width(&line, usize::from(width)))
         .collect()
@@ -1138,6 +1266,7 @@ fn render_todos_message_with_cap(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
     cap_width: bool,
+    active_first: bool,
 ) -> Vec<Line<'static>> {
     let Ok(payload) = serde_json::from_str::<TodoCardPayload>(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
@@ -1184,7 +1313,14 @@ fn render_todos_message_with_cap(
             .map(|line| super::truncate_line_with_ellipsis_to_width(line, width as usize))
             .collect();
     }
-    push_todo_plan_details(&mut lines, &plan, base_indent, inner_width, compact_details);
+    push_todo_plan_details(
+        &mut lines,
+        &plan,
+        &goals,
+        base_indent,
+        inner_width,
+        compact_details,
+    );
     if todos.is_empty() {
         lines.push(todo_card_line(
             vec![Span::styled(
@@ -1205,7 +1341,7 @@ fn render_todos_message_with_cap(
                 .map(str::to_string)
         };
         let has_groups = todos.iter().any(|t| group_of(t).is_some());
-        let all_refs: Vec<&crate::todo::TodoItem> = todos.iter().collect();
+        let mut all_refs: Vec<&crate::todo::TodoItem> = todos.iter().collect();
         if crate::todo::stages::has_stages(todos.iter()) {
             // Stage grid: groups become lanes inside each stage, so they are
             // drawn as column headers instead of goal sections.
@@ -1217,13 +1353,14 @@ fn render_todos_message_with_cap(
             ));
             let goal = todo_card_goal_for_group(&goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
-            push_stage_lines(
+            todo_stages::push_ordered_stage_lines(
                 &mut lines,
                 &all_refs,
                 &agents,
                 &background_tasks,
                 base_indent,
                 inner_width,
+                active_first,
             );
         } else if has_groups {
             lines.push(render_todo_stage_status_header(
@@ -1242,6 +1379,12 @@ fn render_todos_message_with_cap(
                 }
             }
             groups.sort_by_key(|(key, _)| key.is_none());
+            if active_first {
+                for (_, items) in &mut groups {
+                    items.sort_by_key(|t| todo_stages::work_rank(&[t], &agents));
+                }
+                groups.sort_by_key(|(_, items)| todo_stages::work_rank(items, &agents));
+            }
             for (group, items) in &groups {
                 let label = group.as_deref().unwrap_or("other");
                 let goal = todo_card_goal_for_group(&goals, group.as_deref());
@@ -1252,6 +1395,16 @@ fn render_todos_message_with_cap(
                     base_indent,
                     inner_width,
                 ));
+                if goals.len() > 1
+                    && let Some(goal) = goal
+                {
+                    push_todo_outcome_states(
+                        &mut lines,
+                        std::slice::from_ref(goal),
+                        base_indent,
+                        inner_width,
+                    );
+                }
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
                 push_todo_item_lines(
                     &mut lines,
@@ -1272,6 +1425,9 @@ fn render_todos_message_with_cap(
             ));
             if goal.is_some() {
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
+            }
+            if active_first {
+                all_refs.sort_by_key(|t| todo_stages::work_rank(&[t], &agents));
             }
             push_todo_item_lines(
                 &mut lines,
@@ -1310,109 +1466,6 @@ fn render_todos_message_with_cap(
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
     lines
-}
-
-/// Compact finished work by existing subgroup/lane, without inventing a new
-/// plan title or repeating item text. Stage-spanning lanes share one strip.
-fn render_finished_todo_summary(
-    todos: &[crate::todo::TodoItem],
-    base_indent: &str,
-    inner_width: usize,
-    ungrouped_label: Option<&str>,
-) -> Vec<Line<'static>> {
-    let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
-    for todo in todos {
-        let group = todo
-            .group
-            .as_deref()
-            .map(|group| group.split_whitespace().collect::<Vec<_>>().join(" "))
-            .filter(|group| !group.is_empty());
-        if let Some((_, items)) = groups.iter_mut().find(|(key, _)| *key == group) {
-            items.push(todo);
-        } else {
-            groups.push((group, vec![todo]));
-        }
-    }
-    if groups.is_empty() {
-        groups.push((None, Vec::new()));
-    }
-    let has_groups = groups.iter().any(|(key, _)| key.is_some());
-    groups.sort_by_key(|(key, _)| key.is_none());
-    let fallback = if has_groups {
-        Some("other")
-    } else {
-        ungrouped_label
-    };
-    // Share a display-cell column, not a character count. Leave room for the
-    // completion mark and visible status dots even on narrow terminals.
-    let label_column = groups
-        .iter()
-        .filter_map(|(group, _)| group.as_deref().or(fallback))
-        .map(UnicodeWidthStr::width)
-        .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(5));
-    groups
-        .into_iter()
-        .map(|(group, items)| {
-            let label = group.as_deref().or(fallback);
-            let mut spans = Vec::new();
-            if let Some(label) = label {
-                let cancelled =
-                    !items.is_empty() && items.iter().all(|item| item.status == "cancelled");
-                spans.push(Span::styled(
-                    if cancelled { "○ " } else { "✓ " },
-                    Style::default().fg(if cancelled {
-                        todo_meta_color()
-                    } else {
-                        todo_score_color()
-                    }),
-                ));
-                let label = super::truncate_line_with_ellipsis_to_width(
-                    &Line::from(Span::styled(
-                        label.to_string(),
-                        Style::default().fg(todo_group_color()).bold(),
-                    )),
-                    label_column,
-                );
-                let label_width = label.width();
-                spans.extend(label.spans);
-                if !items.is_empty() && inner_width >= 5 {
-                    spans.push(Span::raw(" ".repeat(label_column - label_width + 2)));
-                }
-            }
-            let used: usize = spans.iter().map(|span| span.content.width()).sum();
-            push_todo_status_pips(&mut spans, items, inner_width.saturating_sub(used));
-            todo_card_line(spans, base_indent, inner_width)
-        })
-        .collect()
-}
-
-fn todo_card_line(
-    spans: Vec<Span<'static>>,
-    base_indent: &str,
-    inner_width: usize,
-) -> Line<'static> {
-    let mut prefixed = vec![Span::raw(base_indent.to_string())];
-    prefixed.extend(spans);
-    super::truncate_line_with_ellipsis_to_width(
-        &Line::from(prefixed),
-        inner_width.saturating_add(base_indent.width()),
-    )
-}
-
-fn todo_card_goal_for_group<'a>(
-    goals: &'a [crate::todo::TodoGoal],
-    group: Option<&str>,
-) -> Option<&'a crate::todo::TodoGoal> {
-    let key = group.map(str::trim).filter(|value| !value.is_empty());
-    goals.iter().find(|goal| {
-        goal.group
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            == key
-    })
 }
 
 fn todo_goal_score_segments(goal: &crate::todo::TodoGoal) -> Vec<Vec<Span<'static>>> {
@@ -1672,10 +1725,19 @@ fn wrap_todo_detail(value: &str, width: usize) -> Vec<String> {
     chunks
 }
 
+fn delivery_color(state: crate::todo::DeliveryState) -> Color {
+    match state {
+        crate::todo::DeliveryState::Undelivered => todo_failure_color(),
+        crate::todo::DeliveryState::PartiallyDelivered => todo_warning_color(),
+        crate::todo::DeliveryState::Delivered => todo_score_color(),
+    }
+}
+
 /// Plan-level assessment lines shown once above the todo groups.
 fn push_todo_plan_details(
     lines: &mut Vec<Line<'static>>,
     plan: &crate::todo::TodoPlan,
+    goals: &[crate::todo::TodoGoal],
     base_indent: &str,
     inner_width: usize,
     compact_details: bool,
@@ -1689,8 +1751,7 @@ fn push_todo_plan_details(
         let state_color = match state {
             crate::todo::IntentUnderstanding::Uncertain => todo_failure_color(),
             crate::todo::IntentUnderstanding::Partial => todo_warning_color(),
-            crate::todo::IntentUnderstanding::Clear
-            | crate::todo::IntentUnderstanding::Complete => todo_score_color(),
+            crate::todo::IntentUnderstanding::Clear => todo_score_color(),
         };
         let mut spans = vec![
             Span::styled("Intent ", Style::default().fg(todo_label_color())),
@@ -1713,6 +1774,26 @@ fn push_todo_plan_details(
             inner_width,
             compact_details,
         );
+    }
+    push_todo_outcome_states(lines, goals, base_indent, inner_width);
+}
+
+fn push_todo_outcome_states(
+    lines: &mut Vec<Line<'static>>,
+    goals: &[crate::todo::TodoGoal],
+    base_indent: &str,
+    inner_width: usize,
+) {
+    if let Some(state) = goals.iter().filter_map(|goal| goal.delivery_state).min() {
+        let state_color = delivery_color(state);
+        lines.push(todo_card_line(
+            vec![
+                Span::styled("Delivery ", Style::default().fg(todo_label_color())),
+                Span::styled(state.as_str().to_string(), Style::default().fg(state_color)),
+            ],
+            base_indent,
+            inner_width,
+        ));
     }
 }
 
@@ -2014,8 +2095,14 @@ fn render_todo_goal_updates(
                     base_indent,
                     inner_width,
                 ),
-                crate::todo::TodoGoalField::DeliveryState => push_todo_score_update(
+                crate::todo::TodoGoalField::DeliveryState => push_colored_todo_score_update(
                     &mut lines,
+                    update
+                        .after
+                        .as_ref()
+                        .and_then(|goal| goal.delivery_state)
+                        .map(delivery_color)
+                        .unwrap_or_else(todo_meta_color),
                     "Delivery",
                     update
                         .before
@@ -2030,6 +2117,7 @@ fn render_todo_goal_updates(
                     base_indent,
                     inner_width,
                 ),
+                crate::todo::TodoGoalField::VerificationState => continue,
                 crate::todo::TodoGoalField::Autonomy => push_todo_score_update(
                     &mut lines,
                     "Autonomy",
@@ -2092,6 +2180,26 @@ fn push_todo_score_update(
     base_indent: &str,
     inner_width: usize,
 ) {
+    push_colored_todo_score_update(
+        lines,
+        todo_score_color(),
+        label,
+        before,
+        after,
+        base_indent,
+        inner_width,
+    );
+}
+
+fn push_colored_todo_score_update(
+    lines: &mut Vec<Line<'static>>,
+    after_color: Color,
+    label: &str,
+    before: Option<String>,
+    after: Option<String>,
+    base_indent: &str,
+    inner_width: usize,
+) {
     let mut spans = vec![
         Span::raw("  "),
         Span::styled(
@@ -2103,11 +2211,9 @@ fn push_todo_score_update(
         (Some(before), Some(after)) => {
             spans.push(Span::styled(before, Style::default().fg(todo_meta_color())));
             spans.push(Span::styled(" → ", Style::default().fg(todo_label_color())));
-            spans.push(Span::styled(after, Style::default().fg(todo_score_color())));
+            spans.push(Span::styled(after, Style::default().fg(after_color)));
         }
-        (None, Some(after)) => {
-            spans.push(Span::styled(after, Style::default().fg(todo_score_color())))
-        }
+        (None, Some(after)) => spans.push(Span::styled(after, Style::default().fg(after_color))),
         (_, None) => spans.push(Span::styled(
             "cleared",
             Style::default().fg(todo_meta_color()),
@@ -2375,92 +2481,6 @@ fn compact_run_id(run_id: &str) -> String {
         let prefix: String = run_id.chars().take(18).collect();
         format!("{}…", prefix)
     }
-}
-
-fn render_overnight_progress_line(
-    card: &crate::overnight::OvernightProgressCard,
-    inner_width: usize,
-    filled_style: Style,
-    empty_style: Style,
-    label_style: Style,
-    text_style: Style,
-) -> Line<'static> {
-    let percent = card.progress_percent.clamp(0.0, 100.0);
-    let label = format!("{:>3}%", percent.round() as u32);
-    let summary = format!("{} / {}", card.elapsed_label, card.target_duration_label);
-    let separator = " · ";
-    let fixed_width = 1 + label.width() + separator.width();
-    let bar_width = if inner_width >= 56 {
-        18
-    } else if inner_width >= 40 {
-        14
-    } else if inner_width >= 28 {
-        10
-    } else {
-        6
-    }
-    .min(inner_width.saturating_sub(fixed_width).max(1));
-    let filled = ((percent / 100.0) * bar_width as f32).round() as usize;
-    let filled = filled.min(bar_width);
-    let empty = bar_width.saturating_sub(filled);
-    let line = Line::from(vec![
-        Span::styled("█".repeat(filled), filled_style),
-        Span::styled("░".repeat(empty), empty_style),
-        Span::styled(" ", label_style),
-        Span::styled(label, label_style),
-        Span::styled(separator, label_style),
-        Span::styled(summary, text_style),
-    ]);
-    super::truncate_line_with_ellipsis_to_width(&line, inner_width)
-}
-
-fn push_wrapped_kv_line(
-    content: &mut Vec<Line<'static>>,
-    label: &str,
-    value: &str,
-    inner_width: usize,
-    label_style: Style,
-    value_style: Style,
-) {
-    let prefix = format!("{}: ", label);
-    let prefix_width = prefix.width();
-    let available = inner_width.saturating_sub(prefix_width).max(1);
-    let chunks = split_by_display_width(value.trim(), available);
-    if chunks.is_empty() {
-        return;
-    }
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        if idx == 0 {
-            content.push(super::truncate_line_with_ellipsis_to_width(
-                &Line::from(vec![
-                    Span::styled(prefix.clone(), label_style),
-                    Span::styled(chunk, value_style),
-                ]),
-                inner_width,
-            ));
-        } else {
-            content.push(super::truncate_line_with_ellipsis_to_width(
-                &Line::from(vec![
-                    Span::styled(" ".repeat(prefix_width), label_style),
-                    Span::styled(chunk, value_style),
-                ]),
-                inner_width,
-            ));
-        }
-    }
-}
-
-fn format_overnight_task_counts(card: &crate::overnight::OvernightProgressCard) -> String {
-    let counts = &card.task_summary.counts;
-    format!(
-        "{} complete, {} active, {} blocked, {} deferred · {} total, {} validated",
-        counts.completed,
-        counts.active,
-        counts.blocked,
-        counts.deferred,
-        card.task_summary.total,
-        card.task_summary.validated
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2808,6 +2828,9 @@ pub(crate) fn render_background_task_message(
         .unwrap_or_default();
     }
     if let Some(progress) = parse_background_task_progress_notification_markdown(&msg.content) {
+        if progress.tool_name == "selfdev-build" {
+            return render_selfdev_status("◌", &progress.summary, width);
+        }
         if progress.tool_name == "swarm" {
             return render_compact_swarm_background_progress(&progress, width);
         }
@@ -2823,6 +2846,16 @@ pub(crate) fn render_background_task_message(
         &parsed.tool_name,
         parsed.display_name.as_deref(),
     );
+    if parsed.tool_name == "selfdev-build" {
+        let state = match parsed.status.as_str() {
+            "running" => Some(("◌", "running")),
+            "↻ superseded" => Some(("↻", "superseded")),
+            _ => None,
+        };
+        if let Some((icon, state)) = state {
+            return render_selfdev_status(icon, &format!("{state} · {}", parsed.duration), width);
+        }
+    }
     let is_swarm = parsed.tool_name == "swarm";
     if is_swarm && !parsed.status.starts_with('✗') {
         return render_compact_swarm_background_completion(&parsed, width);
@@ -3041,6 +3074,29 @@ pub(crate) fn render_background_task_message(
     let mut lines = render_rounded_box(&title, box_content, max_box_width, border_style);
     if centered {
         left_pad_lines_for_centered_mode(&mut lines, width);
+    }
+    lines
+}
+
+fn render_selfdev_status(icon: &str, detail: &str, width: u16) -> Vec<Line<'static>> {
+    let centered = markdown::center_code_blocks();
+    let block_width = if centered {
+        super::centered_content_block_width(width, 96)
+    } else {
+        width as usize
+    };
+    let muted = Style::default().fg(dim_color());
+    let row = Line::from(vec![
+        Span::styled(format!("  {icon} "), muted),
+        Span::styled("selfdev build", Style::default().fg(tool_color())),
+        Span::styled(format!(" · {detail}"), muted),
+    ]);
+    let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
+        &row,
+        block_width.saturating_sub(1),
+    )];
+    if centered {
+        super::left_pad_lines_to_block_width(&mut lines, width, block_width);
     }
     lines
 }
@@ -3319,6 +3375,7 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
     let mut in_statuses = false;
     // A checkmark means the await target matched, not that the worker succeeded.
     let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
+    let mut unmatched = Vec::<(String, &str)>::new();
 
     for line in body.lines() {
         let line = line.trim();
@@ -3349,7 +3406,17 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
             };
             // Old recovered notifications incorrectly checkmarked unknown
             // workers. Do not perpetuate that false match in persisted history.
-            done += usize::from(line.starts_with('✓') && status != "unknown");
+            let matched = line.starts_with('✓') && status != "unknown";
+            done += usize::from(matched);
+            if !matched {
+                let name = line
+                    .trim_start_matches(['✓', '✗'])
+                    .trim()
+                    .rsplit_once(" (")
+                    .map(|(name, _)| name.trim())
+                    .unwrap_or("?");
+                unmatched.push((name.to_string(), status));
+            }
             *outcomes.entry(status).or_default() += 1;
         }
     }
@@ -3363,6 +3430,23 @@ pub(crate) fn compact_swarm_await_summary(message: &str) -> String {
         format!("{done}/{total} matched · {outcomes}")
     } else {
         "outcome unknown".to_string()
+    };
+    // A timeout while every unmatched worker is still active is the healthy
+    // case: show who is still working rather than an alarming "timed out".
+    let still_working = !unmatched.is_empty()
+        && unmatched
+            .iter()
+            .all(|(_, status)| matches!(*status, "running" | "busy" | "pending"));
+    let wait_outcome = match wait_outcome {
+        Some(outcome) if outcome == "timed out" && still_working => Some(format!(
+            "still working: {}",
+            unmatched
+                .iter()
+                .map(|(name, status)| format!("{name} {status}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        other => other,
     };
     match wait_outcome {
         Some(wait_outcome) if total == 0 => {
@@ -3850,6 +3934,29 @@ fn swarm_notification_token_count(content: &str) -> usize {
     crate::util::estimate_tokens(body.trim())
 }
 
+fn style_swarm_await_token(token: &str) -> Style {
+    let trimmed = token.trim();
+    if trimmed == "timed out" || trimmed.ends_with(" timed out") || trimmed.ends_with(" blocked") {
+        Style::default().fg(todo_warning_color())
+    } else if trimmed.ends_with(" failed") || trimmed.ends_with(" cancelled") {
+        Style::default().fg(todo_failure_color())
+    } else if trimmed.ends_with(" completed") || trimmed.ends_with(" ready") {
+        Style::default().fg(todo_score_color())
+    } else if let Some((done, total)) = trimmed
+        .strip_suffix(" matched")
+        .and_then(|counts| counts.split_once('/'))
+        .and_then(|(done, total)| Some((done.parse::<usize>().ok()?, total.parse::<usize>().ok()?)))
+    {
+        if total > 0 && done == total {
+            Style::default().fg(todo_score_color())
+        } else {
+            Style::default().fg(todo_meta_color())
+        }
+    } else {
+        Style::default().fg(todo_meta_color())
+    }
+}
+
 fn render_compact_swarm_await(
     title: &str,
     content: &str,
@@ -3868,10 +3975,24 @@ fn render_compact_swarm_await(
     } else {
         content
     };
-    let line = Line::from(vec![
-        Span::styled("🐝 Swarm await · ", Style::default().fg(rgb(255, 200, 100))),
-        Span::styled(content, Style::default().fg(rgb(225, 225, 235))),
-    ]);
+    let sep_style = Style::default().fg(dim_color());
+    let mut spans = vec![
+        Span::styled("🐝 ", Style::default().fg(todo_warning_color())),
+        Span::styled("Swarm await", Style::default().fg(todo_label_color())),
+    ];
+    for segment in content.split(" · ") {
+        spans.push(Span::styled(" · ", sep_style));
+        for (idx, part) in segment.split(", ").enumerate() {
+            if idx > 0 {
+                spans.push(Span::styled(", ", sep_style));
+            }
+            spans.push(Span::styled(
+                part.to_string(),
+                style_swarm_await_token(part),
+            ));
+        }
+    }
+    let line = Line::from(spans);
     let mut lines = vec![super::truncate_line_with_ellipsis_to_width(
         &line,
         width as usize,
@@ -4158,10 +4279,6 @@ pub(super) fn edit_tool_inline_diff_is_expandable(
     })
 }
 
-#[path = "ui_messages/discovery.rs"]
-mod discovery;
-use discovery::render_discovery_card;
-
 /// Fit diff chrome to one row, preserving the filename before path prefixes.
 fn inline_diff_header(
     prefix: &str,
@@ -4320,125 +4437,22 @@ mod agent_color_tests;
 mod tests;
 
 #[cfg(test)]
-mod kv_cache_footer_tests {
-    #[test]
-    fn preserves_prefix_evidence_tag_and_keeps_footer_width_bounded() {
-        let body = "KV cache miss [low read] [prefix unchanged] turn 2 call 3: 4.35K cached / 20K expected tokens: ~15.6K tokens resent (cause unconfirmed).";
-        assert_eq!(
-            super::kv_cache_footer_summary(body).as_deref(),
-            Some("15.6K KV cache miss · low read · prefix unchanged · 22% hit")
-        );
-        let message = super::DisplayMessage::system(format!("ℹ️ {body}"));
-        for width in [0_u16, 1, 2, 3, 12, 30, 80, 120] {
-            let lines = super::render_kv_cache_footer(&message, width).unwrap();
-            assert_eq!(lines.len(), 1);
-            assert!(lines[0].width() <= usize::from(width));
-            if width >= 80 {
-                assert!(lines[0].to_string().contains("prefix unchanged"));
-            }
-        }
-        let unrelated = "KV cache miss [low read] turn 2: ~15K tokens resent (detail mentions [prefix unchanged]).";
-        assert!(
-            !super::kv_cache_footer_summary(unrelated)
-                .unwrap()
-                .contains("prefix unchanged")
-        );
-    }
+#[path = "ui_messages/kv_cache_footer_tests.rs"]
+mod kv_cache_footer_tests;
 
-    #[test]
-    fn cache_miss_footer_colors_only_the_label_by_absolute_token_loss() {
-        for (amount, expected) in [
-            ("0", super::dim_color()),
-            ("4.2K", super::dim_color()),
-            ("9,999", super::dim_color()),
-            ("10K", super::warning_color()),
-            ("20.4k", super::warning_color()),
-            ("49,999", super::warning_color()),
-            ("50K", super::error_color()),
-            ("86.1K", super::error_color()),
-            ("1.2M", super::error_color()),
-            ("unknown", super::warning_color()),
-            ("NaN", super::warning_color()),
-            ("inf", super::warning_color()),
-            ("-1", super::warning_color()),
-        ] {
-            // Hit percentage is intentionally identical across severities.
-            let message = super::DisplayMessage::system(format!(
-                "ℹ️ KV cache miss [low read] [prefix unchanged]: 4K cached / 20K expected tokens: ~{amount} tokens resent"
-            ));
-            let lines = super::render_kv_cache_footer(&message, 160).unwrap();
-            assert_eq!(lines[0].spans[0].style.fg, Some(super::dim_color()));
-            assert_eq!(lines[0].spans[1].style.fg, Some(expected), "{amount}");
-            assert_eq!(lines[0].spans[1].content, format!("{amount} KV cache miss"));
-            assert_eq!(lines[0].spans[2].style.fg, Some(super::dim_color()));
-            assert_eq!(
-                lines[0].spans[2].content,
-                " · low read · prefix unchanged · 20% hit"
-            );
-            for width in 0..=100 {
-                let clipped = super::render_kv_cache_footer(&message, width).unwrap();
-                assert_eq!(clipped.len(), 1);
-                assert!(
-                    clipped[0].width() <= usize::from(width),
-                    "{amount}, {width}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn missing_amount_stays_amber_and_refreshes_are_not_loss_severity() {
-        for body in [
-            "KV cache miss [low read]: provider reported no cache read",
-            "KV cache miss without structured evidence",
-        ] {
-            let message = super::DisplayMessage::system(body);
-            let lines = super::render_kv_cache_footer(&message, 120).unwrap();
-            assert_eq!(lines[0].spans[1].style.fg, Some(super::warning_color()));
-        }
-        for (icon, color) in [("ℹ️ ", super::dim_color()), ("⚠️ ", super::warning_color())]
-        {
-            let message = super::DisplayMessage::system(format!(
-                "{icon}KV cache refresh [compaction]: ~100K tokens resent"
-            ));
-            let lines = super::render_kv_cache_footer(&message, 120).unwrap();
-            assert_eq!(lines[0].spans[1].style.fg, Some(color));
-            assert_eq!(lines[0].spans[2].style.fg, Some(super::dim_color()));
-        }
-    }
-
-    #[test]
-    fn only_system_cache_notices_attach() {
-        let body = "KV cache miss [low read]: ~4K tokens resent";
-        let message = super::DisplayMessage::system(format!("ℹ️ {body}"));
-        assert!(!super::needs_message_separator(&message));
-        let lines = super::render_kv_cache_footer(&message, 80).unwrap();
-        assert_eq!(lines[0].spans[1].style.fg, Some(super::dim_color()));
-        let assistant = super::DisplayMessage::assistant(body);
-        assert!(super::needs_message_separator(&assistant));
-        assert!(super::render_kv_cache_footer(&assistant, 80).is_none());
-        assert!(super::needs_message_separator(
-            &super::DisplayMessage::system("ordinary notice")
-        ));
-        let refresh =
-            super::DisplayMessage::system("KV cache refresh [compaction]: ~4K tokens resent");
-        assert!(!super::needs_message_separator(&refresh));
-        assert_eq!(
-            super::render_kv_cache_footer(&refresh, 80).unwrap()[0].spans[1]
-                .style
-                .fg,
-            Some(super::dim_color())
-        );
-    }
-
-    #[test]
-    fn summarizes_miss_reason_missed_and_hit_pct() {
-        let s = super::kv_cache_footer_summary(
-            "KV cache miss [provider switch] turn 3 call 2: 28.6K cached / 47.6K expected tokens: ~19.0K tokens resent (x). See KV_CACHE_USAGE in logs.",
-        );
-        assert_eq!(
-            s.as_deref(),
-            Some("19.0K KV cache miss · provider switch · 60% hit")
-        );
-    }
+/// Extract the `Build: before → after` transition from a reload continuation
+/// directive so the collapsed notice can still show the version change.
+fn reload_build_transition(content: &str) -> Option<(&str, &str)> {
+    let line = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Build: "))?;
+    let (before, after) = line.split_once(" → ")?;
+    let after = after
+        .split(". ")
+        .next()
+        .unwrap_or(after)
+        .trim()
+        .trim_end_matches('.');
+    let before = before.trim();
+    (!before.is_empty() && !after.is_empty()).then_some((before, after))
 }

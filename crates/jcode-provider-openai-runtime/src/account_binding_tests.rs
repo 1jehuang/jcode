@@ -11,9 +11,9 @@ struct AccountSandbox {
 impl AccountSandbox {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_runtime = std::env::var_os("JCODE_RUNTIME_PROVIDER");
-        let previous_api_key = std::env::var_os("OPENAI_API_KEY");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
+        let previous_api_key = jcode_env::var_os("OPENAI_API_KEY");
         let previous_account = jcode_base::auth::codex::get_active_account_override();
         jcode_base::env::set_var("JCODE_HOME", home.path());
         jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-oauth");

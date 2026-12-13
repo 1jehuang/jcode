@@ -113,6 +113,10 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
+        } else if !payload.is_system {
+            app.push_display_message(DisplayMessage::system(
+                "Retrying your message after switching routes. No need to send it again.",
+            ));
         }
         return;
     }
@@ -264,6 +268,7 @@ pub(in super::super) async fn process_remote_followups(
         {
             let interleave_images = std::mem::take(&mut app.interleave_images);
             let msg_clone = interleave_msg.clone();
+            let images_clone = interleave_images.clone();
             match remote
                 .soft_interrupt(interleave_msg, interleave_images, false)
                 .await
@@ -275,7 +280,11 @@ pub(in super::super) async fn process_remote_followups(
                     )));
                 }
                 Ok(request_id) => {
-                    app.track_pending_soft_interrupt(request_id, msg_clone);
+                    app.track_pending_soft_interrupt_with_images(
+                        request_id,
+                        msg_clone,
+                        images_clone,
+                    );
                 }
             }
         }
@@ -353,11 +362,12 @@ pub(in super::super) async fn process_remote_followups(
                 app.visible_turn_started = Some(Instant::now());
             }
         }
+        let images = std::mem::take(&mut app.queued_images);
         if begin_remote_send(
             app,
             remote,
             combined.clone(),
-            vec![],
+            images.clone(),
             true,
             reminder.clone(),
             auto_retry,
@@ -376,6 +386,7 @@ pub(in super::super) async fn process_remote_followups(
             }
             if !combined.is_empty() {
                 app.queued_messages.insert(0, combined);
+                app.queued_images = images;
             }
         }
     } else if !app.hidden_queued_system_messages.is_empty() || app.has_pending_cloud_recovery() {

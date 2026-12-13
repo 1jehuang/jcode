@@ -12,6 +12,7 @@
 
 use super::floor_char_boundary;
 use crate::tui::app::{App, DisplayMessage};
+use crate::tui::core::DisplayMessageRoleExt;
 
 impl App {
     /// Begin a reasoning region. Reasoning renders as dim, italic text (no
@@ -205,6 +206,89 @@ impl App {
         if removed > 0 {
             self.bump_display_messages_version();
             self.refresh_split_view_if_needed();
+        }
+    }
+
+    /// Immediately apply a `/thinking-display` mode change to the current
+    /// session's already-displayed transcript.
+    ///
+    /// - `Off` / `Current`: removes standalone reasoning messages and strips
+    ///   embedded reasoning lines from committed assistant messages so prior
+    ///   thinking disappears immediately.
+    /// - `Full`: re-renders the persisted session transcript (local or loaded
+    ///   from disk by remote session ID) so previously hidden thinking traces
+    ///   reappear immediately.
+    pub(in crate::tui::app) fn apply_reasoning_display_mode_immediately(
+        &mut self,
+        mode: crate::config::ReasoningDisplayMode,
+    ) {
+        match mode {
+            crate::config::ReasoningDisplayMode::Off
+            | crate::config::ReasoningDisplayMode::Current => {
+                self.turn_reasoning_traces.clear();
+                let sentinel = jcode_tui_markdown::REASONING_SENTINEL;
+                let mut changed = false;
+                let mut i = 0;
+                while i < self.display_messages.len() {
+                    let role = self.display_messages[i].effective_role();
+                    if role == "reasoning" {
+                        self.display_messages.remove(i);
+                        changed = true;
+                        continue;
+                    }
+                    if role == "assistant" && self.display_messages[i].content.contains(sentinel) {
+                        let stripped = super::reasoning_transcript::strip_reasoning_lines(
+                            &self.display_messages[i].content,
+                        );
+                        if stripped.trim().is_empty() {
+                            self.display_messages.remove(i);
+                            changed = true;
+                            continue;
+                        }
+                        if stripped != self.display_messages[i].content {
+                            self.display_messages[i].content = stripped;
+                            changed = true;
+                        }
+                    }
+                    i += 1;
+                }
+                if matches!(mode, crate::config::ReasoningDisplayMode::Off)
+                    && self.streaming.streaming_text.contains(sentinel)
+                {
+                    let stripped = super::reasoning_transcript::strip_reasoning_lines(
+                        &self.streaming.streaming_text,
+                    );
+                    self.replace_streaming_text(stripped);
+                }
+                if changed {
+                    self.bump_display_messages_version();
+                    self.refresh_split_view_if_needed();
+                }
+            }
+            crate::config::ReasoningDisplayMode::Full => {
+                let rendered = if !self.session.messages.is_empty() {
+                    Some(crate::tui::display_messages_from_session(&self.session))
+                } else if let Some(session_id) = self.remote_session_id.as_deref() {
+                    crate::session::Session::load(session_id)
+                        .map_or_else(
+                            |error| {
+                                crate::logging::debug(&format!(
+                                    "Could not restore reasoning transcript: {error}"
+                                ));
+                                None
+                            },
+                            Some,
+                        )
+                        .filter(|session| !session.messages.is_empty())
+                        .map(|session| crate::tui::display_messages_from_session(&session))
+                } else {
+                    None
+                };
+                if let Some(messages) = rendered {
+                    self.turn_reasoning_traces.clear();
+                    self.replace_display_messages(messages);
+                }
+            }
         }
     }
 }

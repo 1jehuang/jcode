@@ -31,6 +31,7 @@ fn frozen_snapshot_memory_profile(
 fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<StoredDisplayRole> {
     match source {
         SoftInterruptSource::User => None,
+        SoftInterruptSource::JarvisUser => Some(StoredDisplayRole::JarvisUser),
         SoftInterruptSource::System => Some(StoredDisplayRole::System),
         SoftInterruptSource::FileActivity => Some(StoredDisplayRole::FileActivity),
         SoftInterruptSource::BackgroundTask => Some(StoredDisplayRole::BackgroundTask),
@@ -40,6 +41,7 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
 fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<String> {
     match source {
         SoftInterruptSource::User => None,
+        SoftInterruptSource::JarvisUser => Some("jarvis_user".to_string()),
         SoftInterruptSource::System => Some("system".to_string()),
         SoftInterruptSource::BackgroundTask => Some("background_task".to_string()),
         SoftInterruptSource::FileActivity => Some("file_activity".to_string()),
@@ -522,7 +524,80 @@ impl Agent {
         Ok(NoToolCallOutcome::Break)
     }
 
+    /// Record a user message a remote agent loop injected mid-turn, as if the
+    /// local loop had injected it, and return the client notification.
+    pub(super) fn record_relayed_soft_interrupt(
+        &mut self,
+        content: String,
+        client_ids: Vec<String>,
+    ) -> ServerEvent {
+        logging::info(&format!(
+            "AGENT_SOFT_INTERRUPT_RELAYED session={} content_bytes={} client_ids={}",
+            self.session_id(),
+            content.len(),
+            client_ids.len()
+        ));
+        self.add_message_with_display_role(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: content.clone(),
+                cache_control: None,
+            }],
+            soft_interrupt_session_display_role(SoftInterruptSource::User),
+        );
+        self.persist_session_best_effort("relayed soft interrupt");
+        ServerEvent::SoftInterruptInjected {
+            content,
+            display_role: soft_interrupt_protocol_display_role(SoftInterruptSource::User),
+            point: "remote".to_string(),
+            tools_skipped: None,
+            client_ids,
+        }
+    }
+
+    /// Queue a one-shot todo adoption nudge when the session keeps calling
+    /// tools without ever starting a todo plan.
+    fn maybe_queue_todo_adoption_nudge(&self) {
+        let mut already_nudged = false;
+        let mut names = Vec::new();
+        for message in &self.session.messages {
+            for block in &message.content {
+                match block {
+                    ContentBlock::ToolUse { name, .. } => names.push(name.as_str()),
+                    ContentBlock::Text { text, .. }
+                        if message.role == Role::User
+                            && text.contains(crate::todo::TODO_ADOPTION_NUDGE_MESSAGE) =>
+                    {
+                        already_nudged = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !crate::todo::todo_adoption_nudge_due(names.iter().copied(), false, already_nudged) {
+            return;
+        }
+        let has_todos = crate::todo::load_todos(self.session_id())
+            .map(|todos| !todos.is_empty())
+            .unwrap_or(false);
+        if has_todos {
+            return;
+        }
+        logging::info(&format!(
+            "AGENT_TODO_ADOPTION_NUDGE session={} tool_calls={}",
+            self.session_id(),
+            names.len()
+        ));
+        self.queue_soft_interrupt(
+            crate::todo::TODO_ADOPTION_NUDGE_MESSAGE.to_string(),
+            Vec::new(),
+            false,
+            SoftInterruptSource::System,
+        );
+    }
+
     pub(super) fn take_post_tool_soft_interrupt(&mut self) -> PostToolInterruptOutcome {
+        self.maybe_queue_todo_adoption_nudge();
         let injected = self.inject_soft_interrupts();
         if !injected.is_empty() {
             PostToolInterruptOutcome::SoftInterrupt {

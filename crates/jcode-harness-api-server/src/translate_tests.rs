@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn mcp_ready_from_empty_config_follows_correlated_attach() {
+    let mut state = BridgeState {
+        pending_attach_id: Some((101, 7, None)),
+        ..Default::default()
+    };
+    let sid = "mcp-attach-fixture";
+    let ready = json!({"type":"mcp_ready","session_id":sid,"tool_count":0,"failed_servers":[]});
+    assert!(state.legacy_event_to_api(&ready).is_empty());
+    let frames = state.legacy_event_to_api(
+        &json!({"type":"state","id":101,"session_id":sid,"is_processing":false}),
+    );
+    assert!(matches!(&frames[0].event, ApiEvent::Attached { .. }));
+    assert!(
+        matches!(&frames[1].event, ApiEvent::McpReady { session_id, tool_count: 0, failed_servers } if session_id == sid && failed_servers.is_empty())
+    );
+}
+
+#[test]
+fn mcp_ready_preserves_source_session_and_reports_partial_failure() {
+    let mut state = BridgeState {
+        session_id: Some("current".into()),
+        ..Default::default()
+    };
+    assert!(
+        state
+            .legacy_event_to_api(&json!({"type":"mcp_status","servers":["fast:1"]}))
+            .is_empty()
+    );
+    let frames = state.legacy_event_to_api(&json!({"type":"mcp_ready","session_id":"original","tool_count":1,"failed_servers":["slow"]}));
+    assert!(
+        matches!(frames.as_slice(), [ServerFrame {event: ApiEvent::McpReady {session_id, tool_count: 1, failed_servers}, ..}] if session_id == "original" && failed_servers == &["slow"])
+    );
+}
+
+#[test]
 fn fallible_controls_wait_for_terminal_reply_without_settling_concurrent_turn() {
     for scoped in [false, true] {
         for (request, terminal, error) in [
@@ -234,7 +269,7 @@ struct ScopedJcodeHome {
 impl ScopedJcodeHome {
     fn new(label: &str) -> Self {
         let guard = jcode_home_test_lock();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -246,7 +281,7 @@ impl ScopedJcodeHome {
         std::fs::create_dir_all(&path).expect("create isolated JCODE_HOME");
         // SAFETY: all tests in this module that mutate JCODE_HOME share `LOCK`,
         // and this guard restores the prior value before it is released.
-        unsafe { std::env::set_var("JCODE_HOME", &path) };
+        jcode_env::set_var("JCODE_HOME", &path);
         Self {
             path,
             previous,
@@ -258,8 +293,8 @@ impl ScopedJcodeHome {
 impl Drop for ScopedJcodeHome {
     fn drop(&mut self) {
         match self.previous.take() {
-            Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-            None => unsafe { std::env::remove_var("JCODE_HOME") },
+            Some(value) => jcode_env::set_var("JCODE_HOME", value),
+            None => jcode_env::remove_var("JCODE_HOME"),
         }
         let _ = std::fs::remove_dir_all(&self.path);
     }
@@ -2229,6 +2264,35 @@ fn user_connections_are_global_independent_and_fresh_in_list_metadata() {
 }
 
 #[test]
+fn list_sessions_uses_live_connected_working_dir_for_unpersisted_empty_session() {
+    let _home = ScopedJcodeHome::new("live-unpersisted-working-dir");
+    let mut state = BridgeState {
+        user_connected_sessions: ["session_mosquito_live_empty".into()].into_iter().collect(),
+        user_connected_session_dirs: [(
+            "session_mosquito_live_empty".to_string(),
+            "/workspace/jcode-desktop".to_string(),
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let ApiEvent::Sessions { sessions } =
+        only_reply_event(state.api_request_to_legacy(&json!({"req":"list_sessions","id":11})))
+    else {
+        panic!("expected sessions reply");
+    };
+    let live = sessions
+        .iter()
+        .find(|session| session.session_id == "session_mosquito_live_empty")
+        .expect("connected unpersisted session must appear in list_sessions");
+    assert!(live.user_connected);
+    assert_eq!(
+        live.working_dir.as_deref(),
+        Some("/workspace/jcode-desktop")
+    );
+}
+
+#[test]
 fn unattached_list_sessions_discovers_all_persisted_records() {
     let home = ScopedJcodeHome::new("persisted-discovery");
     let first_root = home.path.join("first-project");
@@ -3109,19 +3173,19 @@ fn list_and_attach_expose_swarm_ownership_without_nesting_forks() {
     let home = ScopedJcodeHome::new("swarm-sidebar");
     // Keep the runtime override isolated as well, including under test runners
     // that already set JCODE_RUNTIME_DIR.
-    let previous_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+    let previous_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
     struct RuntimeGuard(Option<OsString>);
     impl Drop for RuntimeGuard {
         fn drop(&mut self) {
             match self.0.take() {
-                Some(value) => unsafe { std::env::set_var("JCODE_RUNTIME_DIR", value) },
-                None => unsafe { std::env::remove_var("JCODE_RUNTIME_DIR") },
+                Some(value) => jcode_env::set_var("JCODE_RUNTIME_DIR", value),
+                None => jcode_env::remove_var("JCODE_RUNTIME_DIR"),
             }
         }
     }
     let _runtime = RuntimeGuard(previous_runtime);
     let runtime = home.path.join("runtime");
-    unsafe { std::env::set_var("JCODE_RUNTIME_DIR", &runtime) };
+    jcode_env::set_var("JCODE_RUNTIME_DIR", &runtime);
     let swarm_dir = runtime.join("durable-state/swarm");
     std::fs::create_dir_all(&swarm_dir).unwrap();
     let snapshot_path = swarm_dir.join("swarm.json");
@@ -3330,203 +3394,8 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     assert_eq!(stats.duration_secs, None);
 }
 
-fn recovery_attach(state: &mut BridgeState, target: Option<&str>) -> (Value, Value) {
-    let request = match target {
-        Some(target) => json!({"req":"attach_session", "id":71, "session_id":target}),
-        None => json!({"req":"create_session", "id":71}),
-    };
-    let out = state.api_request_to_legacy(&request);
-    let Outbound::Legacy(subscribe) = &out[0] else {
-        panic!("subscribe")
-    };
-    let Outbound::Legacy(snapshot) = &out[1] else {
-        panic!("state")
-    };
-    (
-        json!({"type":"history", "id":subscribe["id"], "session_id":"recover",
-            "messages":[{"role":"user", "content":"finish task"}],
-            "activity":{"is_processing":false}, "was_interrupted":true,
-            "reload_recovery":{"continuation_message":"Continue the exact task", "reconnect_notice":"Recovered build"}}),
-        json!({"type":"state", "id":snapshot["id"], "session_id":"recover", "is_processing":false}),
-    )
-}
-
-#[test]
-fn attachment_recovery_preserves_directive_in_both_history_state_orders() {
-    for history_first in [true, false] {
-        for target in [None, Some("recover")] {
-            let mut state = BridgeState::default();
-            let (history, snapshot) = recovery_attach(&mut state, target);
-            if !history_first {
-                let frames = state.legacy_event_to_api(&snapshot);
-                assert!(matches!(frames[0].event, ApiEvent::Attached { .. }));
-            }
-            let frames = state.legacy_event_to_api(&history);
-            assert_eq!(frames.len(), 3);
-            assert!(matches!(frames[2].event, ApiEvent::AppletState { .. }));
-            assert_eq!(
-                frames[0],
-                ServerFrame::event(ApiEvent::SessionRecovery {
-                    session_id: "recover".into(),
-                    continuation_message: "Continue the exact task".into(),
-                    reconnect_notice: Some("Recovered build".into()),
-                })
-            );
-            if history_first {
-                assert!(
-                    state.session_id.is_none(),
-                    "history must not establish attachment identity"
-                );
-                let frames = state.legacy_event_to_api(&snapshot);
-                assert!(matches!(frames[0].event, ApiEvent::Attached { .. }));
-            }
-            assert!(
-                state.legacy_event_to_api(&history).is_empty(),
-                "duplicate attach history"
-            );
-            let out = state.api_request_to_legacy(&json!({"req":"get_history", "id":72}));
-            let Outbound::Legacy(refresh) = &out[0] else {
-                panic!("get_history")
-            };
-            let mut refreshed = history.clone();
-            refreshed["id"] = refresh["id"].clone();
-            let frames = state.legacy_event_to_api(&refreshed);
-            assert!(matches!(frames[0].event, ApiEvent::History { .. }));
-            assert!(
-                !frames
-                    .iter()
-                    .any(|f| matches!(f.event, ApiEvent::SessionRecovery { .. }))
-            );
-            // Each new attachment gets its own single opportunity.
-            let (history, _) = recovery_attach(&mut state, target);
-            assert_eq!(state.legacy_event_to_api(&history).len(), 3);
-        }
-    }
-}
-
-#[test]
-fn attachment_recovery_ignores_wrong_session_and_request_without_consuming_intent() {
-    let mut state = BridgeState {
-        session_id: Some("previous".into()),
-        ..Default::default()
-    };
-    let (history, _) = recovery_attach(&mut state, Some("recover"));
-    let mut unrelated = history.clone();
-    unrelated["session_id"] = json!("other");
-    assert!(state.legacy_event_to_api(&unrelated).is_empty());
-    unrelated = history.clone();
-    unrelated["id"] = json!(u64::MAX);
-    assert!(state.legacy_event_to_api(&unrelated).is_empty());
-    let frames = state.legacy_event_to_api(&history);
-    assert!(
-        matches!(&frames[0].event, ApiEvent::SessionRecovery {session_id, ..} if session_id == "recover")
-    );
-}
-
-#[test]
-fn attachment_recovery_suppresses_empty_active_completed_and_blank_directives_once() {
-    for case in ["empty", "active", "completed", "blank"] {
-        let mut state = BridgeState::default();
-        let (mut history, _) = recovery_attach(&mut state, Some("recover"));
-        let recoverable = history.clone();
-        match case {
-            "empty" => history["messages"] = json!([]),
-            "active" => history["activity"]["is_processing"] = json!(true),
-            "completed" => {
-                history["was_interrupted"] = json!(false);
-                history["reload_recovery"] = Value::Null;
-            }
-            "blank" => history["reload_recovery"]["continuation_message"] = json!("  "),
-            _ => unreachable!(),
-        }
-        assert!(
-            matches!(
-                state.legacy_event_to_api(&history).as_slice(),
-                [
-                    ServerFrame {
-                        event: ApiEvent::SidePanelState { .. },
-                        ..
-                    },
-                    ServerFrame {
-                        event: ApiEvent::AppletState { .. },
-                        ..
-                    }
-                ]
-            ),
-            "{case}"
-        );
-        assert!(
-            state.legacy_event_to_api(&recoverable).is_empty(),
-            "{case} duplicate"
-        );
-    }
-}
-
-#[test]
-fn attachment_recovery_supports_interrupted_legacy_history_and_server_directive_priority() {
-    for interrupted in [true, false] {
-        let mut state = BridgeState::default();
-        let (mut history, _) = recovery_attach(&mut state, Some("recover"));
-        history["was_interrupted"] = json!(interrupted);
-        if interrupted {
-            history["reload_recovery"] = Value::Null;
-        }
-        let frames = state.legacy_event_to_api(&history);
-        let ApiEvent::SessionRecovery {
-            continuation_message,
-            reconnect_notice,
-            ..
-        } = &frames[0].event
-        else {
-            panic!("recovery")
-        };
-        if interrupted {
-            assert_eq!(
-                continuation_message,
-                "Your session was interrupted by a server reload while a tool was running. The tool was aborted and results may be incomplete. Continue exactly where you left off and do not ask the user what to do next."
-            );
-            assert_eq!(reconnect_notice, &None);
-        } else {
-            assert_eq!(continuation_message, "Continue the exact task");
-            assert_eq!(reconnect_notice.as_deref(), Some("Recovered build"));
-        }
-    }
-}
-
-#[test]
-fn attachment_recovery_is_cleared_on_attach_failure() {
-    let mut state = BridgeState::default();
-    let (history, _) = recovery_attach(&mut state, Some("recover"));
-    let frames = state
-        .legacy_event_to_api(&json!({"type":"error", "id":history["id"], "message":"missing"}));
-    assert!(matches!(frames[0].event, ApiEvent::Error { .. }));
-    assert!(state.legacy_event_to_api(&history).is_empty());
-}
-
-#[test]
-fn hidden_system_reminder_is_forwarded_without_visible_content_or_no_reply() {
-    let mut state = state_with_session();
-    let out = state.api_request_to_legacy(&json!({"req":"send_message", "id":91,
-        "session_id":"s1", "content":"", "system_reminder":"continue task"}));
-    assert_eq!(out.len(), 1);
-    let Outbound::Legacy(message) = &out[0] else {
-        panic!("message")
-    };
-    assert_eq!(message["type"], "message");
-    assert_eq!(message["content"], "");
-    assert_eq!(message["system_reminder"], "continue task");
-    assert!(message.get("no_reply").is_none());
-    let frames = state.legacy_event_to_api(&json!({"type":"done", "id":message["id"]}));
-    assert!(
-        matches!(&frames[0].event, ApiEvent::TurnDone { session_id, .. } if session_id == "s1")
-    );
-    let out = state.api_request_to_legacy(&json!({"req":"send_message", "id":92,
-        "session_id":"s1", "content":"normal user message"}));
-    let Outbound::Legacy(message) = &out[0] else {
-        panic!("message")
-    };
-    assert!(message.get("system_reminder").is_none());
-}
+#[path = "translate_attachment_recovery_tests.rs"]
+mod attachment_recovery_tests;
 
 #[test]
 fn session_list_exposes_durable_edit_stats_without_phantom_sidecar_sessions() {
@@ -3588,7 +3457,8 @@ fn pdf_panels_opt_in_and_survive_native_api_attach_reconnect_and_live_updates() 
     }
     let mut state = BridgeState::default();
     for _ in 0..2 {
-        let (mut history, reply) = recovery_attach(&mut state, Some("recover"));
+        let (mut history, reply) =
+            attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
         history["side_panel"] = snapshot.clone();
         state.legacy_event_to_api(&reply);
         assert_panel(
@@ -3659,7 +3529,8 @@ fn side_panel_attach_and_reconnect_hydrate_in_either_order_and_clear_empty() {
         for target in [None, Some("recover")] {
             let mut state = BridgeState::default();
             for snapshot in [Some(markdown_panel()), None] {
-                let (mut history, state_reply) = recovery_attach(&mut state, target);
+                let (mut history, state_reply) =
+                    attachment_recovery_tests::recovery_attach(&mut state, target);
                 if let Some(snapshot) = &snapshot {
                     history["side_panel"] = snapshot.clone();
                 }
@@ -3683,7 +3554,7 @@ fn side_panel_attach_and_reconnect_hydrate_in_either_order_and_clear_empty() {
 #[test]
 fn side_panel_state_hydration_requires_correlated_attachment() {
     let mut state = BridgeState::default();
-    let (_, mut reply) = recovery_attach(&mut state, Some("recover"));
+    let (_, mut reply) = attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
     reply["side_panel"] = markdown_panel();
     let mut wrong = reply.clone();
     wrong["session_id"] = json!("other");
@@ -3707,7 +3578,7 @@ fn side_panel_history_refresh_hydrates_but_catalog_does_not_clear_panel() {
         panic!("history request")
     };
     assert_panel(&state.legacy_event_to_api(&json!({"type":"history", "id":request["id"], "session_id":"s1", "messages":[], "side_panel":markdown_panel()})), "s1", markdown_panel());
-    let (_, _) = recovery_attach(&mut state, Some("recover"));
+    let (_, _) = attachment_recovery_tests::recovery_attach(&mut state, Some("recover"));
     let id = state.pending_model_probe.unwrap();
     let frames =
         state.legacy_event_to_api(&json!({"type":"history", "id":id, "session_id":"recover"}));
@@ -3937,8 +3808,8 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
         r#"[{"kind":"closed_feedback_loop"}]"#,
     )
     .unwrap();
-    let previous = std::env::var_os("JCODE_HOME");
-    unsafe { std::env::set_var("JCODE_HOME", &home) };
+    let previous = jcode_env::var_os("JCODE_HOME");
+    jcode_env::set_var("JCODE_HOME", &home);
 
     let mut state = state_with_session();
     let event = only_reply_event(state.api_request_to_legacy(&json!({
@@ -3972,61 +3843,14 @@ fn todo_state_is_served_from_the_session_home_and_acked() {
     ));
 
     match previous {
-        Some(value) => unsafe { std::env::set_var("JCODE_HOME", value) },
-        None => unsafe { std::env::remove_var("JCODE_HOME") },
+        Some(value) => jcode_env::set_var("JCODE_HOME", value),
+        None => jcode_env::remove_var("JCODE_HOME"),
     }
     let _ = std::fs::remove_dir_all(&home);
 }
-#[test]
-fn context_cap_requests_reply_broadcast_and_validate() {
-    let mut state = state_with_session();
-    for cap in [json!(100_000), json!(0), Value::Null] {
-        let out = state.api_request_to_legacy(&json!({
-            "id": 1971, "req": "set_context_cap", "session_id": "s1",
-            "max_context_tokens": cap,
-        }));
-        let [Outbound::Legacy(request)] = &out[..] else {
-            panic!("{out:?}")
-        };
-        assert_eq!(request["type"], "set_context_cap");
-        assert_eq!(request["session_id"], "s1");
-        assert_eq!(request["max_context_tokens"], cap);
-        let frames = state.legacy_event_to_api(&json!({
-            "type": "context_cap_changed", "id": request["id"], "session_id": "s1",
-            "max_context_tokens": cap, "effective_budget": 90_000,
-        }));
-        assert_eq!(frames.len(), 2);
-        assert!(frames.iter().any(|f| f.reply_to == Some(1971)));
-        assert!(frames.iter().any(|f| f.reply_to.is_none()));
-        for frame in frames {
-            assert!(
-                matches!(frame.event, ApiEvent::ContextCapChanged { effective_budget: 90_000, max_context_tokens, .. }
-                if max_context_tokens == cap.as_u64().map(|n| n as usize).filter(|n| *n != 0))
-            );
-        }
-    }
-    for cap in [json!(-1), json!(1.5), json!("1000")] {
-        let out = state.api_request_to_legacy(&json!({
-            "id": 4, "req": "set_context_cap", "session_id": "s1", "max_context_tokens": cap,
-        }));
-        assert!(
-            matches!(&out[..], [Outbound::Reply(frame)] if matches!(frame.event, ApiEvent::Error { code: ErrorCode::InvalidRequest, .. }))
-        );
-    }
-    let frames =
-        state.legacy_event_to_api(&json!({ "type": "tokens", "effective_budget": 90_000 }));
-    assert!(matches!(
-        frames[0].event,
-        ApiEvent::TokenUsage {
-            effective_budget: Some(90_000),
-            ..
-        }
-    ));
-}
+#[path = "translate_tests/context_cap.rs"]
+mod context_cap;
 
-/// The account router's choice reaches remote clients so they can show which
-/// OAuth account a session bills against. A later event that omits the key
-/// keeps the known label, and an explicit null clears it.
 #[test]
 fn account_label_follows_the_daemons_routed_account() {
     let mut state = state_with_session();

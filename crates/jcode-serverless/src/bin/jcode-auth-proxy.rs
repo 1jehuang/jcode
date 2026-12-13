@@ -1,0 +1,47 @@
+//! Standalone deployable Auth Proxy binary (`jcode-auth-proxy`).
+//!
+//! Environment variables:
+//! - `JCODE_PROXY_BIND`: listen address (default `127.0.0.1:8787`)
+//! - `JCODE_PROXY_UPSTREAM`: upstream provider socket address (e.g. `127.0.0.1:8788`)
+//! - `JCODE_PROXY_SIGNING_KEY`: shared secret used to verify `X-Jcode-Tenant-Grant`
+//! - `JCODE_PROXY_VAULT_FILE`: durable mode-0600 full vault snapshot, also accepts
+//!   legacy JSON `tenant_id -> { provider -> secret }` seeds and upgrades them.
+//!   Use a private persistent directory, and never share a file between proxies.
+
+use anyhow::{Context, Result};
+use jcode_serverless::SecretString;
+use jcode_serverless::auth_proxy::{AuthProxyServer, TenantGrantSigner, TenantSecretVault};
+use std::net::SocketAddr;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let bind_addr: SocketAddr = jcode_env::var("JCODE_PROXY_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8787".to_string())
+        .parse()
+        .context("invalid JCODE_PROXY_BIND")?;
+    let upstream_addr: SocketAddr = jcode_env::var("JCODE_PROXY_UPSTREAM")
+        .context("JCODE_PROXY_UPSTREAM is required")?
+        .parse()
+        .context("invalid JCODE_PROXY_UPSTREAM")?;
+    let signing_key = SecretString::new(
+        jcode_env::var("JCODE_PROXY_SIGNING_KEY").context("JCODE_PROXY_SIGNING_KEY is required")?,
+    );
+
+    let vault = match jcode_env::var("JCODE_PROXY_VAULT_FILE") {
+        Ok(path) => {
+            TenantSecretVault::open(path).context("failed to open durable auth proxy vault")?
+        }
+        Err(_) => TenantSecretVault::new(),
+    };
+
+    let server = AuthProxyServer::start(
+        bind_addr,
+        upstream_addr,
+        TenantGrantSigner::new(signing_key),
+        vault,
+    )
+    .await?;
+    eprintln!("jcode-auth-proxy listening on {}", server.addr());
+    tokio::signal::ctrl_c().await?;
+    Ok(())
+}
