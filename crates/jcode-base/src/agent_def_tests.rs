@@ -287,3 +287,24 @@ fn user_directories_reached_by_the_ancestor_walk_stay_user_definitions() {
         assert!(project_policy_definitions(Some(&cwd)).is_empty(), "{cwd:?}");
     }
 }
+
+#[test]
+fn web_search_entries_name_the_local_websearch_tool() {
+    let f = fx();
+    write(
+        f.project.path(),
+        ".jcode/agents/s.md",
+        &def("s", "d", "tools: [Read, WebSearch]\n", "b"),
+    );
+    write(
+        f.project.path(),
+        ".jcode/agents/n.md",
+        &def("n", "d", "disallowedTools: [WebSearch]\n", "b"),
+    );
+    let defs = load_agent_definitions(Some(f.project.path()));
+    assert_eq!(
+        defs["s"].policy.tools.as_deref(),
+        Some(&["read".to_string(), "websearch".into()][..])
+    );
+    assert_eq!(defs["n"].policy.disallowed_tools, ["websearch"]);
+}

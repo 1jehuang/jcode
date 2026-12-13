@@ -36,7 +36,7 @@ impl App {
             && !self.todo_confidence_spike_challenged
             && self.last_todo_ownership_fingerprint.is_none()
             && self.final_response_todo_fingerprint.is_none()
-            && self.last_auto_poke_fingerprint.is_none()
+            && self.peer_poke_fingerprint.is_none()
         {
             // Nothing to save, but a stale file from an earlier run could
             // still hold old queued messages/input. Leaving it behind would
@@ -139,8 +139,7 @@ impl App {
                 "todo_confidence_spike_challenged": self.todo_confidence_spike_challenged,
                 "last_todo_ownership_fingerprint": self.last_todo_ownership_fingerprint,
                 "final_response_todo_fingerprint": self.final_response_todo_fingerprint,
-                "last_auto_poke_fingerprint": self.last_auto_poke_fingerprint,
-                "auto_poke_attempts": self.auto_poke_attempts,
+                "peer_poke_fingerprint": self.peer_poke_fingerprint,
             });
             let _ = std::fs::write(&path, data.to_string());
         }

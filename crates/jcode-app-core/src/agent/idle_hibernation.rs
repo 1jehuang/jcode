@@ -34,7 +34,9 @@ impl Agent {
         // derived state until every tool belonging to this history has settled.
         if self.session.messages.iter().any(|message| {
             message.content.iter().any(|block| match block {
-                ContentBlock::ToolUse { id, .. } => crate::tool::inflight::is_tool_in_flight(id),
+                ContentBlock::ToolUse { id, .. } => {
+                    crate::tool::inflight::is_tool_in_flight(&self.session.id, id)
+                }
                 _ => false,
             })
         }) {
@@ -129,6 +131,43 @@ mod tests {
     }
 
     #[test]
+    fn serverless_repair_ignores_foreign_call_but_preserves_own_live_tool() {
+        let _env = crate::storage::lock_test_env();
+        let mut agent = agent();
+        agent.session.use_external_store();
+        let shared = "reused_provider_id";
+        let own = "own_active_call";
+        let _foreign = crate::tool::inflight::mark_tool_in_flight("other::shared", shared).unwrap();
+        let _live = crate::tool::inflight::mark_tool_in_flight(&agent.session.id, own).unwrap();
+        agent.add_message(
+            Role::Assistant,
+            [shared, own]
+                .into_iter()
+                .map(|id| ContentBlock::ToolUse {
+                    id: id.into(),
+                    name: "read".into(),
+                    input: serde_json::json!({}),
+                    thought_signature: None,
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(agent.repair_missing_tool_outputs(), 1);
+        assert!(agent.tool_result_ids.contains(shared));
+        assert!(!agent.tool_result_ids.contains(own));
+    }
+
+    #[test]
+    fn serverless_foreign_tool_does_not_block_idle_hibernation() {
+        let _env = crate::storage::lock_test_env();
+        let mut agent = agent();
+        let id = "shared_inflight_provider_call";
+        paired_tool_history(&mut agent, id, "done".into());
+        agent.session.messages_for_provider();
+        let _foreign = crate::tool::inflight::mark_tool_in_flight("foreign::shared", id).unwrap();
+        assert!(agent.hibernate_idle_caches().is_some());
+    }
+
+    #[test]
     fn idle_hibernation_releases_cache_and_rebuilds_exact_history_and_indexes() {
         let _env = crate::storage::lock_test_env();
         let mut agent = agent();
@@ -217,7 +256,11 @@ mod tests {
         let compaction_guard = compaction.try_write().unwrap();
         assert!(agent.hibernate_idle_caches().is_none());
         drop(compaction_guard);
-        let tool = crate::tool::inflight::mark_tool_in_flight("tool_hibernation_inflight").unwrap();
+        let tool = crate::tool::inflight::mark_tool_in_flight(
+            &agent.session.id,
+            "tool_hibernation_inflight",
+        )
+        .unwrap();
         assert!(agent.hibernate_idle_caches().is_none());
         assert_eq!(
             agent

@@ -262,6 +262,7 @@ fn replay_facts_feed_overscroll_machine_and_cost() {
         cost_usd: Some(1.25),
         input_tokens: Some(10),
         output_tokens: Some(2),
+        ..Default::default()
     });
     assert_eq!(app.remote_machine().as_deref(), Some("serverless"));
     let usage = app.info_widget_data().usage_info.expect("cost");

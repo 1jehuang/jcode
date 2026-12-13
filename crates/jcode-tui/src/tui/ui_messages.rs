@@ -1271,7 +1271,8 @@ fn render_todos_message_with_cap(
     let Ok(payload) = serde_json::from_str::<TodoCardPayload>(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
     };
-    let (todos, plan, goals, agents, background_tasks) = payload.into_parts();
+    let (todos, plan, goals, mut agents, background_tasks) = payload.into_parts();
+    todo_stages::assign_gateway_icons(&todos, &mut agents);
 
     // Pinned todos are viewport chrome, not a centered transcript card. Using
     // the code-block preference here makes short plans float in the middle of

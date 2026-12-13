@@ -595,6 +595,7 @@ fn assigned(mut item: TodoItem, who: &str) -> TodoItem {
 fn agent(name: &str, status: &str, activity: Option<&str>, age: Option<u64>) -> TodoCardAgent {
     TodoCardAgent {
         session_id: format!("session_{name}_1700000000"),
+        gateway_icon: None,
         live_status: None,
         name: Some(name.to_string()),
         status: status.to_string(),
@@ -923,6 +924,30 @@ fn stage_pips_compress_proportionally_for_large_stages() {
         "should fill header with compressed dots, got {total_dots}: {header}"
     );
     assert!(header.contains('●') && header.contains('○'), "{header}");
+}
+
+#[test]
+fn gateway_lane_icons_survive_missing_member_snapshots() {
+    let mut todos = grid_todos();
+    let a = "gateway-swarm:::11111111-1111-4111-8111-111111111111";
+    let b = "gateway-swarm:::22222222-2222-4222-8222-222222222222";
+    todos[0].assigned_to = Some(a.into());
+    todos[1].assigned_to = Some(a.into());
+    todos[3].assigned_to = Some(b.into());
+    let workers = [b, a].map(|id| TodoCardAgent {
+        session_id: id.into(),
+        status: "completed".into(),
+        ..Default::default()
+    });
+    for snapshot in [&workers[..], &workers[..1], &[]] {
+        let rows = render(&todos, snapshot, 120);
+        assert!(rows[1].contains("parser 🦊"), "{rows:?}");
+        assert!(rows[2].contains("ui 🐼"), "{rows:?}");
+        if snapshot.is_empty() {
+            assert_eq!(rows.len(), render(&grid_todos(), &[], 120).len());
+        }
+        assert_fits(&render(&todos, snapshot, 30), 30);
+    }
 }
 
 #[test]

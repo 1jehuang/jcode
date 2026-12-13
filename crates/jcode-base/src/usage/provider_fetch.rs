@@ -98,7 +98,6 @@ pub(super) async fn fetch_all_openai_usage_reports() -> Vec<ProviderUsage> {
         let mut reports = Vec::with_capacity(accounts.len());
         for account in &accounts {
             let display_name = openai_provider_display_name(
-                &account.label,
                 account.email.as_deref(),
                 accounts.len(),
                 active_label.as_deref() == Some(&account.label),
@@ -131,12 +130,8 @@ pub(super) async fn fetch_all_openai_usage_reports() -> Vec<ProviderUsage> {
     }
 
     vec![
-        fetch_openai_usage_for_account(
-            openai_provider_display_name("default", None, 1, true),
-            creds,
-            None,
-        )
-        .await,
+        fetch_openai_usage_for_account(openai_provider_display_name(None, 1, true), creds, None)
+            .await,
     ]
 }
 
@@ -365,6 +360,7 @@ pub(super) async fn fetch_openai_usage_for_account(
         }),
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     };
     store_openai_usage_for_generation(
@@ -476,6 +472,7 @@ pub(super) async fn fetch_openrouter_usage_report() -> Option<ProviderUsage> {
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     })
 }
@@ -535,6 +532,7 @@ pub(super) async fn fetch_gemini_usage_report() -> Option<ProviderUsage> {
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     })
 }
@@ -630,6 +628,7 @@ pub(super) fn cursor_plan_usage_report(json: &serde_json::Value) -> ProviderUsag
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }
 }
@@ -703,6 +702,7 @@ async fn cursor_key_status_report() -> ProviderUsage {
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }
 }
@@ -826,6 +826,7 @@ pub(super) async fn fetch_copilot_usage_report() -> Option<ProviderUsage> {
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     })
 }

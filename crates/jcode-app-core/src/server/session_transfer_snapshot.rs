@@ -78,9 +78,8 @@ fn clone_split_session_with_working_dir(
     // continuing (and duplicating) the parent's current turn.
     child.append_fork_notice(parent_session_id, parent.display_name());
     child.save()?;
-    if copy_runtime_state {
-        copy_fork_todo_state(parent_session_id, &child.id)?;
-    }
+    // Terminal splits also need the pinned plan, independent of runtime settings.
+    copy_fork_todo_state(parent_session_id, &child.id)?;
 
     crate::session_env::inherit_session_env(parent_session_id, &child.id);
     let name = child.display_name().to_string();

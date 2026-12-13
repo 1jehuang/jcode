@@ -80,7 +80,7 @@ fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
 /// system role.
 fn is_auto_poke_user_message(msg: &super::StoredMessage) -> bool {
     matches!(msg.role, Role::User)
-        && msg.display_role.is_none()
+        && matches!(msg.display_role, None | Some(StoredDisplayRole::System))
         && msg
             .content
             .iter()
