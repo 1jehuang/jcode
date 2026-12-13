@@ -265,6 +265,13 @@ fn copy_last_response_abandoned_prefix_does_not_copy_after_picker() {
 
     app.open_session_picker();
     assert!(app.session_picker_overlay.is_some());
+    // Resume opens into the search field. The first Esc leaves search; the
+    // second closes the still-loading picker.
+    app.handle_key(KeyCode::Esc, KeyModifiers::empty()).unwrap();
+    assert!(
+        app.session_picker_overlay.is_some(),
+        "the first Esc only leaves the resume search field"
+    );
     app.handle_key(KeyCode::Esc, KeyModifiers::empty()).unwrap();
     assert!(app.session_picker_overlay.is_none());
     assert!(
