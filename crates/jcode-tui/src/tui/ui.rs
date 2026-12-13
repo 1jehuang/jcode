@@ -3008,10 +3008,11 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // Pinned Overview HUD: when the render pass pins the Overview top-right,
     // compute its band geometry (width x height) once here. The transcript is
     // prepared full width; only the rows under the band re-wrap narrow at
-    // render time. The render gate (overlays enabled, no donut, no swarm
-    // page, no fullscreen side panel, not onboarding) is mirrored here, and
-    // draw_messages additionally drops the band for video export.
+    // render time. The render gate (overlays + shortcut enabled, no donut, no
+    // swarm page, no fullscreen side panel, not onboarding) is mirrored here,
+    // and draw_messages drops the band for video export.
     let pinned_overview_band = if app.info_widget_overlays_enabled()
+        && super::info_widget::is_enabled()
         && !widget_data.is_empty()
         && !super::idle_donut_active(app)
         && !swarm_page_active
@@ -3239,13 +3240,11 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         // Placement runs `pinned_overview_width` against the packed messages
         // area, which needs `WidgetKind::Overview.min_height()` (8), not the
         // generic `MIN_WIDGET_HEIGHT` floor (5): a 5-7 row conversation
-        // reserves the band yet fails placement, so the space would narrow
-        // rows around a panel that is never drawn. `content_height` below
-        // already depends on this decision, so the band-independent packed
-        // estimate (`packed_content_height`, floored by the cloud cards) is
-        // the height the reserved frame's messages area is guaranteed at
-        // least; when the band re-wraps rows taller, the real area is only
-        // larger, so reserve and render stay in agreement.
+        // reserves the band yet fails placement, narrowing rows around a
+        // panel never drawn. `content_height` below depends on this decision,
+        // so the band-independent packed estimate (`packed_content_height`,
+        // floored by cloud cards) is the guaranteed height; a taller re-wrap
+        // only makes the real area larger, keeping reserve/render in agreement.
         let packed_messages_height = packed_content_height.max(cloud_card_height);
         match pinned_overview_band {
             Some(band)
@@ -3621,11 +3620,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     }
     let chrome_elapsed = chrome_start.elapsed();
 
-    // Draw info widget overlays (skip during idle animation - they look out of place)
+    // Draw info widget overlays (skip during idle animation; respects the shortcut toggle)
     let mut widget_render_ms: Option<f32> = None;
     let mut placements: Vec<info_widget::WidgetPlacement> = Vec::new();
     let widget_bounds = messages_area;
     if app.info_widget_overlays_enabled()
+        && super::info_widget::is_enabled()
         && !widget_data.is_empty()
         && !show_donut
         && !swarm_page_active

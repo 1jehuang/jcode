@@ -193,9 +193,8 @@ pub(super) fn draw_messages(
     let total_lines = prepared.total_wrapped_lines();
     let viewport_height = render_area.height as usize;
     // Pinned todo band (display.pin_todos): the full todo card beneath the
-    // sticky prompt preview. Wraps at the width it renders at: with the
-    // pinned Overview on, band rows lose `band.reserve` columns, and a full
-    // width wrap would let the panel cover card text.
+    // sticky prompt preview, wrapped at the width it renders at (band rows
+    // lose `band.reserve` columns so a full-width wrap would be covered).
     let top_reserve = pinned_band.map(|band| band.reserve).unwrap_or(0);
     let (pinned_todo_band, pinned_todo_more_line) = pinned_todo_band_lines(
         app,
@@ -225,7 +224,8 @@ pub(super) fn draw_messages(
                     wrapped_user_prompt_starts,
                     user_prompt_texts,
                     resolved,
-                    text_render_area.width,
+                    // Preview draws at band-reduced width (4874520894).
+                    text_render_area.width.saturating_sub(band.reserve),
                     preview_start + app.compacted_hidden_user_prompts(),
                 )
             } else {
@@ -1024,8 +1024,7 @@ pub(super) fn draw_messages(
             margins.left_widths.push(0);
         }
         // Display rows point at the wide line they render; synthetic and
-        // past-the-end padding rows point past the frame so settlement and
-        // copy treat them as empty.
+        // past-the-end padding rows point past the frame (empty for settlement/copy).
         let mut row_line_map = vec![total_lines; t];
         row_line_map.extend(
             split_bindings
@@ -1034,6 +1033,7 @@ pub(super) fn draw_messages(
                 .map(|binding| binding.wide_line),
         );
         margins.row_line_map = Some(Arc::new(row_line_map));
+        margins.synthetic_band_rows = t;
         record_copy_viewport_frame_snapshot(
             prepared.clone(),
             scroll,

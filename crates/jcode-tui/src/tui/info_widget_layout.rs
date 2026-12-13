@@ -185,6 +185,11 @@ pub struct Margins {
     /// when the on-screen rows are not a contiguous window of the transcript
     /// (e.g. a top band of rows re-wrapped at a narrower width).
     pub row_line_map: Option<Arc<Vec<usize>>>,
+    /// Leading rows of `row_line_map` bound to the past-the-end sentinel:
+    /// synthetic band rows (pinned Overview / preview) that show no transcript
+    /// line. Consumers computing "the first visible transcript line" must skip
+    /// them or every real anchor would compare against the sentinel.
+    pub synthetic_band_rows: usize,
     /// The transcript under the widgets is still changing this frame (a turn is
     /// streaming or a scroll animation is in flight). A resident widget whose
     /// slot got covered waits that churn out in place; once content has settled
@@ -611,8 +616,11 @@ fn calculate_placements_anchored_inner(
             // is exactly `content_top < scroll_top`; with a map present, a line
             // that no visible row binds anymore (pushed off by a synthetic
             // band) also retires, since Phase 2 may then re-home a fresh
-            // instance in the newly exposed space.
-            let first_visible_line = margins.line_at_row(0);
+            // instance in the newly exposed space. Row 0 can be a synthetic
+            // band row bound to the past-the-end sentinel; comparing against
+            // it would retire every real anchor whose line is still visible.
+            // Use the first bound transcript row instead (greptile 4896491523).
+            let first_visible_line = margins.line_at_row(margins.synthetic_band_rows);
             if anchor.content_top < first_visible_line {
                 continue;
             }

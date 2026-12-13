@@ -1740,10 +1740,9 @@ fn handle_server_event_inner(
             }
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
-                // Drop the previous session's snapshot and polling deadlines.
-                // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
-                // A resume sends its authoritative todo snapshot before the
-                // large History frame. Keep that snapshot, never the old one.
+                // Drop the old session's todo snapshot and polling deadlines so
+                // attach cannot inherit stale delays; a resume re-sends its own
+                // snapshot before the large History frame, so keep that one.
                 if app
                     .remote_todos_payload
                     .as_ref()
@@ -1757,10 +1756,10 @@ fn handle_server_event_inner(
                 app.usage_reset.openai_quota_rejected = false;
             }
             // The initial history snapshot predates an early Message sent on
-            // the same ordered connection, including hidden reload continuations
-            // which have no pending_startup_prompt_echo. Adopting its session id
-            // must not make that in-flight request idle or discard its retry payload.
-            // An actual session switch must still reset the old session's state.
+            // the same ordered connection (including hidden reload continuations
+            // with no pending_startup_prompt_echo). Adopting its session id must
+            // not idle that in-flight request or discard its retry payload; a
+            // real session switch still resets the old session's state.
             let preserve_startup_send = prev_session_id.is_none()
                 && !remote.has_loaded_history()
                 && app.is_processing
@@ -1784,6 +1783,8 @@ fn handle_server_event_inner(
                 app.streaming.streaming_cache_read_tokens = None;
                 app.streaming.streaming_cache_creation_tokens = None;
                 app.kv_cache.current_api_usage_recorded = false;
+                // Stream windows belong to the old session (greptile 4900783152).
+                app.token_accounting.recent_stream_windows.clear();
                 app.token_accounting.total_cache_reported_input_tokens = 0;
                 app.token_accounting.total_cache_prompt_tokens = 0;
                 app.token_accounting.total_cache_read_tokens = 0;
@@ -1838,11 +1839,10 @@ fn handle_server_event_inner(
             }
             // Facts seeded from the last launch are only a first-frame guess.
             // When History reports a different model, drop them so the snapshot
-            // below is applied exactly as on a cold start (including the
-            // context-window lookup that only runs on a model change). When it
-            // is the same model, keep the remembered server-resolved window:
-            // re-deriving it from the static catalog could briefly show a
-            // different value until the resume ModelChanged lands.
+            // below is applied as on a cold start (including the context-window
+            // lookup that only runs on a model change). Same model: keep the
+            // remembered server-resolved window, re-deriving it from the static
+            // catalog could briefly show a different value.
             if app.remote_session_facts_provisional
                 && provider_model.as_deref() != app.remote_provider_model.as_deref()
             {
