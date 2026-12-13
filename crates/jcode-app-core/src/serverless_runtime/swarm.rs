@@ -690,8 +690,8 @@ impl Endpoint {
                 }
                 .install(&registry)
                 .await;
-                let mut session = Session::create(None, None);
-                session.id = id.clone();
+                let mut session = Session::create_with_id(id.clone(), None, None);
+                session.use_external_store();
                 session.model = Some(provider.model());
                 session.reasoning_effort = provider.reasoning_effort();
                 // Do not grant ambient gateway tools or access to host history.

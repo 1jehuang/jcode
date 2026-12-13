@@ -14,6 +14,7 @@ uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/induct
 verification/tla/run.sh
 cargo test --locked -p jcode-serverless --lib
 cargo test --locked -p jcode-app-core --lib serverless
+cargo test --locked -p jcode-base --lib serverless_external_store
 ```
 
 The formal workflow checks the first four commands (using a Python venv for
@@ -59,6 +60,10 @@ fault witnesses.
   Native tests reject workspace callback overrides and prompt overlays for
   hosted sessions and swarm aliases, with a positive unscoped SDK control.
   Swarm worker dispatch is handled separately by its parent binding.
+* **Live tool calls.** The global in-flight map keys registrations and RAII
+  release by `(scoped session, provider call ID)`. Kani checks actual key
+  equality for the representative strings above. Native tests reuse provider
+  IDs across sessions and check independent release, repair and hibernation.
 * **Rolling handoff.** Kani checks the production `handoff` decision for all
   48 combinations of owner agreement, expiry, turn agreement, missing/wrong/right
   receipt and request agreement. Only a matching owner can discard expired state
@@ -80,6 +85,12 @@ fault witnesses.
 | Vault and provider | Scoped vault and OAuth keys, concurrent import, restart, rotation, BYOK and auth-proxy tests. | All external provider effects, temporary credentials, logging and cache behavior. |
 | Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
+
+Gateway root agents and swarm children opt out of the host session save path.
+The flag is not serialized. It is set again after verifying a handoff, before
+constructing the agent. A temporary-home regression exercises ordinary, forced,
+cloned and restored saves and checks that local saves still work. This does not
+cover independent tool-managed storage or external telemetry.
 
 On Unix, hosted handoff receipts, swarm journals, routing snapshots and usage
 accounting now share descriptor-relative locks or atomic snapshot operations.

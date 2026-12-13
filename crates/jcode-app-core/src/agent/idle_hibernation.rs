@@ -131,6 +131,32 @@ mod tests {
     }
 
     #[test]
+    fn serverless_repair_ignores_foreign_call_but_preserves_own_live_tool() {
+        let _env = crate::storage::lock_test_env();
+        let mut agent = agent();
+        agent.session.use_external_store();
+        let shared = "reused_provider_id";
+        let own = "own_active_call";
+        let _foreign = crate::tool::inflight::mark_tool_in_flight("other::shared", shared).unwrap();
+        let _live = crate::tool::inflight::mark_tool_in_flight(&agent.session.id, own).unwrap();
+        agent.add_message(
+            Role::Assistant,
+            [shared, own]
+                .into_iter()
+                .map(|id| ContentBlock::ToolUse {
+                    id: id.into(),
+                    name: "read".into(),
+                    input: serde_json::json!({}),
+                    thought_signature: None,
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(agent.repair_missing_tool_outputs(), 1);
+        assert!(agent.tool_result_ids.contains(shared));
+        assert!(!agent.tool_result_ids.contains(own));
+    }
+
+    #[test]
     fn serverless_foreign_tool_does_not_block_idle_hibernation() {
         let _env = crate::storage::lock_test_env();
         let mut agent = agent();

@@ -1034,8 +1034,11 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
-            session.id = scoped.clone();
+            let mut session = Session::create_with_id(
+                scoped.clone(),
+                None,
+                Some(format!("serverless:{session_id}")),
+            );
             if let Some(state) = jcode_serverless::gateway::handoff::take_resume() {
                 anyhow::ensure!(
                     remote_exec::selected_worker_usage(
@@ -1057,6 +1060,7 @@ pub async fn start_agent_gateway(
             } else {
                 conversation::restore(&ctx, &session_id, &req, &mut session)?;
             }
+            session.use_external_store();
             session.model = Some(provider.model());
             session.reasoning_effort = provider.reasoning_effort();
             session.provider_key = Some(

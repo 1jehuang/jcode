@@ -14,7 +14,8 @@ impl Session {
     /// transcript item for new sessions. Existing non-empty sessions are left
     /// untouched so their historical context is never rewritten with newer state.
     pub fn ensure_initial_session_context_message(&mut self) -> bool {
-        if !self.messages.is_empty() || self.has_session_context_message() {
+        if self.externally_stored || !self.messages.is_empty() || self.has_session_context_message()
+        {
             return false;
         }
 
@@ -44,7 +45,7 @@ impl Session {
     /// startup where the server creates an Agent before the subscribing client
     /// sends the terminal working directory that tools will use.
     pub fn refresh_initial_session_context_message(&mut self) -> bool {
-        if self.messages.iter().any(is_visible_conversation_message) {
+        if self.externally_stored || self.messages.iter().any(is_visible_conversation_message) {
             return false;
         }
 
