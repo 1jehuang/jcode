@@ -46,6 +46,12 @@ fault witnesses.
   Standard-library concatenation is trusted and exercised natively for all
   16,384 length pairs and an equal-label case. This is not a proof of the
   allocator or byte copies.
+* **Rolling handoff.** Kani checks the production `handoff` decision for all
+  48 combinations of owner agreement, expiry, turn agreement, missing/wrong/right
+  receipt and request agreement. Only a matching owner can discard expired state
+  or redeem a receipt. The actual comparisons and filesystem operations are not
+  part of that Boolean proof. Native tests copy foreign pending state between
+  stores, check rejection including expiry, and check single-use consumption.
 * **Concurrency models.** `HostedIsolation.tla` explores 144 states for two
   owners sharing a session name, worker attach, start, crash, recovery and
   completion. Dropping worker scope or accepting foreign recovery must fail.
@@ -59,8 +65,16 @@ fault witnesses.
 |---|---|---|
 | Login and grants | Validated `RemoteId` including serde. Hosted context derives identity from its private store and issues its grant from the same identity. | Correct account authority, signature security, expiry and operator authorization. |
 | Vault and provider | Scoped vault and OAuth keys, concurrent import, restart, rotation, BYOK and auth-proxy tests. | All external provider effects, temporary credentials, logging and cache behavior. |
-| Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Direct path users (e.g. handoff locks, swarm journals and usage) and non-Unix I/O have no descriptor proof. |
+| Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
+
+On Unix, hosted handoff receipts, swarm journals, routing snapshots and usage
+accounting now share descriptor-relative locks or atomic snapshot operations.
+Worker markers use scoped I/O and storage failures abort attachment or dispatch.
+The accounting override key comes from the store identity rather than parsing a
+path. Native tests reject linked directories during snapshot replacement, locking,
+receipt removal and quota changes. These are implementation checks, not a proof
+of POSIX behavior, fsync crash durability or all async interleavings.
 
 The missing refinement argument is that **every** reachable hosted side effect
 and every observable response uses only the authenticated partition or approved

@@ -26,10 +26,19 @@ struct Pending {
 /// Held until the agent, its registry and its room lease have been dropped.
 /// Different generations share the tenant volume but not their cancellation maps.
 pub(super) struct Lease {
-    _lock: std::fs::File,
+    lock: std::fs::File,
     store: crate::TenantStore,
     session: String,
     path: PathBuf,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A concurrent process launch can temporarily inherit the open file
+        // description until exec. Release the advisory lock before close.
+        if let Err(error) = self.lock.unlock() {
+            super::oplog::log(format!("handoff lease unlock failed: {error}"));
+        }
+    }
 }
 impl Lease {
     /// None means a live owner. Never conflate a storage failure with contention.
@@ -44,7 +53,7 @@ impl Lease {
             Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
         }
         Ok(Some(Self {
-            _lock: lock,
+            lock,
             store: ctx.store().clone(),
             session: session.to_owned(),
             path: PathBuf::from(format!("handoffs/{session}.json")),

@@ -574,7 +574,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 }
             };
             drop(progress_tx);
-            let _ = forward.await;
+            if forward.await.is_err() {
+                // Never log the panic payload: the task handles private turn text.
+                crate::logging::warn("Hosted turn progress task ended unexpectedly");
+            }
             // Interleaves the remote loop never reached go back to the local
             // queue and run as the next turn, as before forwarding existed.
             if let Some(fwd) = &interleaves {

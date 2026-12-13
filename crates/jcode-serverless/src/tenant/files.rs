@@ -95,10 +95,15 @@ impl TenantStore {
             renameat(&dir, tmp.as_str(), &dir, leaf)?;
             Ok(())
         })();
-        if result.is_err() {
-            let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
+        if let Err(write) = result {
+            if let Err(cleanup) = unlinkat(&dir, tmp.as_str(), AtFlags::empty()) {
+                return Err(io::Error::new(
+                    write.kind(),
+                    format!("snapshot failed: {write}; cleanup failed: {cleanup}"),
+                ));
+            }
+            return Err(write);
         }
-        result?;
         dir.sync_all()
     }
 }

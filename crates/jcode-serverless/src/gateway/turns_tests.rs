@@ -558,3 +558,22 @@ fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     );
     assert!(lease_a.admit("turn", &request, Some(&token)).is_err());
 }
+
+#[test]
+fn recovery_inventory_requires_matching_directory_and_filename() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    let bytes = serde_json::to_vec(&cp).unwrap();
+    let other =
+        crate::TenantStore::for_tenant(root.path(), TenantId::remote("other").unwrap()).unwrap();
+    other
+        .write_scoped("sessions/session.checkpoint.json", &bytes)
+        .unwrap();
+    ctx.store()
+        .write_scoped("sessions/other.checkpoint.json", &bytes)
+        .unwrap();
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    store_checkpoint(&ctx, &cp).unwrap();
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}

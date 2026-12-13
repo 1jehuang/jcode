@@ -338,49 +338,7 @@ pub struct GatewayHandlers {
     pub max_turns_per_minute: Option<usize>,
 }
 
-/// Scan `storage_root` for any `sessions/*.checkpoint.json` files left `in_flight`
-/// from an interrupted reload or crash.
-#[cfg(unix)]
-pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
-    inventory::stored_sessions(storage_root)
-        .into_iter()
-        .filter_map(|(tenant, id)| {
-            let bytes = inventory::checkpoint_bytes(storage_root, &tenant, &id)?;
-            let cp: TurnCheckpoint = serde_json::from_slice(&bytes).ok()?;
-            (crate::isolation::owns_session(&tenant, &id, &cp.tenant_id, &cp.session_id)
-                && cp.in_flight)
-                .then_some(cp)
-        })
-        .collect()
-}
-
-#[cfg(not(unix))]
-pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnCheckpoint> {
-    let mut found = Vec::new();
-    let tenants_dir = storage_root.join("tenants");
-    let Ok(tenants) = std::fs::read_dir(&tenants_dir) else {
-        return found;
-    };
-    for entry in tenants.flatten() {
-        let sessions_dir = entry.path().join("sessions");
-        let Ok(files) = std::fs::read_dir(&sessions_dir) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let name = file.file_name();
-            if !name.to_string_lossy().ends_with(".checkpoint.json") {
-                continue;
-            }
-            if let Ok(raw) = std::fs::read(file.path())
-                && let Ok(cp) = serde_json::from_slice::<TurnCheckpoint>(&raw)
-                && cp.in_flight
-            {
-                found.push(cp);
-            }
-        }
-    }
-    found
-}
+pub use inventory::scan_inflight_checkpoints;
 
 fn operator_setting(name: &str) -> Result<Option<String>> {
     match jcode_env::var(name) {
