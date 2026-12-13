@@ -364,9 +364,15 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
 
     todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
     // Arming needs no Agent lock and does not launch an overlapping turn.
-    let (data, _) = control(&session_id, "poke", &["on".into()])
+    assert!(
+        control_for_turn(&session_id, "poke", &[], false)
+            .unwrap()
+            .is_none()
+    );
+    let (data, message) = control_for_turn(&session_id, "poke", &[], true)
         .unwrap()
         .unwrap();
+    assert!(message.contains("next turn boundary"));
     assert_eq!(data["poke_enabled"], true);
     assert!(data.get("next_prompt").is_none());
     run_followups(&mut agent, tx).await.unwrap();

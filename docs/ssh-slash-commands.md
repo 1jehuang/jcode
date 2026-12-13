@@ -41,7 +41,8 @@ host-side todos and runs continuation turns itself. It does not need a local TUI
 to remain attached. Disconnecting the laptop does not stop an already-running
 cloud turn or its automatic follow-ups.
 
-- `/poke` explicitly resumes actionable work now, when the session is idle.
+- `/poke` explicitly resumes actionable work immediately when idle. During a turn,
+  it acts like `/poke on` without starting a second turn.
 - `/poke on` arms automatic continuation at the next turn boundary, including
   while a turn is busy. It does not start an overlapping turn.
 - `/poke off` stops future automatic continuation without cancelling the current

@@ -228,6 +228,23 @@ fn status_result(session_id: &str, state: &LoopState) -> Result<(Value, String)>
     Ok((data.clone(), serde_json::to_string_pretty(&data)?))
 }
 
+fn is_poke_restart(args: &[String]) -> bool {
+    args.is_empty() || matches!(args, [action] if matches!(action.as_str(), "continue" | "resume"))
+}
+
+/// A busy session can arm continuation, but must not dispatch a second turn.
+pub(super) fn control_for_turn(
+    session_id: &str,
+    command: &str,
+    args: &[String],
+    busy: bool,
+) -> Result<Option<(Value, String)>> {
+    if busy && command == "poke" && is_poke_restart(args) {
+        return control(session_id, command, &["on".into()]);
+    }
+    control(session_id, command, args)
+}
+
 /// Status and stop do not need the Agent mutex. A user can disarm a loop while
 /// its current model/tool turn is running. Stopping never cancels unrelated work.
 pub(super) fn control(
@@ -258,7 +275,9 @@ pub(super) fn control(
             if let Some(workflow) = state.workflow.as_mut() {
                 workflow.active = true;
             }
-            let message = "Daemon auto-poke enabled. Continuation will be checked at the next turn boundary. Use /poke to continue now.".to_string();
+            let message =
+                "Daemon auto-poke enabled. Continuation will be checked at the next turn boundary."
+                    .to_string();
             state.last_notice = Some(message.clone());
             let data = status_data(session_id, state)?;
             Ok(Some((data, message)))
@@ -373,11 +392,7 @@ pub(super) async fn execute(
         return Ok((data, message));
     }
     if command == "poke" {
-        if !args.is_empty()
-            && args != ["on".to_string()]
-            && args != ["continue".to_string()]
-            && args != ["resume".to_string()]
-        {
+        if !is_poke_restart(args) {
             bail!("Usage: /poke [on|off|status|continue]");
         }
         return update_state(&session_id, |state| {
