@@ -71,6 +71,12 @@ pub(crate) fn configure(
     config: SessionToolConfig,
     sender: mpsc::UnboundedSender<ServerEvent>,
 ) -> Result<()> {
+    // SDK callbacks bypass ordinary tool routing. Only unscoped client sessions
+    // may install overlays, never hosted agent sessions or their swarm children.
+    anyhow::ensure!(
+        !remote_exec::reserved_worker_scope(session),
+        "SDK overlays are unavailable in the hosted worker namespace"
+    );
     if let Some(prompt) = &config.system_prompt_append {
         anyhow::ensure!(
             !prompt.is_empty()

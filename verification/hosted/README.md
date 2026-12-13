@@ -54,8 +54,11 @@ fault witnesses.
   alphabet with and without a separator at every interior position. Native
   tests use the real encoder at all 16,384 supported length pairs and exercise
   first use, attachment, stale pooled clients, two owners and disconnection.
-  This applies to the six routed built-ins, not every tool, SDK override or
-  local hook. Swarm aliases are handled separately by their parent binding.
+  This proof applies to the six routed built-ins, not every tool or local
+  hook. SDK overlay installation uses the same reserved namespace predicate.
+  Native tests reject workspace callback overrides and prompt overlays for
+  hosted sessions and swarm aliases, with a positive unscoped SDK control.
+  Swarm worker dispatch is handled separately by its parent binding.
 * **Rolling handoff.** Kani checks the production `handoff` decision for all
   48 combinations of owner agreement, expiry, turn agreement, missing/wrong/right
   receipt and request agreement. Only a matching owner can discard expired state

@@ -10,7 +10,7 @@ pub(super) enum Route {
 
 /// The gateway reserves `tenant::session`. Its client worker receives only
 /// the unscoped session ID and invokes `execute_local` explicitly.
-pub(super) fn scoped(session: &str) -> bool {
+pub(crate) fn scoped(session: &str) -> bool {
     session.as_bytes().windows(2).any(|pair| pair == b"::")
 }
 
