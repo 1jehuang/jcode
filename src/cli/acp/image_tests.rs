@@ -29,7 +29,7 @@ fn read_done(mapper: &mut EventMapper) {
 
 #[test]
 fn read_png_image_is_forwarded_as_native_tool_call_content() {
-    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, false, false);
     read_done(&mut mapper);
 
     let updates = mapper.map_event(ServerEvent::SidePaneImages {
@@ -52,7 +52,7 @@ fn read_png_image_is_forwarded_as_native_tool_call_content() {
 
 #[test]
 fn unanchored_tool_image_becomes_an_image_message_chunk() {
-    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, false, false);
     let updates = mapper.map_event(ServerEvent::SidePaneImages {
         session_id: "s1".to_string(),
         images: vec![read_image(None)],
@@ -65,7 +65,7 @@ fn unanchored_tool_image_becomes_an_image_message_chunk() {
 
 #[test]
 fn other_session_and_user_input_images_are_not_forwarded() {
-    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, false, false);
     read_done(&mut mapper);
     assert!(
         mapper
@@ -90,7 +90,7 @@ fn other_session_and_user_input_images_are_not_forwarded() {
 
 #[test]
 fn generated_image_keeps_its_text_and_gains_the_image() {
-    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard);
+    let mut mapper = EventMapper::new("s1".to_string(), AcpProfile::Standard, false, false);
     mapper.map_event(ServerEvent::GeneratedImage {
         id: "ig_1".to_string(),
         path: "/tmp/out.png".to_string(),
