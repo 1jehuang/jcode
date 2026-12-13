@@ -139,20 +139,27 @@ impl MultiProvider {
             ("bedrock", bedrock_result),
         ] {
             if let Err(err) = result {
-                let is_active = (provider_name != "openrouter" || active_profile.is_none())
-                    && matches!(
-                        (active_provider, provider_name),
-                        (ActiveProvider::Claude, "anthropic" | "claude")
-                            | (ActiveProvider::OpenAI, "openai")
-                            | (ActiveProvider::OpenRouter, "openrouter")
-                            | (ActiveProvider::Copilot, "copilot")
-                            | (ActiveProvider::Antigravity, "antigravity")
-                            | (ActiveProvider::Gemini, "gemini")
-                            | (ActiveProvider::Cursor, "cursor")
-                            | (ActiveProvider::Bedrock, "bedrock")
-                    );
-                let is_active =
-                    is_active || (cursor_acp_is_active && provider_name == "cursor-acp");
+                // Cursor ACP lives in the external slot; the enum still names
+                // the previously-selected built-in provider. While cursor-acp
+                // is active, that stale enum value must not turn the previous
+                // provider's expired-credential refresh failure into a fatal
+                // error while the actual active catalog refreshed fine.
+                let is_active = if cursor_acp_is_active {
+                    provider_name == "cursor-acp"
+                } else {
+                    (provider_name != "openrouter" || active_profile.is_none())
+                        && matches!(
+                            (active_provider, provider_name),
+                            (ActiveProvider::Claude, "anthropic" | "claude")
+                                | (ActiveProvider::OpenAI, "openai")
+                                | (ActiveProvider::OpenRouter, "openrouter")
+                                | (ActiveProvider::Copilot, "copilot")
+                                | (ActiveProvider::Antigravity, "antigravity")
+                                | (ActiveProvider::Gemini, "gemini")
+                                | (ActiveProvider::Cursor, "cursor")
+                                | (ActiveProvider::Bedrock, "bedrock")
+                        )
+                };
                 if !is_active || matches!(provider_name, "bedrock") {
                     optional_errors.push(format!("{provider_name}: {err}"));
                 } else {
