@@ -37,6 +37,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/compact-notifications"
             | "/show-agentgrep-output"
             | "/tool-call-details"
+            | "/fold"
             | "/colors"
             | "/color"
             | "/cls"
@@ -102,6 +103,7 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
         || super::commands::handle_keys_command(app, input)
         || super::commands::handle_display_settings_command(app, input)
         || super::commands::handle_latex_command(app, input)
+        || handle_fold_input(app, input)
         || super::commands_colors::handle_colors_command(app, input)
 }
 
