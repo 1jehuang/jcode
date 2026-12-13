@@ -165,7 +165,16 @@ pub(super) async fn fetch_models_from_api(
         })?;
 
     let ns = cache_namespace.as_deref();
-    ollama_context::maybe_enrich(&client, &api_base, ns, &http_header_overrides, &mut models).await;
+    ollama_context::maybe_enrich(
+        &client,
+        &api_base,
+        ns,
+        &http_header_overrides,
+        &random_header_candidates,
+        &random_header_rotation,
+        &mut models,
+    )
+    .await;
     // The saved catalog identity includes the header fingerprint so a changed
     // Authorization or routing header cannot silently reuse the previous
     // header set's model list. Computed from the original overrides above.

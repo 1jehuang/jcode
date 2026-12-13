@@ -185,17 +185,33 @@ fn probe_or_log<T>(what: &str, result: Result<Option<T>>) -> Option<T> {
 /// endpoint. Ollama's OpenAI-compatible `/v1/models` omits `context_length`
 /// entirely, so without this every model would inherit a generic large default
 /// while the server silently truncates prompts to a far smaller window.
+///
+/// The native probes each count as a request for random header rotation:
+/// reusing the catalog GET's frozen pick would send the same rotated headers
+/// to `/api/ps` and every `/api/show` instead of advancing the window.
 pub(crate) async fn maybe_enrich(
     client: &Client,
     api_base: &str,
     profile_id: Option<&str>,
     http_header_overrides: &HeaderMap,
+    random_header_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    random_header_rotation: &std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
     models: &mut [ModelInfo],
 ) {
     if !is_ollama_api_base(api_base, profile_id) {
         return;
     }
-    enrich_ollama_context_lengths(client, api_base, http_header_overrides, models).await;
+    enrich_ollama_context_lengths(
+        client,
+        api_base,
+        http_header_overrides,
+        random_header_candidates,
+        random_header_rotation,
+        models,
+    )
+    .await;
 }
 
 /// Fill in `context_length` for Ollama models using the native API.
@@ -205,16 +221,43 @@ pub(crate) async fn maybe_enrich(
 /// model reports a much larger trained window, a one-line hint is logged so the
 /// user knows to raise `OLLAMA_CONTEXT_LENGTH` instead of assuming jcode lost
 /// the conversation.
+/// Draw the effective header set for one probe, advancing the rotation.
+fn probe_headers(
+    http_header_overrides: &HeaderMap,
+    random_header_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    random_header_rotation: &std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
+) -> HeaderMap {
+    let mut rotation = random_header_rotation
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    jcode_base::provider_catalog::effective_provider_http_header_overrides(
+        http_header_overrides,
+        random_header_candidates,
+        &mut rotation,
+    )
+}
+
 async fn enrich_ollama_context_lengths(
     client: &Client,
     api_base: &str,
     http_header_overrides: &HeaderMap,
+    random_header_candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    random_header_rotation: &std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
     models: &mut [ModelInfo],
 ) {
     let root = ollama_native_root(api_base);
+    let ps_headers = probe_headers(
+        http_header_overrides,
+        random_header_candidates,
+        random_header_rotation,
+    );
     let server_default = probe_or_log(
         "/api/ps",
-        fetch_server_default(client, &root, http_header_overrides).await,
+        fetch_server_default(client, &root, &ps_headers).await,
     );
 
     let mut trained_by_model: HashMap<String, Option<u64>> = HashMap::new();
@@ -222,9 +265,14 @@ async fn enrich_ollama_context_lengths(
         if trained_by_model.contains_key(&model.id) {
             continue;
         }
+        let show_headers = probe_headers(
+            http_header_overrides,
+            random_header_candidates,
+            random_header_rotation,
+        );
         let trained = probe_or_log(
             "/api/show",
-            fetch_trained_context(client, &root, &model.id, http_header_overrides).await,
+            fetch_trained_context(client, &root, &model.id, &show_headers).await,
         );
         trained_by_model.insert(model.id.clone(), trained);
     }
@@ -399,7 +447,20 @@ fn config_header_overrides_apply_to_native_ollama_probes() {
             created: None,
             input: Vec::new(),
         }];
-        maybe_enrich(&client, &api_base, Some("ollama"), &overrides, &mut models).await;
+        let random_candidates = std::collections::BTreeMap::new();
+        let random_rotation = std::sync::Arc::new(std::sync::Mutex::new(
+            jcode_base::provider_catalog::RandomHeaderRotation::default(),
+        ));
+        maybe_enrich(
+            &client,
+            &api_base,
+            Some("ollama"),
+            &overrides,
+            &random_candidates,
+            &random_rotation,
+            &mut models,
+        )
+        .await;
 
         let ps_request = rx
             .recv_timeout(std::time::Duration::from_secs(5))
