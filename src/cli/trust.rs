@@ -226,16 +226,28 @@ fn skip_disabled_review(scope: Scope, hooks_enabled: bool) -> bool {
     scope == Scope::Hooks && !hooks_enabled
 }
 
+/// Only commands that start a fresh interactive session offer to approve the
+/// launch directory's project.
+fn offers_startup_prompt(command: Option<&Command>, resume: Option<&str>) -> bool {
+    resume.is_none()
+        && matches!(
+            command,
+            None | Some(Command::Connect) | Some(Command::Repl) | Some(Command::SelfDev { .. })
+        )
+}
+
 /// At the start of an interactive session, offer to approve untrusted project
 /// scopes. Headless runs never prompt and never block: untrusted scopes are
 /// simply skipped by their loaders.
-pub(crate) fn maybe_prompt_for_project_trust(command: Option<&Command>) -> Result<()> {
-    // Only commands that start an interactive session offer to approve a project.
-    let interactive = matches!(
-        command,
-        None | Some(Command::Connect) | Some(Command::Repl) | Some(Command::SelfDev { .. })
-    );
-    if !interactive || !can_prompt() {
+///
+/// A resumed session belongs to the project it was started in, which is not
+/// known yet, so nothing is offered for the launch directory. The resumed
+/// project's scopes stay unapproved until `jcode trust grant` is run there.
+pub(crate) fn maybe_prompt_for_project_trust(
+    command: Option<&Command>,
+    resume: Option<&str>,
+) -> Result<()> {
+    if !offers_startup_prompt(command, resume) || !can_prompt() {
         return Ok(());
     }
     let path = std::env::current_dir()?;
@@ -278,5 +290,19 @@ mod disabled_review_tests {
         assert!(skip_disabled_review(Scope::Hooks, false));
         assert!(!skip_disabled_review(Scope::Hooks, true));
         assert!(!skip_disabled_review(Scope::Mcp, false));
+    }
+}
+
+#[cfg(test)]
+mod startup_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn startup_prompt_is_skipped_when_resuming() {
+        assert!(offers_startup_prompt(None, None));
+        assert!(offers_startup_prompt(Some(&Command::Connect), None));
+        assert!(!offers_startup_prompt(None, Some("session_abc")));
+        assert!(!offers_startup_prompt(None, Some("")));
+        assert!(!offers_startup_prompt(Some(&Command::Connect), Some("x")));
     }
 }

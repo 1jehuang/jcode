@@ -280,7 +280,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         crate::config::invalidate_config_cache();
     }
 
-    super::trust::maybe_prompt_for_project_trust(args.command.as_ref())?;
+    super::trust::maybe_prompt_for_project_trust(args.command.as_ref(), args.resume.as_deref())?;
 
     match args.command {
         Some(Command::Mcp { .. } | Command::Trust { .. }) => unreachable!("handled above"),
