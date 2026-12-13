@@ -132,10 +132,7 @@ pub mod test_hooks {
     }
 
     pub(super) fn current_hooks() -> Option<TestNetworkHooks> {
-        match ACTIVE_TEST_HOOKS.try_with(Clone::clone) {
-            Ok(hooks) => Some(hooks),
-            Err(_) => None,
-        }
+        ACTIVE_TEST_HOOKS.try_with(Clone::clone).ok()
     }
 }
 
@@ -667,15 +664,15 @@ mod tests {
         let change = tokio::sync::Notify::new();
         let wait = wait_until_online_with(true, || ready(online.get()), |_| change.notified());
         tokio::pin!(wait);
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
         change.notify_one(); // Unrelated route event, still offline.
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
         online.set(true);
         change.notify_one();
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_ready()))).await;
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_ready())).await);
         let provider_only = wait_until_online_with(true, || ready(true), |_| ready(()));
         tokio::pin!(provider_only);
-        poll_fn(|cx| Poll::Ready(assert!(provider_only.as_mut().poll(cx).is_pending()))).await;
+        assert!(poll_fn(|cx| Poll::Ready(provider_only.as_mut().poll(cx).is_pending())).await);
     }
 
     #[test]

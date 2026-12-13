@@ -235,13 +235,13 @@ impl Provider for RecordingProvider {
         if call > self.progress_turns && (call - self.progress_turns) % UNCHANGED_TURNS == 0 {
             let session = self.progress_session.lock().unwrap();
             todo::save_todos(session.as_deref().expect("test session"), &[])?;
-        } else if call <= self.progress_turns {
-            if let Some(session_id) = self.progress_session.lock().unwrap().as_ref() {
-                let mut snapshot = open_snapshot();
-                snapshot.todos[0].content =
-                    format!("Complete remaining campaign work after step {call}");
-                todo::save_todos(session_id, &snapshot.todos)?;
-            }
+        } else if call <= self.progress_turns
+            && let Some(session_id) = self.progress_session.lock().unwrap().as_ref()
+        {
+            let mut snapshot = open_snapshot();
+            snapshot.todos[0].content =
+                format!("Complete remaining campaign work after step {call}");
+            todo::save_todos(session_id, &snapshot.todos)?;
         }
         Ok(Box::pin(futures::stream::iter([
             Ok(StreamEvent::TextDelta(

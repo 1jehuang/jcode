@@ -608,13 +608,15 @@ async fn scoped_admission_allows_unrelated_turn_but_rejects_any_selected_swarm_c
     // The originating turn has finished. Its detached callback alone must
     // exclude both inspection and prepare of the entire selected swarm.
     let callback_gate = gate.clone();
-    let callback = gate
-        .spawn_session("leader", async move {
-            callback_gate.spawn(std::future::pending::<()>()).unwrap()
-        })
-        .unwrap()
-        .await
-        .unwrap();
+    let (detached_tx, detached_rx) = tokio::sync::oneshot::channel();
+    gate.spawn_session("leader", async move {
+        let detached = callback_gate.spawn(std::future::pending::<()>()).unwrap();
+        let _ = detached_tx.send(detached);
+    })
+    .unwrap()
+    .await
+    .unwrap();
+    let callback = detached_rx.await.unwrap();
     for command in [inspect, prepare.as_str()] {
         let error = handle_with_gate(command, &sessions, &state, &gate)
             .await
