@@ -134,3 +134,30 @@ serialized updates and matching persistence outcomes for corresponding own calls
 The controls misdirect credentials or routing, or read another tenant's revision.
 This is a manual transition model, not a Rust extraction. It does not show that
 shared storage failures are independent, or cover disk effects, refresh or imports.
+
+### Form proof of vault traces
+
+Run from the Jcode root with form-lang at `96b8a273549ec6067f503a30fb15c942186dda9e`:
+
+```sh
+proof="$PWD/verification/hosted/Vault.lean"
+(cd "${FORM_LANG_DIR:-$HOME/form-lang}" && lake build FormLang.Refine &&
+  lake env lean -DwarningAsError=true "$proof")
+```
+
+`trace` constructs a Form implementation from solo rows to a shared flat map.
+It proves equality of the full selected row and read history for arbitrary finite
+Form programs, including counted loops and branches on that tenant's view.
+`two_runs` allows arbitrary other initial rows and different foreign actions
+where replacing each foreign operation by skip yields identical programs.
+It does not permit branching on another tenant's state. The action inputs are
+already authenticated and reconciled. Only committed secret changes are modeled,
+not OAuth metadata, validation, the Rust implementation or timing.
+
+Unconditional reply equality under failures is **not** the right theorem for
+the current shared vault. In `auth_proxy/persistence.rs`, failed rotation
+persistence marks the entire vault dirty. With continued disk failure, `get`
+for an unchanged tenant returns `None` on failed flush, whereas a clean vault
+would serve its existing credential. `availability_differs` checks that contrast
+and `returned_value` proves the modeled gate can withhold but not substitute a
+value. This gate is separate from `trace`. Do not remove the fail-closed check.
