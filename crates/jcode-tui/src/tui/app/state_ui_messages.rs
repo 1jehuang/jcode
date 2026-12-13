@@ -44,7 +44,12 @@ fn display_message_from_stored_message(
             super::remote_notifications::typed_file_activity_display_message(&text)
                 .or_else(|| Some(DisplayMessage::system(text)))
         }
-        Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
+        Some(crate::session::StoredDisplayRole::System) => {
+            let shown = crate::todo::auto_poke_display_summary(&text)
+                .map(str::to_owned)
+                .unwrap_or(text);
+            Some(DisplayMessage::system(shown))
+        }
         Some(crate::session::StoredDisplayRole::BackgroundTask) => {
             Some(DisplayMessage::background_task(text))
         }

@@ -3005,6 +3005,12 @@ fn handle_server_event_inner(
             {
                 // Receipt and model delivery are distinct events.
                 app.push_display_message(swarm);
+            } else if matches!(role.as_str(), "system" | "user")
+                && let Some(summary) = crate::todo::auto_poke_display_summary(&content)
+            {
+                // Older servers can omit the role. Recognize tagged reminders
+                // before the generic context renderer exposes their instructions.
+                app.push_display_message(DisplayMessage::system(summary.to_owned()));
             } else if let Some(reminder) =
                 super::super::turn::system_reminder::system_reminder_body(&content)
             {
@@ -3036,16 +3042,9 @@ fn handle_server_event_inner(
                 // its own event in the conversation timeline.
                 let is_user = role == "user";
                 let title = (role == "system").then(|| "Context notification".to_string());
-                let shown = if role == "system" {
-                    crate::todo::auto_poke_display_summary(&content)
-                        .map(str::to_string)
-                        .unwrap_or_else(|| content.clone())
-                } else {
-                    content.clone()
-                };
                 app.push_display_message(DisplayMessage {
                     role,
-                    content: shown,
+                    content,
                     tool_calls: vec![],
                     duration_secs: None,
                     title,
