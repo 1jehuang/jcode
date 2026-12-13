@@ -64,7 +64,7 @@ impl GrantLifecycle {
 
     async fn grant_with<F, Fut>(&self, renew: F) -> Result<String>
     where
-        F: FnOnce() -> Fut,
+        F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<GrantExchange>>,
     {
         let mut current = self.current.lock().await;
@@ -79,10 +79,29 @@ impl GrantLifecycle {
             );
             return Ok(current.token.clone());
         }
-        let refreshed = match renew().await {
+        // Retry only connection failures, before any turn is submitted. A
+        // network wake-up can outlast a single DNS lookup. Keep the lock so
+        // concurrent callers share the recovery attempt.
+        let mut result = renew().await;
+        for delay in [1, 2, 4] {
+            if current.expires_at > now_unix_s()
+                || !matches!(&result, Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() && !e.is_timeout()))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+            result = renew().await;
+        }
+        let refreshed = match result {
             Ok(value) => value,
             Err(_) => {
-                current.retry_after = now_unix_s().saturating_add(10);
+                // Do not suppress the next turn retry (3s) after expiry.
+                let now = now_unix_s();
+                current.retry_after = if current.expires_at > now {
+                    current.expires_at.min(now.saturating_add(10))
+                } else {
+                    now.saturating_add(2)
+                };
                 anyhow::ensure!(
                     current.expires_at > now_unix_s(),
                     "Serverless grant renewal unavailable"
@@ -324,6 +343,33 @@ mod tests {
         assert_eq!(metadata["openai"]["account_id"], "selected-account");
         assert_eq!(metadata["openai"]["id_token"], "selected-id");
     }
+    #[tokio::test]
+    async fn expired_grant_recovers_from_connect_failure() {
+        let lifecycle = GrantLifecycle::new(
+            "unused".into(),
+            "tenant:openai:1.signature".into(),
+            "openai".into(),
+            "tenant".into(),
+        );
+        let attempts = AtomicUsize::new(0);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let token = lifecycle
+            .grant_with(|| async {
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    client
+                        .get("http://127.0.0.1:0")
+                        .send()
+                        .await
+                        .context("connect")?;
+                }
+                Ok(exchange("tenant"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert!(expiry(&token).unwrap() > now_unix_s());
+    }
+
     #[tokio::test]
     async fn expired_failure_never_returns_stale_grant() {
         let lifecycle = GrantLifecycle::new(

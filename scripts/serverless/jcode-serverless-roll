@@ -1,0 +1,302 @@
+#!/usr/bin/python3 -I
+"""Roll the current 8788 REDIRECT generation to a verified local release."""
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+SYSTEMD = Path('/etc/systemd/system')
+LIBEXEC = Path('/usr/local/libexec')
+RELEASES = Path('/opt/jcode-serverless/releases')
+PENDING = Path('/etc/jcode-serverless/roll-next')
+HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
+FRONT = 8788
+
+
+class Refused(Exception):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def run(*args):
+    return subprocess.run(args, check=True, capture_output=True, text=True, timeout=100).stdout.strip()
+
+
+def ctl(*args):
+    return run('systemctl', *args)
+
+
+def pid(unit):
+    value = ctl('show', '-p', 'MainPID', '--value', unit)
+    require(value.isdigit() and int(value) > 1, 'gateway is not running')
+    return value
+
+
+def environ(process):
+    fields = Path(f'/proc/{process}/environ').read_bytes().split(b'\0')
+    return dict(field.split(b'=', 1) for field in fields if b'=' in field)
+
+
+def route():
+    rules = run('iptables', '-w', '10', '-t', 'nat', '-S', 'OUTPUT')
+    for line in rules.splitlines():
+        if re.search(r'--dport 8788\b', line):
+            rule = shlex.split(line)
+            require('-j' in rule and rule[rule.index('-j') + 1] == 'REDIRECT', 'unexpected route')
+            return int(rule[rule.index('--to-ports') + 1]), rule
+    raise Refused('no active generation')
+
+
+def listener(port, process):
+    rows = run('ss', '-Hlnpt', f'sport = :{port}').splitlines()
+    require(len(rows) == 1 and rows[0].split()[3] == f'127.0.0.1:{port}'
+            and f'pid={process},' in rows[0], 'not a private gateway listener')
+
+
+def restore(switch, target, original):
+    ctl('disable', '--now', switch)
+    # A failed ExecStart may have inserted the rule without systemd running ExecStop.
+    port, rule = route()
+    if port == target and rule[:2] == ['-A', 'OUTPUT'] and '--comment' in rule:
+        comment = rule[rule.index('--comment') + 1]
+        if switch.removeprefix('jcode-serverless-gen').removesuffix('-switch') in comment:
+            run('iptables', '-w', '10', '-t', 'nat', '-D', *rule[1:])
+    require(route()[1] == original, 'rollback failed, inspect route immediately')
+
+
+def request(port, path, token=None, method='GET'):
+    # Caddy's uid, not root, is routed to the current generation.
+    if port == FRONT:
+        port, _ = route()
+    # Fresh TCP connection even across cutover. Never follow redirects or use proxies.
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        headers = {'X-Jcode-Admin-Token': token} if token else {}
+        conn.request(method, path, headers=headers)
+        response = conn.getresponse()
+        return response.status, response.read()
+    finally:
+        conn.close()
+
+
+def probe(port, token, revision, required=()):
+    code, body = request(port, '/health')
+    require(code == 200, 'health check failed')
+    health = json.loads(body)
+    caps = set(health['capabilities'])
+    require(health['ok'] is True and caps.issuperset(required),
+            'health or capabilities check failed')
+    path = '/v1/admin/status'
+    require(request(port, path)[0] in (401, 403), 'anonymous admin accepted')
+    code, body = request(port, path, token)
+    require(code == 200, 'admin authentication failed')
+    status = json.loads(body)
+    require(status['ok'] is True and status['version'] == revision, 'incorrect gateway revision')
+    require(not status.get('draining', False), 'gateway is draining')
+    if required:
+        require(status['resumed_on_boot'] == 0, 'candidate recovered live turns')
+    return caps
+
+
+def drain(port, token, desired):
+    action = 'drain' if desired else 'undrain'
+    code, body = request(port, '/v1/admin/' + action, token, 'POST')
+    if code == 404 and desired:
+        print('Legacy gateway: waiting for natural disconnects')
+        return False
+    require(code == 200 and json.loads(body)['draining'] is desired, action + ' refused')
+    return desired
+
+
+def generation(port):
+    matches = []
+    for path in SYSTEMD.glob('jcode-serverless-gen*.service'):
+        if re.search(rf'--bind 127\.0\.0\.1:{port}\b', path.read_text()):
+            matches.append(path.stem)
+    require(len(matches) == 1, 'expected one current generation unit')
+    return matches[0]
+
+
+def templates(old, new, port, target, revision, previous):
+    # Retain host-specific isolation, credentials, proxy and switch rule scope.
+    def clone(path):
+        text = path.read_text().replace(old.removeprefix('jcode-serverless-gen'),
+                                        new.removeprefix('jcode-serverless-gen'))
+        return re.sub(rf'\b{port}\b', str(target), text)
+
+    service = clone(SYSTEMD / f'{old}.service')
+    require(not (SYSTEMD / f'{new}.service.d').exists(), 'candidate has stale overrides')
+    dropins = ctl('show', '-p', 'DropInPaths', '--value', old).split()
+    require(all(path == f'{SYSTEMD}/{old}.service.d/version.conf' for path in dropins),
+            'review unsupported gateway overrides')
+    service = service.replace(f'{RELEASES}/gen-{previous}/', f'{RELEASES}/gen-{revision}/')
+    binary = f'{RELEASES}/gen-{revision}/jcode'
+    # Set these after EnvironmentFile processing, before the gateway can open shared storage.
+    prefix = (f'ExecStart=/usr/bin/env JCODE_SERVERLESS_RECOVER_INFLIGHT=off '
+              f'JCODE_RUNTIME_VERSION={revision} "JCODE_RELOAD_CMD={HOOK}" ')
+    # Preserve the service directories when adopting a legacy wrapper.
+    def wrap(match):
+        args = shlex.split(match.group(1) or '')
+        require(not args or args[0] == '/usr/bin/env', 'unknown gateway wrapper')
+        keep = []
+        for arg in args[1:]:
+            name, sep, value = arg.partition('=')
+            require(sep, 'invalid environment assignment')
+            if name in ('JCODE_HOME', 'TMPDIR'):
+                require(re.fullmatch(r'/[a-zA-Z0-9/._-]+', value), 'unsafe directory')
+                keep.append(arg + ' ')
+            else:
+                require(name in ('JCODE_SERVERLESS_RECOVER_INFLIGHT', 'JCODE_RUNTIME_VERSION',
+                                 'JCODE_RELOAD_CMD'), 'unexpected inline setting')
+        return prefix + ''.join(keep) + binary
+    service, count = re.subn(r'^ExecStart=(.*?)' + re.escape(binary) + r'(?= )',
+                             wrap, service, flags=re.M)
+    require(count == 1 and f'--bind 127.0.0.1:{target}' in service, 'unknown gateway template')
+    switch = clone(SYSTEMD / f'{old}-switch.service').replace(previous, revision)
+    script = clone(LIBEXEC / f'{old}-switch').replace(previous, revision)
+    require(f'ExecStart={LIBEXEC}/{new}-switch' in switch and f'--to-ports {target}' in script,
+            'unknown switch template')
+    require('[Unit]' in switch, 'switch missing unit dependencies')
+    switch = switch.replace('[Unit]', f'[Unit]\nAfter={old}-switch.service', 1)
+    return [(SYSTEMD / f'{new}.service', service, 0o600),
+            (LIBEXEC / f'{new}-switch', script, 0o755),
+            (SYSTEMD / f'{new}-switch.service', switch, 0o644)]
+
+
+def unstage(paths, new):
+    ctl('stop', new)
+    ctl('disable', new)
+    for path in paths:
+        path.unlink()
+    ctl('daemon-reload')
+
+
+def stage(files, new):
+    created = []
+    try:
+        for path, body, mode in files:
+            with path.open('x') as output:
+                created.append(path)
+                output.write(body)
+            path.chmod(mode)
+        ctl('daemon-reload')
+        ctl('start', new)
+        return created
+    except BaseException:
+        if len(created) == len(files):
+            ctl('stop', new)
+        for path in created:
+            path.unlink()
+        ctl('daemon-reload')
+        raise
+
+
+def verify_release(revision):
+    binary = RELEASES / f'gen-{revision}' / 'jcode'
+    for path in (RELEASES, binary.parent, binary):
+        info = path.stat()
+        require(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o022,
+                'unsafe release owner or mode')
+    require(revision in run(binary, '--no-selfdev', '--no-update', '--version'), 'wrong binary')
+
+
+def roll(previous, revision):
+    require(all(re.fullmatch('[0-9a-f]{7,40}', rev) for rev in (previous, revision))
+            and previous != revision, 'expected distinct current and target Git revisions')
+    port, original = route()
+    old = generation(port)
+    require(old.removeprefix('jcode-serverless-gen') in ' '.join(original),
+            'route not tagged with current generation')
+    before = pid(old)
+    listener(port, before)
+    token = environ(before).get(b'JCODE_ADMIN_TOKEN')
+    require(token, 'missing admin token')
+    retained = probe(port, token, previous)
+    required = retained | {'handoff.v1'}
+    verify_release(revision)
+    for target in range(port + 1, min(port + 33, 65536)):
+        if not run('ss', '-Hlnt', f'sport = :{target}'):
+            break
+    else:
+        raise Refused('no free candidate port')
+    new = f'jcode-serverless-genroll{revision}'
+    switch = new + '-switch'
+    created = stage(templates(old, new, port, target, revision, previous), new)
+    exposed = draining = False
+    try:
+        after = pid(new)
+        for attempt in range(30):
+            try:
+                listener(target, after)
+                break
+            except Refused:
+                if attempt == 29:
+                    raise
+                time.sleep(1)
+        env = environ(after)
+        require(env.get(b'JCODE_SERVERLESS_RECOVER_INFLIGHT') == b'off', 'recovery not off')
+        probe(target, token, revision, required)
+        require(route()[1] == original and pid(old) == before, 'current generation changed')
+        ctl('enable', new)
+        exposed = True  # The switch can partially succeed even if systemctl returns an error.
+        ctl('enable', '--now', switch)
+        active, rule = route()
+        require(active == target and f'roll{revision}' in ' '.join(rule),
+                'switch did not take effect')
+        probe(FRONT, token, revision, required)
+        require(pid(old) == before and pid(new) == after, 'gateway restarted')
+        if 'handoff.v1' in retained:
+            draining = True
+            require(drain(port, token, True), 'gateway refused handoff')
+        probe(FRONT, token, revision, required)
+        require(pid(old) == before and pid(new) == after and route()[0] == target,
+                'generation changed during drain')
+    except BaseException:
+        # Never kill a potentially connected generation. Restore admission before routing back.
+        if exposed:
+            if draining:
+                drain(port, token, False)
+            probe(port, token, previous)
+            restore(switch, target, original)
+            ctl('disable', new)
+            probe(FRONT, token, previous)
+            print('Previous route restored. Both gateways retained.', file=sys.stderr)
+        else:
+            unstage(created, new)
+        raise
+    print(f'New connections: {new} on {target}. Draining: {old} on {port}.')
+
+
+def main():
+    require(os.geteuid() == 0 and len(sys.argv) == 1, 'run as root without arguments')
+    with open('/run/jcode-serverless-roll.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path in (PENDING.parent, PENDING):
+            info = path.stat()
+            require(not path.is_symlink() and info.st_uid == 0 and not info.st_mode & 0o022,
+                    'unsafe roll-next owner or mode')
+        previous, revision = PENDING.read_text().split()
+        roll(previous, revision)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    try:
+        main()
+    except Refused as error:
+        sys.exit(str(error))
+    except Exception as error:
+        # Never log response bodies, environment data or command output.
+        sys.exit(f'Roll failed ({type(error).__name__}). Check gateway and switch state.')

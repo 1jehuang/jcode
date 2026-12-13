@@ -12,7 +12,37 @@ pub(super) struct Selection {
     pub reasoning_effort: Option<String>,
 }
 
+/// Native vault routes are not arbitrary OpenAI-compatible endpoints. Reject
+/// known mismatches without turning the offline catalog into an allowlist.
+pub(super) fn compatible(provider: &str, method: Option<&str>, model: &str) -> bool {
+    if model == jcode_provider_core::CHATGPT_WEB_MODEL {
+        return false;
+    }
+    if matches!(
+        (
+            provider,
+            jcode_provider_core::core_provider_for_model(model)
+        ),
+        ("openai", Some("claude" | "gemini")) | ("anthropic", Some("openai" | "gemini"))
+    ) {
+        return false;
+    }
+    !(method.is_some_and(|m| {
+        matches!(
+            jcode_provider_core::ModelRouteApiMethod::parse(m),
+            jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth
+        )
+    }) && jcode_provider_core::is_openai_api_only_pro_model(model))
+}
+
 impl Selection {
+    pub(super) fn available_efforts(&self) -> Vec<&'static str> {
+        jcode_provider_core::inferred_reasoning_efforts(
+            Some(&self.provider),
+            self.route.as_ref().map(|route| route.model.as_str()),
+        )
+    }
+
     pub fn new(provider: String) -> Self {
         Self {
             provider,
@@ -84,7 +114,11 @@ impl Selection {
             !model.chars().any(char::is_control),
             "Invalid serverless model"
         );
-        Ok(Self {
+        ensure!(
+            compatible(&provider, method.as_deref(), &model),
+            "Model '{model}' cannot use this {provider} route. Choose a compatible model and account with /model. No request was sent."
+        );
+        let mut next = Self {
             provider,
             route: Some(TurnRoute {
                 model,
@@ -93,8 +127,14 @@ impl Selection {
             // A model-only change retains the current account policy as well
             // as its credential. Only an explicit route selection pins it.
             allow_account_failover: model_only && self.allow_account_failover,
-            reasoning_effort: self.reasoning_effort.clone(),
-        })
+            reasoning_effort: None,
+        };
+        next.reasoning_effort = self.reasoning_effort.clone().filter(|effort| {
+            let levels = next.available_efforts();
+            // Preserve ordinary effort on unknown aliases, never carry Astra mode across routes.
+            levels.contains(&effort.as_str()) || (levels.is_empty() && effort != "persistent")
+        });
+        Ok(next)
     }
 
     pub fn account_label(&self) -> Option<String> {
@@ -128,6 +168,7 @@ mod tests {
 
     fn gateway() -> super::super::ServerlessGatewayProvider {
         super::super::ServerlessGatewayProvider {
+            inference: None,
             gateway_url: "https://runtime.jcode.sh".into(),
             grant: "test-grant".into(),
             grant_lifecycle: None,
@@ -138,6 +179,34 @@ mod tests {
                 std::env::current_dir().unwrap(),
             ),
         }
+    }
+
+    #[test]
+    fn incompatible_model_never_replaces_the_saved_route() {
+        let provider = gateway();
+        provider.set_model("openai-oauth@work:gpt-future").unwrap();
+        for wrong in [
+            "claude-opus-5-5",
+            "openai-oauth@work:claude-opus-5-5",
+            "gpt-5.4-pro",
+            jcode_provider_core::CHATGPT_WEB_MODEL,
+        ] {
+            assert!(
+                provider
+                    .set_model(wrong)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("/model")
+            );
+            assert_eq!(provider.model(), "gpt-future");
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("work"));
+        }
+        provider.set_model("future-alias-2099").unwrap();
+        provider.set_model("openai-api:gpt-5.4-pro").unwrap();
+        provider
+            .set_model("claude-oauth@other:claude-opus-5-5")
+            .unwrap();
+        assert!(provider.set_model("gpt-future").is_err());
     }
 
     #[tokio::test]
@@ -171,6 +240,22 @@ mod tests {
                 .to_string()
                 .contains("Saved account 'claude-otter'")
         );
+    }
+
+    #[test]
+    fn serverless_persistent_effort_is_model_scoped() {
+        let provider = gateway();
+        provider
+            .set_model("openai-oauth@personal:gpt-6.3-astra")
+            .unwrap();
+        provider.set_reasoning_effort("persistent").unwrap();
+        assert!(provider.set_reasoning_effort("minimal").is_err());
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
+        provider
+            .set_model("claude-oauth@claude-otter:claude-opus-5-5")
+            .unwrap();
+        assert_eq!(provider.reasoning_effort(), None);
+        assert!(provider.set_reasoning_effort("persistent").is_err());
     }
 
     #[test]

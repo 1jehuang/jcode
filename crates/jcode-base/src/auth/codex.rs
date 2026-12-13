@@ -193,7 +193,17 @@ pub fn save_auth_file(auth: &JcodeOpenAiAuthFile) -> Result<()> {
 }
 
 pub fn list_accounts() -> Result<Vec<OpenAiAccount>> {
-    let auth = load_auth_file()?;
+    let mut auth = load_auth_file()?;
+    // Older saved logins may only have email metadata in the ID token.
+    for account in &mut auth.openai_accounts {
+        if account
+            .email
+            .as_deref()
+            .is_none_or(|email| email.trim().is_empty())
+        {
+            account.email = account.id_token.as_deref().and_then(extract_email);
+        }
+    }
     Ok(auth.openai_accounts)
 }
 

@@ -3,24 +3,36 @@ use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(super) struct Registration {
+    _guard: crate::turn_cancel_registry::remote::RemoteCancelGuard,
+    fired: Arc<AtomicBool>,
+}
+
+impl Registration {
+    pub(super) fn cancelled(&self) -> bool {
+        self.fired.load(Ordering::Acquire)
+    }
+}
+
 pub(super) fn register(
     client: &reqwest::Client,
     gateway_url: &str,
     session_id: &str,
     grant: &str,
     turn_id: &str,
-) -> crate::turn_cancel_registry::remote::RemoteCancelGuard {
+) -> Registration {
     let url = format!(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/cancel",
         gateway_url.trim_end_matches('/')
     );
     let client = client.clone();
     let grant = grant.to_string();
-    let fired = AtomicBool::new(false);
-    crate::turn_cancel_registry::remote::register(
+    let fired = Arc::new(AtomicBool::new(false));
+    let signal = Arc::clone(&fired);
+    let guard = crate::turn_cancel_registry::remote::register(
         session_id,
         Arc::new(move || {
-            if fired.swap(true, Ordering::AcqRel) {
+            if signal.swap(true, Ordering::AcqRel) {
                 return;
             }
             let client = client.clone();
@@ -49,7 +61,11 @@ pub(super) fn register(
                 });
             }
         }),
-    )
+    );
+    Registration {
+        _guard: guard,
+        fired,
+    }
 }
 
 #[cfg(test)]
@@ -142,6 +158,8 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    worker_owns_loop: false,
+                    inference_binding: None,
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
@@ -169,15 +187,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), dropped.notified())
             .await
             .unwrap();
-        let ctx = jcode_serverless::TenantContext::remote(
-            tenant,
-            root.path(),
-            "http://127.0.0.1:1",
-            grant,
-        )
-        .unwrap();
+        let store = jcode_serverless::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let checkpoint: serde_json::Value = serde_json::from_slice(
-            &ctx.store
+            &store
                 .read_scoped("sessions/cancel-session.checkpoint.json")
                 .unwrap(),
         )
