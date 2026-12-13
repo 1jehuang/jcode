@@ -1172,7 +1172,7 @@
       "unwrap_or_default": 4
     },
     "crates/jcode-base/src/provider/models/model_catalog_state.rs": {
-      "dot_ok": 3,
+      "dot_ok": 5,
       "let_underscore": 0,
       "unwrap_or_default": 4
     },
