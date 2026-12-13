@@ -25,6 +25,19 @@ use std::sync::Arc;
 mod conversation;
 #[path = "serverless_runtime/exact_route.rs"]
 mod exact_route;
+
+/// Check a prospective repair against the same identity rules as the gateway.
+/// Never replace a tenant snapshot with one that cannot serve the requested pin.
+pub(crate) fn snapshot_contains_route(
+    provider: &str,
+    route: &jcode_serverless::gateway::TurnRoute,
+    manifest: &jcode_provider_core::VaultRoutingManifest,
+) -> bool {
+    exact_route::ExactRoute::parse(provider, &route.model, route.api_method.as_deref())
+        .and_then(|exact| exact.account_with_health(provider, manifest, false))
+        .is_ok()
+}
+
 #[path = "serverless_runtime/native_transport.rs"]
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]

@@ -15,6 +15,30 @@ use event_dispatch::should_defer_history_for_runtime_identity_with_allow;
 #[path = "turn_identity_tests.rs"]
 mod turn_identity_tests;
 
+// These gateway rejections require a different route or a later attempt, not
+// another copy of the same prompt. Keep structured failover offers separate.
+fn hosted_route_rejection(message: &str) -> Option<&'static str> {
+    let (_, failure) = message.split_once("turn failed (")?;
+    let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
+    match detail.trim() {
+        "selected serverless account is cooling down" => Some(
+            "Jcode received your message, but this account is temporarily unavailable. Wait for it to recover or choose another account with /model.",
+        ),
+        "selected serverless account has exhausted its usage quota" => Some(
+            "Jcode received your message, but this account is out of quota. Check /account for the reset or choose another account with /model.",
+        ),
+        detail
+            if detail.starts_with("OpenAI API error 400 ")
+                && detail.contains("not supported when using Codex with a ChatGPT account") =>
+        {
+            Some(
+                "Jcode received your message, but this ChatGPT account cannot use the selected model. Choose a supported model with /model.",
+            )
+        }
+        _ => None,
+    }
+}
+
 use crate::tool::selfdev::ReloadContext;
 use crate::tui::TuiState;
 use crate::tui::app as app_mod;
@@ -1127,6 +1151,9 @@ fn handle_server_event_inner(
             let missing_login = message
                 .contains("selected account is missing from the cloud vault")
                 || message.contains("No AI provider account is signed in on this machine");
+            let rejected = (!is_failover_prompt && !uncertain)
+                .then(|| hosted_route_rejection(&message))
+                .flatten();
             let reset_duration = if uncertain
                 || cancelled
                 || missing_login
@@ -1193,7 +1220,11 @@ fn handle_server_event_inner(
             });
             if !is_failover_prompt {
                 app.push_turn_notice(
-                    DisplayMessage::error(App::compact_provider_failure(&message)),
+                    DisplayMessage::error(
+                        rejected
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| App::compact_provider_failure(&message)),
+                    ),
                     &message,
                 );
             }
@@ -1247,6 +1278,16 @@ fn handle_server_event_inner(
                 {
                     app.restore_failed_input_to_box();
                 }
+                return false;
+            }
+            if rejected.is_some() {
+                app.restore_terminal_remote_retry_input();
+                app.clear_pending_remote_retry();
+                crate::tui::app::commands::disable_auto_poke(app);
+                app.overnight_auto_poke = None;
+                app.set_status_notice(
+                    "Not retrying. Send again after resolving the account or model issue.",
+                );
                 return false;
             }
             if crate::provider::parse_failover_prompt_message(&message).is_some() {

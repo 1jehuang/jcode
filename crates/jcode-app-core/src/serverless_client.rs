@@ -399,7 +399,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .provider
             .clone();
         handle.spawn(async move {
-            if let Err(error) = reupload_local_vault(&gateway_url, &provider).await {
+            if let Err(error) = reupload_local_vault(&gateway_url, &provider, None).await {
                 crate::logging::warn(&format!(
                     "serverless: vault re-upload after login failed: {error:#}"
                 ));
@@ -524,20 +524,29 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     // Another client of the same account replaced the tenant's vault
                     // snapshot. Re-upload this machine's current accounts once and retry,
                     // instead of asking the user to restart `jcode --serverless`.
-                    Err(error) if is_missing_vault_account(&error) => {
+                    Err(error)
+                        if context.inference_binding.is_none()
+                            && is_missing_vault_account(&error) =>
+                    {
+                        let _ = tx.send(Ok(StreamEvent::StatusDetail {
+                            detail:
+                                "Message received. Checking the selected account before retrying…"
+                                    .into(),
+                        }));
                         crate::logging::warn(
-                            "serverless: selected account missing from vault; re-uploading local accounts",
+                            "serverless: selected account missing from vault; checking local accounts",
                         );
-                        reupload_local_vault(&gateway_url, &selection.provider)
+                        reupload_local_vault(&gateway_url, &selection.provider, Some(&context))
                             .await
                             .map_err(|reupload| {
-                                if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT {
+                                if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT || is_missing_vault_account(&reupload) {
                                     return reupload;
                                 }
-                                error.context(format!(
-                                    "automatic vault re-upload failed: {reupload:#}"
-                                ))
+                                reupload.context(format!("{MISSING_VAULT_ACCOUNT} Automatic account sync failed. Check /login before sending again."))
                             })?;
+                        let _ = tx.send(Ok(StreamEvent::StatusDetail {
+                            detail: "Account synced. Retrying your message once…".into(),
+                        }));
                         send_turn_detailed(
                             &gateway_url,
                             &sid,
@@ -1470,13 +1479,29 @@ fn is_missing_vault_account(error: &anyhow::Error) -> bool {
 
 /// Upload this machine's current signed-in accounts as the tenant's vault
 /// snapshot, the same exchange `jcode --serverless` performs at launch.
-async fn reupload_local_vault(gateway_url: &str, provider: &str) -> Result<()> {
+async fn reupload_local_vault(
+    gateway_url: &str,
+    provider: &str,
+    repair: Option<&jcode_serverless::gateway::TurnContext>,
+) -> Result<()> {
     let account_token = crate::subscription_catalog::configured_api_key()
         .context("Local account sign-in required to re-upload credentials")?;
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
     anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
+    if let Some(context) = repair {
+        let present = match context.route.as_ref() {
+            Some(route) => {
+                crate::serverless_runtime::snapshot_contains_route(provider, route, &routing)
+            }
+            None => creds.contains_key(provider),
+        };
+        anyhow::ensure!(
+            present,
+            "{MISSING_VAULT_ACCOUNT} Your message was received, but that login is unavailable locally. Use /login or choose another account with /model before sending again."
+        );
+    }
     exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
         .await?;
     Ok(())
@@ -1597,7 +1622,7 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
         }
         if missing_account {
             anyhow::bail!(
-                "{MISSING_VAULT_ACCOUNT} Check that the intended account is signed in locally (`/login`). Jcode re-uploads local credentials automatically once per failed turn."
+                "{MISSING_VAULT_ACCOUNT} Check /login or select an available account with /model before sending again."
             );
         }
         if let Some(notice) = notice {

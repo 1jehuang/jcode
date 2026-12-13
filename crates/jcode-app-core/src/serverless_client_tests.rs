@@ -285,6 +285,7 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
         "http://127.0.0.1:8787".to_string(),
         signer,
         GatewayHandlers {
+            turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
             account_verifier: Some(verifier),
@@ -433,4 +434,34 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
 fn live_relay_final_rest_without_live_text_returns_whole_reply() {
     assert!(!LiveRelay::default().shown_any);
     assert_eq!(LiveRelay::default().final_rest("hi".into()), "hi");
+}
+
+#[test]
+fn hosted_vault_repair_requires_the_exact_saved_account() {
+    use jcode_provider_core::{VaultAccountRoute, VaultRoutingManifest};
+    let manifest = VaultRoutingManifest {
+        version: jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION,
+        routes: vec![VaultAccountRoute {
+            provider: "openai".into(),
+            slot: "openai".into(),
+            account_key: "openai:work".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let present = |method: &str| {
+        crate::serverless_runtime::snapshot_contains_route(
+            "openai",
+            &jcode_serverless::gateway::TurnRoute {
+                model: "gpt-future-2099".into(),
+                api_method: Some(method.into()),
+            },
+            &manifest,
+        )
+    };
+    assert!(present("openai-oauth@work"));
+    assert!(present("openai-oauth"));
+    assert!(!present("openai-oauth@personal"));
+    assert!(!present("openai-api-key"));
+    assert!(!present("claude-oauth@work"));
 }
