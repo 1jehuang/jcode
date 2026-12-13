@@ -15,7 +15,7 @@ pub fn map_claude_tool(entry: &str) -> Vec<String> {
         "Bash" | "bash" => &["bash"],
         "Grep" | "Glob" | "LS" | "agentgrep" => &["agentgrep"],
         "WebFetch" | "webfetch" => &["webfetch"],
-        "WebSearch" | "web_search" => &["web_search"],
+        "WebSearch" | "web_search" | "websearch" => &["websearch"],
         "Task" | "Agent" => &["swarm", "subagent"],
         "TodoWrite" | "TodoRead" | "todo" => &["todo"],
         "NotebookEdit" => &[],
@@ -57,9 +57,16 @@ mod tests {
         assert_eq!(map_claude_tool("Read"), ["read"]);
         assert_eq!(map_claude_tool("MultiEdit"), ["edit"]);
         assert_eq!(map_claude_tool("Glob"), ["agentgrep"]);
-        assert_eq!(map_claude_tool("WebSearch"), ["web_search"]);
+        assert_eq!(map_claude_tool("WebSearch"), ["websearch"]);
         assert_eq!(map_claude_tool("Task"), ["swarm", "subagent"]);
         assert_eq!(map_claude_tool("TodoWrite"), ["todo"]);
+    }
+
+    #[test]
+    fn web_search_spellings_name_the_local_websearch_tool() {
+        for entry in ["WebSearch", "web_search", "websearch"] {
+            assert_eq!(map_claude_tool(entry), ["websearch"], "{entry}");
+        }
     }
 
     #[test]
