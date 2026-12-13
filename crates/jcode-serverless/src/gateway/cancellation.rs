@@ -92,6 +92,10 @@ pub enum LiveTurnEvent {
         #[serde(default)]
         is_error: bool,
     },
+    /// Full stored card, independent of truncated model-facing tool output.
+    Todos {
+        payload: String,
+    },
     /// A client interleave was injected into the remote agent loop.
     Interleaved {
         content: String,
@@ -192,7 +196,7 @@ impl TurnCancellations {
         request: InterleaveRequest,
     ) -> bool {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         let Some((_, progress)) = state.active.get(&key) else {
             return false;
         };
@@ -232,7 +236,7 @@ impl TurnCancellations {
         state
             .cancelled
             .retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         let cancelled = state.cancelled.contains_key(&key);
         let (sender, signal) = watch::channel(cancelled);
         let progress = Arc::new(StdMutex::new(LiveTurnProgress::default()));
@@ -276,6 +280,27 @@ impl TurnCancellations {
         }
     }
 
+    /// Only for the authenticated admin transcript. Never return the turn token.
+    pub(super) fn admin_progress(&self, tenant: &str, session: &str) -> Option<LiveTurnProgress> {
+        let progress = self
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .iter()
+            .find(|((t, s, _), _)| t == tenant && s == session)
+            .map(|(_, (_, p))| Arc::clone(p))?;
+        let p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        Some(LiveTurnProgress {
+            text: p.text.clone(),
+            events: p.events.clone(),
+            input_tokens: p.input_tokens,
+            output_tokens: p.output_tokens,
+            seq: p.seq,
+            inbox: Vec::new(),
+        })
+    }
+
     pub(super) fn progress(
         &self,
         tenant: &str,
@@ -283,7 +308,7 @@ impl TurnCancellations {
         token: &str,
     ) -> Option<LiveTurnProgress> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         state
             .active
             .get(&key)
@@ -292,7 +317,7 @@ impl TurnCancellations {
 
     pub(super) fn cancel(&self, tenant: &str, session: &str, token: &str) -> Result<()> {
         let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         if let Some((signal, _)) = state.active.get(&key) {
             signal.send_replace(true);
             return Ok(());
@@ -360,7 +385,7 @@ pub(super) async fn handle_progress(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    match registry.progress(ctx.tenant_id.as_key(), session_id, turn_id) {
+    match registry.progress(ctx.tenant_id().as_key(), session_id, turn_id) {
         Some(progress) => {
             let body = serde_json::to_vec(&progress)?;
             respond(stream, "200 OK", "application/json", &body).await
@@ -417,7 +442,7 @@ pub(super) async fn handle_interleave(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    if registry.interleave(ctx.tenant_id.as_key(), session_id, turn_id, request) {
+    if registry.interleave(ctx.tenant_id().as_key(), session_id, turn_id, request) {
         respond(
             stream,
             "202 Accepted",
@@ -462,7 +487,7 @@ pub(super) async fn handle_cancel(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    match registry.cancel(ctx.tenant_id.as_key(), session_id, turn_id) {
+    match registry.cancel(ctx.tenant_id().as_key(), session_id, turn_id) {
         Ok(()) => {
             respond(
                 stream,
@@ -556,6 +581,9 @@ mod tests {
             (snapshot.input_tokens, snapshot.output_tokens, snapshot.seq),
             (Some(1200), Some(40), 1)
         );
+        assert_eq!(registry.admin_progress("a", "s"), Some(snapshot));
+        assert!(registry.admin_progress("b", "s").is_none());
+        assert!(registry.admin_progress("a", "other").is_none());
         assert!(registry.progress("b", "s", "t").is_none());
         drop(active);
         assert!(registry.progress("a", "s", "t").is_none());
@@ -608,3 +636,7 @@ mod tests {
         assert!(!*next.signal.borrow());
     }
 }
+
+#[cfg(test)]
+#[path = "turn_isolation_tests.rs"]
+mod turn_isolation_tests;

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for authenticated gateway reload requests
+After=systemd-tmpfiles-setup.service
+
+[Path]
+PathChanged=/run/jcode-serverless-roll/request
+
+[Install]
+WantedBy=multi-user.target

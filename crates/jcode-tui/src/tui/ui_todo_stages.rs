@@ -44,6 +44,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TodoCardAgent {
     pub session_id: String,
+    #[serde(skip)]
+    pub(crate) gateway_icon: Option<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<crate::protocol::SwarmLiveStatus>,
     /// Global swarm navigation digit, assigned by session id in display order.
@@ -111,6 +113,7 @@ impl TodoCardAgent {
         .filter(|text| !text.is_empty());
         Self {
             session_id: member.session_id.clone(),
+            gateway_icon: None,
             live_status: member.runtime.live_status.clone(),
             shortcut: None,
             name: member.friendly_name.clone(),
@@ -152,6 +155,9 @@ impl TodoCardAgent {
     }
 
     fn icon(&self) -> String {
+        if let Some(icon) = self.gateway_icon {
+            return icon.to_string();
+        }
         let name = self
             .name
             .as_deref()
@@ -162,6 +168,39 @@ impl TodoCardAgent {
                 .and_then(|name| name.chars().next())
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "◆".to_string()),
+        }
+    }
+}
+
+/// Gateway UUIDs have no animal name. Allocate in plan order (before activity
+/// sorting), so a worker keeps its icon when live member data disappears.
+pub(super) fn assign_gateway_icons(
+    todos: &[crate::todo::TodoItem],
+    agents: &mut Vec<TodoCardAgent>,
+) {
+    const ICONS: &str = "🦊🐼🦉🐙🐢🦋🐬🐝🐧🐸🦁🐳🐞🐰🐯🐨🦄🦀🐌🐶🐱🐘🦒🐮🐥🐟🐲🐍🦇🐺🐴🦔";
+    let mut icons = ICONS.chars().cycle();
+    let mut seen = std::collections::HashSet::new();
+    for id in todos.iter().filter_map(|todo| todo.assigned_to.as_deref()) {
+        if !id.starts_with("gateway-swarm:::") || !seen.insert(id) {
+            continue;
+        }
+        let icon = icons.next();
+        if let Some(agent) = agents.iter_mut().find(|agent| agent.session_id == id) {
+            if !agent
+                .name
+                .as_deref()
+                .is_some_and(|name| crate::id::session_icon(name) != "💫")
+            {
+                agent.gateway_icon = icon;
+            }
+        } else {
+            // A display-only owner, not evidence of running work.
+            agents.push(TodoCardAgent {
+                session_id: id.into(),
+                gateway_icon: icon,
+                ..Default::default()
+            });
         }
     }
 }
@@ -1012,7 +1051,8 @@ fn push_lane_status_lines_inner(
         else {
             continue;
         };
-        if agent.live_status.is_none() && todo.status != "in_progress" {
+        if agent.live_status.is_none() && (agent.status.is_empty() || todo.status != "in_progress")
+        {
             continue;
         }
         if fold_waiting && todo_wait_note(todo, agents).is_some() {

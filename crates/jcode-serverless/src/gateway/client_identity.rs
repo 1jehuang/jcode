@@ -6,8 +6,56 @@
 //! Only those two self-reported, validated tokens are extracted; nothing else
 //! from the conversation is retained.
 
-use super::{TurnRequest, client_os, client_version};
+use super::TurnRequest;
 use serde_json::Value;
+
+pub(super) fn client_env(value: &str) -> Option<String> {
+    (value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        }))
+    .then(|| value.to_ascii_lowercase())
+}
+pub(super) const CLIENT_OS_HEADER: &str = "x-jcode-client-os";
+pub(super) fn client_os(value: &str) -> Option<&'static str> {
+    const SYSTEMS: &[&str] = &[
+        "linux",
+        "macos",
+        "windows",
+        "android",
+        "ios",
+        "freebsd",
+        "openbsd",
+        "netbsd",
+        "dragonfly",
+        "illumos",
+        "solaris",
+        "aix",
+        "haiku",
+        "hurd",
+        "redox",
+        "fuchsia",
+        "visionos",
+        "tvos",
+        "watchos",
+    ];
+    if value.len() > 16 {
+        return None;
+    }
+    SYSTEMS
+        .iter()
+        .copied()
+        .find(|os| value.eq_ignore_ascii_case(os))
+}
+pub(super) fn client_version(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')))
+    .then_some(value)
+}
 
 /// Number of leading history messages searched for the context reminder.
 const HISTORY_SCAN: usize = 4;

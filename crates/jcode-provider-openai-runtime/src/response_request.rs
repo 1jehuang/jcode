@@ -1,6 +1,56 @@
 use super::*;
 
+/// Historical canonical selection, sorted exactly like serde_json's object map.
+pub(super) fn canonical_request_fields(request: &Value) -> [(&'static str, &Value); 12] {
+    [
+        "context_management",
+        "include",
+        "input",
+        "instructions",
+        "model",
+        "parallel_tool_calls",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "reasoning",
+        "service_tier",
+        "tool_choice",
+        "tools",
+    ]
+    .map(|key| (key, request.get(key).unwrap_or(&Value::Null)))
+}
+
 impl OpenAIProvider {
+    // Codex Persistent removes the fixed effort cap and supplies a client-side
+    // time budget. Tool results are user-role messages, not new turns.
+    pub(super) fn apply_codex_budget(request: &mut Value, messages: &[ChatMessage]) {
+        if request["reasoning"]["effort"] != "disabled" {
+            return;
+        }
+        let start = messages
+            .iter()
+            .rev()
+            .find(|m| {
+                m.role == jcode_message_types::Role::User
+                    && !m
+                        .content
+                        .iter()
+                        .any(|b| matches!(b, jcode_message_types::ContentBlock::ToolResult { .. }))
+            })
+            .and_then(|m| m.timestamp)
+            .unwrap_or_else(chrono::Utc::now);
+        let deadline = start + chrono::Duration::hours(24);
+        let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
+            return;
+        };
+        let pos = input
+            .iter()
+            .rposition(|item| item["role"] == "user")
+            .unwrap_or(0);
+        input.insert(pos, serde_json::json!({"role":"developer", "content":format!(
+            "<persistent_mode>\nKeep working on the requested task until complete. Verify the result and follow through on useful in-scope next steps. Respect user boundaries. The task deadline is {}. Use the clock if available to check time. Finish promptly once done, without waiting out the budget.\n</persistent_mode>", deadline.to_rfc3339()
+        )}));
+    }
+
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
     pub(super) async fn response_request<'a>(
@@ -74,6 +124,12 @@ impl OpenAIProvider {
         native_compaction_threshold: Option<usize>,
     ) -> Value {
         let mut tools = api_tools.to_vec();
+        let persistent = reasoning_effort == Some("persistent")
+            && jcode_provider_core::reasoning::supports_openai_persistent(model_id);
+        if persistent && !is_chatgpt_mode {
+            tools.retain(|t| t["type"] != "function" || t["name"] != "clock");
+            tools.push(serde_json::json!({"type":"clock"}));
+        }
         // The hosted `image_generation` tool is only available to general
         // ChatGPT/GPT models on the Responses backend. Codex models
         // (`*-codex*`) reject unknown hosted tools, so don't attach it for them.
@@ -82,16 +138,18 @@ impl OpenAIProvider {
         }
 
         let mut input = input.into();
-        // GPT-6.2 renders top-level instructions after the cacheable history.
+        // On these models top-level instructions trail the cacheable history.
         // Keep stable guidance in history, including on previous_response_id
         // continuations. Retain the string field for the ChatGPT endpoint.
         let instructions = if !instructions.is_empty()
-            && ["gpt-6.2-astra", "gpt-6.2-sol"].iter().any(|family| {
-                model_id == *family
-                    || model_id
-                        .strip_prefix(family)
-                        .is_some_and(|s| s.starts_with('-'))
-            }) {
+            && ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]
+                .iter()
+                .any(|family| {
+                    model_id == *family
+                        || model_id
+                            .strip_prefix(family)
+                            .is_some_and(|s| s.starts_with('-'))
+                }) {
             input.to_mut().insert(
                 0,
                 serde_json::json!({"role": "developer", "content": instructions}),
@@ -126,7 +184,16 @@ impl OpenAIProvider {
             request["max_output_tokens"] = serde_json::json!(max_output_tokens);
         }
 
-        if let Some(effort) = reasoning_effort {
+        // Persistent is a Jcode mode, never a wire effort, even during model switches.
+        if persistent && is_chatgpt_mode {
+            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
+            // "disabled". The ChatGPT gateway rejects a hosted clock.
+            request["reasoning"] = openai_stream_runtime::reasoning_payload("disabled");
+        } else if persistent {
+            request["reasoning"] = serde_json::json!({
+                "experimental": {"persistent": {"deadline": "24h"}}
+            });
+        } else if let Some(effort) = reasoning_effort.filter(|e| *e != "persistent") {
             request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
         }
 

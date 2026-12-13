@@ -5,9 +5,7 @@ use super::*;
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
 ///
-/// The worker holds no model credentials and no conversation: it only sees
-/// the tool name, its input, and the identifiers needed to key background
-/// tasks and file locks.
+/// This unbound command transport does not accept inference requests.
 pub async fn run_worker<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -217,6 +215,53 @@ where
                 tasks.0.push(task.abort_handle());
                 running.insert(id, task.abort_handle());
             }
+            Ok(Frame::Infer {
+                id,
+                binding: capability,
+                messages,
+                tools,
+                system,
+            }) => {
+                let results = results.clone();
+                let session = binding.as_ref().map(|(session, _)| session.clone());
+                let task = tokio::spawn(async move {
+                    let result = async {
+                        anyhow::ensure!(
+                            session.is_some() && !capability.trim().is_empty(),
+                            "inference requires a bound reverse worker"
+                        );
+                        let provider = crate::serverless_client::bound_inference_provider(
+                            &capability,
+                            session.as_deref().context("missing worker session")?,
+                        )?;
+                        let mut stream =
+                            provider.complete(&messages, &tools, &system, None).await?;
+                        use futures::StreamExt;
+                        while let Some(event) = stream.next().await {
+                            results
+                                .send(Frame::InferEvent {
+                                    id,
+                                    event: Box::new(event?),
+                                })
+                                .map_err(|_| anyhow::anyhow!("inference writer disconnected"))?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await;
+                    if results
+                        .send(Frame::InferEnd {
+                            id,
+                            error: result.err().map(|error| format!("{error:#}")),
+                        })
+                        .is_err()
+                    {
+                        crate::logging::debug("Inference writer closed before completion");
+                    }
+                });
+                tasks.0.retain(|task| !task.is_finished());
+                tasks.0.push(task.abort_handle());
+                running.insert(id, task.abort_handle());
+            }
             Ok(Frame::Cancel { id }) => {
                 if let Some(task) = running.remove(&id) {
                     task.abort();
@@ -262,6 +307,8 @@ where
             }
             Ok(
                 Frame::Result { .. }
+                | Frame::InferEvent { .. }
+                | Frame::InferEnd { .. }
                 | Frame::EnvInfo { .. }
                 | Frame::HookResult { .. }
                 | Frame::OutputChunk { .. },

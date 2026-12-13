@@ -86,7 +86,7 @@ impl TenantSecretVault {
         rejected_secret: Option<&str>,
     ) -> Result<()> {
         self.flush_pending()?;
-        let key = (tenant.to_string(), slot.to_string());
+        let key = crate::isolation::credential_key(tenant, slot);
         if !self
             .state
             .read()
