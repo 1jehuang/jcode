@@ -332,6 +332,26 @@ prompt_entry_animation = true
 # Auto follows light/dark changes during the session (refreshes every 5 seconds).
 # theme = "auto"
 
+# Whole-palette style presets. Named alternatives to the built-in palette; see
+# `/colors presets`. Writing every role of a preset here is equivalent to running
+# `/colors preset <name>`, and this field records which one was applied so
+# `/colors` can report it. Editing any single role afterwards makes the palette
+# custom rather than a member of that preset.
+# style_preset = "default"
+# Glyph shown at the start of the composer prompt. One character recommended;
+# any string is accepted. Examples: ">", "❯", "λ", "$".
+# prompt_glyph = ">"
+# Shape of the border drawn around cards, panels, and popups.
+#   "rounded": rounded corners (the default)
+#   "square":  sharp corners
+#   "heavy":   heavy, thick strokes
+# box_border = "rounded"
+# How many header rows to show above the transcript.
+#   "full":    every header row
+#   "compact": just the compact one-line header
+#   "off":     no header at all
+# header_rows = "full"
+
 # Per-role color overrides. Every color the TUI renders is configurable: the
 # named roles below are substituted directly, and the ad hoc shades individual
 # widgets use follow whichever role they belong to.

@@ -158,6 +158,9 @@ global-hotkey = "0.7"
 
 [dev-dependencies]
 jcode-alloc-counter = { path = "../jcode-alloc-counter" }
+# The presentation knobs' config tests round-trip every named preset through
+# jcode-tui-style's registry, so the crate is available to the test target only.
+jcode-tui-style = { path = "../jcode-tui-style" }
 # The browserless login integration test installs the real terminal presenter.
 jcode-terminal-prompt = { path = "../jcode-terminal-prompt" }
 # Dev-only cycle (cargo permits dev-dependencies on dependents): base's

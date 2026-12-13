@@ -3866,6 +3866,7 @@ dependencies = [
  "jcode-tool-core",
  "jcode-tool-types",
  "jcode-transport",
+ "jcode-tui-style",
  "jcode-usage-types",
  "libc",
  "open",
