@@ -222,6 +222,7 @@ async fn without_capability_decision_is_answered_without_elicitation() {
             "dec-1".into(),
             "Deploy now?".into(),
             decision_options(),
+            rig.runtime.session_cancel_epoch("session-1").await,
         )
         .await
         .unwrap();
@@ -242,6 +243,7 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
     let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
 
     let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
     let forward = tokio::spawn(async move {
         runtime
             .handle_decision_request(
@@ -249,6 +251,7 @@ async fn decision_forwards_as_elicitation_and_accept_maps_to_option() {
                 "dec-1".into(),
                 "Deploy now?".into(),
                 decision_options(),
+                epoch,
             )
             .await
     });
@@ -305,6 +308,7 @@ async fn free_form_answer_maps_to_text_choice() {
     let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
 
     let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
     let forward = tokio::spawn(async move {
         runtime
             .handle_decision_request(
@@ -312,6 +316,7 @@ async fn free_form_answer_maps_to_text_choice() {
                 "dec-1".into(),
                 "Deploy now?".into(),
                 decision_options(),
+                epoch,
             )
             .await
     });
@@ -346,6 +351,7 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
         let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
 
         let runtime = rig.runtime.clone();
+        let epoch = runtime.session_cancel_epoch("session-1").await;
         let forward = tokio::spawn(async move {
             runtime
                 .handle_decision_request(
@@ -353,6 +359,7 @@ async fn decline_cancel_and_error_paths_answer_dismissed() {
                     "dec-1".into(),
                     "Deploy now?".into(),
                     decision_options(),
+                    epoch,
                 )
                 .await
         });
@@ -393,6 +400,7 @@ async fn session_cancel_dismisses_pending_elicitation() {
         .insert("session-1".into(), Arc::clone(&session));
 
     let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
     let forward = tokio::spawn(async move {
         runtime
             .handle_decision_request(
@@ -400,6 +408,7 @@ async fn session_cancel_dismisses_pending_elicitation() {
                 "dec-1".into(),
                 "Deploy now?".into(),
                 decision_options(),
+                epoch,
             )
             .await
     });
@@ -480,6 +489,8 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
 
     let runtime = rig.runtime.clone();
     let runtime_for_b = rig.runtime.clone();
+    let epoch_a = runtime.session_cancel_epoch("session-a").await;
+    let epoch_b = runtime_for_b.session_cancel_epoch("session-b").await;
     let forward_a = tokio::spawn(async move {
         runtime
             .handle_decision_request(
@@ -487,6 +498,7 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 "dec-a".into(),
                 "Deploy A?".into(),
                 decision_options(),
+                epoch_a,
             )
             .await
     });
@@ -497,6 +509,7 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
                 "dec-b".into(),
                 "Deploy B?".into(),
                 decision_options(),
+                epoch_b,
             )
             .await
     });
@@ -534,4 +547,49 @@ async fn session_cancel_leaves_other_sessions_elicitation_pending() {
         .expect("session-b elicitation must survive session-a cancel")
         .unwrap()
         .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn decision_spawned_before_cancel_never_elicits_after_it() {
+    // Regression (PR review id 4899506120): the event loop captures the
+    // session's cancel epoch before spawning the forwarding task. If a
+    // session/cancel or turn teardown lands before that task reaches
+    // registration, the stale epoch is refused: the client never sees the
+    // elicitation and the daemon decision is answered dismissed instead of
+    // hanging on a question that can no longer matter.
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Dismissed);
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+
+    // The epoch the spawn would capture, then the cancel bumps it before the
+    // task runs.
+    let stale_epoch = rig.runtime.session_cancel_epoch("session-1").await;
+    rig.runtime.cancel_pending_requests("session-1").await;
+
+    let runtime = rig.runtime.clone();
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Deploy now?".into(),
+                decision_options(),
+                stale_epoch,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("stale-epoch decision must resolve, not hang")
+        .unwrap()
+        .unwrap();
+    let output = rig.drained_output();
+    assert!(
+        !output.contains("elicitation/create"),
+        "a decision spawned before the cancel must not elicit after it, got: {output}"
+    );
 }

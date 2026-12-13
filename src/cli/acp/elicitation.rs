@@ -12,7 +12,33 @@ pub(super) type PendingResponse = Result<Value, (i64, String)>;
 /// for the client's response.
 type PendingRequestEntry = (String, oneshot::Sender<PendingResponse>);
 
-pub(super) type PendingRequestMap = Arc<Mutex<HashMap<Value, PendingRequestEntry>>>;
+/// Cancel epochs per session, bumped by every `cancel_pending_requests` call.
+/// Shares the `pending_requests` mutex so the epoch check in `write_request`
+/// and the cancel scan cannot interleave.
+#[derive(Default)]
+pub(super) struct PendingRequests {
+    requests: HashMap<Value, PendingRequestEntry>,
+    cancelled_epochs: HashMap<String, u64>,
+    next_epoch: u64,
+}
+
+impl PendingRequests {
+    /// Epoch a new request for `session_id` would register under.
+    fn epoch(&self, session_id: &str) -> u64 {
+        self.cancelled_epochs.get(session_id).copied().unwrap_or(0)
+    }
+
+    /// Mark the session cancelled; later registrations under an older epoch
+    /// are refused while a fresh epoch value is handed out.
+    fn bump_epoch(&mut self, session_id: &str) -> u64 {
+        self.next_epoch += 1;
+        let epoch = self.next_epoch;
+        self.cancelled_epochs.insert(session_id.to_string(), epoch);
+        epoch
+    }
+}
+
+pub(super) type PendingRequestMap = Arc<Mutex<PendingRequests>>;
 
 /// The `clientCapabilities.elicitation.form` flag from an `initialize`
 /// payload: ACP v1 requires `form` to be present and non-null.
@@ -99,6 +125,7 @@ impl AcpRuntime {
         request_id: String,
         question: String,
         options: Vec<crate::protocol::DecisionOption>,
+        epoch: u64,
     ) -> Result<()> {
         if !self.elicitation_form() {
             self.send_decision_response(
@@ -152,7 +179,7 @@ impl AcpRuntime {
             },
         });
         let response = match self
-            .write_request("elicitation/create", params, &session.session_id)
+            .write_request_for_epoch("elicitation/create", params, &session.session_id, epoch)
             .await
         {
             Ok(receiver) => receiver,
@@ -219,7 +246,7 @@ impl AcpRuntime {
         let Some(response) = message.response() else {
             return false;
         };
-        let sender = self.pending_requests.lock().await.remove(id);
+        let sender = self.pending_requests.lock().await.requests.remove(id);
         let Some((_, sender)) = sender else {
             return false;
         };
@@ -231,19 +258,30 @@ impl AcpRuntime {
     }
 
     /// Send a JSON-RPC request and register the oneshot that receives its
-    /// response. Dropping the receiver cancels the pending entry.
-    pub(super) async fn write_request(
+    /// response. Dropping the receiver cancels the pending entry. A decision
+    /// forwarded for `epoch` (captured when its task was spawned) is refused
+    /// when the session was cancelled after that spawn, so the question is
+    /// answered dismissed instead of appearing after the session or turn
+    /// ended. Registration and the epoch check share the pending map's mutex,
+    /// closing the race against a concurrent `cancel_pending_requests`.
+    pub(super) async fn write_request_for_epoch(
         &self,
         method: &str,
         params: Value,
         session_id: &str,
+        epoch: u64,
     ) -> Result<oneshot::Receiver<PendingResponse>> {
         let id = Value::from(self.next_request_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
-        self.pending_requests
-            .lock()
-            .await
-            .insert(id.clone(), (session_id.to_string(), tx));
+        {
+            let mut pending = self.pending_requests.lock().await;
+            if pending.epoch(session_id) != epoch {
+                anyhow::bail!("session {session_id} was cancelled before the request was sent");
+            }
+            pending
+                .requests
+                .insert(id.clone(), (session_id.to_string(), tx));
+        }
 
         self.write_value(json!({
             "jsonrpc": "2.0",
@@ -255,16 +293,26 @@ impl AcpRuntime {
         Ok(rx)
     }
 
+    /// Current cancel epoch for `session_id`; a decision task spawned now
+    /// captures this value and is refused if it changes before registration.
+    pub(super) async fn session_cancel_epoch(&self, session_id: &str) -> u64 {
+        self.pending_requests.lock().await.epoch(session_id)
+    }
+
     /// Cancel the session's pending outbound requests so each waiter can
     /// answer its daemon decision; used on session/cancel and turn teardown
     /// so a client that never replies cannot hang the turn.
     pub(super) async fn cancel_pending_requests(&self, session_id: &str) {
         const JSONRPC_REQUEST_CANCELLED_BY_TURN: i64 = -32800;
+        // Bump the session's cancel epoch first: decision tasks spawned before
+        // this cancel but not yet registered are refused at registration, so
+        // their questions never appear after the session or turn ended.
         // Retain other sessions' entries: only the target session's
         // elicitations are cancelled, each to its own waiter.
         let mut cancelled: Vec<oneshot::Sender<PendingResponse>> = Vec::new();
         let mut pending = self.pending_requests.lock().await;
-        pending.retain(|_, (pending_session, sender)| {
+        pending.bump_epoch(session_id);
+        pending.requests.retain(|_, (pending_session, sender)| {
             if pending_session == session_id {
                 cancelled.push(std::mem::replace(sender, oneshot::channel().0));
                 false
