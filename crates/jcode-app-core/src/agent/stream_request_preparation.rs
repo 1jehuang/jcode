@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Start of the hidden message that carries an agent definition's persona.
+pub(crate) const PERSONA_PREFIX: &str = "<system-reminder>\n# Agent persona:";
+
 impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
@@ -82,6 +85,34 @@ impl Agent {
                     );
                 }
             }
+        }
+        // The native session never sees hidden messages, so an agent persona
+        // would be dropped. Send it with the first task of the session; later
+        // turns rely on the native session keeping it.
+        let persona: Vec<ContentBlock> = if self
+            .session
+            .messages
+            .iter()
+            .any(|m| m.role == Role::Assistant)
+        {
+            Vec::new()
+        } else {
+            self.session
+                .messages
+                .iter()
+                .filter(|m| {
+                    m.role == Role::User
+                        && m.display_role == Some(StoredDisplayRole::System)
+                        && m.content.iter().any(|block| {
+                            matches!(block, ContentBlock::Text { text, .. }
+                                if text.starts_with(PERSONA_PREFIX))
+                        })
+                })
+                .flat_map(|m| m.content.iter().cloned())
+                .collect()
+        };
+        if !persona.is_empty() {
+            task.content.splice(0..0, persona);
         }
         vec![task]
     }
