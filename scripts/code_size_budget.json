@@ -75,7 +75,7 @@
     "crates/jcode-tui/src/tui/app/auth.rs": 3975,
     "crates/jcode-tui/src/tui/app/auth_account_commands.rs": 1256,
     "crates/jcode-tui/src/tui/app/auth_account_picker.rs": 1203,
-    "crates/jcode-tui/src/tui/app/commands.rs": 3636,
+    "crates/jcode-tui/src/tui/app/commands.rs": 3722,
     "crates/jcode-tui/src/tui/app/debug_bench.rs": 1236,
     "crates/jcode-tui/src/tui/app/debug_cmds.rs": 1322,
     "crates/jcode-tui/src/tui/app/helpers.rs": 1669,
