@@ -548,8 +548,12 @@ fn profile_reasoning_efforts_for_model(
             .filter(|(_, rung)| !rung.disabled)
             .map(|(key, _)| key.to_string())
             .collect();
+        // Every rung disabled means the runtime rejects each effort change.
+        // Returning None here would let the client's family-based inference
+        // re-offer a full ladder that always fails; an explicit empty list
+        // advertises no choices instead.
         if efforts.is_empty() {
-            return None;
+            return Some(Vec::new());
         }
         efforts.extend(
             jcode_provider_core::SWARM_EFFORTS
