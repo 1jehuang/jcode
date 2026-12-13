@@ -31,6 +31,7 @@ mod held_network;
 pub(super) use held_network::wait_for_held_network_with;
 pub(super) use held_network::{sync_held_network_wait, wait_for_held_network};
 mod auto_reload_loop_guard;
+mod disconnected_input;
 mod input_dispatch;
 mod key_handling;
 mod latency;
@@ -72,6 +73,10 @@ use session_persistence::{
 use workspace::{handle_workspace_command, handle_workspace_navigation_key};
 
 // Re-export remote input dispatch helpers for sibling modules/tests.
+use disconnected_input::handle_ctrl_kill_to_end;
+#[cfg(test)]
+pub(in crate::tui::app) use disconnected_input::handle_disconnected_key;
+pub(super) use disconnected_input::handle_disconnected_key_event;
 #[allow(unused_imports)]
 pub(super) use input_dispatch::{
     apply_remote_transcript_event, apply_transcript_event, begin_remote_send,
@@ -88,21 +93,6 @@ pub(super) use latency::handle_server_event;
 const CONNECTION_MESSAGE_TITLE: &str = "Connection";
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
 const MAX_AUTO_SERVER_RELOADS: u32 = 3;
-
-fn handle_ctrl_kill_to_end(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
-    // Match the local draft semantics before remote navigation can claim Ctrl+K.
-    // Ctrl+Shift+K remains reserved for scrolling.
-    if modifiers.contains(KeyModifiers::CONTROL)
-        && !modifiers.contains(KeyModifiers::SHIFT)
-        && matches!(code, KeyCode::Char('k'))
-        && !app.input.is_empty()
-    {
-        input::delete_input_to_end(app);
-        return true;
-    }
-
-    false
-}
 
 pub(super) enum RemoteEventOutcome {
     Continue,
@@ -560,7 +550,20 @@ pub(super) async fn dispatch_due_remote_retry(
     app: &mut App,
     remote: &mut RemoteConnection,
 ) -> bool {
-    // The remote loop probes on both hints and timeout, alongside input.
+    // Auto-retry can be switched off while a hold is already armed (config.toml
+    // edit, env change, provider profile switch). No event re-evaluates the
+    // flag at that point, so check it on every dispatch tick, before the
+    // deadline gate: a disabled flag restores the held turn on the next tick
+    // instead of keeping it locked until the (possibly minutes-long) deadline
+    // expires.
+    if app.rate_limit_reset.is_some() && !app.effective_auto_retry_enabled() {
+        app.rate_limit_reset = None;
+        if app.rate_limit_pending_message.is_none() {
+            return false;
+        }
+        return super::auto_retry_config::drop_pending_remote_retry(app);
+    }
+
     if !app
         .rate_limit_reset
         .is_some_and(|deadline| Instant::now() >= deadline)
@@ -2124,6 +2127,7 @@ fn handle_disconnected_key_internal(
 
     Ok(())
 }
+
 
 #[cfg(test)]
 #[path = "remote_stall_guard_tests.rs"]
