@@ -160,7 +160,7 @@ async fn prepare_background_dependencies(
             }
             continue;
         }
-        let Some(task) = manager.status(id).await else {
+        let Some(task) = manager.dependency_status(session_id, id).await else {
             if is_new {
                 bail!("Unknown waiting_on background task: {id}");
             }

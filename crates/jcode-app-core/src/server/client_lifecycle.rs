@@ -2311,9 +2311,9 @@ pub(super) async fn handle_client(
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
-                    // Stop/status must remain available while a loop's model or
-                    // tool turn owns the Agent mutex.
-                    if let Some(result) = super::runtime_ssh_loops::control(&client_session_id, &command, &args)? {
+                    let loop_busy = super::runtime_ssh_loops::handles(&command)
+                        && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
+                    if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {
                         return Ok(result);
                     }
                     // Supplemental SSH/cloud commands intentionally precede the shared
@@ -2323,8 +2323,7 @@ pub(super) async fn handle_client(
                         || super::runtime_ssh_accounts::handles(&command)
                         || super::runtime_ssh_host::handles(&command)
                     {
-                        if super::runtime_ssh_loops::handles(&command)
-                            && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id)) {
+                        if loop_busy {
                             anyhow::bail!("Session is busy. Stop/status are available now. Start or resume after the current turn.");
                         }
                         let mut guard = agent.try_lock().map_err(|_| anyhow::anyhow!("Session is busy. Retry this command after the current turn."))?;

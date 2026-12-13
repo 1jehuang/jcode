@@ -34,6 +34,10 @@ struct LoopState {
     policy: todo::followup::FollowUpPolicy,
     turns: u64,
     last_notice: Option<String>,
+    /// When the model was last flagged for sync wait. The model-facing window
+    /// restarts here so each flag needs a fresh bad stretch. The TUI row does
+    /// not reset.
+    sync_wait_flagged_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Default for LoopState {
@@ -49,6 +53,7 @@ impl Default for LoopState {
             policy: todo::followup::FollowUpPolicy::new(false),
             turns: 0,
             last_notice: None,
+            sync_wait_flagged_at: None,
         }
     }
 }
@@ -124,7 +129,7 @@ fn read_state(path: &Path) -> Result<LoopState> {
 }
 
 /// Initialize daemon continuation once for any session. Never re-arm an explicit
-/// /poke off or reset persisted retry budgets when another client attaches.
+/// /poke off or reset completion gates when another client attaches.
 pub(super) fn initialize_remote_session(session_id: &str, enabled: bool) -> Result<()> {
     let _lock = state_lock().lock().unwrap_or_else(|p| p.into_inner());
     let path = state_path(session_id)?;
@@ -223,6 +228,23 @@ fn status_result(session_id: &str, state: &LoopState) -> Result<(Value, String)>
     Ok((data.clone(), serde_json::to_string_pretty(&data)?))
 }
 
+fn is_poke_restart(args: &[String]) -> bool {
+    args.is_empty() || matches!(args, [action] if matches!(action.as_str(), "continue" | "resume"))
+}
+
+/// A busy session can arm continuation, but must not dispatch a second turn.
+pub(super) fn control_for_turn(
+    session_id: &str,
+    command: &str,
+    args: &[String],
+    busy: bool,
+) -> Result<Option<(Value, String)>> {
+    if busy && command == "poke" && is_poke_restart(args) {
+        return control(session_id, command, &["on".into()]);
+    }
+    control(session_id, command, args)
+}
+
 /// Status and stop do not need the Agent mutex. A user can disarm a loop while
 /// its current model/tool turn is running. Stopping never cancels unrelated work.
 pub(super) fn control(
@@ -253,7 +275,9 @@ pub(super) fn control(
             if let Some(workflow) = state.workflow.as_mut() {
                 workflow.active = true;
             }
-            let message = "Daemon auto-poke enabled. Continuation will be checked at the next turn boundary. Use /poke to continue now.".to_string();
+            let message =
+                "Daemon auto-poke enabled. Continuation will be checked at the next turn boundary."
+                    .to_string();
             state.last_notice = Some(message.clone());
             let data = status_data(session_id, state)?;
             Ok(Some((data, message)))
@@ -368,11 +392,7 @@ pub(super) async fn execute(
         return Ok((data, message));
     }
     if command == "poke" {
-        if !args.is_empty()
-            && args != ["on".to_string()]
-            && args != ["continue".to_string()]
-            && args != ["resume".to_string()]
-        {
+        if !is_poke_restart(args) {
             bail!("Usage: /poke [on|off|status|continue]");
         }
         return update_state(&session_id, |state| {
@@ -461,9 +481,11 @@ const SYNC_WAIT_IDLE_GAP_MS: u64 = 10 * 60 * 1000;
 pub(super) fn recent_sync_wait(
     messages: &[crate::session::StoredMessage],
     now: chrono::DateTime<chrono::Utc>,
+    since: Option<chrono::DateTime<chrono::Utc>>,
 ) -> todo::sync_wait::SyncWaitSample {
     use crate::message::ContentBlock;
-    let cutoff = now - chrono::Duration::seconds(SYNC_WAIT_WINDOW_SECS);
+    let window_start = now - chrono::Duration::seconds(SYNC_WAIT_WINDOW_SECS);
+    let cutoff = since.map_or(window_start, |since| since.max(window_start));
     let mut tool_names = std::collections::HashMap::new();
     let mut sample = todo::sync_wait::SyncWaitSample::default();
     let mut previous: Option<chrono::DateTime<chrono::Utc>> = None;
@@ -496,6 +518,49 @@ pub(super) fn recent_sync_wait(
         }
     }
     sample
+}
+
+/// Independent of todo follow-ups: when recent work is dominated by tool
+/// waits, queue a visible system note for the model and restart the window.
+fn maybe_flag_sync_wait(
+    agent: &Agent,
+    session_id: &str,
+    snapshot: &todo::followup::TodoSnapshot,
+    event_tx: &mpsc::UnboundedSender<ServerEvent>,
+) -> Result<()> {
+    let now = chrono::Utc::now();
+    let imbalanced = todo::throughput::imbalance_nudge(&snapshot.todos).is_some();
+    let flagged = update_state(session_id, |state| {
+        let sample = recent_sync_wait(agent.messages(), now, state.sync_wait_flagged_at);
+        let note = todo::sync_wait::sync_wait_nudge(&sample, imbalanced);
+        if note.is_some() {
+            state.sync_wait_flagged_at = Some(now);
+        }
+        Ok(note.map(|note| (note, sample)))
+    })?;
+    let Some((note, sample)) = flagged else {
+        return Ok(());
+    };
+    let pct = sample.percent().unwrap_or(0);
+    let _ = event_tx.send(ServerEvent::Notification {
+        from_session: "runtime".into(),
+        from_name: Some("sync wait".into()),
+        notification_type: crate::protocol::NotificationType::Message {
+            scope: Some("runtime".into()),
+            channel: None,
+            tldr: None,
+        },
+        message: format!(
+            "⏳ Sync wait flag injected: {pct}% of recent working time spent waiting on tools."
+        ),
+    });
+    agent.queue_soft_interrupt(
+        note,
+        Vec::new(),
+        false,
+        jcode_agent_runtime::SoftInterruptSource::System,
+    );
+    Ok(())
 }
 
 fn snapshot(session_id: &str) -> Result<todo::followup::TodoSnapshot> {
@@ -561,6 +626,25 @@ fn next_followup(
     decision
 }
 
+// Returning the error ends this dispatch. It is not a /poke off command:
+// preserve both the user's preference and any concurrent pause or stop.
+fn record_followup_error(state: &mut LoopState, error: &dyn std::fmt::Display) {
+    if let Some(workflow) = state.workflow.as_mut() {
+        if !workflow.active {
+            return;
+        }
+        workflow.active = false;
+        state.last_notice = Some(format!(
+            "Paused after runtime error: {error}. Use /{} resume after recovery.",
+            workflow.kind
+        ));
+    } else if state.poke_enabled {
+        state.last_notice = Some(format!(
+            "Follow-up failed: {error}. Auto-poke remains enabled for the next successful turn."
+        ));
+    }
+}
+
 fn publish_skip(session_id: &str, event_tx: &mpsc::UnboundedSender<ServerEvent>, notice: String) {
     crate::logging::info(&format!(
         "Remote continuation paused for session {session_id}: {notice}"
@@ -601,9 +685,7 @@ pub(super) async fn run_reserved_followups(
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
     initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
-    // Bound retries by unchanged todo state, not total productive turns. A long
-    // cloud campaign can legitimately make progress across hundreds of turns.
-    // The persisted policy still limits no-progress retries and quality gates.
+    // Actionable todos can continue indefinitely. Recheck controls and shutdown each turn.
     loop {
         let mut snapshot = snapshot(&session_id)?;
         if agent.graceful_shutdown_signal().is_set() {
@@ -621,6 +703,7 @@ pub(super) async fn run_reserved_followups(
             }
             return Ok(());
         }
+        maybe_flag_sync_wait(agent, &session_id, &snapshot, &event_tx)?;
         snapshot.running_workers = snapshot
             .todos
             .iter()
@@ -646,7 +729,6 @@ pub(super) async fn run_reserved_followups(
                 })
                 .map(|task| task.task_id),
         );
-        snapshot.sync_wait = Some(recent_sync_wait(agent.messages(), chrono::Utc::now()));
         let current_todo_fp = todo_fingerprint(&session_id);
         let now_secs = now_unix_secs();
         let decision = update_state(&session_id, |state| {
@@ -679,8 +761,7 @@ pub(super) async fn run_reserved_followups(
             "AUTO_POKE_DECISION owner=daemon session={session_id} action=continue kind={:?}",
             followup.kind
         ));
-        // Persisted budgets are committed before the request. A daemon restart
-        // cannot turn a failing continuation into an unlimited retry loop.
+        // Completion gate state is committed before dispatch so it survives reloads.
         // A server-owned continuation is generated work, never a person's prompt.
         crate::hooks::set_pending_prompt_origin(&session_id, crate::hooks::PromptOrigin::Auto);
         let result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
@@ -702,14 +783,7 @@ pub(super) async fn run_reserved_followups(
         .await;
         if let Err(error) = &result {
             update_state(&session_id, |state| {
-                state.policy.disable();
-                state.poke_enabled = false;
-                if let Some(workflow) = state.workflow.as_mut() {
-                    workflow.active = false;
-                }
-                state.last_notice = Some(format!(
-                    "Paused after runtime error: {error}. Use /poke or /improve resume after recovery."
-                ));
+                record_followup_error(state, error);
                 Ok(())
             })?;
         }

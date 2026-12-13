@@ -155,6 +155,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::public("/goals", "Legacy alias for /initiatives"),
     RegisteredCommand::public("/swarm", "Toggle swarm feature"),
+    RegisteredCommand::public("/loop", "Repeat current task for <hours> | status | stop"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
     RegisteredCommand::public("/context", "Show the full session context snapshot"),
     RegisteredCommand::public(
@@ -842,9 +843,11 @@ impl App {
         }
 
         if prefix.starts_with("/effort ") {
-            let efforts = [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
-            ];
+            let efforts = if self.is_remote {
+                self.remote_available_efforts()
+            } else {
+                self.provider.available_efforts()
+            };
             return self.rank_suggestions(
                 input,
                 efforts
@@ -982,19 +985,28 @@ impl App {
                 "/account openai effort".into(),
                 "Set OpenAI reasoning effort preference",
             ));
-            if let Ok(accounts) = crate::auth::claude::list_accounts() {
-                for account in accounts {
+            let accounts =
+                super::auth::account_targets(self.is_remote || crate::tui::is_ssh_remote());
+            let tags: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    (
+                        account.provider,
+                        crate::auth::account_store::masked_account_name(account.email.as_deref()),
+                    )
+                })
+                .collect();
+            for (provider, tag) in &tags {
+                if tag.contains('@')
+                    && tags
+                        .iter()
+                        .filter(|(p, t)| p == provider && t == tag)
+                        .count()
+                        == 1
+                {
                     suggestions.push((
-                        format!("/account claude switch {}", account.label),
-                        "Switch to this Claude account",
-                    ));
-                }
-            }
-            if let Ok(accounts) = crate::auth::codex::list_accounts() {
-                for account in accounts {
-                    suggestions.push((
-                        format!("/account openai switch {}", account.label),
-                        "Switch to this OpenAI account",
+                        format!("/account {provider} switch {tag}"),
+                        "Switch to this saved account",
                     ));
                 }
             }

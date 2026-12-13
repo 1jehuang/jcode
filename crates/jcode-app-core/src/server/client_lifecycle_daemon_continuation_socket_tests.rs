@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicUsize;
 #[derive(Clone)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
+    session: Arc<std::sync::OnceLock<String>>,
     continuation_started: Arc<tokio::sync::Notify>,
     release_continuation: Arc<tokio::sync::Notify>,
 }
@@ -20,6 +21,9 @@ impl Provider for ContinuationProvider {
         _: Option<&str>,
     ) -> Result<EventStream> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 12 {
+            crate::todo::save_todos(self.session.get().unwrap(), &[])?;
+        }
         if call == 1 {
             self.continuation_started.notify_one();
             self.release_continuation.notified().await;
@@ -63,7 +67,7 @@ async fn receive(reader: &mut BufReader<crate::transport::ReadHalf>) -> ServerEv
 }
 
 #[tokio::test]
-async fn ordinary_socket_auto_poke_is_bounded_and_has_one_final_done() {
+async fn ordinary_socket_auto_poke_exceeds_ten_and_has_one_final_done() {
     continuation_socket_workflow(false).await;
 }
 
@@ -77,6 +81,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     let home = IsolatedReloadRecoveryEnv::new();
     let provider = ContinuationProvider {
         calls: Arc::new(AtomicUsize::new(0)),
+        session: Default::default(),
         continuation_started: Arc::new(tokio::sync::Notify::new()),
         release_continuation: Arc::new(tokio::sync::Notify::new()),
     };
@@ -147,6 +152,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     .await;
     while !matches!(receive(&mut reader).await, ServerEvent::Done { id: 1 }) {}
     let session_id = sessions.read().await.keys().next().unwrap().clone();
+    provider.session.set(session_id.clone()).unwrap();
     let mut observer = if disable_from_observer {
         let (task, mut reader, mut writer) = connect();
         send(&mut writer, json!({"type":"subscribe","id":10,"target_session_id":session_id,"working_dir":home._home.path()})).await;
@@ -179,14 +185,12 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     .expect("ordinary client did not get daemon-owned continuation");
     // Drain the real wire while the second model request is held open. A Done
     // from the initial turn would be a premature terminal, even if more follows.
-    let limit = crate::todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS;
-    let countdown = format!("Auto-poke 1/{limit}: {} left", limit - 1);
-    let mut saw_countdown = false;
+    let mut saw_notice = false;
     let before_release = tokio::time::timeout(Duration::from_millis(150), async {
         loop {
             let event = receive(&mut reader).await;
             if let ServerEvent::Notification { message, .. } = &event {
-                saw_countdown |= message.contains(&countdown);
+                saw_notice |= message.contains("/poke off") && !message.contains("left");
             }
             assert!(
                 !matches!(event, ServerEvent::Done { id: 2 }),
@@ -200,10 +204,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     })
     .await;
     assert!(before_release.is_err());
-    assert!(
-        saw_countdown,
-        "missing continuation countdown on the socket"
-    );
+    assert!(saw_notice, "missing continuation notice on the socket");
 
     if let Some((_, observer_reader, observer_writer)) = observer.as_mut() {
         send(
@@ -238,11 +239,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         }
     }
     assert_eq!(saw_off_notice, disable_from_observer);
-    let expected = if disable_from_observer {
-        2
-    } else {
-        1 + usize::from(crate::todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS)
-    };
+    let expected = if disable_from_observer { 2 } else { 1 + 12 };
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
     // An ordered protocol barrier detects queued duplicate terminals without
     // relying on a sleep or racing the daemon's final event publication.

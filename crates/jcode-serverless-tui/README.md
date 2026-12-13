@@ -18,7 +18,7 @@ The actual subtotal spans consecutive non-estimated reporting periods from START
 
 The header's `Runtime` identifies the gateway answering the status request. The session column `RUNTIME/CLIENT` pairs the gateway that accepted its last turn with the submitting client version, in that order (for example, `1.4.0/1.5.0`). Either half can independently be `-`. Only semantic versions are displayed. A legacy record containing only a commit hash shows `-` for that side. `PLAN TITLE` is the session plan title when supplied, not a summary inferred from the prompt. These values are diagnostic metadata, never proof of identity or authorization. Missing or unreported values show `-`. The version and plan columns are hidden below 74 terminal columns to avoid wrapping. `CPU% DISK` (150+ columns) is the session's executor CPU as a share of host vCPU over the last 10s window, plus its session file size. It is partial attribution: shared RSS, I/O waits and remote workers are not assignable to a session.
 
-The `EXEC ENV` column labels the last observed selected worker `[local]` when it belongs to the submitting client, or `[remote]` when it belongs to another environment. If locality is unknown, the dashboard shows just the worker name. `-` means no named worker was reported.
+`RUNTIME` shows `serverless` for gateway sessions, independently of where tools execute. The `EXEC ENV` column labels the last observed selected worker `[local]` when it belongs to the submitting client, or `[remote]` when it belongs to another environment. If locality is unknown, the dashboard shows just the worker name. `-` means no named worker was reported.
 
 Session status: working is green, idle is yellow, connected with unknown activity is cyan, closed is gray (red when its last turn failed or it accepted prompts but no turn ever completed), and offline with unknown close time is red.
 
@@ -32,3 +32,7 @@ Press `u` for Accounts. Remaining/total hours and subscription come from the ten
 ## Viewing a session
 
 Press Enter on a row in Sessions, Accounts or Environments to open that session in `jcode replay`, the full read-only jcode TUI. Quit the replay with `q` to return to the dashboard. The transcript comes from the gateway's admin-only `GET /v1/admin/session/<tenant>/<session>`, which always requires a configured admin token. Common pasted credentials (`jck_live_`, `sk-`, `ghp_`, `AKIA` and similar) are masked before the file is written. The temporary copy is private to the user and deleted when the replay exits. Sessions that never saved a reply show an error in the header instead.
+
+## Onboarding dashboard
+
+`jcode-onboarding-tui` is the same binary launched under an onboarding name (or `jcode-serverless-tui --onboarding`). `scripts/update_serverless_dashboard.sh` installs it as a symlink, and `jcode-onboarding-dashboard.desktop` launches it. It shows only onboarding: people on the left (stuck first, then logged in with no prompt, then done), the selected person's full timeline on the right. `h/l` filters by state, `j/k` moves, `tab` focuses the timeline for scrolling, and Enter opens that person's latest onboarding session in `jcode replay`. It skips the AWS host, billing and history pollers.

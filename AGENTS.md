@@ -39,15 +39,22 @@
   test, and integrate that contribution regardless of author status. Do not pull
   in unrelated branches or merge a PR without user authorization.
 
-## Deploy to make changes live
+## Deploy every hosted change as you go
 
-- When a change only takes effect once deployed (for example the serverless
-  gateway at `runtime.jcode.sh`, the auth proxy, workers, or other hosted
-  services), deploy it yourself after it is tested and pushed. Do not ask the
-  user for permission and do not stop at "needs a redeploy". Verify the live
-  service afterwards (health check, version, or the actual behavior).
-- Still never interrupt in-flight production turns or destroy durable data to
-  deploy. Prefer the service's graceful reload path.
+- **A hosted change is not done until it is live and verified.** After testing
+  and pushing each change, deploy it to every affected production service,
+  including the gateway at `runtime.jcode.sh`, auth proxy, and workers. This
+  includes changes in shared crates. You have standing permission to deploy.
+  Do not wait for a release, a separate request, or the end of the task.
+- Use rolling updates. For the gateway, follow `docs/SERVERLESS.md`: health-check
+  the new generation before routing new connections to it, then drain the old
+  generation. Never interrupt in-flight turns or destroy durable data.
+- Verify the live revision contains the change and the service is healthy.
+  Exercise the changed behavior when feasible. If another rollout already
+  shipped the change, verify it rather than deploying an older build.
+- Report the live revision and checks. If deployment fails, work through the
+  failure or roll back safely. If still blocked, report the specific blocker
+  and what is live. Do not call an undeployed fix complete.
 
 ## Provider model discovery
 

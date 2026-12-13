@@ -3,23 +3,10 @@ use super::*;
 
 pub(super) fn refresh_cached_oauth_activity(reports: &mut [ProviderUsage]) {
     for report in reports {
-        let prefix = if report.provider_name.starts_with("Anthropic") {
-            "claude:oauth:"
-        } else if report.provider_name.starts_with("OpenAI") {
-            "openai:oauth:"
-        } else {
+        // Two different logins may have identical masked addresses.
+        let Some(source_key) = report.oauth_source_key.clone() else {
             continue;
         };
-        // attach_activity supplies the stable account identity. Never infer it
-        // from a masked email or display label, and leave API-key reports alone.
-        let Some((_, label)) = report
-            .extra_info
-            .iter()
-            .find(|(key, _)| key == "Account label")
-        else {
-            continue;
-        };
-        let source_key = format!("{prefix}{label}");
         attach_activity(report, &source_key);
     }
 }

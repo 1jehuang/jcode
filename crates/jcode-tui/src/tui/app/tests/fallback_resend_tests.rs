@@ -73,6 +73,15 @@ fn test_remote_fallback_offer_accept_stages_switch_and_resends() {
     rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
     assert!(app.pending_fallback_resend.is_none());
     assert!(app.is_processing, "resend should start a new turn");
+    assert_eq!(
+        app.display_messages()
+            .iter()
+            .filter(|m| m
+                .content
+                .contains("Retrying your message after switching routes"))
+            .count(),
+        1
+    );
     assert!(matches!(app.status, ProcessingStatus::Sending));
     let pending = app
         .rate_limit_pending_message
