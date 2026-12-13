@@ -338,7 +338,7 @@ fn split_csi_reports_never_reach_the_composer_through_crossterm() {
     // SAFETY: these descriptors are newly allocated and exclusively owned.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",
