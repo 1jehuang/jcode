@@ -518,3 +518,43 @@ async fn recovery_rejects_foreign_and_completed_checkpoints_before_execution() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!ctx.store().root().exists());
 }
+
+#[test]
+fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
+    let root = tempfile::tempdir().unwrap();
+    let a = context(root.path());
+    let b = TenantContext::remote(
+        TenantId::remote("other").unwrap(),
+        root.path(),
+        "unused",
+        SecretString::new("fixture"),
+    )
+    .unwrap();
+    let request: TurnRequest = serde_json::from_str(r#"{"prompt":"hello"}"#).unwrap();
+    let lease_a = handoff::Lease::acquire(&a, "shared").unwrap().unwrap();
+    let lease_b = handoff::Lease::acquire(&b, "shared").unwrap().unwrap();
+    let secret = serde_json::json!({"owner":"a"});
+    let token = lease_a
+        .publish("turn", &request, secret.clone(), None)
+        .unwrap();
+    let path = "handoffs/shared.json";
+    let bytes = a.store().read_scoped(path).unwrap();
+    b.store().replace_scoped(path, &bytes).unwrap();
+    assert!(lease_b.admit("turn", &request, Some(&token)).is_err());
+    assert_eq!(b.store().read_scoped(path).unwrap(), bytes);
+    let mut stale: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    stale["expires"] = 0.into();
+    let stale = serde_json::to_vec(&stale).unwrap();
+    b.store().replace_scoped(path, &stale).unwrap();
+    assert!(lease_b.admit("new", &request, None).is_err());
+    assert_eq!(b.store().read_scoped(path).unwrap(), stale);
+    assert_eq!(
+        lease_a
+            .admit("turn", &request, Some(&token))
+            .unwrap()
+            .unwrap()
+            .0,
+        secret
+    );
+    assert!(lease_a.admit("turn", &request, Some(&token)).is_err());
+}

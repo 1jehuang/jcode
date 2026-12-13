@@ -58,6 +58,7 @@ struct State {
 }
 struct Room {
     root: String,
+    store: jcode_serverless::TenantStore,
     path: PathBuf,
     _lease: std::fs::File,
     state: Mutex<State>,
@@ -96,23 +97,16 @@ impl Hub {
             return Ok(room);
         }
         rooms.retain(|_, v| v.strong_count() > 0);
-        let path = ctx.store().resolve(format!("swarms/{session}.json"))?;
+        let path = PathBuf::from(format!("swarms/{session}.json"));
         // During rolling deployments an old generation may still own workers.
         // Never mark them interrupted or overwrite their journal while it is live.
-        std::fs::create_dir_all(path.parent().context("swarm path has no parent")?)?;
-        let lease = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_extension("lock"))?;
+        let lease = ctx.store().scoped_lock_file(path.with_extension("lock"))?;
         lease
             .try_lock()
             .context("swarm still running on another gateway generation")?;
-        let mut saved: Snapshot = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Snapshot::default(),
-            Err(e) => return Err(e.into()),
+        let mut saved: Snapshot = match ctx.store().read_optional(&path)? {
+            Some(bytes) => serde_json::from_slice(&bytes)?,
+            None => Snapshot::default(),
         };
         // Never replay a side-effecting turn on restart.
         for member in saved.members.values_mut() {
@@ -144,6 +138,7 @@ impl Hub {
         limits.insert(ctx.tenant_id().clone(), Arc::downgrade(&limit));
         let room = Arc::new(Room {
             root: root.clone(),
+            store: ctx.store().clone(),
             path,
             _lease: lease,
             state: Mutex::new(State {
@@ -243,11 +238,8 @@ fn deliver(queue: &SoftInterruptQueue, content: String) {
 }
 impl Room {
     fn save(&self, state: &State) -> Result<()> {
-        std::fs::create_dir_all(self.path.parent().context("swarm path has no parent")?)?;
-        let tmp = self.path.with_extension("new");
-        std::fs::write(&tmp, serde_json::to_vec(&state.saved)?)?;
-        std::fs::rename(tmp, &self.path)?;
-        Ok(())
+        self.store
+            .replace_scoped(&self.path, &serde_json::to_vec(&state.saved)?)
     }
     fn attach(&self, id: &str, queue: SoftInterruptQueue) -> Result<()> {
         let mut state = self

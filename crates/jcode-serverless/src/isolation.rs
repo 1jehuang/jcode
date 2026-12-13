@@ -28,3 +28,31 @@ pub fn turn_key(tenant: &str, session: &str, token: &str) -> (String, String, St
 pub fn owns_session(tenant: &str, session: &str, saved_tenant: &str, saved_session: &str) -> bool {
     tenant == saved_tenant && session == saved_session
 }
+
+/// Only the lease owner can discard expired state or redeem a receipt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Handoff {
+    Reject,
+    DiscardExpired,
+    Resume,
+}
+
+pub fn handoff(
+    owner_matches: bool,
+    expired: bool,
+    same_turn: bool,
+    receipt_matches: Option<bool>,
+    request_matches: bool,
+) -> Handoff {
+    if !owner_matches {
+        return Handoff::Reject;
+    }
+    if expired {
+        if receipt_matches.is_none() && !same_turn {
+            return Handoff::DiscardExpired;
+        }
+    } else if same_turn && receipt_matches == Some(true) && request_matches {
+        return Handoff::Resume;
+    }
+    Handoff::Reject
+}

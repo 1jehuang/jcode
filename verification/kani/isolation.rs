@@ -73,3 +73,25 @@ fn hosted_worker_keys_preserve_scope() {
     assert!(separator == "::", "worker separator");
     assert!(std::ptr::eq(suffix, session), "worker session suffix");
 }
+
+#[kani::proof]
+fn hosted_handoff_only_consumes_owned_state() {
+    use policy::Handoff;
+    let owner: bool = kani::any();
+    let expired: bool = kani::any();
+    let same_turn: bool = kani::any();
+    let receipt: Option<bool> = kani::any();
+    let request: bool = kani::any();
+    let decision = policy::handoff(owner, expired, same_turn, receipt, request);
+    assert_eq!(
+        decision == Handoff::Resume,
+        owner && !expired && same_turn && receipt == Some(true) && request
+    );
+    assert_eq!(
+        decision == Handoff::DiscardExpired,
+        owner && expired && !same_turn && receipt.is_none()
+    );
+    if !owner {
+        assert_eq!(decision, Handoff::Reject);
+    }
+}

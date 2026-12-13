@@ -1,16 +1,21 @@
 //! Hosted Unix scoped I/O. Trust the service-configured base, not its children.
 use super::TenantStore;
+use rustix::fs::{AtFlags, renameat, unlinkat};
 use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
 impl TenantStore {
     /// `path` has already passed `resolve`. Pin each directory and check the
     /// opened leaf before reading or truncating, never reopen it by pathname.
-    pub(super) fn open_hosted(&self, path: &Path, write: bool) -> io::Result<File> {
+    fn pinned_parent<'a>(&self, path: &'a Path, write: bool) -> io::Result<(File, &'a OsStr)> {
         let invalid = || io::Error::new(ErrorKind::InvalidInput, "invalid hosted store path");
+        if path == self.root {
+            return Err(invalid());
+        }
         let base = self
             .root
             .parent()
@@ -41,8 +46,14 @@ impl TenantStore {
             }
             dir = openat(&dir, name, directory, Mode::empty())?;
         }
+        Ok((File::from(dir), leaf))
+    }
+
+    pub(super) fn open_hosted(&self, path: &Path, write: bool) -> io::Result<File> {
+        let (dir, leaf) = self.pinned_parent(path, write)?;
+        let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let access = if write {
-            OFlags::WRONLY | OFlags::CREATE
+            OFlags::RDWR | OFlags::CREATE
         } else {
             OFlags::RDONLY
         };
@@ -62,6 +73,34 @@ impl TenantStore {
         }
         Ok(file)
     }
+
+    pub(super) fn unlink_hosted(&self, path: &Path) -> io::Result<()> {
+        let (dir, leaf) = self.pinned_parent(path, false)?;
+        unlinkat(&dir, leaf, AtFlags::empty())?;
+        dir.sync_all()
+    }
+
+    pub(super) fn replace_hosted(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let (dir, leaf) = self.pinned_parent(path, true)?;
+        let tmp = format!(".snapshot-{}", uuid::Uuid::new_v4());
+        let mut file = File::from(openat(
+            &dir,
+            tmp.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?);
+        let result = (|| -> io::Result<()> {
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            renameat(&dir, tmp.as_str(), &dir, leaf)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
+        }
+        result?;
+        dir.sync_all()
+    }
 }
 
 #[cfg(test)]
@@ -69,6 +108,25 @@ mod tests {
     use super::*;
     use crate::TenantId;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn scoped_snapshot_lock_and_consume_never_follow_a_foreign_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let store =
+            |id| TenantStore::for_tenant(root.path(), TenantId::remote(id).unwrap()).unwrap();
+        let a = store("a");
+        let b = store("b");
+        let rel = "handoffs/shared.json";
+        b.replace_scoped(rel, b"private").unwrap();
+        std::fs::create_dir(a.root()).unwrap();
+        symlink(b.root().join("handoffs"), a.root().join("handoffs")).unwrap();
+        assert!(a.read_optional(rel).is_err());
+        assert!(a.replace_scoped(rel, b"overwrite").is_err());
+        assert!(a.scoped_lock_file("handoffs/shared.lock").is_err());
+        assert!(a.remove_scoped(rel).is_err());
+        assert!(!b.root().join("handoffs/shared.lock").exists());
+        assert_eq!(b.read_scoped(rel).unwrap(), b"private");
+    }
 
     #[test]
     fn scoped_io_refuses_linked_tenant_directory_ancestor_and_leaf() {

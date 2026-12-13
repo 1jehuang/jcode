@@ -291,7 +291,7 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
-    let Ok(resumed) = lease.admit(ctx, session_id, token, &req, migration.resume.as_deref()) else {
+    let Ok(resumed) = lease.admit(token, &req, migration.resume.as_deref()) else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
@@ -419,7 +419,7 @@ pub(super) async fn handle_live_turn(
             .map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
-                    .publish(ctx, session_id, token, &req, state, result.usage)
+                    .publish(token, &req, state, result.usage)
                     .map_err(|e| ("500 Internal Server Error", e))?,
             );
             return Ok((String::new(), 0, None, None));

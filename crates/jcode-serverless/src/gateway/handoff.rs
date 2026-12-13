@@ -1,9 +1,8 @@
 //! Cooperative rolling upgrade. Never accept a continuation supplied by a client.
 //! The client only carries a one-use receipt for state stored by the old executor.
 use super::*;
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use serde_json::Value;
-use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
@@ -28,20 +27,17 @@ struct Pending {
 /// Different generations share the tenant volume but not their cancellation maps.
 pub(super) struct Lease {
     _lock: std::fs::File,
+    store: crate::TenantStore,
+    session: String,
     path: PathBuf,
 }
 impl Lease {
     /// None means a live owner. Never conflate a storage failure with contention.
     pub fn acquire(ctx: &TenantContext, session: &str) -> Result<Option<Self>> {
         ensure!(valid_session_id(session), "invalid turn scope");
-        let dir = ctx.store().resolve("handoffs")?;
-        std::fs::create_dir_all(&dir)?;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(format!("{session}.lock")))?;
+        let lock = ctx
+            .store()
+            .scoped_lock_file(format!("handoffs/{session}.lock"))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
@@ -49,54 +45,51 @@ impl Lease {
         }
         Ok(Some(Self {
             _lock: lock,
-            path: dir.join(format!("{session}.json")),
+            store: ctx.store().clone(),
+            session: session.to_owned(),
+            path: PathBuf::from(format!("handoffs/{session}.json")),
         }))
     }
     pub fn admit(
         &self,
-        ctx: &TenantContext,
-        session: &str,
         turn: &str,
         request: &TurnRequest,
         token: Option<&str>,
     ) -> Result<Option<(Value, Option<TurnUsage>)>> {
-        let raw = match std::fs::read(&self.path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                ensure!(token.is_none(), "no pending handoff");
-                return Ok(None);
-            }
-            Err(e) => return Err(e.into()),
+        let Some(raw) = self.store.read_optional(&self.path)? else {
+            ensure!(token.is_none(), "no pending handoff");
+            return Ok(None);
         };
         let pending: Pending = serde_json::from_slice(&raw)?;
-        if pending.expires < now_unix_s() {
-            ensure!(token.is_none() && pending.turn != turn, "expired handoff");
-            std::fs::remove_file(&self.path)?;
-            return Ok(None);
-        }
-        let token = token.context("session waiting for handoff")?;
-        ensure!(
-            crate::isolation::owns_session(
-                ctx.tenant_id().as_key(),
-                session,
-                &pending.tenant,
-                &pending.session
-            ) && pending.turn == turn
-                && ct_eq(pending.token.as_bytes(), token.as_bytes())
-                && pending.request.provider == request.provider
-                && pending.request.prompt == request.prompt
-                && serde_json::to_value(&pending.request.context)?
-                    == serde_json::to_value(&request.context)?,
-            "handoff mismatch"
+        let owned = crate::isolation::owns_session(
+            self.store.tenant_id().as_key(),
+            &self.session,
+            &pending.tenant,
+            &pending.session,
         );
+        let expired = pending.expires < now_unix_s();
+        let receipt = token.map(|t| ct_eq(pending.token.as_bytes(), t.as_bytes()));
+        let matches = owned
+            && !expired
+            && receipt == Some(true)
+            && pending.request.provider == request.provider
+            && pending.request.prompt == request.prompt
+            && serde_json::to_value(&pending.request.context)?
+                == serde_json::to_value(&request.context)?;
+        match crate::isolation::handoff(owned, expired, pending.turn == turn, receipt, matches) {
+            crate::isolation::Handoff::Reject => anyhow::bail!("handoff mismatch"),
+            crate::isolation::Handoff::DiscardExpired => {
+                self.store.remove_scoped(&self.path)?;
+                return Ok(None);
+            }
+            crate::isolation::Handoff::Resume => {}
+        }
         // Consume under the exclusive lease before admitting any new side effects.
-        std::fs::remove_file(&self.path)?;
+        self.store.remove_scoped(&self.path)?;
         Ok(Some((pending.state, pending.usage)))
     }
     pub fn publish(
         &self,
-        ctx: &TenantContext,
-        session: &str,
         turn: &str,
         request: &TurnRequest,
         state: Value,
@@ -104,8 +97,8 @@ impl Lease {
     ) -> Result<String> {
         let token = uuid::Uuid::new_v4().to_string();
         let pending = Pending {
-            tenant: ctx.tenant_id().as_key().into(),
-            session: session.into(),
+            tenant: self.store.tenant_id().as_key().into(),
+            session: self.session.clone(),
             turn: turn.into(),
             token: token.clone(),
             expires: now_unix_s() + 120,
@@ -113,13 +106,8 @@ impl Lease {
             state,
             usage,
         };
-        let mut tmp = tempfile::NamedTempFile::new_in(
-            self.path.parent().context("handoff path has no parent")?,
-        )?;
-        serde_json::to_writer(&mut tmp, &pending)?;
-        tmp.flush()?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(&self.path)?;
+        self.store
+            .replace_scoped(&self.path, &serde_json::to_vec(&pending)?)?;
         Ok(token)
     }
 }

@@ -136,6 +136,64 @@ impl TenantStore {
         self.root.join("search")
     }
 
+    /// Open a persistent advisory lock file without truncating its contents.
+    pub fn scoped_lock_file(&self, rel: impl AsRef<Path>) -> Result<std::fs::File> {
+        let path = self.resolve(rel)?;
+        #[cfg(unix)]
+        if !self.tenant_id.is_local() {
+            return Ok(self.open_hosted(&path, true)?);
+        }
+        std::fs::create_dir_all(path.parent().context("missing lock parent")?)?;
+        Ok(std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?)
+    }
+
+    pub fn replace_scoped(&self, rel: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let path = self.resolve(rel)?;
+        anyhow::ensure!(path != self.root, "missing snapshot name");
+        #[cfg(unix)]
+        if !self.tenant_id.is_local() {
+            return Ok(self.replace_hosted(&path, bytes)?);
+        }
+        let parent = path.parent().context("missing snapshot parent")?;
+        std::fs::create_dir_all(parent)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(bytes)?;
+        temp.as_file().sync_all()?;
+        temp.persist(&path)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
+    pub(crate) fn remove_scoped(&self, rel: impl AsRef<Path>) -> Result<()> {
+        let path = self.resolve(rel)?;
+        anyhow::ensure!(path != self.root, "missing filename");
+        #[cfg(unix)]
+        if !self.tenant_id.is_local() {
+            return Ok(self.unlink_hosted(&path)?);
+        }
+        Ok(std::fs::remove_file(path)?)
+    }
+
+    pub fn read_optional(&self, rel: impl AsRef<Path>) -> Result<Option<Vec<u8>>> {
+        match self.read_scoped(rel) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e)
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn write_scoped(&self, rel: impl AsRef<Path>, bytes: &[u8]) -> Result<PathBuf> {
         let path = self.resolve(rel)?;
         #[cfg(unix)]
