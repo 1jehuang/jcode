@@ -47,10 +47,11 @@ impl Agent {
         // session already has, so a definition can only lower that ceiling.
         if let Some(allow) = allow {
             // The ceiling matches exact names, so a broad `mcp` entry is spelled
-            // out as the MCP tools registered right now, and a specific MCP
-            // tool also keeps the `mcp` surface. This happens before the
-            // intersection below, so it never adds a name an existing ceiling
-            // lacks, and MCP tools registered later stay blocked.
+            // out as the MCP tools registered right now. This happens before
+            // the intersection below, so it never adds a name an existing
+            // ceiling lacks, and MCP tools registered later stay blocked. An
+            // exact `mcp__s__t` entry stays exact: it does not bring the `mcp`
+            // management surface along.
             let registered = self.registry.tool_names().await;
             let allow = expand_mcp_names(allow, &registered);
             let mut persisted: Vec<String> = match self.session.tool_allowlist.as_ref() {
@@ -370,22 +371,18 @@ mod durable_error_tests {
     }
 }
 
-/// Spell an agent definition's MCP entries out as exact names: `mcp` stands for
-/// the surface plus every registered `mcp__*` tool, and an exact `mcp__s__t`
-/// keeps the `mcp` surface it is reached through. Other names pass unchanged.
+/// Spell an agent definition's broad `mcp` entry out as exact names: the
+/// surface plus every registered `mcp__*` tool. Every other name, an exact
+/// `mcp__s__t` included, passes unchanged.
 fn expand_mcp_names(allow: &[String], registered: &[String]) -> Vec<String> {
     let mut out = allow.to_vec();
-    for name in allow {
-        if name == "mcp" {
-            out.extend(
-                registered
-                    .iter()
-                    .filter(|tool| tool.starts_with("mcp__"))
-                    .cloned(),
-            );
-        } else if name.starts_with("mcp__") {
-            out.push("mcp".to_string());
-        }
+    if allow.iter().any(|name| name == "mcp") {
+        out.extend(
+            registered
+                .iter()
+                .filter(|tool| tool.starts_with("mcp__"))
+                .cloned(),
+        );
     }
     out
 }

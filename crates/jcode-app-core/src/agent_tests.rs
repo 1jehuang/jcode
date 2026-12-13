@@ -486,10 +486,11 @@ async fn definition_mcp_entries_keep_the_mcp_tools_they_name() {
         .await;
     assert!(!crate::tool::creation_allows(&id, "mcp__server__late"));
 
-    // An exact MCP tool keeps itself and the `mcp` surface, not its siblings.
+    // An exact MCP tool keeps only itself: not its siblings, not the `mcp`
+    // management surface.
     let (_agent, _registry, id) = mcp_agent(None, &["mcp__server__safe"], &[]).await;
     assert!(crate::tool::creation_allows(&id, "mcp__server__safe"));
-    assert!(crate::tool::creation_allows(&id, "mcp"));
+    assert!(!crate::tool::creation_allows(&id, "mcp"));
     assert!(!crate::tool::creation_allows(&id, "mcp__server__danger"));
     assert!(!crate::tool::creation_allows(&id, "bash"));
 }
@@ -509,6 +510,87 @@ async fn definition_mcp_expansion_never_adds_to_an_existing_ceiling() {
         mcp_agent(Some(&["mcp", "mcp__server__safe"]), &["mcp"], &[]).await;
     assert!(crate::tool::creation_allows(&id, "mcp__server__safe"));
     assert!(!crate::tool::creation_allows(&id, "mcp__server__danger"));
+}
+
+async fn mcp_management_leaks(registry: &Registry, id: &str, who: &str) -> Vec<String> {
+    let mut leaks = Vec::new();
+    let ctx = || crate::tool::ToolContext {
+        session_id: id.to_string(),
+        message_id: "m".into(),
+        tool_call_id: uuid::Uuid::new_v4().to_string(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    // Every management action must stop at a policy gate, before any server or
+    // process is touched (the connect command does not exist either way).
+    for input in [
+        serde_json::json!({"action":"connect","server":"x","command":"jcode-no-such-binary-for-test","args":[]}),
+        serde_json::json!({"action":"disconnect","server":"server"}),
+        serde_json::json!({"action":"reload"}),
+        serde_json::json!({"action":"logout","server":"server"}),
+        serde_json::json!({"action":"list"}),
+    ] {
+        match registry.execute("mcp", input.clone(), ctx()).await {
+            Err(err) if err.to_string().contains("is not allowed") => {}
+            other => leaks.push(format!("{who}: {input}: got past the gates: {other:?}")),
+        }
+    }
+    leaks
+}
+
+#[tokio::test]
+async fn exact_mcp_definition_cannot_manage_mcp_servers() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let (agent, registry, id) = mcp_agent(None, &["read", "mcp__server__safe"], &[]).await;
+    // The exact entry does not bring the `mcp` surface along.
+    assert!(!crate::tool::creation_allows(&id, "mcp"));
+    let mut leaks = mcp_management_leaks(&registry, &id, "fresh worker").await;
+    // The named tool is callable by its own name, its siblings are not.
+    let ctx = crate::tool::ToolContext {
+        session_id: id.clone(),
+        message_id: "m".into(),
+        tool_call_id: uuid::Uuid::new_v4().to_string(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    registry
+        .execute("mcp__server__safe", serde_json::json!({}), ctx.clone())
+        .await
+        .unwrap();
+    assert!(
+        registry
+            .execute("mcp__server__danger", serde_json::json!({}), ctx)
+            .await
+            .is_err()
+    );
+
+    // A swarm child of the fresh worker.
+    let child = Session::create(None, None);
+    let child_id = child.id.clone();
+    let _child_agent = Agent::new_with_session(provider.clone(), registry.clone(), child, None);
+    crate::tool::restrict_swarm_child(&id, &child_id).unwrap();
+    leaks.extend(mcp_management_leaks(&registry, &child_id, "swarm child of fresh worker").await);
+
+    // A revived worker: the live policy is gone, only the ceiling is saved.
+    let saved = agent.session.clone();
+    drop(agent);
+    let resumed_id = saved.id.clone();
+    let resumed = Agent::new_with_session(provider.clone(), registry.clone(), saved, None);
+    leaks.extend(mcp_management_leaks(&registry, &resumed_id, "resumed worker").await);
+
+    // A swarm child of the revived worker.
+    let child = Session::create(None, None);
+    let child_id = child.id.clone();
+    let _child_agent = Agent::new_with_session(provider, registry.clone(), child, None);
+    crate::tool::restrict_swarm_child(&resumed_id, &child_id).unwrap();
+    leaks.extend(mcp_management_leaks(&registry, &child_id, "swarm child of resumed worker").await);
+    drop(resumed);
+    assert!(leaks.is_empty(), "{leaks:#?}");
 }
 
 #[tokio::test]
