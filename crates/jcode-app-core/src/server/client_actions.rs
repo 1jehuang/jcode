@@ -6,16 +6,15 @@ pub(super) use notify::{NotifySessionContext, handle_notify_session};
 
 use super::client_lifecycle::process_reserved_message_streaming_mpsc;
 use super::{
-    ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmMember, SwarmState,
-    VersionedPlan, broadcast_swarm_status, fanout_session_event, persist_swarm_state_for,
-    remove_session_channel_subscriptions, remove_session_from_swarm, swarm_id_for_session,
-    truncate_detail, update_member_status,
+    SwarmEvent, SwarmMember, SwarmState, VersionedPlan, broadcast_swarm_status,
+    fanout_session_event, persist_swarm_state_for, remove_session_channel_subscriptions,
+    remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
 };
 use crate::agent::Agent;
-use crate::protocol::{FeatureToggle, NotificationType, ServerEvent};
+use crate::protocol::{FeatureToggle, ServerEvent};
 use crate::session::Session;
 use crate::util::truncate_str;
-use jcode_agent_runtime::{SoftInterruptSource, StreamError};
+use jcode_agent_runtime::StreamError;
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;

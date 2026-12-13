@@ -5,9 +5,7 @@
 //! `Done` would let the task rot there unseen, so the handler answers
 //! `Error` and the ambient runner resumes the dead session headlessly.
 
-use super::super::state::{
-    QueueOutcome, fanout_session_event, queue_soft_interrupt_with_images_for_session,
-};
+use super::super::state::fanout_session_event;
 use super::super::{
     ClientConnectionInfo, SessionAgents, SessionInterruptQueues, SwarmEvent, SwarmMember,
 };

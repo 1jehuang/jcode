@@ -3,7 +3,7 @@
 use super::client_actions::{NotifySessionContext, handle_notify_session};
 use super::debug::ClientConnectionInfo;
 use super::{
-    SessionInterruptQueues, SwarmEvent, SwarmMember, queue_soft_interrupt_for_session,
+    SessionInterruptQueues, SwarmMember, queue_soft_interrupt_for_session,
     register_session_interrupt_queue,
 };
 use crate::agent::Agent;
