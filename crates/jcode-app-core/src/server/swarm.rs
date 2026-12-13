@@ -1977,7 +1977,9 @@ No extra text.\n\nRequest:\n{message}"
 
     let plan_text = {
         let mut agent = agent.lock().await;
-        agent.run_once_capture(&planner_prompt).await?
+        agent
+            .run_once_capture_as(crate::hooks::PromptOrigin::SwarmMessage, &planner_prompt)
+            .await?
     };
 
     let mut tasks = parse_swarm_tasks(&plan_text);
@@ -2027,7 +2029,12 @@ No extra text.\n\nRequest:\n{message}"
 
     let final_output = {
         let mut agent = agent.lock().await;
-        agent.run_once_capture(&integration_prompt).await?
+        agent
+            .run_once_capture_as(
+                crate::hooks::PromptOrigin::SwarmMessage,
+                &integration_prompt,
+            )
+            .await?
     };
 
     log_swarm_lifecycle(
@@ -2068,3 +2075,7 @@ fn parse_swarm_tasks(text: &str) -> Vec<SwarmTaskSpec> {
 #[cfg(test)]
 #[path = "swarm_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "swarm_message_hook_tests.rs"]
+mod message_hook_tests;
