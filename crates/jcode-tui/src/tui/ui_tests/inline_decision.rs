@@ -574,3 +574,25 @@ fn joined_emoji_answer_rows_respect_width_budget() {
         );
     }
 }
+
+/// Leading spaces in the answer draft must survive wrapping: a pasted
+/// indented code block renders with its indentation, matching what Enter
+/// sends, instead of flattening to the left margin.
+#[test]
+fn wrap_preserves_leading_indentation() {
+    let draft = "    let answer = pasted_code();";
+    let rows = crate::tui::ui::inline_ui::wrap_decision_answer_draft(draft, 14);
+    assert!(
+        rows.first().is_some_and(|row| row.starts_with("    ")),
+        "first row must keep the paste's leading spaces: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| unicode_width::UnicodeWidthStr::width(row.as_str()) <= 14),
+        "indentation must not push a row past the width budget: {rows:?}"
+    );
+    // A long unbroken word keeps hard-splitting within the budget.
+    let rows = crate::tui::ui::inline_ui::wrap_decision_answer_draft(&"x".repeat(80), 14);
+    assert!(rows.iter().all(|row| row.len() <= 14));
+    assert_eq!(rows.iter().map(|row| row.len()).sum::<usize>(), 80);
+}

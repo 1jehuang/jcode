@@ -130,9 +130,18 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
         rows.push(paragraph.to_string());
         return;
     }
+    // Splitting on single spaces drops the rest of a leading run, so an
+    // indented paste renders flat here while the composer sends it verbatim.
+    // Keep runs intact and treat only a single space between words as a
+    // break candidate, so leading indentation survives the wrap.
+    let mut pending_spaces = paragraph.len() - paragraph.trim_start_matches(' ').len();
     let mut row = String::new();
     let mut row_width = 0usize;
     for word in paragraph.split(' ') {
+        if word.is_empty() {
+            pending_spaces += 1;
+            continue;
+        }
         let word_width = inline_view_display_width(word);
         if row_width > 0 && row_width + 1 + word_width <= width {
             row.push(' ');
@@ -142,27 +151,34 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
         }
         if row_width > 0 {
             rows.push(std::mem::take(&mut row));
+            row_width = 0;
         }
-        // Fresh row. A word wider than the budget hard-splits at the
-        // exact column limit, like the composer. Splitting walks grapheme
-        // clusters once and measures each with the same width function as
-        // the row budget: joined emoji (ZWJ sequences) measure narrower as
-        // clusters than as raw chars, so per-char bookkeeping used to stop
-        // early and leave an oversized final row. One forward pass keeps
-        // huge pastes linear here in both the height pass and the draw pass.
+        // Fresh row. Pending spaces the split consumed belong here, clamped
+        // by the row budget so a huge indent cannot push the tail out. A word
+        // wider than the remaining budget hard-splits at the exact column
+        // limit, like the composer. Splitting walks grapheme clusters once
+        // and measures each with the same width function as the row budget:
+        // joined emoji (ZWJ sequences) measure narrower as clusters than as
+        // raw chars, so per-char bookkeeping used to stop early and leave an
+        // oversized final row. One forward pass keeps huge pastes linear here
+        // in both the height pass and the draw pass.
+        row.push_str(&" ".repeat(pending_spaces));
+        row_width = pending_spaces;
+        let tail_budget = width.saturating_sub(pending_spaces);
+        pending_spaces = 0;
         let mut row_tail = String::new();
         let mut row_tail_width = 0usize;
         for cluster in word.graphemes(true) {
             let cluster_width = inline_view_display_width(cluster);
-            if row_tail_width + cluster_width > width && !row_tail.is_empty() {
+            if row_tail_width + cluster_width > tail_budget && !row_tail.is_empty() {
                 rows.push(std::mem::take(&mut row_tail));
                 row_tail_width = 0;
             }
             row_tail.push_str(cluster);
             row_tail_width += cluster_width;
         }
-        row = row_tail;
-        row_width = row_tail_width;
+        row.push_str(&row_tail);
+        row_width += row_tail_width;
     }
     if !row.is_empty() {
         rows.push(row);
