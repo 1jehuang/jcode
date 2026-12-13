@@ -2389,11 +2389,11 @@ impl SessionPicker {
             ];
             // The hint plus state suffix overflow narrow terminals and clip
             // mid-word; trim the hint to whatever cells remain after the icon,
-            // query, caret, and suffix instead of letting it run past the edge.
+            // query, caret, and suffix; cells, not chars, so wide glyphs count.
             let used_cells = 4
-                + self.search_query.chars().count()
-                + cursor_char.chars().count()
-                + state_suffix.chars().count();
+                + unicode_width::UnicodeWidthStr::width(self.search_query.as_str())
+                + unicode_width::UnicodeWidthStr::width(cursor_char)
+                + unicode_width::UnicodeWidthStr::width(state_suffix);
             let hint_budget = (search_area.width as usize).saturating_sub(used_cells);
             let hint_text = fit_to_width(qualifier_hint, hint_budget);
             search_spans.push(Span::styled(
