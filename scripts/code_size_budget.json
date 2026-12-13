@@ -81,7 +81,7 @@
     "crates/jcode-tui/src/tui/app/commands.rs": 3626,
     "crates/jcode-tui/src/tui/app/debug_bench.rs": 1236,
     "crates/jcode-tui/src/tui/app/debug_cmds.rs": 1322,
-    "crates/jcode-tui/src/tui/app/helpers.rs": 1669,
+    "crates/jcode-tui/src/tui/app/helpers.rs": 1699,
     "crates/jcode-tui/src/tui/app/hotkey_feedback.rs": 1227,
     "crates/jcode-tui/src/tui/app/inline_interactive.rs": 3855,
     "crates/jcode-tui/src/tui/app/input.rs": 4232,
