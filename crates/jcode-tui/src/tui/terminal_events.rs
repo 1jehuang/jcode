@@ -272,10 +272,9 @@ struct CsiTailGuard {
     started: Option<Instant>,
     last_at: Option<Instant>,
     phase: CsiTailPhase,
-    /// What the escape head that armed this watch actually delivered (held
-    /// replay or reconstructed report): a release report only synthesizes a
-    /// fresh press if none was delivered for the key yet, so split press plus
-    /// split release presses once. Survives watch expiry; cleared on release.
+    /// Whether a real split press report (`[27u`) already delivered the Esc
+    /// press; its later release must not synthesize a second one. Survives
+    /// watch expiry. (4837006853)
     esc_press_out: bool,
 }
 
@@ -316,8 +315,7 @@ impl CsiTailGuard {
 
     fn replay(&mut self) -> Vec<Event> {
         self.disarm();
-        // `esc_press_out` survives: a delayed release for the delivered press
-        // must not synthesize a second one.
+        // `esc_press_out` survives: no second press after expiry.
         std::mem::take(&mut self.held)
     }
 
@@ -495,16 +493,7 @@ impl CsiTailGuard {
             && (body.starts_with(b"[") || body.iter().any(|&b| b == b';' || b == b'<'));
         self.disarm();
         let outcome = match self.parse_report(&body) {
-            Some(event) => {
-                if matches!(
-                    &event,
-                    Event::Key(KeyEvent { code: KeyCode::Esc, modifiers, kind: KeyEventKind::Press, .. })
-                        if modifiers.is_empty()
-                ) {
-                    self.esc_press_out = true;
-                }
-                GuardOutcome::Pass(vec![event])
-            }
+            Some(event) => GuardOutcome::Pass(vec![event]),
             None if report_shape => GuardOutcome::Drop,
             None => GuardOutcome::Pass(held),
         };
@@ -648,28 +637,29 @@ impl CsiTailGuard {
             None => (Self::csi_u_key(code, &modifiers), modifiers),
         };
         if kind == 3 {
-            // A split release report: its press half was the bare escape that
-            // armed this watch (only an unmodified Esc press arrives that
-            // way; every other press was delivered intact). If the press
-            // half was itself split, it was delivered and must not press
-            // again; the release clears the latch so a later press can.
+            // A release-only tap (`ESC [27;1:3u` with no press report
+            // before it) reconstructs the press; a real press half already
+            // delivered one, so the release is swallowed instead.
+            // (4837006853)
+            let esc = KeyCode::Esc;
             if code == 27 && mods == 1 && !self.esc_press_out {
-                self.esc_press_out = true;
                 return Some(Self::key_event(
-                    KeyCode::Esc,
+                    esc,
                     KeyModifiers::NONE,
                     KeyEventKind::Press,
                 ));
             }
             if code == 27 {
-                self.esc_press_out = false;
+                // Already pressed for this key: swallow the release.
                 return None;
             }
-            // Other split release reports (e.g. Ctrl+Space `[32;5:3u`) must
-            // still surface as Release events: hold-to-talk recording relies
-            // on the release reaching `observe_voice_key_release`.
             let key = key?;
             return Some(Self::key_event(key, modifiers, KeyEventKind::Release));
+        }
+        if code == 27 && mods == 1 {
+            // A real split press half; arm the latch so its release is
+            // swallowed. (4837006853)
+            self.esc_press_out = true;
         }
         let kind = match kind {
             1 => KeyEventKind::Press,
