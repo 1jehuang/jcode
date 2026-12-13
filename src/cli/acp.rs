@@ -1751,16 +1751,17 @@ impl AcpRuntime {
         session: Arc<DaemonSession>,
         arg: Option<String>,
     ) -> Result<()> {
-        let (prompt_id, data, message) = match exchange_poke_control(&session, arg).await {
-            Ok(result) => result,
-            Err(err) => {
-                self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, format!("{err:#}"))
-                    .await?;
-                cleanup_prompt_state(&session).await;
-                let _ = self.drain_queued_poke_commands(&session).await;
-                return Ok(());
-            }
-        };
+        let (prompt_id, data, message) =
+            match self.exchange_poke_control_reconnecting(&session, arg).await {
+                Ok(result) => result,
+                Err(err) => {
+                    self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, format!("{err:#}"))
+                        .await?;
+                    cleanup_prompt_state(&session).await;
+                    let _ = self.drain_queued_poke_commands(&session).await;
+                    return Ok(());
+                }
+            };
 
         self.write_notification(
             "session/update",
@@ -1779,10 +1780,7 @@ impl AcpRuntime {
             return Ok(());
         }
 
-        // The daemon already launched the follow-up turn under the same id.
-        session.cancel_requested.store(false, Ordering::SeqCst);
-        *session.active_prompt_id.lock().await = Some(prompt_id);
-        self.stream_turn_until_done(&session, rpc_id, prompt_id)
+        self.settle_poke_followup(&session, rpc_id, prompt_id)
             .await?;
         Ok(())
     }
@@ -1821,7 +1819,7 @@ impl AcpRuntime {
                 queue.push_front((rpc_id, arg));
                 return Ok(());
             }
-            match exchange_poke_control(session, arg).await {
+            match self.exchange_poke_control_reconnecting(session, arg).await {
                 Ok((prompt_id, data, message)) => {
                     self.write_notification(
                         "session/update",
@@ -1832,9 +1830,7 @@ impl AcpRuntime {
                     )
                     .await?;
                     if data.get("started").and_then(Value::as_bool) == Some(true) {
-                        session.cancel_requested.store(false, Ordering::SeqCst);
-                        *session.active_prompt_id.lock().await = Some(prompt_id);
-                        self.stream_turn_until_done(session, rpc_id, prompt_id)
+                        self.settle_poke_followup(session, rpc_id, prompt_id)
                             .await?;
                     } else {
                         self.write_result(
