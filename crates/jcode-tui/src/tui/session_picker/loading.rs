@@ -2,6 +2,11 @@ use crate::id::{extract_session_name, session_icon};
 #[path = "loading_opencode.rs"]
 mod opencode;
 use opencode::load_opencode_session_info;
+#[path = "loading_walk.rs"]
+mod walk;
+use walk::{
+    collect_files_recursive, collect_recent_files_recursive, collect_recent_files_with_truncation,
+};
 
 use crate::message::Role;
 use crate::registry::{self, ServerInfo};
@@ -14,7 +19,6 @@ use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -1134,94 +1138,6 @@ fn classify_session_source(
     }
 
     SessionSource::Jcode
-}
-
-fn collect_files_recursive(root: &Path, extension: &str) -> Vec<PathBuf> {
-    fn walk(dir: &Path, extension: &str, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, extension, out);
-            } else if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .map(|ext| ext.eq_ignore_ascii_case(extension))
-                .unwrap_or(false)
-            {
-                out.push(path);
-            }
-        }
-    }
-
-    let mut files = Vec::new();
-    walk(root, extension, &mut files);
-    files.sort_by(|a, b| {
-        let a_time = std::fs::metadata(a).and_then(|meta| meta.modified()).ok();
-        let b_time = std::fs::metadata(b).and_then(|meta| meta.modified()).ok();
-        b_time.cmp(&a_time).then_with(|| b.cmp(a))
-    });
-    files
-}
-
-fn collect_recent_files_recursive(root: &Path, extension: &str, limit: usize) -> Vec<PathBuf> {
-    // Walk budget: without a traversal ceiling the walk stats every record
-    // in a session directory (readdir + metadata for tens of thousands of
-    // files before the first result comes back). read_dir order is
-    // arbitrary, so entries are sorted newest-first before `limit` is
-    // taken: the budget spends itself on the newest sessions first and the
-    // newest-file guarantee holds even in huge stores.
-    const VISIT_BUDGET: usize = 500;
-
-    fn mtime_key(path: &Path) -> u64 {
-        path.metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            // Milliseconds, not seconds: same-second edits must not tie and
-            // fall back to path-byte ordering.
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0)
-    }
-
-    /// Bounded max-heap of size `limit` over the newest paths. (4837096711)
-    type Newest = BinaryHeap<Reverse<(u64, PathBuf)>>;
-    fn is_match(p: &Path, ext: &str) -> bool {
-        matches!(p.extension().and_then(OsStr::to_str), Some(e) if e.eq_ignore_ascii_case(ext))
-    }
-    fn walk(dir: &Path, ext: &str, budget: &mut usize, out: &mut Newest, limit: usize) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            if *budget == 0 {
-                return;
-            }
-            *budget -= 1;
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, ext, budget, out, limit);
-            } else if is_match(&path, ext) {
-                // Push then trim: popping drops the oldest entry, keeping
-                // the newest `limit` paths. (4837096711)
-                out.push(Reverse((mtime_key(&path), path)));
-                if out.len() > limit {
-                    out.pop();
-                }
-            }
-        }
-    }
-    if limit == 0 {
-        return Vec::new();
-    }
-    let mut entries = Newest::new();
-    // Fixed ceiling: the budget guards the walk cost, so it must not grow
-    // with the result limit. It only needs to cover `limit` matches.
-    let mut budget = VISIT_BUDGET.max(limit);
-    walk(root, extension, &mut budget, &mut entries, limit);
-    // into_sorted_vec() already yields newest-first here; keep that order for
-    // first-wins consumers like scan_opencode_model_provider. (4838153818)
-    let sorted = entries.into_sorted_vec();
-    sorted.into_iter().map(|Reverse((_, p))| p).collect()
 }
 
 /// Maximum number of bytes we read from the *tail* of an external transcript

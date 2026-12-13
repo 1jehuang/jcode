@@ -473,3 +473,116 @@ fn collect_recent_files_recursive_keeps_newest_first_order() {
         "limit must retain the newest files, still newest-first"
     );
 }
+
+#[test]
+fn collect_recent_files_walk_spends_budget_on_newest_entries_per_directory() {
+    // Within each directory the walk must order entries newest-first before
+    // the budget is spent, so a cut falls on the oldest entries instead of
+    // on an arbitrary read_dir position. (PR 2700 review: unsorted order
+    // could starve the newest files entirely once the visit budget ran out.)
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write = |dir: &Path, name: &str, offset: u64| {
+        let path = dir.join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset))
+            .unwrap();
+        path
+    };
+    for i in 0..10 {
+        write(temp.path(), &format!("old-{i}.jsonl"), i);
+    }
+    let newest = write(temp.path(), "newest.jsonl", 999);
+
+    // A tiny limit keeps the heap small, but the walk must still reach the
+    // newest file regardless of its read_dir position.
+    let picked = collect_recent_files_recursive(temp.path(), "jsonl", 1);
+    assert_eq!(
+        picked.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
+        vec![newest.as_os_str()],
+        "the newest file must win even when read_dir lists it last"
+    );
+}
+
+#[test]
+fn collect_recent_files_walk_reports_truncation_when_budget_cuts_the_walk() {
+    // When the visit budget cuts the walk short, truncation must be
+    // observable to the caller instead of silently presenting a partial
+    // result as complete. (PR 2700 review)
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write = |dir: &Path, name: &str, offset: u64| {
+        let path = dir.join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset))
+            .unwrap();
+        path
+    };
+    // More entries than the default VISIT_BUDGET of 500.
+    for i in 0..600 {
+        write(temp.path(), &format!("session-{i}.jsonl"), i as u64);
+    }
+    // One entry visits per file: 600 files exceed the 500 budget.
+    let (picked, truncated) = collect_recent_files_with_truncation(temp.path(), "jsonl", 10);
+    assert!(truncated, "the walk must report that it hit the budget");
+    assert_eq!(picked.len(), 10, "limit still bounds the result");
+    // The budget spends on the newest entries first, so the picked files
+    // are the newest 10 of the reached entries, newest-first.
+    let names: Vec<String> = picked
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names[0], "session-599.jsonl");
+    assert_eq!(names[9], "session-590.jsonl");
+}
+
+#[test]
+fn collect_recent_files_walk_descends_newest_subdirectories_first() {
+    // Newer subdirectories must be walked before older ones, so a budget cut
+    // lands on the older subtrees instead of dropping a recent project
+    // directory that read_dir happened to list late. (PR 2700 review,
+    // Cursor-style per-project nesting.)
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let write = |dir: &Path, name: &str, offset: u64| {
+        let path = dir.join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(offset))
+            .unwrap();
+        path
+    };
+    // Old subtree first in insertion order, newest subtree created last:
+    // both hold matching files.
+    for i in 0..3 {
+        let dir = temp.path().join(format!("project-old-{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&dir, &format!("old-{i}.jsonl"), i);
+        // Set the directory mtime old too: opening a directory read-only is
+        // allowed, and set_modified works on the directory handle.
+        std::fs::File::open(&dir)
+            .unwrap()
+            .set_modified(base + std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+    for i in 0..3 {
+        let dir = temp.path().join(format!("project-new-{i}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        write(&dir, &format!("new-{i}.jsonl"), 100 + i as u64);
+    }
+    let newest = write(&temp.path().join("project-new-0"), "newest.jsonl", 999);
+
+    let picked = collect_recent_files_recursive(temp.path(), "jsonl", 3);
+    let second = temp.path().join("project-new-2/new-2.jsonl");
+    let third = temp.path().join("project-new-1/new-1.jsonl");
+    assert_eq!(
+        picked.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
+        vec![newest.as_os_str(), second.as_os_str(), third.as_os_str()],
+        "newest subdirectories must be descended into before older ones"
+    );
+}
