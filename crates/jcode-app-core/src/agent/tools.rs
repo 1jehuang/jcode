@@ -265,39 +265,34 @@ mod tests {
 
     #[test]
     fn cap_tool_output_notice_kept_chars_match_multibyte_truncation() {
-        // truncate_str cuts on a char boundary at or below the byte cap, so
-        // multibyte output keeps fewer chars than the cap. The notice must
+        // truncate_str caps at bytes and cuts on a char boundary, so 4-byte
+        // emoji output keeps a quarter of the cap in chars. The notice must
         // report the chars actually kept, not the cap.
-        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 4);
         let capped = cap_tool_output_for_history("bash", ToolOutput::new(multibyte));
-        let kept_body = capped
+        let (kept_body, _) = capped
             .output
             .split_once("\n\n[Tool output truncated")
-            .map(|(kept, _)| kept)
-            .unwrap_or("");
+            .expect("multibyte input above the cap must truncate");
         let kept_chars = kept_body.chars().count();
+        assert!(kept_chars < MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
         assert!(
-            capped
-                .output
-                .contains(&format!("kept first {kept_chars} chars")),
-            "notice must report the actually kept char count:
-{}",
-            capped.output.rsplit_once('.').unwrap_or(("", "")).1
+            capped.output.contains(&format!("kept first {kept_chars} chars")),
+            "notice must report the actually kept char count: {}",
+            capped.output
         );
-        assert!(kept_chars <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
     }
 
     #[test]
     fn cap_sdk_tool_content_notice_kept_chars_match_multibyte_truncation() {
-        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 4);
         let capped = cap_sdk_tool_content_for_history("custom", multibyte, false);
-        let kept_body = capped
+        let (kept_body, _) = capped
             .split_once("\n\n[Tool output truncated")
-            .map(|(kept, _)| kept)
-            .unwrap_or("");
+            .expect("multibyte input above the cap must truncate");
         let kept_chars = kept_body.chars().count();
+        assert!(kept_chars < MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
         assert!(capped.contains(&format!("kept first {kept_chars} chars")));
-        assert!(kept_chars <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
     }
 
     /// Env-mutating tests must not race each other or the default-gate test:
