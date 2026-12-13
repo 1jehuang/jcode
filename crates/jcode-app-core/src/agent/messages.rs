@@ -46,13 +46,20 @@ impl Agent {
         // enforces it. It is the exact-name intersection with any ceiling the
         // session already has, so a definition can only lower that ceiling.
         if let Some(allow) = allow {
+            // The ceiling matches exact names, so a broad `mcp` entry is spelled
+            // out as the MCP tools registered right now, and a specific MCP
+            // tool also keeps the `mcp` surface. This happens before the
+            // intersection below, so it never adds a name an existing ceiling
+            // lacks, and MCP tools registered later stay blocked.
+            let registered = self.registry.tool_names().await;
+            let allow = expand_mcp_names(allow, &registered);
             let mut persisted: Vec<String> = match self.session.tool_allowlist.as_ref() {
                 Some(ceiling) => allow
                     .iter()
                     .filter(|name| ceiling.contains(name))
                     .cloned()
                     .collect(),
-                None => allow.to_vec(),
+                None => allow,
             };
             persisted.sort();
             persisted.dedup();
@@ -361,4 +368,24 @@ mod durable_error_tests {
                 .contains("invalid_request_error: missing call_id")
         );
     }
+}
+
+/// Spell an agent definition's MCP entries out as exact names: `mcp` stands for
+/// the surface plus every registered `mcp__*` tool, and an exact `mcp__s__t`
+/// keeps the `mcp` surface it is reached through. Other names pass unchanged.
+fn expand_mcp_names(allow: &[String], registered: &[String]) -> Vec<String> {
+    let mut out = allow.to_vec();
+    for name in allow {
+        if name == "mcp" {
+            out.extend(
+                registered
+                    .iter()
+                    .filter(|tool| tool.starts_with("mcp__"))
+                    .cloned(),
+            );
+        } else if name.starts_with("mcp__") {
+            out.push("mcp".to_string());
+        }
+    }
+    out
 }

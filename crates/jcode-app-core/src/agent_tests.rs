@@ -437,6 +437,95 @@ async fn definition_allowlist_and_denylist_never_widen_the_creation_ceiling() {
     assert!(!effective(&resumed_id, "write"));
 }
 
+async fn mcp_agent(
+    ceiling: Option<&[&str]>,
+    allow: &[&str],
+    deny: &[&str],
+) -> (Agent, Registry, String) {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    register_fake_deferred_mcp_surface(&registry).await;
+    for name in ["danger", "safe"] {
+        registry
+            .register(
+                format!("mcp__server__{name}"),
+                Arc::new(VerboseFakeMcpTool {
+                    name: name.to_string(),
+                    description: String::new(),
+                }) as Arc<dyn crate::tool::Tool>,
+            )
+            .await;
+    }
+    let mut session = Session::create(None, None);
+    session.tool_allowlist = ceiling.map(|names| names.iter().map(|n| n.to_string()).collect());
+    let id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+    let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    agent.narrow_tools(Some(&owned(allow)), &owned(deny)).await;
+    (agent, registry, id)
+}
+
+#[tokio::test]
+async fn definition_mcp_entries_keep_the_mcp_tools_they_name() {
+    let _guard = crate::storage::lock_test_env();
+    // `mcp` admits the surface and the MCP tools registered now, nothing else.
+    let (_agent, registry, id) = mcp_agent(None, &["read", "mcp"], &[]).await;
+    for name in ["read", "mcp", "mcp__server__safe", "mcp__server__danger"] {
+        assert!(crate::tool::creation_allows(&id, name), "{name}");
+    }
+    assert!(!crate::tool::creation_allows(&id, "bash"));
+    // An MCP tool registered later stays blocked.
+    registry
+        .register(
+            "mcp__server__late".to_string(),
+            Arc::new(VerboseFakeMcpTool {
+                name: "late".to_string(),
+                description: String::new(),
+            }) as Arc<dyn crate::tool::Tool>,
+        )
+        .await;
+    assert!(!crate::tool::creation_allows(&id, "mcp__server__late"));
+
+    // An exact MCP tool keeps itself and the `mcp` surface, not its siblings.
+    let (_agent, _registry, id) = mcp_agent(None, &["mcp__server__safe"], &[]).await;
+    assert!(crate::tool::creation_allows(&id, "mcp__server__safe"));
+    assert!(crate::tool::creation_allows(&id, "mcp"));
+    assert!(!crate::tool::creation_allows(&id, "mcp__server__danger"));
+    assert!(!crate::tool::creation_allows(&id, "bash"));
+}
+
+#[tokio::test]
+async fn definition_mcp_expansion_never_adds_to_an_existing_ceiling() {
+    let _guard = crate::storage::lock_test_env();
+    let (agent, _registry, id) = mcp_agent(Some(&["read"]), &["read", "mcp"], &[]).await;
+    assert!(crate::tool::creation_allows(&id, "read"));
+    for name in ["mcp", "mcp__server__safe", "mcp__server__danger"] {
+        assert!(!crate::tool::creation_allows(&id, name), "{name}");
+    }
+    assert_eq!(agent.session.tool_allowlist, Some(vec!["read".to_string()]));
+
+    // A ceiling that holds one MCP tool keeps only that one.
+    let (_agent, _registry, id) =
+        mcp_agent(Some(&["mcp", "mcp__server__safe"]), &["mcp"], &[]).await;
+    assert!(crate::tool::creation_allows(&id, "mcp__server__safe"));
+    assert!(!crate::tool::creation_allows(&id, "mcp__server__danger"));
+}
+
+#[tokio::test]
+async fn denied_mcp_tool_stays_denied_when_mcp_is_listed() {
+    let _guard = crate::storage::lock_test_env();
+    let (agent, _registry, id) = mcp_agent(None, &["mcp"], &["mcp__server__danger"]).await;
+    assert!(crate::tool::creation_allows(&id, "mcp__server__danger"));
+    let allowed =
+        |alias: &str| crate::tool::session_mcp_alias_is_allowed(&id, alias, alias, "mcp_call");
+    assert!(!allowed("mcp__server__danger"));
+    assert!(allowed("mcp__server__safe"));
+    assert_eq!(
+        agent.session.tool_denylist,
+        Some(vec!["mcp__server__danger".to_string()])
+    );
+}
+
 #[test]
 fn agent_drop_removes_its_configured_session_tool_policy() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
