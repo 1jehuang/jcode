@@ -124,14 +124,18 @@ mod tests {
 
     #[test]
     fn persist_failure_reports_error_not_panic() {
-        // A config.toml that is actually a directory makes save() fail; the
-        // handler must surface the error instead of panicking.
+        // A config.toml that is actually a directory makes write() inside
+        // save() fail; the handler must surface the error instead of
+        // panicking. The directory must exist before the toggle runs, or
+        // save() would happily create a regular file and the test would
+        // pass without ever exercising the failure path.
         let _env = crate::storage::lock_test_env();
         let prev_home = jcode_env::var_os("JCODE_HOME");
         let prev_folding = jcode_env::var_os("JCODE_OUTPUT_FOLDING");
         let home = tempfile::tempdir().unwrap();
         jcode_env::set_var("JCODE_HOME", home.path());
         crate::config::invalidate_config_cache();
+        std::fs::create_dir_all(home.path().join("config.toml")).unwrap();
         let mut app = crate::tui::app::tests::create_test_app();
         let handled = super::handle_fold_input(&mut app, "/fold on");
         assert!(handled);
