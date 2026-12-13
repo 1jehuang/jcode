@@ -1,0 +1,75 @@
+#[path = "../../crates/jcode-serverless/src/isolation.rs"]
+mod policy;
+
+#[kani::proof]
+#[kani::unwind(132)]
+fn hosted_namespace_is_safe() {
+    let bytes: [u8; 129] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    let id = &bytes[..len];
+    if policy::valid_remote(id) {
+        assert!(len > 0 && len <= 128 && id != b"local");
+        let i: usize = kani::any();
+        kani::assume(i < len);
+        assert!(matches!(id[i], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-'));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(132)]
+fn hosted_session_component_is_safe() {
+    let bytes: [u8; 129] = kani::any();
+    let len: usize = kani::any();
+    kani::assume(len <= bytes.len());
+    if policy::valid_component(&bytes[..len]) {
+        assert!(len > 0 && len <= 128);
+        let i: usize = kani::any();
+        kani::assume(i < len);
+        assert!(matches!(bytes[i], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-'));
+    }
+}
+
+fn label() -> &'static str {
+    match kani::any::<u8>() {
+        0 => "a",
+        1 => "aa",
+        2 => "b",
+        _ => "a-b",
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn hosted_routes_do_not_alias() {
+    let (a, b, x, y) = (label(), label(), label(), label());
+    let same = a == b && x == y;
+    assert_eq!(policy::owns_session(a, x, b, y), same);
+    assert_eq!(
+        policy::credential_key(a, x) == policy::credential_key(b, y),
+        same
+    );
+    let (t, u) = (label(), label());
+    assert_eq!(
+        policy::turn_key(a, x, t) == policy::turn_key(b, y, u),
+        same && t == u
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn hosted_worker_keys_preserve_scope() {
+    // Distinct backing allocations. Check both provenance and full slice
+    // length across the entire supported range, not just equal contents.
+    let a = "a".repeat(128);
+    let b = "b".repeat(128);
+    let m: usize = kani::any();
+    let n: usize = kani::any();
+    kani::assume((1..=128).contains(&m) && (1..=128).contains(&n));
+    let tenant = &a[..m];
+    let session = &b[..n];
+    let [prefix, separator, suffix] = policy::session_parts(tenant, session);
+    assert!(std::ptr::eq(prefix, tenant), "worker tenant prefix");
+    assert!(separator == "::", "worker separator");
+    assert!(std::ptr::eq(suffix, session), "worker session suffix");
+}

@@ -57,6 +57,10 @@ run fail-open-account NoWrongAccountTurn RunTurn
 grep -q 'turnAccount |-> "personal"' "$logs/fail-open-account.log"
 grep -q 'expected |-> "work"' "$logs/fail-open-account.log"
 printf '\nPASS: corrected/recovered models and both scoped counterexamples checked.\n'
+run hosted-fixed '' '' HostedIsolation
+run hosted-worker NoForeignResult '' HostedIsolation
+run hosted-recovery NoForeignTurn '' HostedIsolation
+printf '\nPASS: hosted ownership and both isolation counterexamples checked.\n'
 run turn-fixed '' '' TurnIsolation
 run turn-cancel SameTurn '' TurnIsolation
 run turn-inject SameTurn '' TurnIsolation
