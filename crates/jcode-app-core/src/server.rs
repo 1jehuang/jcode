@@ -22,6 +22,8 @@ mod client_state;
 mod model_refresh;
 mod session_connections;
 pub(crate) use client_state::provider_oauth_email;
+#[cfg(test)]
+pub(crate) use swarm::swarm_agent_defs::persona_text as worker_persona_text;
 mod client_writer;
 mod comm_await;
 mod comm_control;
