@@ -22,11 +22,7 @@ impl RegisteredCommand {
     }
 
     const fn remote(name: &'static str, help: &'static str) -> Self {
-        Self {
-            name,
-            help,
-            hidden: false,
-        }
+        Self::public(name, help)
     }
 
     const fn hidden(name: &'static str, help: &'static str) -> Self {
