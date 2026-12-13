@@ -1,7 +1,58 @@
-//! Metadata-only inventory for sessions that predate connection lifecycle tracking.
+//! Metadata-only session inventory and scope-checked recovery of active checkpoints.
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+
+/// Only recover in-flight records whose embedded scope agrees with the
+/// directory and filename. This ownership gate also applies off Unix.
+pub fn scan_inflight_checkpoints(root: &Path) -> Vec<super::TurnCheckpoint> {
+    stored_sessions(root)
+        .into_iter()
+        .filter_map(|(tenant, id)| {
+            if !crate::isolation::valid_remote(tenant.as_bytes()) {
+                return None;
+            }
+            let bytes = match recovery_bytes(root, &tenant, &id) {
+                Ok(bytes) => bytes?,
+                Err(error) => {
+                    super::oplog::log(format!("checkpoint read failed: {:?}", error.kind()));
+                    return None;
+                }
+            };
+            let Ok(cp) = serde_json::from_slice::<super::TurnCheckpoint>(&bytes) else {
+                super::oplog::log("skipping malformed recovery checkpoint");
+                return None;
+            };
+            (crate::isolation::owns_session(&tenant, &id, &cp.tenant_id, &cp.session_id)
+                && cp.in_flight)
+                .then_some(cp)
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn recovery_bytes(root: &Path, tenant: &str, id: &str) -> std::io::Result<Option<Vec<u8>>> {
+    Ok(checkpoint_bytes(root, tenant, id))
+}
+
+// Preserve non-Unix recovery without enabling non-Unix operator backfill.
+#[cfg(not(unix))]
+fn recovery_bytes(root: &Path, tenant: &str, id: &str) -> std::io::Result<Option<Vec<u8>>> {
+    let path = root
+        .join("tenants")
+        .join(tenant)
+        .join("sessions")
+        .join(format!("{id}.checkpoint.json"));
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if !meta.is_file() || meta.len() > super::MAX_BODY_BYTES as u64 + 65536 {
+        return Ok(None);
+    }
+    fs::read(path).map(Some)
+}
 
 /// A stored transcript or checkpoint proves the session existed, not when it closed.
 /// Do not open the file: it may contain credentials, prompts, or arbitrary uploaded bytes.

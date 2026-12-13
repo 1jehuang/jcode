@@ -795,7 +795,12 @@ impl MultiProvider {
 
             let notice = format!(
                 "⚡ Auto-switched {} account: **{}** -> **{}** (previous account exhausted)",
-                provider_name, probe.current_label, alternative.label
+                provider_name,
+                crate::auth::account_store::provider_account_name(
+                    Self::provider_key(provider),
+                    &probe.current_label
+                ),
+                crate::auth::account_store::masked_account_name(alternative.email.as_deref())
             );
             self.startup_notices
                 .write()

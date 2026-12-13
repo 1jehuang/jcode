@@ -69,6 +69,7 @@ pub const ALL_OPENAI_MODELS: &[&str] = &[
     // auto-promoter only accepts bare numeric ids and would skip the suffix.
     // GPT-6.1 Sol (2026-10-16): latest generation and the default.
     DEFAULT_OPENAI_MODEL,
+    "gpt-6.3-astra",
     "gpt-6-astra",
     "gpt-5.6-sol",
     "gpt-5.6-pro",

@@ -113,7 +113,7 @@ impl App {
                 "/judge\nLaunch a one-shot headed judge session immediately.\n\nThe judge will DM this session when done. If OpenAI ChatGPT OAuth is available, it prefers gpt-5.5."
             }
             "effort" => {
-                "/effort\nShow current effort.\n\n/effort <level>\nSet effort (none|minimal|low|medium|high|xhigh|max|swarm). Which levels apply depends on the model. The swarm rung [Beta] appends \"Use swarms to get things done in parallel.\" to each message you send. Root reasoning is configurable via [agents] swarm_root_effort (default low).\n\nAlso: {effort_keys} to cycle."
+                "/effort\nShow current effort.\n\n/effort <level>\nSet effort (none|minimal|low|medium|high|xhigh|max|persistent|swarm). Persistent gives GPT-6.3 Astra a 24h task budget instead of a fixed effort. OAuth uses a local clock when tools are enabled. API keys use the hosted clock. Which levels apply depends on the model. The swarm rung [Beta] appends \"Use swarms to get things done in parallel.\" to each message you send. Root reasoning is configurable via [agents] swarm_root_effort (default low).\n\nAlso: {effort_keys} to cycle."
             }
             "fast" => {
                 "/fast\nShow whether fast mode is enabled, plus the saved default.\n\n/fast on\nEnable fast mode (service_tier = priority) for the current session.\n\n/fast ultra\nEnable OpenAI Ultrafast (service_tier = ultrafast) on models that support it, such as GPT-6 Astra.\n\n/fast off\nDisable fast mode for the current session.\n\nAlt+Up / Alt+Down cycle Standard -> Fast -> Ultrafast (configure speed_increase / speed_decrease).\n\n/fast status\nShow current fast-mode status.\n\n/fast default on\nSave fast mode as the default on startup.\n\n/fast default off\nSave fast mode as the default off on startup.\n\n/fast default status\nShow the saved fast-mode default."
@@ -126,6 +126,9 @@ impl App {
                 "/goals\nOpen the goals overview in the side panel.\n\n/goals resume\nResume the most relevant active goal for this session/project.\n\n/goals show <id>\nOpen a specific goal in the side panel."
             }
             "swarm" => "/swarm [on|off|status]\nToggle swarm features for this session.",
+            "loop" => {
+                "/loop <hours> [task]\nKeep working in this session, e.g. /loop 0.5 for 30 minutes. No new loop turns after the deadline. /loop status or /loop stop. Keep the TUI open."
+            }
             "overnight" => {
                 "/overnight <hours>[h|m] [mission]\nStart one overnight coordinator with a target wake/report time. The coordinator prioritizes verifiable, low-risk work, maintains structured logs, updates review notes, and generates a review HTML page.\n\n/overnight status\nShow the latest overnight run status.\n\n/overnight log\nShow recent overnight events.\n\n/overnight review\nOpen the generated review page.\n\n/overnight cancel\nRequest cancellation after the current coordinator turn reaches a safe boundary."
             }

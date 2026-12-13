@@ -2,6 +2,13 @@
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+// System allocator plus a per-thread net heap counter, so the serverless
+// dashboard can attribute RAM to each session's running turn.
+#[cfg(not(feature = "jemalloc"))]
+#[global_allocator]
+static GLOBAL: jcode_tui::serverless::alloc_meter::CountingAlloc =
+    jcode_tui::serverless::alloc_meter::CountingAlloc;
+
 // Tune jemalloc for a long-running server with bursty allocations (e.g. loading
 // and unloading an ~87 MB ONNX embedding model). The defaults (muzzy_decay_ms:0,
 // retain:true, narenas:8*ncpu) caused 1.4 GB RSS in previous testing.
@@ -103,6 +110,8 @@ fn main() -> Result<()> {
 }
 
 fn run_main() -> Result<()> {
+    #[cfg(not(feature = "jemalloc"))]
+    jcode_tui::serverless::alloc_meter::mark_installed();
     configure_system_allocator();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 

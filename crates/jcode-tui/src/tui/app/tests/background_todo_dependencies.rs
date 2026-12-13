@@ -16,12 +16,10 @@ fn complete_blocker_pauses_auto_pokes_until_cleared_but_not_independent_work() {
             reason: "Only the user can authorize the license".into(),
         });
         crate::todo::save_todos(&app.session.id, &[blocked.clone()]).unwrap();
-        app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
         for _ in 0..4 {
             assert!(!app.schedule_turn_end_followups());
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(app.queued_messages.is_empty());
-            assert_eq!(app.auto_poke_attempts, 0);
         }
         assert_poke_skip_mentions(&app, "Only the user can authorize the license");
         let mut reloaded = waiting_dependency_test_app();
@@ -57,10 +55,8 @@ fn goal_that_cannot_complete_pauses_its_pokes_survives_reload_and_resumes_when_c
         }];
         crate::todo::save_goals(&app.session.id, &goals).unwrap();
         crate::todo::save_todos(&app.session.id, std::slice::from_ref(&todo)).unwrap();
-        app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
         assert!(!app.schedule_turn_end_followups());
         assert!(!app.schedule_auto_poke_followup_if_needed());
-        assert_eq!(app.auto_poke_attempts, 0);
         assert!(app.queued_messages.is_empty());
         let mut reloaded = waiting_dependency_test_app();
         reloaded.remote_session_id = Some(app.session.id.clone());
@@ -129,10 +125,8 @@ fn await_dependency_suppresses_pokes_and_survives_reload_until_terminal_or_timeo
                 app.background_task_rows.is_empty(),
                 "no process row or PID is required"
             );
-            app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
             assert!(!app.schedule_auto_poke_followup_if_needed());
             assert!(!app.schedule_turn_end_followups());
-            assert_eq!(app.auto_poke_attempts, 0);
             assert!(app.queued_messages.is_empty());
             let snapshot = crate::todo::store::load_snapshot(
                 &crate::storage::jcode_dir().unwrap(),
@@ -209,15 +203,14 @@ fn live_dependency_fixture(app: &App, task: &str) -> DependencyTaskFixture {
 }
 
 #[test]
-fn background_dependency_waiting_only_suppresses_review_and_resets_budget() {
+fn background_dependency_waiting_only_suppresses_review_and_clears_peer_state() {
     with_temp_jcode_home(|| {
         let mut app = waiting_dependency_test_app();
         let task = format!("tui-wait-{}", app.session.id);
         let _fixture = live_dependency_fixture(&app, &task);
         app.upsert_running_background_task(task.clone(), "Build".into(), None);
         crate::todo::save_todos(&app.session.id, &[dependency_todo("waiting", &task)]).unwrap();
-        app.auto_poke_attempts = crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS;
-        app.last_auto_poke_fingerprint = Some("old state".into());
+        app.peer_poke_fingerprint = Some("old state".into());
         app.todo_completion_gate_attempts = 2;
         let review_path = crate::todo::store::todo_file_path(
             &crate::storage::jcode_dir().unwrap(),
@@ -235,8 +228,7 @@ fn background_dependency_waiting_only_suppresses_review_and_resets_budget() {
         assert!(!app.schedule_turn_end_followups());
         assert!(app.queued_messages.is_empty());
         assert!(!app.pending_queued_dispatch);
-        assert_eq!(app.auto_poke_attempts, 0);
-        assert!(app.last_auto_poke_fingerprint.is_none());
+        assert!(app.peer_poke_fingerprint.is_none());
         assert_eq!(app.todo_completion_gate_attempts, 2);
         assert_poke_skip_mentions(&app, &task);
         // The due timed review is still available after the dependency resolves.
@@ -264,7 +256,6 @@ fn background_dependency_mixed_poke_targets_only_actionable_names() {
         assert!(app.queued_messages[0].contains("- \"Finish ready-id\""));
         assert!(!app.queued_messages[0].contains("- ready-id:"));
         assert!(!app.queued_messages[0].contains("waiting-id"));
-        assert_eq!(app.auto_poke_attempts, 1);
     });
 }
 
@@ -290,7 +281,6 @@ fn background_dependency_terminal_or_unknown_resumes_actionable_work() {
             }
             assert!(app.schedule_auto_poke_followup_if_needed());
             assert_eq!(app.queued_messages.len(), 1);
-            assert_eq!(app.auto_poke_attempts, 1);
         }
     });
 }

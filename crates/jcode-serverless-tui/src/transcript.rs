@@ -71,6 +71,22 @@ pub(super) fn to_session(saved: &Value, session: &str, title: &str) -> Result<Va
         "messages": messages,
         "runtime": "serverless",
     });
+    out["replay_facts"] = json!({
+        "live_progress": saved["live_progress"],
+        "turn_started_at": saved["turn_started_at"],
+    });
+    // Older gateways have no active registry marker. Only trust their pending
+    // checkpoint when the dashboard also reports this exact session working.
+    if saved.get("live_progress").is_none() && saved["in_flight"] == true {
+        out["replay_facts"]["pending"] = json!(true);
+    }
+    // Redact across streaming chunk boundaries, not just within each delta.
+    if let Some(events) = out["replay_facts"]["live_progress"]
+        .get_mut("events")
+        .and_then(Value::as_array_mut)
+    {
+        merge_deltas(events);
+    }
     redact(&mut out);
     Ok(out)
 }
@@ -111,12 +127,20 @@ pub(super) fn apply_live_metadata(
     let machine = usage
         .and_then(|u| u.execution_env.clone())
         .unwrap_or_else(|| "serverless".to_owned());
-    file["replay_facts"] = json!({
-        "machine": machine,
-        "cost_usd": usage.and_then(|u| u.api_cost_usd),
-        "input_tokens": usage.and_then(|u| u.input_tokens),
-        "output_tokens": usage.and_then(|u| u.output_tokens),
-    });
+    let facts = &mut file["replay_facts"];
+    if facts["pending"] == true
+        && snap
+            .working_sessions
+            .iter()
+            .flatten()
+            .any(|(t, s)| t == tenant && s == session)
+    {
+        facts["live_progress"] = json!({});
+    }
+    facts["machine"] = json!(machine);
+    facts["cost_usd"] = json!(usage.and_then(|u| u.api_cost_usd));
+    facts["input_tokens"] = json!(usage.and_then(|u| u.input_tokens));
+    facts["output_tokens"] = json!(usage.and_then(|u| u.output_tokens));
 }
 
 /// Older records only kept prompt/response text per turn.
@@ -134,6 +158,31 @@ fn turns_as_messages(saved: &Value) -> Vec<Value> {
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+fn merge_deltas(events: &mut Vec<Value>) {
+    let mut merged: Vec<Value> = Vec::new();
+    for event in events.drain(..) {
+        let key = match event["kind"].as_str() {
+            Some("text" | "reasoning") => "text",
+            Some("tool_input") => "delta",
+            _ => {
+                merged.push(event);
+                continue;
+            }
+        };
+        if let Some(last) = merged.last_mut()
+            && last["kind"] == event["kind"]
+            && last["id"] == event["id"]
+            && let Value::String(text) = &mut last[key]
+            && let Some(delta) = event[key].as_str()
+        {
+            text.push_str(delta);
+        } else {
+            merged.push(event);
+        }
+    }
+    *events = merged;
 }
 
 fn redact(v: &mut Value) {
@@ -178,32 +227,92 @@ fn redact_str(s: &str) -> String {
     out
 }
 
-/// Writes the session to a private temp file and runs `jcode replay` on it.
-/// The caller must have released the terminal.
-pub(super) fn replay(session: &Value, session_id: &str) -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("jcode-serverless-tui-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
+/// Keep the admin credential in the dashboard. The child only sees redacted
+/// snapshots, atomically replaced while the selected turn is running.
+pub(super) fn replay(
+    session: &Value,
+    session_id: &str,
+    mut refresh: impl FnMut() -> Result<Value> + Send + 'static,
+) -> Result<()> {
+    let dir = std::env::temp_dir().join(format!(
+        "jcode-serverless-tui-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros()
+    ));
+    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
+    builder.create(&dir)?;
     let path = dir.join(format!("{session_id}.json"));
-    std::fs::write(&path, serde_json::to_vec(session)?)?;
-    let status = jcode_env::command("jcode")
-        .args(["replay", "--speed", "1000000"])
-        .arg(&path)
-        .status()
-        .context("launch `jcode replay`");
+    let result = (|| -> Result<()> {
+        std::fs::write(&path, serde_json::to_vec(session)?)?;
+        let mut cmd = jcode_env::command("jcode");
+        cmd.args(["replay", "--speed", "1000000"]).arg(&path);
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        if session["replay_facts"]["live_progress"].is_object() {
+            let update = dir.join("latest.json");
+            cmd.env("JCODE_REPLAY_UPDATE_FILE", &update);
+            let mut previous = Some((
+                session["replay_facts"]["turn_started_at"].as_u64(),
+                session["replay_facts"]["live_progress"]["seq"].as_u64(),
+            ));
+            std::thread::spawn(move || {
+                let tmp = update.with_extension("tmp");
+                while matches!(
+                    stopped.recv_timeout(std::time::Duration::from_secs(2)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    let Ok(next) = refresh() else { continue };
+                    let live = &next["replay_facts"]["live_progress"];
+                    let key = (
+                        next["replay_facts"]["turn_started_at"].as_u64(),
+                        live["seq"].as_u64(),
+                    );
+                    if live.is_object() && previous == Some(key) {
+                        continue;
+                    }
+                    let Ok(bytes) = serde_json::to_vec(&next) else {
+                        continue;
+                    };
+                    if std::fs::write(&tmp, bytes)
+                        .and_then(|_| std::fs::rename(&tmp, &update))
+                        .is_err()
+                        || !live.is_object()
+                    {
+                        break;
+                    }
+                    previous = Some(key);
+                }
+            });
+        }
+        let status = cmd.status().context("launch `jcode replay`")?;
+        drop(stop);
+        anyhow::ensure!(status.success(), "`jcode replay` exited with {status}");
+        Ok(())
+    })();
     let _ = std::fs::remove_dir_all(&dir);
-    let status = status?;
-    anyhow::ensure!(status.success(), "`jcode replay` exited with {status}");
-    Ok(())
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_turn_is_redacted_across_chunks_and_survives_metadata() {
+        let saved = json!({"relay_history":[{"role":"user", "content":[]}], "live_progress":{"seq":3,"events":[
+            {"kind":"text","text":"key sk-"}, {"kind":"text","text":"abcdef0123456789"},
+            {"kind":"tool_start", "id":"a", "name":"bash"}
+        ]}});
+        let mut file = to_session(&saved, "s", "title").unwrap();
+        apply_live_metadata(&mut file, &super::super::demo_snapshot(), "t", "s");
+        let events = &file["replay_facts"]["live_progress"]["events"];
+        assert_eq!(events[0]["text"], "key sk-[redacted]");
+        assert_eq!(events[1]["name"], "bash");
+    }
 
     #[test]
     fn converts_history_and_masks_pasted_keys() {

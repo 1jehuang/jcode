@@ -307,6 +307,19 @@ jobs:
             bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
             -p jcode-app-core --lib retention_readiness -- --nocapture
 
+      - name: Check shared hosted agent and reverse-worker isolation
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: |
+          python3 .github/scripts/run_with_timeout.py 600 \
+            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
+            -p jcode-app-core --lib serverless
+          python3 .github/scripts/run_with_timeout.py 600 \
+            bash scripts/justrust_ci_run.sh test --locked --target ${{ matrix.target }} \
+            -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
+
       - name: Run secret-input pty cohort (all platforms with a pty)
         if: runner.os != 'Windows'
         shell: bash

@@ -20,6 +20,8 @@ pub(super) enum RunAutoPokeFollowUp {
     },
 }
 
+pub(super) const MAX_DELIVERY_ATTEMPTS: usize = 10;
+
 /// Keep a run-wide budget even when the agent alternates goal snapshots.
 #[derive(Default)]
 pub(super) struct RunDeliveryBudget {
@@ -42,7 +44,7 @@ impl RunDeliveryBudget {
             Err("turn_limit")
         } else if self.sent.contains(&message) {
             Err("unchanged_delivery")
-        } else if self.sent.len() >= usize::from(crate::todo::INCOMPLETE_TODO_MAX_ATTEMPTS) {
+        } else if self.sent.len() >= MAX_DELIVERY_ATTEMPTS {
             Err("delivery_attempt_limit")
         } else {
             self.sent.insert(message.clone());
