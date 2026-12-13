@@ -161,3 +161,14 @@ for an unchanged tenant returns `None` on failed flush, whereas a clean vault
 would serve its existing credential. `availability_differs` checks that contrast
 and `returned_value` proves the modeled gate can withhold but not substitute a
 value. This gate is separate from `trace`. Do not remove the fail-closed check.
+
+### Form worker registry
+
+Run `verification/hosted/check-form.sh` to check both Form models with the
+checkout above. `Worker.lean` uses byte lists for `TenantId::session_key`.
+With colon-free tenant IDs, decoding recovers both inputs even for arbitrary
+session bytes. Every encoded key triggers scoped routing. `HostedWorker.trace`
+proves that the selected tenant's slots and route history match an isolated
+registry that only chooses attached or offline, independent of worker mode
+and the required flag. This models `remote_exec/policy.rs` and atomic slot
+updates, not stream identity, transport, swarm redirection or lock ordering.
