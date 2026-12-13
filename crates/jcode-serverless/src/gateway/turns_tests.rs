@@ -176,6 +176,15 @@ async fn live_turn_with(
     executor: Option<TurnExecutor>,
     stream_events: bool,
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
+    admitted_turn(ctx, executor, stream_events, None).await
+}
+
+async fn admitted_turn(
+    ctx: TenantContext,
+    executor: Option<TurnExecutor>,
+    stream_events: bool,
+    admission: Option<TurnAdmission>,
+) -> (String, Arc<StdMutex<GatewayMetrics>>) {
     let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
         "http://unused".into(),
         ctx.store.root().to_path_buf(),
@@ -195,6 +204,7 @@ async fn live_turn_with(
             None,
             None,
             None,
+            admission,
             executor,
             false,
             stream_events,
@@ -208,6 +218,45 @@ async fn live_turn_with(
     client.read_to_string(&mut response).await.unwrap();
     task.await.unwrap();
     (response, metrics)
+}
+
+#[tokio::test]
+async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let waiting = Arc::new(tokio::sync::Notify::new());
+    let admission: TurnAdmission = {
+        let gate = gate.clone();
+        let waiting = waiting.clone();
+        Arc::new(move |_, _| {
+            let gate = gate.clone();
+            let waiting = waiting.clone();
+            Box::pin(async move {
+                waiting.notify_one();
+                gate.notified().await;
+                Ok(Arc::new(()) as Arc<dyn Send + Sync>)
+            })
+        })
+    };
+    let task = tokio::spawn(admitted_turn(
+        ctx.clone(),
+        Some(successful_executor(calls.clone())),
+        true,
+        Some(admission),
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiting.notified())
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let ledger = ctx.store.root().join("serverless-usage/usage.json");
+    assert!(!ledger.exists());
+    gate.notify_one();
+    let (response, _) = task.await.unwrap();
+    assert!(response.contains("answer"), "{response}");
+    assert!(ledger.exists());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

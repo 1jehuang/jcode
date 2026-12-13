@@ -215,6 +215,7 @@ pub(super) async fn handle_live_turn(
     turn_id: Option<&str>,
     client_version: Option<&str>,
     client_os: Option<&str>,
+    admission: Option<TurnAdmission>,
     executor: Option<TurnExecutor>,
     supersede_stale: bool,
     stream_events: bool,
@@ -372,10 +373,17 @@ pub(super) async fn handle_live_turn(
                 }).map_err(|error| ("500 Internal Server Error", error))?;
                 return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
             }
-            result = super::usage::meter(ctx, super::cancellation::with_live_progress(
-                Arc::clone(&active.progress),
-                boundary.run(execute_turn(ctx, session_id, &req, executor)),
-            )) => {
+            result = async {
+                // Waiting for a draining generation is cancellable and not billable.
+                let _guard = match admission {
+                    Some(acquire) => Some(acquire(ctx.clone(), session_id.to_owned()).await?),
+                    None => None,
+                };
+                super::usage::meter(ctx, super::cancellation::with_live_progress(
+                    Arc::clone(&active.progress),
+                    boundary.run(execute_turn(ctx, session_id, &req, executor)),
+                )).await
+            } => {
                 if result.as_ref().err().is_some_and(|e| e.downcast_ref::<super::usage::Exhausted>().is_some()) {
                     store_checkpoint(ctx, &TurnCheckpoint {
                         in_flight: false,

@@ -451,7 +451,22 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
         resume(grant.expose(), "wrong-turn").send().await?.status(),
         409
     );
-    let result = resume(grant.expose(), "logical-turn").send().await?;
+    // A worker can outlive the old coordinator. Keep the same resume request
+    // pending while it owns the journal, without consuming a second receipt.
+    let draining = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.path().join("tenants/rolling-test/swarms/handoff.lock"))?;
+    draining.try_lock()?;
+    let mut pending = Box::pin(resume(grant.expose(), "logical-turn").send());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut pending)
+            .await
+            .is_err()
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    drop(draining);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), pending).await??;
     let text = result.text().await?;
     assert!(text.contains("done after"), "{text}");
     assert_eq!(

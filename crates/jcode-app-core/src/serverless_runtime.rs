@@ -971,6 +971,7 @@ pub async fn start_agent_gateway(
         });
 
     let swarms = Arc::new(swarm::Hub::default());
+    let turn_admission = swarms.admission();
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
         let swarms = swarms.clone();
         let provider_factory = Arc::clone(&provider_factory);
@@ -1087,7 +1088,7 @@ pub async fn start_agent_gateway(
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
-            swarms
+            let _swarm_endpoint = swarms
                 .attach(
                     &ctx,
                     &session_id,
@@ -1147,6 +1148,7 @@ pub async fn start_agent_gateway(
         proxy_endpoint,
         signer,
         GatewayHandlers {
+            turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
             account_verifier: Some(account_verifier),

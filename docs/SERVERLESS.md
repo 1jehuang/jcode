@@ -250,7 +250,10 @@ supported. Todo lanes use the normal worker link and mirror.
 
 Membership, results, pending waits and offline coordinator notices live under
 `<tenant>/swarms/`. A room lease prevents concurrent generations writing the
-same journal. A cold restart reports interrupted work rather than replaying
+same journal. During an upgrade, a new turn waits for workers on the previous
+gateway to finish and release the journal, then loads their results and queued
+notices. This wait is cancellable and does not consume coordinator session hours.
+A cold restart reports interrupted work rather than replaying
 workspace operations. Active agents receive queue notifications. An offline
 coordinator receives queued notices on its next turn, not an unsolicited billable
 model call. Stopping a worker cancels its agent future, not already dispatched

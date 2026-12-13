@@ -230,6 +230,17 @@ pub fn check_capabilities(
 mod turn_types;
 pub use turn_types::{TurnContext, TurnRequest, TurnResult, TurnRoute};
 
+/// Acquire executor resources after session admission but before charging usage.
+/// The returned guard stays alive until execution completes or is cancelled.
+pub type TurnAdmission = Arc<
+    dyn Fn(
+            TenantContext,
+            String,
+        ) -> Pin<Box<dyn Future<Output = Result<Arc<dyn Send + Sync>>> + Send>>
+        + Send
+        + Sync,
+>;
+
 pub type TurnExecutor = Arc<
     dyn Fn(
             TenantContext,
@@ -314,6 +325,7 @@ impl AuthExchangeRequest {
 
 #[derive(Clone, Default)]
 pub struct GatewayHandlers {
+    pub turn_admission: Option<TurnAdmission>,
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
     /// Verifies a Jcode account token and returns the canonical `TenantId` for `POST /v1/auth/exchange`.
@@ -1512,6 +1524,7 @@ async fn handle_request(
                 turn_id_header.as_deref(),
                 version_header.as_deref(),
                 os_header,
+                handlers.turn_admission,
                 handlers.turn_executor,
                 supersede_stale_turn,
                 stream_turn,
