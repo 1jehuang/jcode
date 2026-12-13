@@ -40,7 +40,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::{
-        DiagramDisplayMode, DiffDisplayMode, DisplayConfig, LatexRenderingMode,
+        BoxBorderStyle, DiagramDisplayMode, DiffDisplayMode, DisplayConfig, LatexRenderingMode,
         MarkdownSpacingMode, ReasoningDisplayMode,
     };
 
@@ -103,6 +103,34 @@ mod tests {
     fn legacy_overscroll_status_key_is_ignored() {
         let display = parse(r#"{"centered": true, "overscroll_status": "on"}"#);
         assert!(display.centered);
+    }
+
+    /// A bogus `box_border` degrades only that field and leaves the rest.
+    #[test]
+    fn unknown_box_border_falls_back_without_losing_other_fields() {
+        let display = parse(r#"{"centered": true, "box_border": "zigzag"}"#);
+        assert!(display.centered);
+        assert_eq!(display.box_border, BoxBorderStyle::default());
+        assert_eq!(BoxBorderStyle::parse("zigzag"), None);
+    }
+
+    #[test]
+    fn box_border_parses_every_style_and_alias() {
+        for (raw, style) in [
+            ("rounded", BoxBorderStyle::Rounded),
+            ("round", BoxBorderStyle::Rounded),
+            ("curve", BoxBorderStyle::Rounded),
+            ("square", BoxBorderStyle::Square),
+            ("sharp", BoxBorderStyle::Square),
+            ("thin", BoxBorderStyle::Square),
+            ("heavy", BoxBorderStyle::Heavy),
+            ("bold", BoxBorderStyle::Heavy),
+            ("thick", BoxBorderStyle::Heavy),
+        ] {
+            assert_eq!(BoxBorderStyle::parse(raw), Some(style), "{raw}");
+            let display = parse(&format!("{{\"box_border\": \"{raw}\"}}"));
+            assert_eq!(display.box_border, style, "{raw}");
+        }
     }
 
     /// Valid values must still round-trip (leniency must not swallow them).

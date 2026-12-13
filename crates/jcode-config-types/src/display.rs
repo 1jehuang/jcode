@@ -6,6 +6,34 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Glyph style used for the rounded boxes the TUI draws around tool output,
+/// usage/connection/plan cards and the header updates box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BoxBorderStyle {
+    /// Thin rounded corners (default, byte-identical to the historical look).
+    #[default]
+    #[serde(alias = "round", alias = "curve")]
+    Rounded,
+    /// Thin square corners.
+    #[serde(alias = "sharp", alias = "thin")]
+    Square,
+    /// Heavy square corners.
+    #[serde(alias = "bold", alias = "thick")]
+    Heavy,
+}
+
+impl BoxBorderStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "rounded" | "round" | "curve" => Some(Self::Rounded),
+            "square" | "sharp" | "thin" => Some(Self::Square),
+            "heavy" | "bold" | "thick" => Some(Self::Heavy),
+            _ => None,
+        }
+    }
+}
+
 /// Display/UI configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -94,6 +122,11 @@ pub struct DisplayConfig {
     pub tool_call_details: bool,
     /// Native terminal scrollbar configuration for scrollable panes
     pub native_scrollbars: NativeScrollbarConfig,
+    /// Glyph style for the rounded boxes drawn around tool output, usage, plan
+    /// and connection cards and the header updates box (rounded/square/heavy,
+    /// default: rounded). `rounded` is byte-identical to the historical look.
+    #[serde(deserialize_with = "crate::serde_lenient::lenient_enum")]
+    pub box_border: BoxBorderStyle,
     /// Surface occasional "learn this keybinding" nudges when the user keeps
     /// performing an action the slow way (slash command) instead of using its
     /// configured shortcut (default: true). Set false to disable all such hints.
@@ -239,6 +272,7 @@ impl Default for DisplayConfig {
             show_bash_output: false,
             tool_call_details: false,
             native_scrollbars: NativeScrollbarConfig::default(),
+            box_border: BoxBorderStyle::default(),
             keybinding_hints: true,
             theme: String::new(),
             colors: std::collections::BTreeMap::new(),
