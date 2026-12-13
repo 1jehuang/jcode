@@ -150,7 +150,7 @@ impl BackgroundTaskManager {
 
     async fn write_status_file(&self, path: &std::path::Path, status: &TaskStatusFile) {
         if let Ok(json) = serde_json::to_string_pretty(status) {
-            let _ = fs::write(path, json).await;
+            publish_status_file(path, &json).await;
         }
     }
 
@@ -482,7 +482,7 @@ impl BackgroundTaskManager {
             stall_wake_seconds: None,
         };
         if let Ok(json) = serde_json::to_string_pretty(&initial_status) {
-            let _ = std::fs::write(&status_path, json);
+            publish_status_file(&status_path, &json).await;
         }
         Self::publish_task_started_activity(
             &task_id,
@@ -564,7 +564,7 @@ impl BackgroundTaskManager {
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
             if let Ok(json) = serde_json::to_string_pretty(&final_status) {
-                let _ = tokio::fs::write(&status_path_clone, json).await;
+                publish_status_file(&status_path_clone, &json).await;
             }
 
             // Drop this task from the live map now that its terminal status is
@@ -705,7 +705,7 @@ impl BackgroundTaskManager {
             stall_wake_seconds: None,
         };
         if let Ok(json) = serde_json::to_string_pretty(&initial_status) {
-            let _ = std::fs::write(&status_path, json);
+            publish_status_file(&status_path, &json).await;
         }
         Self::publish_task_started_activity(
             &task_id,
@@ -795,7 +795,7 @@ impl BackgroundTaskManager {
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
             if let Ok(json) = serde_json::to_string_pretty(&final_status) {
-                let _ = tokio::fs::write(&status_path_clone, json).await;
+                publish_status_file(&status_path_clone, &json).await;
             }
 
             // Prune the live-map entry only after the terminal status file is
@@ -958,6 +958,12 @@ impl BackgroundTaskManager {
     /// Get status of a specific task
     pub async fn status(&self, task_id: &str) -> Option<TaskStatusFile> {
         let status_path = self.status_path_for(task_id);
+        // The finalizers below are read-modify-write passes over the status
+        // file, so they must not interleave with a completion or reconciliation
+        // rewrite: a stale snapshot written back after a fresh `Running` update
+        // would resurrect a terminal state. This is the same lock the other
+        // status writers take.
+        let _status_guard = self.progress_updates.lock().await;
         let status = self.read_status_file(&status_path).await?;
         let status = self
             .finalize_detached_status_if_needed(status, &status_path)
@@ -1434,6 +1440,33 @@ impl BackgroundTaskManager {
 impl Default for BackgroundTaskManager {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Publish a status file with an atomic replace.
+///
+/// Readers ([`BackgroundTaskManager::status`] and the wait/sweep paths) treat an
+/// unparseable file as "task missing", so a truncating write lets a running task
+/// vanish for whoever reads inside the truncate-then-write window. Writing a
+/// uniquely named sibling and renaming it over the target makes the rename the
+/// only visible transition: a reader sees the previous complete file or the new
+/// one. The temp file keeps the `.tmp` extension so the reconcile sweep and
+/// `bg cleanup`, which key off `.status.json`, ignore a leftover from a failed
+/// publish.
+async fn publish_status_file(path: &std::path::Path, json: &str) {
+    static WRITE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = WRITE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = path.with_extension(format!("tmp-{}-{sequence}", std::process::id()));
+    if fs::write(&temp, json).await.is_err() {
+        let _ = fs::remove_file(&temp).await;
+        return;
+    }
+    if let Err(error) = fs::rename(&temp, path).await {
+        let _ = fs::remove_file(&temp).await;
+        crate::logging::warn(&format!(
+            "Cannot publish background task status file {}: {error}",
+            path.display()
+        ));
     }
 }
 
