@@ -320,17 +320,27 @@ impl FileMentionCache {
 
         for manager in &self.managers {
             let index = manager.snapshot();
-            let dirty = manager.dirty.swap(false, Ordering::Acquire);
             let refresh_ttl_secs = crate::config::config().file_mention.refresh_ttl_secs;
             let ttl = refresh_ttl(index.entries.len(), refresh_ttl_secs);
             let ttl_expired = index.built_at.elapsed() > ttl;
+            let dirty = manager.dirty.load(Ordering::Acquire);
             let needs_refresh = !index.built || dirty || ttl_expired;
 
             if dirty || ttl_expired {
                 self.history = SearchHistory::new();
             }
 
-            if needs_refresh && !manager.is_refreshing() {
+            // Never consume `dirty` while a rebuild is already running: the
+            // in-flight build collected its paths earlier, so a change that
+            // landed after collection would vanish until the next event.
+            // Clearing only when no rebuild is running keeps the flag set for
+            // the next pass to pick up. While a rebuild runs, dirty changes
+            // are naturally folded into the next refresh check.
+            if manager.is_refreshing() {
+                continue;
+            }
+            manager.dirty.store(false, Ordering::Release);
+            if needs_refresh {
                 manager.refresh_async();
             }
         }
