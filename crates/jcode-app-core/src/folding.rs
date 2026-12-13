@@ -461,7 +461,14 @@ fn row_is_numeric_outlier(
         let Some(FieldStats { median, mad }) = stats.get(key) else {
             continue;
         };
-        if *mad > 0.0 && (value - median).abs() > OUTLIER_MAD_FACTOR * *mad {
+        if *mad > 0.0 {
+            if (value - median).abs() > OUTLIER_MAD_FACTOR * *mad {
+                return true;
+            }
+        } else if value != *median {
+            // A constant field has zero spread, so MAD cannot separate a
+            // stray value. Treating any deviation as an outlier keeps the
+            // one row that differs instead of folding it away with the rest.
             return true;
         }
     }
@@ -829,10 +836,15 @@ mod tests {
         let mixed: Vec<serde_json::Value> = (0..30)
             .map(|i| serde_json::json!({ "v": i, "rare": if i < 5 { 1 } else { 0 } }))
             .collect();
-        // `rare` is zero for most rows, so its MAD is 0 and no row can be
-        // an outlier on that field regardless of its value.
-        assert!(!row_is_numeric_outlier(
+        // `rare` is zero for most rows, so its MAD is 0. A constant field
+        // cannot be judged by spread, so any row that differs from the median
+        // is kept rather than folded away: the exception is the signal.
+        assert!(row_is_numeric_outlier(
             &mixed[0],
+            &numeric_field_stats(&mixed)
+        ));
+        assert!(!row_is_numeric_outlier(
+            &mixed[29],
             &numeric_field_stats(&mixed)
         ));
         let non_obj_rows: Vec<serde_json::Value> = (0..30).map(|i| serde_json::json!(i)).collect();
@@ -1039,6 +1051,29 @@ mod tests {
             &sparse[0],
             &numeric_field_stats(&sparse)
         ));
+    }
+
+    #[test]
+    fn constant_numeric_field_keeps_its_single_stray_row() {
+        // 30 rows share latency_ms = 100 except one at 90000. A constant field
+        // has zero MAD, so the stray row must still be treated as an outlier
+        // rather than folded away with the identical majority.
+        let rows: Vec<serde_json::Value> = (0..30)
+            .map(|i| {
+                serde_json::json!({
+                    "latency_ms": if i == 12 { 90_000 } else { 100 }
+                })
+            })
+            .collect();
+        let stats = numeric_field_stats(&rows);
+        assert!(
+            row_is_numeric_outlier(&rows[12], &stats),
+            "the one row that differs must not be folded"
+        );
+        assert!(
+            !row_is_numeric_outlier(&rows[0], &stats),
+            "the identical majority is not an outlier"
+        );
     }
 
     #[test]
