@@ -277,7 +277,9 @@ mod tests {
         let kept_chars = kept_body.chars().count();
         assert!(kept_chars < MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
         assert!(
-            capped.output.contains(&format!("kept first {kept_chars} chars")),
+            capped
+                .output
+                .contains(&format!("kept first {kept_chars} chars")),
             "notice must report the actually kept char count: {}",
             capped.output
         );
