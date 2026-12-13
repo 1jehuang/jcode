@@ -403,7 +403,7 @@ async fn notify_session_persists_but_reports_error_for_dead_session() {
             _ => None,
         })
         .expect("dead session should answer Error so the runner resumes headlessly");
-    assert!(error.contains("no live consumer"));
+    assert!(error.contains("is not currently live"));
 
     // The persisted copy remains on disk as the reconnect backstop.
     let persisted =
