@@ -65,3 +65,54 @@ for sep in ('::', '/', ':'):
     check(f'{sep} same length', z.Length(a) == z.Length(b), left == right,
           z.Or(a != b, x != y))
     check(f'{sep} unrestricted prefix control', left == right, a != b, control=True)
+
+# Refinement of the in-memory commit in auth_proxy.rs TenantSecretVault::insert.
+# Observe one arbitrary provider at one arbitrary tenant. Pointwise equality
+# for all such probes also preserves the set returned by providers_for.
+Provider = z.DeclareSort('Provider')
+Key, key, _ = z.TupleSort('CredentialKey', [Tenant, Provider])
+owner = z.Const('writer', Tenant)
+slot, probe = z.Consts('slot probe', Provider)
+commit = z.Bool('persist_ok')
+# Zero denotes absence. Revisions use unsigned 64-bit saturating arithmetic.
+secrets, oauth = [z.Array(n, Key, z.IntSort()) for n in ('secrets', 'oauth')]
+routes = z.Array('routes', Tenant, z.IntSort())
+revisions = z.Array('revisions', Tenant, z.BitVecSort(64))
+secret = z.Int('new_secret')
+seen = key(observer, probe)
+prior = [secrets[seen], oauth[seen], routes[observer], revisions[observer]]
+
+
+def bump(r):
+    return z.If(r == -1, r, r + 1)
+
+
+def shared_insert(destination, route_owner, revision_source):
+    target = key(destination, slot)
+    return [z.Store(secrets, target, secret)[seen],
+            z.Store(oauth, target, 0)[seen],
+            z.Store(routes, route_owner, 0)[observer],
+            z.Store(revisions, owner, bump(revisions[revision_source]))[observer]]
+
+
+# Solo specification uses only the observer's prior projection and own input.
+solo_insert = [z.If(slot == probe, secret, prior[0]),
+               z.If(slot == probe, 0, prior[1]), 0, bump(prior[3])]
+
+
+def mismatch(candidate):
+    return z.Or(*[z.If(commit, new, old) !=
+                   z.If(z.And(commit, owner == observer), local, old)
+                   for new, local, old in zip(candidate, solo_insert, prior)])
+
+
+bad = mismatch(shared_insert(owner, owner, owner))
+check('vault insert refines solo', owner == observer, commit, bad)
+check('vault insert preserves foreign projection', owner != observer, commit, bad)
+check('vault failed insert stutters', z.Not(commit), bad)
+check('vault wrong credential owner control', owner != observer,
+      mismatch(shared_insert(observer, owner, owner)), control=True)
+check('vault wrong routing owner control', owner != observer,
+      mismatch(shared_insert(owner, observer, owner)), control=True)
+check('vault foreign revision input control', owner == observer, other != observer,
+      mismatch(shared_insert(owner, owner, other)), control=True)

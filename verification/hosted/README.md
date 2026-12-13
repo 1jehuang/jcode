@@ -122,3 +122,15 @@ public inputs. The SMT transition cannot establish this by itself. Closing it
 requires an inventory of effects, restricting ambient capabilities and verifying
 those adapters and their composition, including reload and async callbacks.
 Do not use passing CI as certification of the deployed service.
+
+### Vault insert refinement
+
+`induction.py` separately models `TenantSecretVault::insert` with flat tuple-keyed
+secret and OAuth maps and tenant-keyed routing and revision maps. For an arbitrary
+observer and provider, a committed insert matches the solo update for its owner
+and leaves every other projection unchanged. Failed persistence leaves the
+in-memory projection unchanged. Iteration requires initially matching projections,
+serialized updates and matching persistence outcomes for corresponding own calls.
+The controls misdirect credentials or routing, or read another tenant's revision.
+This is a manual transition model, not a Rust extraction. It does not show that
+shared storage failures are independent, or cover disk effects, refresh or imports.
