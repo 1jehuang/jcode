@@ -9,7 +9,8 @@ from check import KANI_VERSION, ROOT
 
 HARNESSES = ('hosted_namespace_is_safe', 'hosted_session_component_is_safe',
              'hosted_routes_do_not_alias',
-             'hosted_worker_keys_preserve_scope', 'hosted_handoff_only_consumes_owned_state')
+             'hosted_worker_keys_preserve_scope', 'hosted_handoff_only_consumes_owned_state',
+             'hosted_worker_routes_are_private', 'hosted_worker_namespace_is_recognized')
 
 
 def run(out):

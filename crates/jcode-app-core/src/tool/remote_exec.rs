@@ -498,31 +498,10 @@ pub async fn unregister_session_worker(session_id: &str) {
     pool.remove(session_id);
 }
 
-fn session_worker_config(session_id: &str) -> Option<SessionWorkerConfig> {
-    if WORKER_MODE.load(Ordering::Relaxed) {
-        return None;
-    }
-    if let Some(cfg) = SESSION_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(session_id)
-        .cloned()
-    {
-        return Some(cfg);
-    }
-    if worker_required(session_id) {
-        // Routed, but with no command: `client_for` waits for the device to
-        // reattach instead of executing on the runtime host.
-        return Some(SessionWorkerConfig {
-            command: String::new(),
-            working_dir: None,
-        });
-    }
-    worker_command().map(|command| SessionWorkerConfig {
-        command,
-        working_dir: jcode_env::var_os(WORKDIR_ENV).map(PathBuf::from),
-    })
-}
+mod policy;
+
+mod dispatch;
+use dispatch::{Target, session_worker_config};
 
 /// Whether this tool call should leave the runtime for `session_id`.
 pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
@@ -533,7 +512,8 @@ pub(crate) fn routes(tool: &str, session_id: &str) -> bool {
 /// shell hooks and probe the remote environment).
 pub fn has_remote_worker(session_id: &str) -> bool {
     // Reserve the namespace even before binding and after guard teardown.
-    session_id.starts_with(SWARM_CHILD_PREFIX) || session_worker_config(session_id).is_some()
+    session_id.starts_with(SWARM_CHILD_PREFIX)
+        || !matches!(session_worker_config(session_id), Target::Local)
 }
 
 type Pending = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<ToolOutput>>>>>;
@@ -805,19 +785,16 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
         let target = swarm_target(session_id)?;
         return swarm_worker(&target).context("swarm worker is offline");
     }
-    let has_dedicated = SESSION_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(session_id);
-    let pool_key = if has_dedicated {
-        session_id.to_string()
-    } else {
-        GLOBAL_POOL_KEY.to_string()
+    let (pool_key, config) = match session_worker_config(session_id) {
+        Target::Local => anyhow::bail!("no execution worker is configured for session"),
+        Target::Offline => anyhow::bail!(
+            "attached execution worker for session `{session_id}` disconnected.{}",
+            env_hint(session_id)
+        ),
+        Target::Pool(key, config) => (key, config),
     };
-    let config = session_worker_config(session_id)
-        .context("no execution worker is configured for session")?;
     let mut pool = CLIENTS.lock().await;
-    if let Some(client) = pool.get(&pool_key)
+    if let Some(client) = pool.get(pool_key)
         && !client.frames.is_closed()
         && client.alive.load(Ordering::Relaxed)
     {
@@ -842,7 +819,7 @@ async fn client_for_once(session_id: &str) -> Result<(Arc<Client>, Option<PathBu
     let stdin = child.stdin.take().context("worker has no stdin")?;
     let stdout = child.stdout.take().context("worker has no stdout")?;
     let (client, _) = spawn_client_io(stdout, stdin, Some(child), None, None);
-    pool.insert(pool_key, Arc::clone(&client));
+    pool.insert(pool_key.to_owned(), Arc::clone(&client));
     Ok((client, config.working_dir))
 }
 

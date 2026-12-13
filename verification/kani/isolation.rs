@@ -95,3 +95,46 @@ fn hosted_handoff_only_consumes_owned_state() {
         assert_eq!(decision, Handoff::Reject);
     }
 }
+
+#[path = "../../crates/jcode-app-core/src/tool/remote_exec/policy.rs"]
+mod worker;
+
+#[kani::proof]
+fn hosted_worker_routes_are_private() {
+    use worker::Route;
+    let scoped: bool = kani::any();
+    let required: bool = kani::any();
+    let mode: bool = kani::any();
+    let command_empty: Option<bool> = kani::any();
+    let route = worker::select(scoped, required, mode, command_empty);
+    if scoped || required {
+        assert_eq!(route == Route::Attached, command_empty == Some(true));
+        assert_eq!(route == Route::Offline, command_empty != Some(true));
+        assert!(!matches!(
+            route,
+            Route::Default | Route::Local | Route::DedicatedCommand
+        ));
+    } else if mode {
+        assert_eq!(route, Route::Local);
+    } else {
+        assert_eq!(route == Route::Default, command_empty.is_none());
+        assert_eq!(
+            route == Route::DedicatedCommand,
+            command_empty == Some(false)
+        );
+        assert_eq!(route == Route::Attached, command_empty == Some(true));
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn hosted_worker_namespace_is_recognized() {
+    let mut bytes: [u8; 8] = kani::any();
+    kani::assume(bytes.iter().all(|&c| policy::valid_byte(c)));
+    let offset: usize = kani::any();
+    kani::assume(offset >= 1 && offset <= 5);
+    assert!(!worker::scoped(std::str::from_utf8(&bytes).unwrap()));
+    bytes[offset] = b':';
+    bytes[offset + 1] = b':';
+    assert!(worker::scoped(std::str::from_utf8(&bytes).unwrap()));
+}

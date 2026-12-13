@@ -46,6 +46,16 @@ fault witnesses.
   Standard-library concatenation is trusted and exercised natively for all
   16,384 length pairs and an equal-label case. This is not a proof of the
   allocator or byte copies.
+* **Workspace dispatch.** The production `remote_exec/policy.rs` selector is
+  checked over all 24 combinations of scope, required-worker flag, worker mode
+  and registration kind. Scoped or required sessions can select only a reverse
+  attachment or an offline result, never a default pool, command or host.
+  The `::` classification check covers eight-byte inputs from the allowed
+  alphabet with and without a separator at every interior position. Native
+  tests use the real encoder at all 16,384 supported length pairs and exercise
+  first use, attachment, stale pooled clients, two owners and disconnection.
+  This applies to the six routed built-ins, not every tool, SDK override or
+  local hook. Swarm aliases are handled separately by their parent binding.
 * **Rolling handoff.** Kani checks the production `handoff` decision for all
   48 combinations of owner agreement, expiry, turn agreement, missing/wrong/right
   receipt and request agreement. Only a matching owner can discard expired state
