@@ -977,17 +977,17 @@ fn matrix_openai_compatible_localhost_override_allows_no_auth() {
         "JCODE_OPENAI_COMPAT_API_KEY_NAME",
         "JCODE_OPENAI_COMPAT_ENV_FILE",
         "JCODE_OPENAI_COMPAT_LOCAL_ENABLED",
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_PROVIDER_PROFILE_ACTIVE",
+        "JCODE_PROVIDER_PROFILE_NAME",
     ]);
 
     crate::env::set_var("JCODE_OPENAI_COMPAT_API_BASE", "http://localhost:11434/v1");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_API_KEY_NAME");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_ENV_FILE");
     crate::env::remove_var("JCODE_OPENAI_COMPAT_LOCAL_ENABLED");
-    // An ambient named provider profile (e.g. a corporate gateway selected for
-    // this session) would route `openai_compatible_profile_is_configured`
-    // through the named-profile credential branch instead of the localhost
-    // path under test. Clear the profile lock so the localhost override is what
-    // gets asserted.
+    // An ambient named provider profile would reroute the configured check
+    // away from the localhost path under test, so scrub its lock vars too.
     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
     crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
