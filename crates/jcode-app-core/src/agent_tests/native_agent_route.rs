@@ -408,6 +408,31 @@ async fn native_agent_first_task_carries_the_agent_persona() {
 }
 
 #[tokio::test]
+async fn native_agent_first_task_carries_the_persona_built_for_a_worker() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = Arc::new(NativeAgentProvider {
+        antigravity: true,
+        ..Default::default()
+    });
+    let definition = crate::agent_def::AgentDefinition {
+        name: "reviewer".into(),
+        description: "d".into(),
+        persona: "Be strict.".into(),
+        policy: Default::default(),
+        origin: crate::agent_def::DefinitionOrigin::User,
+        path: std::path::PathBuf::new(),
+    };
+    let mut agent = Agent::new(provider, Registry::empty());
+    agent.add_persona_message(&crate::server::worker_persona_text(&definition));
+    agent.add_message(Role::User, user_text("actual user task"));
+    let texts = native_text(&agent.native_agent_messages()[0]);
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains("# Agent persona: reviewer"), "{texts:?}");
+    assert!(texts[0].contains("Be strict."), "{texts:?}");
+    assert_eq!(texts[1], "actual user task");
+}
+
+#[tokio::test]
 async fn native_agent_persona_is_not_repeated_after_the_first_turn() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let provider = Arc::new(NativeAgentProvider {

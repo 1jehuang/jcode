@@ -37,9 +37,10 @@ pub(in crate::server) fn resolve(
 }
 
 /// The hidden persona message for `definition`.
-pub(in crate::server) fn persona_text(definition: &AgentDefinition) -> String {
+pub(crate) fn persona_text(definition: &AgentDefinition) -> String {
     format!(
-        "<system-reminder>\n# Agent persona: {}\n\n{}\n</system-reminder>",
+        "{} {}\n\n{}\n</system-reminder>",
+        crate::agent_def::PERSONA_HEADING,
         definition.name,
         definition.persona.trim()
     )

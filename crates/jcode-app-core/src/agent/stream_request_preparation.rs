@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Start of the hidden message that carries an agent definition's persona.
-pub(crate) const PERSONA_PREFIX: &str = "<system-reminder>\n# Agent persona:";
-
 impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
@@ -105,7 +102,7 @@ impl Agent {
                         && m.display_role == Some(StoredDisplayRole::System)
                         && m.content.iter().any(|block| {
                             matches!(block, ContentBlock::Text { text, .. }
-                                if text.starts_with(PERSONA_PREFIX))
+                                if text.starts_with(crate::agent_def::PERSONA_HEADING))
                         })
                 })
                 .flat_map(|m| m.content.iter().cloned())
