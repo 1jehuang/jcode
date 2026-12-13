@@ -236,3 +236,141 @@ are unknown. Disk bytes are not converted to RAM or included in the USD/hour.
 ### Optional idle worker auto-close
 
 Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.
+
+### Hosted swarm coordination
+
+The agent gateway binds the native `swarm` tool to the authenticated tenant and
+root session, not a workstation daemon. A worker requires a live attached device
+and stays pinned to that named environment across reconnects. It inherits the
+provider route, runs with a restricted tool set, and consumes the same tenant's
+session-hour allowance. At most eight workers per tenant per gateway run at once.
+Only the coordinator can spawn, stop and wait. List, status and direct messages
+are room-local. Cross-room targeting, model overrides and nested spawn are not
+supported. Todo lanes use the normal worker link and mirror.
+
+Membership, results, pending waits and offline coordinator notices live under
+`<tenant>/swarms/`. A room lease prevents concurrent generations writing the
+same journal. During an upgrade, a new turn waits for workers on the previous
+gateway to finish and release the journal, then loads their results and queued
+notices. This wait is cancellable and does not consume coordinator session hours.
+A cold restart reports interrupted work rather than replaying
+workspace operations. Active agents receive queue notifications. An offline
+coordinator receives queued notices on its next turn, not an unsolicited billable
+model call. Stopping a worker cancels its agent future, not already dispatched
+external side effects.
+
+### Worker-backed model inference
+
+The agent gateway supports `worker_inference.v1`. Anthropic and OpenAI keep
+native vault routing. For other explicit providers, or auto selection without
+an Anthropic/OpenAI credential, the CLI exchanges an empty grant request and
+uses the same provider factory as local mode. The agent runs on the gateway
+and streams inference through the submitting worker. Agent-native providers
+keep ownership of their own loop. Provider secrets and private endpoint
+configuration stay on that client, which must remain connected. Changing the
+active tool workspace does not move inference to that workspace.
+
+Upgrade the gateway before the client. Old clients cannot delegate inference.
+A Gemini-only upload from a legacy client is rejected at exchange rather than
+issuing an unusable Anthropic grant. Run `python scripts/serverless_inference_canary.py
+target/selfdev/jcode` to exercise the real CLI, gateway and reverse worker with
+fixture account, Gemini and OpenAI-compatible HTTP endpoints.
+
+## Mid-turn handoff (`handoff.v1`)
+
+Updated clients automatically negotiate handoff for worker-backed turns. At the
+end of a complete tool round, a draining gateway saves the typed session in its
+tenant directory and returns a one-use receipt instead of a partial answer.
+The client reconnects the same execution environment and posts the same turn
+ID, request and grant to `/v1/sessions/<id>/resume`. The gateway verifies the
+receipt and original request under an exclusive per-session file lock. It
+restores the tool results without adding another user message. The final leg
+commits the transcript; provider usage is summed across legs. Session hours
+are metered on each generation for its actual work.
+
+This requires shared storage supporting exclusive file locks and atomic rename.
+Older clients and servers drain naturally. A model stream or tool in progress
+is not interrupted. A switched workspace, active swarm, pending wait, live
+background task or queued interrupt defers migration. If the client disconnects
+or a continuation fails, do not retry the original prompt automatically. Receipts
+expire after two minutes. An accepted continuation is not crash-replayed from
+the original prompt. This is planned migration, not exactly-once crash recovery.
+
+## Rolling a production gateway
+
+Use `scripts/serverless/jcode-serverless-roll`, not a restart or an in-place
+binary replacement. This is for **existing generation hosts**: Caddy connects
+to `127.0.0.1:8788` via a generation-tagged TCP nat OUTPUT REDIRECT, which can be scoped to the Caddy uid. Root probes resolve the redirect target first. The top redirect must point to one `jcode-serverless-gen<ID>.service`
+with `--bind 127.0.0.1:<port>`, a matching `-switch.service` and a matching
+`/usr/local/libexec/...-switch` script. The existing switch must insert only
+its own rule on start and remove only that rule on stop. The operator must
+review these root-owned templates before first use. The tool clones them with
+a new generation ID, port and versioned release path. Keep credentials in the
+shared environment file, not inline. Only a revision `version.conf` drop-in
+is supported. Upgrade the auth proxy first if required by the release.
+
+Install once as root on the gateway, from the repository root. Replace
+`GATEWAY_GROUP` with a dedicated group of the gateway service. The gateway
+needs write access to the request file only, including under systemd sandboxing.
+The path unit observes a timestamp change, never reads the file contents and
+requires no sudoers permissions. Use Python 3.9+, iptables, ss and flock.
+
+```sh
+install -m 0755 scripts/serverless/jcode-serverless-{roll,retire} /usr/local/sbin/
+install -m 0644 scripts/serverless/jcode-serverless-roll.{service,path} /etc/systemd/system/
+mkdir -p -m 0700 /etc/jcode-serverless
+cat >/etc/tmpfiles.d/jcode-serverless-roll.conf <<'CONF'
+d /run/jcode-serverless-roll 0755 root root -
+f /run/jcode-serverless-roll/request 0620 root GATEWAY_GROUP -
+CONF
+systemd-tmpfiles --create /etc/tmpfiles.d/jcode-serverless-roll.conf
+systemctl daemon-reload
+systemctl enable --now jcode-serverless-roll.path
+```
+
+For each release, verify the artifact against a trusted checksum or signature
+**before** unpacking it into a fresh root-owned, non-writable-to-others
+`/opt/jcode-serverless/releases/gen-<next>/` directory. The tool executes its
+`jcode --no-selfdev --no-update --version` as root. Use the exact Git revisions
+reported by authenticated status and the new build (7 to 40 lowercase hex
+digits). Approve that one transition atomically. Example with shell variables
+`current` and `next` set to the reviewed revisions:
+
+```sh
+printf '%s %s\n' "$current" "$next" >/etc/jcode-serverless/roll-next.tmp
+mv /etc/jcode-serverless/roll-next{.tmp,}
+systemctl start jcode-serverless-roll.service
+journalctl -u jcode-serverless-roll.service -n 10
+```
+
+Bootstrap with the service directly. Each new generation defaults
+`JCODE_RELOAD_CMD` to touch the request file, so subsequent authenticated
+`POST /v1/admin/reload` calls can replace the `systemctl start` step. A 202
+only acknowledges dispatch. Verify the service result separately. Request
+URLs and tags never select executable code. A stale approval fails the current
+revision check. Remove `roll-next` to withdraw approval. No token on the
+command line is needed: the tool takes `JCODE_ADMIN_TOKEN` from the old
+process environment and never logs headers or tenant status bodies.
+
+The candidate starts with `JCODE_SERVERLESS_RECOVER_INFLIGHT=off` to prevent
+duplicate turns. Checks cover the loopback listener and PID, recovery setting,
+zero resumed turns, retained capabilities plus `handoff.v1`, anonymous admin
+denial and authenticated revision. Only **new TCP connections** switch.
+After verifying the active redirect, the tool sends an authenticated empty
+`POST /v1/admin/drain` to the old port if it advertises `handoff.v1` and
+checks the route again. It never restarts the previous gateway. Install the
+updated retirement script alongside it so the retirement timer shares the
+cutover lock and skips a rollout in progress.
+
+Failed checks before exposure remove the candidate. After exposure, rollback
+first undrains the old port if necessary, verifies health, disables only the
+new switch and verifies the original route. Both processes stay up for their
+connections. If rollback itself fails, inspect the top 8788 rule and both
+services immediately. For manual reversal while the old gateway still exists,
+authenticate an empty `POST /v1/admin/undrain` on its private port (unless
+legacy), verify status, then `systemctl disable --now <new-unit>-switch`
+and recheck authenticated status via the public gateway. Do not remove or reuse a generation
+until its connections and turns have finished.
+
+Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
+units and simulated processes, HTTP responses, systemd and firewall rules.

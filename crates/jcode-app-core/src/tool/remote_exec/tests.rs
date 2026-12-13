@@ -288,7 +288,7 @@ async fn per_session_worker_registration_isolates_routing() {
 #[tokio::test(start_paused = true)]
 async fn required_worker_session_never_falls_back_to_runtime_host() {
     let session = "tenant-x::required-worker-offline";
-    assert!(!routes("bash", session) || worker_command().is_some());
+    assert!(routes("bash", session));
     require_session_worker(session);
     // Routed even with no worker attached (e.g. right after a runtime restart).
     assert!(routes("bash", session));
@@ -347,4 +347,43 @@ async fn worker_call_can_be_moved_to_background_by_session_signal() {
     assert_eq!(error, None);
     assert!(output.contains("moved to background"), "{output}");
     assert!(crate::running_tool_registry::current(session).is_none());
+}
+
+#[tokio::test]
+async fn serverless_workspace_route_never_selects_host_or_global_pool() {
+    let session = "acme::first-turn";
+    let other = "acme-other::first-turn";
+    for id in [session, other] {
+        for name in ROUTED {
+            assert!(routes(name, id));
+        }
+        assert!(matches!(session_worker_config(id), Target::Offline));
+        assert!(client_for_once(id).await.is_err());
+    }
+    register_session_worker(session, "false", Some("/ignored".into()));
+    assert!(matches!(session_worker_config(session), Target::Offline));
+    let (stream, _peer) = tokio::io::duplex(256);
+    let (reader, writer) = tokio::io::split(stream);
+    attach_session_worker_stream(session, reader, writer, None).await;
+    assert!(matches!(session_worker_config(session), Target::Pool(key, _) if key == session));
+    assert!(client_for_once(session).await.is_ok());
+    assert!(client_for_once(other).await.is_err());
+    // A stale pooled connection cannot authorize dispatch after registration changes.
+    register_session_worker(session, "false", None);
+    assert!(client_for_once(session).await.is_err());
+    unregister_session_worker(session).await;
+    assert!(routes("read", session));
+    assert!(client_for_once(session).await.is_err());
+}
+
+#[test]
+fn serverless_every_supported_key_length_reserves_private_dispatch() {
+    for m in 1..=128 {
+        let owner = jcode_serverless::TenantId::remote("a".repeat(m)).unwrap();
+        for n in 1..=128 {
+            let session = "b".repeat(n);
+            assert!(!policy::scoped(&session));
+            assert!(policy::scoped(&owner.session_key(&session)));
+        }
+    }
 }

@@ -169,7 +169,7 @@ fn release_screenshots() {
         "auto-poke-skip-and-countdown",
         &TestState {
             display_messages: convo(vec![
-                DisplayMessage::system(crate::todo::followup::incomplete_poke_notice(3, 4)),
+                DisplayMessage::system(crate::todo::followup::incomplete_poke_notice(3)),
                 DisplayMessage::assistant(
                     "Picker split is done. Two tests still fail, looking now.",
                 ),

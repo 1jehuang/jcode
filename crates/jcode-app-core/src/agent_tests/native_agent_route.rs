@@ -160,6 +160,7 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
 
 #[derive(Default)]
 struct ServerlessRelayProvider {
+    overflow: bool,
     requests: Mutex<Vec<(Vec<Message>, String)>>,
 }
 
@@ -189,12 +190,108 @@ impl Provider for ServerlessRelayProvider {
             .lock()
             .unwrap()
             .push((messages.to_vec(), system.to_string()));
+        if self.overflow {
+            anyhow::bail!(
+                "turn failed (502 Bad Gateway): prompt is too long: 1514615 tokens > 1000000 maximum"
+            );
+        }
         Ok(Box::pin(futures::stream::iter([
             Ok(StreamEvent::TextDelta("relay final answer".into())),
             Ok(StreamEvent::MessageEnd {
                 stop_reason: Some("end_turn".into()),
             }),
         ])))
+    }
+}
+
+#[tokio::test]
+async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        for overflow in [false, true] {
+            let provider = Arc::new(ServerlessRelayProvider {
+                overflow,
+                ..Default::default()
+            });
+            let mut agent = Agent::new(provider.clone(), Registry::empty());
+            for _ in 0..20 {
+                agent.add_message(Role::User, user_text("prior user"));
+                agent.add_message(Role::Assistant, user_text("prior reply"));
+            }
+            agent.add_message(Role::User, user_text("latest task"));
+            let before = agent.session.messages.len();
+            if !overflow {
+                agent
+                    .registry
+                    .compaction()
+                    .write()
+                    .await
+                    .set_budget(1_000_000);
+                agent.update_compaction_usage_from_stream(919_103, None, None);
+            }
+            let result = if streaming {
+                let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                agent.run_turn_streaming_mpsc(tx).await
+            } else {
+                agent.run_turn(false).await.map(|_| ())
+            };
+            assert_eq!(result.is_err(), overflow);
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].0.len() < before, !overflow);
+            assert!(agent.session.compaction.is_some());
+            assert!(agent.session.messages.len() >= before);
+            agent.add_message(Role::User, user_text("continue"));
+            assert!(agent.native_agent_messages().len() < before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn serverless_relay_manual_compaction_does_not_execute_another_turn() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = Arc::new(ServerlessRelayProvider::default());
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    for _ in 0..20 {
+        agent.add_message(Role::User, user_text("prior user"));
+        agent.add_message(Role::Assistant, user_text("prior reply"));
+    }
+    let before = agent.session.messages.len();
+    assert!(agent.request_manual_compaction().1);
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert_eq!(agent.session.messages.len(), before);
+    assert!(agent.session.compaction.is_some());
+    agent.add_message(Role::User, user_text("resume now"));
+    let messages = agent.native_agent_messages();
+    assert!(messages.len() < before);
+    assert!(
+        matches!(&messages.last().unwrap().content[0], ContentBlock::Text {text, ..} if text == "resume now")
+    );
+}
+
+#[tokio::test]
+async fn serverless_relay_does_not_announce_local_mcp_tools() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let registry = Registry::empty();
+    register_fake_deferred_mcp_surface(&registry).await;
+    registry
+        .register(
+            "mcp__local__private".into(),
+            Arc::new(FakeMcpTool {
+                name: "private".into(),
+            }),
+        )
+        .await;
+    let mut agent = Agent::new(Arc::new(ServerlessRelayProvider::default()), registry);
+    let initial_messages = agent.session.messages.len();
+    for mode in [
+        crate::config::McpToolsMode::Auto,
+        crate::config::McpToolsMode::OnDemand,
+    ] {
+        agent.mcp_tools_mode = mode;
+        agent.announce_late_mcp_tools().await;
+        assert!(agent.announced_mcp_tools.is_empty());
+        assert_eq!(agent.session.messages.len(), initial_messages);
     }
 }
 

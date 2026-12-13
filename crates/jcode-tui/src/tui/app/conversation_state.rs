@@ -686,7 +686,7 @@ impl App {
                 // Still-executing tools will deliver their own result; a
                 // placeholder here becomes a duplicate tool_result that
                 // Anthropic rejects. See `jcode_app_core::tool::inflight`.
-                if crate::tool::inflight::is_tool_in_flight(&id) {
+                if crate::tool::inflight::is_tool_in_flight(&self.session.id, &id) {
                     crate::logging::info(&format!(
                         "Skipping missing tool-output repair for {id}: tool is still executing"
                     ));

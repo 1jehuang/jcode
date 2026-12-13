@@ -39,7 +39,7 @@ fn test_open_work_rearms_auto_poke_after_completion_gate_breaker() {
         // configured default still on, nothing else touched.
         app.auto_poke_default_on = true;
         app.auto_poke_incomplete_todos = false;
-        app.last_auto_poke_fingerprint = None;
+        app.peer_poke_fingerprint = None;
         app.final_response_todo_fingerprint = None;
         app.todo_final_response_requested = false;
         app.pending_queued_dispatch = false;

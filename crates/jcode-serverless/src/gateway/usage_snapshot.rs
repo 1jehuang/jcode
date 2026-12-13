@@ -189,7 +189,7 @@ mod tests {
         set_verified_account(&a, Some(360000), "plus", true, Some(123)).unwrap();
         let dir = a.root().join("serverless-usage");
         let path = dir.join("usage.json");
-        Store { root: dir.clone() }
+        Store(a.clone())
             .transaction(0, |s, limit, _| {
                 s.used_ms = limit;
                 Ok(())

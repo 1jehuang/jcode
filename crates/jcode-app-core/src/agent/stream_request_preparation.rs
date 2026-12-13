@@ -5,12 +5,12 @@ use super::*;
 impl Agent {
     /// ACP owns conversation state and tool execution. Only forward the latest
     /// visible user input, never harness reminders or a synthesized inference prompt.
-    pub(in crate::agent) fn native_agent_messages(&self) -> Vec<Message> {
+    pub(in crate::agent) fn native_agent_messages(&mut self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
-            // Unlike ACP, the stateless HTTP relay must send the full native
-            // transcript. The gateway reconciles this view with its own tool
-            // rounds, which the relay did not receive in the text reply.
-            let messages = self.session.messages_for_provider_uncached();
+            self.preflight_relay_context();
+            // Send the active native history, including any restored summary.
+            // The gateway reconciles this prefix with its own tool rounds.
+            let (messages, _) = self.messages_for_provider();
             return if messages
                 .last()
                 .is_some_and(|message| message.role == Role::User)

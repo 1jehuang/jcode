@@ -411,7 +411,7 @@ pub fn fetch_openai_usage_for_account_sync(
     let generation = openai_usage_generation();
     let report = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(fetch_openai_usage_for_account(
-            openai_provider_display_name(label, email.as_deref(), 2, false),
+            openai_provider_display_name(email.as_deref(), 2, false),
             creds,
             Some(label),
         ))

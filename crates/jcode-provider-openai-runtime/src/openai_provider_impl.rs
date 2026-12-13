@@ -3,29 +3,11 @@ use super::openai_stream_runtime::{
     recover_opaque_ws_rejection, stream_response, stream_response_websocket_persistent,
     try_persistent_ws_continuation,
 };
+use super::response_request::canonical_request_fields;
 use super::*;
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
-
-/// Historical canonical selection, sorted exactly like serde_json's object map.
-fn canonical_request_fields(request: &Value) -> [(&'static str, &Value); 12] {
-    [
-        "context_management",
-        "include",
-        "input",
-        "instructions",
-        "model",
-        "parallel_tool_calls",
-        "prompt_cache_key",
-        "prompt_cache_retention",
-        "reasoning",
-        "service_tier",
-        "tool_choice",
-        "tools",
-    ]
-    .map(|key| (key, request.get(key).unwrap_or(&Value::Null)))
-}
 
 #[cfg(test)]
 #[path = "openai_canonical_logging_tests.rs"]
@@ -182,11 +164,14 @@ impl Provider for OpenAIProvider {
                 native_web_search::downgrade_web_search_calls(&mut input);
             }
         }
-        let input_item_count = input.len();
-        let request = self.response_request(input, tools, system).await;
+        let mut request = self.response_request(input, tools, system).await;
+        Self::apply_codex_budget(&mut request, messages);
         let input = request["input"]
             .as_array()
             .context("OpenAI request input is not an array")?;
+        // The builder can prepend a developer item. The continuation cursor
+        // must count the same wire items that are hashed for prefix checks.
+        let input_item_count = input.len();
         let model_id = openai_request_model(&request);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
@@ -198,7 +183,8 @@ impl Provider for OpenAIProvider {
             .transport_mode
             .try_read()
             .map(|g| *g)
-            .unwrap_or(OpenAITransportMode::HTTPS);
+            .unwrap_or(OpenAITransportMode::HTTPS)
+            .for_request(&request);
         let use_websocket_transport = match transport_mode_snapshot {
             OpenAITransportMode::HTTPS => false,
             OpenAITransportMode::WebSocket => true,
@@ -957,11 +943,12 @@ impl Provider for OpenAIProvider {
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let requested = effort.trim().to_ascii_lowercase();
         if !requested.is_empty()
+            && requested != "persistent"
             && jcode_provider_core::canonical_reasoning_effort(&requested).is_none()
             && !jcode_base::prompt::is_swarm_effort(&requested)
         {
             anyhow::bail!(
-                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|swarm",
+                "Unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm",
                 effort
             );
         }
@@ -1013,15 +1000,7 @@ impl Provider for OpenAIProvider {
             .read()
             .map(|efforts| efforts.get(&model).cloned())
             .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
-        if let Some(advertised) = advertised {
-            let mut efforts: Vec<&'static str> = advertised
-                .iter()
-                .filter_map(|effort| jcode_provider_core::canonical_reasoning_effort(effort))
-                .collect();
-            efforts.push("swarm");
-            return efforts;
-        }
-        jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
+        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.as_deref())
     }
 
     fn service_tier(&self) -> Option<String> {

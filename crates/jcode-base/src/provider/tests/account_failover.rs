@@ -686,7 +686,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let runtime = enter_test_runtime();
         let _guard = runtime.enter();
         let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
-        for label in ["claude-otter", "claude-fox", "claude-panda"] {
+        for label in ["claude-1", "claude-2", "claude-3"] {
             auth::claude::upsert_account(auth::claude::AnthropicAccount {
                 label: label.into(),
                 access: "access".into(),
@@ -699,10 +699,10 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             .unwrap();
             models::clear_claude_provider_unavailability_for_account_label(Some(label));
         }
-        auth::claude::set_active_account_override(Some("claude-otter".into()));
+        auth::claude::set_active_account_override(Some("claude-1".into()));
         let pool = crate::auth::account_pool::AccountPool {
-            members: vec!["claude:claude-otter".into(), "claude:claude-fox".into()],
-            excluded: vec!["claude:claude-panda".into()],
+            members: vec!["claude:claude-1".into(), "claude:claude-2".into()],
+            excluded: vec!["claude:claude-3".into()],
             ..Default::default()
         };
         pool.save().unwrap();
@@ -716,7 +716,7 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
         let _quota_cleanup = RemoteQuotaCleanup;
         crate::usage::set_remote_account_usage(
             vec![serde_json::from_value(serde_json::json!({
-                "label": "claude-otter", "exhausted": false,
+                "label": "claude-1", "exhausted": false,
                 "five_hour_ratio": 0.1, "seven_day_ratio": 1.0,
                 "resets_at": "2999-01-01T00:00:00Z"
             }))
@@ -730,11 +730,11 @@ fn auto_initial_anthropic_account_skips_weekly_quota_without_cooldown() {
             provider
                 .selected_account_for_provider(ActiveProvider::Claude)
                 .as_deref(),
-            Some("claude-fox")
+            Some("claude-2")
         );
         assert_eq!(
             auth::claude::active_account_label().as_deref(),
-            Some("claude-otter")
+            Some("claude-1")
         );
         assert_eq!(original.credential_mode(), CredentialMode::Auto);
         assert_eq!(crate::auth::account_pool::AccountPool::load(), pool);
