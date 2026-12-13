@@ -101,11 +101,38 @@ fn choice_from_elicitation(
     else {
         return crate::protocol::DecisionChoice::Dismissed;
     };
-    match options.iter().position(|option| option.label == answer) {
+    let mut label_counts: HashMap<&str, usize> = HashMap::new();
+    let occurrences: Vec<usize> = options
+        .iter()
+        .map(|option| {
+            let occurrence = label_counts.entry(option.label.as_str()).or_insert(0);
+            *occurrence += 1;
+            *occurrence
+        })
+        .collect();
+    match options
+        .iter()
+        .zip(&occurrences)
+        .position(|(option, occurrence)| {
+            option.label == answer || disambiguated_label(option, *occurrence) == answer
+        }) {
+        // Duplicate labels reached the client as "label (n)"; a suffixed
+        // answer maps back to the n-th option with that label.
         Some(index) => crate::protocol::DecisionChoice::Option {
             index: index as u32 + 1,
         },
         None => crate::protocol::DecisionChoice::Text { text: answer },
+    }
+}
+
+/// Schema value for one option: the plain label, or `label (n)` when an
+/// earlier option already used that label, so each oneOf branch is unique
+/// and a client can submit either of two identically labelled choices.
+fn disambiguated_label(option: &crate::protocol::DecisionOption, occurrence: usize) -> String {
+    if occurrence == 1 {
+        option.label.clone()
+    } else {
+        format!("{} ({})", option.label, occurrence)
     }
 }
 
@@ -139,25 +166,28 @@ impl AcpRuntime {
 
         // Single flat schema: one required "answer" property whose oneOf
         // entries map to the offered options. Clients translate const/title
-        // and description; no x- prefixed keys.
-        let mut one_of: Vec<Value> = options
-            .iter()
-            .map(|option| {
-                let mut entry = json!({
-                    "const": option.label,
-                    "title": option.label,
-                });
-                if let Some(detail) = &option.detail {
-                    entry["description"] = json!(detail);
-                }
-                entry
-            })
-            .collect();
+        // and description; no x- prefixed keys. Options that share a label
+        // get `label (n)` consts so every branch is unique and submittable.
+        let mut label_counts: HashMap<&str, usize> = HashMap::new();
+        let mut one_of: Vec<Value> = Vec::with_capacity(options.len() + 1);
+        for option in &options {
+            let occurrence = label_counts.entry(option.label.as_str()).or_insert(0);
+            *occurrence += 1;
+            let mut entry = json!({
+                "const": disambiguated_label(&option, *occurrence),
+                "title": option.label,
+            });
+            if let Some(detail) = &option.detail {
+                entry["description"] = json!(detail);
+            }
+            one_of.push(entry);
+        }
         // DecisionRequest accepts free-form text answers, so the schema keeps
         // one entry matching any string outside the offered labels; exactly
         // one branch matches either way, and an unknown answer maps to the
         // daemon's free-text choice in choice_from_elicitation.
-        let offered_labels: Vec<Value> = options.iter().map(|option| json!(option.label)).collect();
+        let offered_labels: Vec<Value> =
+            one_of.iter().map(|entry| entry["const"].clone()).collect();
         one_of.push(json!({
             "type": "string",
             "not": {"enum": offered_labels},

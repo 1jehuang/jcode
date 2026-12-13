@@ -593,3 +593,61 @@ async fn decision_spawned_before_cancel_never_elicits_after_it() {
         "a decision spawned before the cancel must not elicit after it, got: {output}"
     );
 }
+
+/// Two options sharing a label must stay distinguishable: the schema consts
+/// get `label (2)` for the second, and an accepted suffixed answer maps back
+/// to the second option rather than the first.
+#[cfg(unix)]
+#[tokio::test]
+async fn duplicate_labels_stay_submittable() {
+    let mut rig = rig();
+    rig.initialize(json!({"elicitation": {"form": {}}})).await;
+
+    let options = vec![
+        DecisionOption {
+            label: "Deploy".into(),
+            detail: Some("blue-green".into()),
+        },
+        DecisionOption {
+            label: "Deploy".into(),
+            detail: Some("rolling".into()),
+        },
+    ];
+    let (reader, writer) = spawn_asserting_daemon("dec-1", DecisionChoice::Option { index: 2 });
+    let session = Arc::new(DaemonSession::new("session-1".into(), reader, writer, 10));
+
+    let runtime = rig.runtime.clone();
+    let epoch = runtime.session_cancel_epoch("session-1").await;
+    let forward = tokio::spawn(async move {
+        runtime
+            .handle_decision_request(
+                &session,
+                "dec-1".into(),
+                "Which deploy?".into(),
+                options,
+                epoch,
+            )
+            .await
+    });
+
+    let elicitation = rig.await_elicitation_for("session-1").await;
+    let answer = &elicitation["params"]["requestedSchema"]["properties"]["answer"];
+    assert_eq!(answer["oneOf"][0]["const"], "Deploy");
+    assert_eq!(answer["oneOf"][1]["const"], "Deploy (2)");
+    assert_eq!(
+        answer["oneOf"][2]["not"]["enum"],
+        json!(["Deploy", "Deploy (2)"])
+    );
+
+    rig.client_says(&format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{{"action":"accept","content":{{"answer":"Deploy (2)"}}}}}}"#,
+        elicitation["id"]
+    ))
+    .await;
+
+    tokio::time::timeout(Duration::from_secs(5), forward)
+        .await
+        .expect("decision forwarding timed out")
+        .unwrap()
+        .unwrap();
+}
