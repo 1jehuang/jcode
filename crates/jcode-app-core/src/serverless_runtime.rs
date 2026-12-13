@@ -25,12 +25,68 @@ use std::sync::Arc;
 mod conversation;
 #[path = "serverless_runtime/exact_route.rs"]
 mod exact_route;
+
+/// Check a prospective repair against the same identity rules as the gateway.
+/// Never replace a tenant snapshot with one that cannot serve the requested pin.
+pub(crate) fn snapshot_contains_route(
+    provider: &str,
+    route: &jcode_serverless::gateway::TurnRoute,
+    manifest: &jcode_provider_core::VaultRoutingManifest,
+) -> bool {
+    exact_route::ExactRoute::parse(provider, &route.model, route.api_method.as_deref())
+        .and_then(|exact| exact.account_with_health(provider, manifest, false))
+        .is_ok()
+}
+
 #[path = "serverless_runtime/native_transport.rs"]
 mod native_transport;
 #[path = "serverless_runtime/routing.rs"]
 mod routing;
+pub(crate) mod swarm;
 #[path = "serverless_runtime/turn_usage.rs"]
 mod turn_usage;
+mod worker_inference;
+
+tokio::task_local! { static TURN_HUB: (Arc<swarm::Hub>,Option<String>); }
+
+/// Only an explicitly negotiated gateway turn may cross an upgrade boundary.
+/// No host credentials, transports or active tool futures are serialized.
+pub(crate) async fn yield_after_tools(agent: &Agent) -> bool {
+    use jcode_serverless::gateway::handoff;
+    if !handoff::requested() {
+        return false;
+    }
+    let session = agent.session_for_history();
+    let Ok(Some(origin)) =
+        TURN_HUB.try_with(|(hub, origin)| origin.clone().filter(|_| hub.can_move(&session.id)))
+    else {
+        return false;
+    };
+    if remote_exec::selected_worker_usage(&session.id, Some(&origin))
+        .await
+        .1
+        != Some(true)
+        || crate::background::global()
+            .has_live_session_tasks(&session.id)
+            .await
+        || !agent
+            .soft_interrupt_queue()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    {
+        return false;
+    }
+    // Use the same typed session format as local reload, including compaction,
+    // message IDs, tool results and input turn identity. Round-trip before yielding.
+    let Ok(raw) = serde_json::to_string(session) else {
+        return false;
+    };
+    if raw.len() > 64 * 1024 * 1024 || serde_json::from_str::<Session>(&raw).is_err() {
+        return false;
+    }
+    handoff::yield_state(serde_json::Value::String(raw))
+}
 
 /// Missing optional configuration is normal, invalid Unicode is a configuration error.
 fn optional_env(key: &str) -> Option<String> {
@@ -53,7 +109,7 @@ pub type ProviderFactory =
 /// Namespace a session ID by tenant so two tenants using the same session ID
 /// never collide in the shared runtime's worker pool.
 pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
-    format!("{}::{}", tenant_id.as_key(), session_id)
+    tenant_id.session_key(session_id)
 }
 
 /// Verifies a user's Jcode account token against `https://api.jcode.sh/v1/me`
@@ -363,6 +419,12 @@ impl ByokTenantProvider {
 
 #[async_trait::async_trait]
 impl Provider for ByokTenantProvider {
+    // The gateway owns the native tool loop and sees its full history. The
+    // submitting relay only sees final answers and cannot compact these rounds.
+    fn supports_compaction(&self) -> bool {
+        true
+    }
+
     async fn complete(
         &self,
         messages: &[crate::message::Message],
@@ -819,18 +881,18 @@ pub fn byok_provider_factory() -> ProviderFactory {
     let routing_states = Arc::new(std::sync::Mutex::new(TenantRoutingStates::new()));
     Arc::new(move |ctx, provider_name| {
         require_supported_byok_provider(provider_name)?;
-        let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
+        let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport()
         else {
             anyhow::bail!("serverless turn missing AuthProxy transport");
         };
-        let state_key = (ctx.tenant_id.as_key().to_string(), endpoint.clone());
+        let state_key = (ctx.tenant_id().as_key().to_string(), endpoint.clone());
         let routing_state = {
             let mut states = routing_states.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(state) = states.get(&state_key) {
                 Arc::clone(state)
             } else {
                 let state = Arc::new(std::sync::Mutex::new(routing::RoutingState::restore(
-                    ctx.store.clone(),
+                    ctx.store().clone(),
                 )?));
                 states.insert(state_key, Arc::clone(&state));
                 state
@@ -853,10 +915,8 @@ pub fn byok_provider_factory() -> ProviderFactory {
 
 /// Marker recording that a session has had a client execution worker, so its
 /// tools never fall back to the runtime host after a restart.
-fn worker_marker(ctx: &jcode_serverless::TenantContext, session_id: &str) -> Option<PathBuf> {
-    ctx.store
-        .resolve(std::path::Path::new("workers").join(session_id))
-        .ok()
+fn worker_marker(session_id: &str) -> PathBuf {
+    PathBuf::from("workers").join(session_id)
 }
 
 /// Start a `ServerlessGateway` backed by the real `Agent` loop and
@@ -887,15 +947,19 @@ pub async fn start_agent_gateway(
     let worker_attach: WorkerAttachHandler =
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
-                let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+                let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
                 // Remember, across runtime restarts, that this session's
                 // workspace lives on a client device.
                 remote_exec::require_session_worker(scoped.clone());
-                if let Some(marker) = worker_marker(&ctx, &session_id)
-                    && let Some(parent) = marker.parent()
+                if ctx
+                    .store()
+                    .write_scoped(worker_marker(&session_id), b"")
+                    .is_err()
                 {
-                    let _ =
-                        std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&marker, b""));
+                    crate::logging::warn(
+                        "Cannot persist hosted worker marker, refusing attachment",
+                    );
+                    return;
                 }
                 let (read_half, write_half) = stream.into_split();
                 let disconnected = remote_exec::attach_named_session_worker_stream(
@@ -914,22 +978,34 @@ pub async fn start_agent_gateway(
             })
         });
 
+    let swarms = Arc::new(swarm::Hub::default());
+    let turn_admission = swarms.admission();
     let turn_executor: TurnExecutor = Arc::new(move |ctx, session_id, req: TurnRequest| {
+        let swarms = swarms.clone();
         let provider_factory = Arc::clone(&provider_factory);
         Box::pin(async move {
-            let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
-            if worker_marker(&ctx, &session_id).is_some_and(|m| m.exists()) {
+            let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
+            if ctx
+                .store()
+                .read_optional(worker_marker(&session_id))?
+                .is_some()
+            {
                 remote_exec::require_session_worker(scoped.clone());
             }
-            let provider = provider_factory(&ctx, &req.provider)?;
-            if let Some(route) = req
-                .context
-                .as_ref()
-                .and_then(|context| context.route.as_ref())
-                // Older clients (<=1.5.0) could default to internal Codex
-                // catalog models such as `codex-auto-review`. Serve those
-                // turns with the account's normal default model instead.
-                .filter(|route| !is_internal_codex_model(&route.model))
+            let provider = if req.provider == "worker" {
+                worker_inference::WorkerInference::for_turn(&scoped, &req)?
+            } else {
+                provider_factory(&ctx, &req.provider)?
+            };
+            if req.provider != "worker"
+                && let Some(route) = req
+                    .context
+                    .as_ref()
+                    .and_then(|context| context.route.as_ref())
+                    // Older clients (<=1.5.0) could default to internal Codex
+                    // catalog models such as `codex-auto-review`. Serve those
+                    // turns with the account's normal default model instead.
+                    .filter(|route| !is_internal_codex_model(&route.model))
             {
                 let selection = jcode_provider_core::RouteSelection::from_model_route(
                     &jcode_provider_core::ModelRoute {
@@ -964,9 +1040,33 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
-            let mut session = Session::create(None, Some(format!("serverless:{session_id}")));
-            session.id = scoped.clone();
-            conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            let mut session = Session::create_with_id(
+                scoped.clone(),
+                None,
+                Some(format!("serverless:{session_id}")),
+            );
+            if let Some(state) = jcode_serverless::gateway::handoff::take_resume() {
+                anyhow::ensure!(
+                    remote_exec::selected_worker_usage(
+                        &scoped,
+                        req.context
+                            .as_ref()
+                            .and_then(|c| c.submitting_client_env.as_deref())
+                    )
+                    .await
+                    .1 == Some(true),
+                    "handoff requires original execution environment"
+                );
+                session = serde_json::from_str(
+                    state
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("invalid continuation"))?,
+                )?;
+                anyhow::ensure!(session.id == scoped, "continuation scope mismatch");
+            } else {
+                conversation::restore(&ctx, &session_id, &req, &mut session)?;
+            }
+            session.use_external_store();
             session.model = Some(provider.model());
             session.reasoning_effort = provider.reasoning_effort();
             session.provider_key = Some(
@@ -1003,11 +1103,23 @@ pub async fn start_agent_gateway(
             // would otherwise drop the execution environment from telemetry.
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
-            let mut agent = Agent::new_with_session(provider, registry, session, None);
+            let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            let _swarm_endpoint = swarms
+                .attach(
+                    &ctx,
+                    &session_id,
+                    &registry,
+                    &served,
+                    agent.soft_interrupt_queue(),
+                )
+                .await?;
             let (result, mut usage) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
-                conversation::execute(&mut agent),
+                TURN_HUB.scope(
+                    (swarms, submitting_env.clone()),
+                    conversation::execute(&mut agent),
+                ),
             )
             .await;
             let mut result: TurnResult = result?;
@@ -1052,6 +1164,7 @@ pub async fn start_agent_gateway(
         proxy_endpoint,
         signer,
         GatewayHandlers {
+            turn_admission: Some(turn_admission),
             turn_executor: Some(turn_executor),
             worker_attach: Some(worker_attach),
             account_verifier: Some(account_verifier),

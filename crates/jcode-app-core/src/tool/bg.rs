@@ -375,68 +375,9 @@ fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static s
     }
 }
 
-async fn filtered_tasks(
-    manager: &background::BackgroundTaskManager,
-    ctx: &ToolContext,
-    params: &BgInput,
-    default_session_only: bool,
-) -> Vec<background::TaskStatusFile> {
-    let mut tasks = manager.list().await;
-    let session_only = params.session_only.unwrap_or(default_session_only);
-    let filter = parse_status_filter(params.status_filter.as_ref());
-    tasks.retain(|task| {
-        (!session_only || task.session_id == ctx.session_id) && task_matches_filter(task, &filter)
-    });
-    tasks
-}
-
-async fn resolve_task_ids(
-    manager: &background::BackgroundTaskManager,
-    ctx: &ToolContext,
-    params: &BgInput,
-    action: &str,
-    allow_multiple: bool,
-) -> Result<Vec<String>> {
-    let task_ids = params.task_ids.as_deref().unwrap_or(&[]);
-    if !task_ids.is_empty() {
-        if !allow_multiple && task_ids.len() > 1 {
-            return Err(anyhow::anyhow!(
-                "action '{}' accepts only one task_id; got {} task_ids",
-                action,
-                task_ids.len()
-            ));
-        }
-        return Ok(task_ids.to_vec());
-    }
-    if let Some(task_id) = params.task_id.clone() {
-        return Ok(vec![task_id]);
-    }
-
-    let mut tasks = filtered_tasks(manager, ctx, params, true).await;
-    if params.latest.unwrap_or(false) {
-        return tasks
-            .first()
-            .map(|task| vec![task.task_id.clone()])
-            .ok_or_else(|| anyhow::anyhow!("No matching background tasks found for latest=true"));
-    }
-
-    tasks.retain(|task| task.status == BackgroundTaskStatus::Running);
-    match tasks.as_slice() {
-        [task] => Ok(vec![task.task_id.clone()]),
-        [] => Err(anyhow::anyhow!(
-            "task_id is required for {} action unless exactly one matching running task exists in this session. Try `bg action=\"list\" status_filter=\"running\" session_only=true` or pass latest=true.",
-            action
-        )),
-        _ => Err(anyhow::anyhow!(
-            "Multiple matching running tasks found; pass task_id, task_ids, or latest=true. Matching task IDs: {}",
-            tasks
-                .iter()
-                .map(|task| task.task_id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
-}
+#[path = "bg_selection.rs"]
+mod selection;
+use selection::{filtered_tasks, resolve_task_ids};
 
 fn task_label(task: &background::TaskStatusFile) -> String {
     crate::message::background_task_display_label(&task.tool_name, task.display_name.as_deref())
@@ -577,9 +518,18 @@ impl Tool for BgTool {
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        Self::execute_with_manager(background::global(), input, ctx).await
+    }
+}
+
+impl BgTool {
+    async fn execute_with_manager(
+        manager: &background::BackgroundTaskManager,
+        input: Value,
+        ctx: ToolContext,
+    ) -> Result<ToolOutput> {
         let params: BgInput = serde_json::from_value(input)?;
         let action = resolve_action(&params)?;
-        let manager = background::global();
 
         match action.as_str() {
             "list" => {
@@ -733,6 +683,10 @@ impl Tool for BgTool {
             }
 
             "cleanup" => {
+                anyhow::ensure!(
+                    !super::remote_exec::reserved_worker_scope(&ctx.session_id),
+                    "Global background cleanup is unavailable in hosted sessions"
+                );
                 let max_age = params.max_age_hours.unwrap_or(24);
                 let filter = parse_status_filter(params.status_filter.as_ref());
                 let dry_run = params.dry_run.unwrap_or(false);
@@ -983,6 +937,10 @@ impl Tool for BgTool {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bg_ownership_tests.rs"]
+mod ownership_tests;
 
 #[cfg(test)]
 mod tests {

@@ -143,3 +143,26 @@ Implementation correspondence:
   `SPECIFICATION`, `CONSTANTS`, `INVARIANTS`, and `CHECK_DEADLOCK` configuration.
 * [TLC exit status mapping](https://github.com/tlaplus/tlaplus/blob/v1.7.4/tlatools/org.lamport.tlatools/src/tlc2/output/EC.java):
   invariant violation status used to distinguish expected counterexamples.
+
+## Shared hosted turn registry
+
+`TurnIsolation.tla` compares tenant A alone with A in a gateway also serving B.
+Both use identical session and turn identifiers. At each step A takes the same
+operation in both worlds, or B takes one in the shared world only. `SameTurn`
+requires A's active flag, stop signal, pending cancellation, progress text and
+inbox to agree after every step. The fixed model reaches 196 distinct states.
+The runner also requires counterexamples when cancel or inbox writes lose the
+tenant component of their key.
+
+The model abstracts progress and inbox contents to their latest origin. It
+models one token per tenant, atomic operations and no timer expiry. It assumes
+authenticated identities and excludes scheduling, quota exhaustion, admin
+reads, transport, task capture and filesystem behavior. It is not a proof of
+the Rust implementation or of the entire hosted process.
+
+`cargo test -p jcode-serverless --lib hosted_turn_matches_solo_execution`
+replays all 100,000 length-five operation sequences (including every shorter
+prefix) on the real registry. It compares A's operation outcomes, signal,
+pending cancellation and entire progress snapshot including the private inbox.
+This differential check explores sequential operation interleavings, not
+thread races inside operations. Run `verification/tla/run.sh` for the models.

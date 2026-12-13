@@ -139,3 +139,23 @@ fn compacted_background_wakes_match_effective_display_role() {
         session.messages.last().unwrap()
     ));
 }
+
+#[test]
+fn todo_adoption_reminder_is_a_compact_system_row_on_resume() {
+    let mut session = Session::create_with_id("todo-reminder".into(), None, None);
+    session.add_message(Role::User, vec![text("Use the todo tool")]);
+    let reminder = crate::todo::TODO_ADOPTION_NUDGE_MESSAGE;
+    for role in [None, Some(StoredDisplayRole::System)] {
+        session.add_message_with_display_role(Role::User, vec![text(reminder)], role);
+    }
+    let rows = render_messages(&session);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].role, "user");
+    for row in &rows[1..] {
+        assert_eq!(row.role, "system");
+        assert_eq!(
+            row.content,
+            crate::todo::auto_poke_display_summary(reminder).unwrap()
+        );
+    }
+}

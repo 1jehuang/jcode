@@ -113,6 +113,10 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
+        } else if !payload.is_system {
+            app.push_display_message(DisplayMessage::system(
+                "Retrying your message after switching routes. No need to send it again.",
+            ));
         }
         return;
     }

@@ -132,7 +132,7 @@ impl Columns {
         let hardware = if width >= 210 { 13 } else { 0 };
         let tokens = if width >= 110 { 11 } else { 13 };
         let runtime = if width >= 200 { 10 } else { 0 };
-        let resources = if width >= 150 { 13 } else { 0 };
+        let resources = if width >= 150 { 16 } else { 0 };
         let fixed = [
             status, email, versions, tokens, 9, plan, os, dir, hours, sub, exec, hardware, runtime,
         ];
@@ -376,7 +376,6 @@ impl Columns {
                                 _ => ACCENT,
                             },
                             14 => BAD,
-                            15 if value == "local" => GOOD,
                             15 => ACCENT,
                             19 => resource_color(value),
                             _ => INK,
@@ -896,7 +895,7 @@ pub(super) fn render_session_rows(
             "BUILD",
             "MAIN",
             "AUTO",
-            "CPU% DISK",
+            "CPU% RAM DISK",
         ],
         width,
         true,
@@ -1044,20 +1043,6 @@ pub(super) fn render_session_rows(
             (name, None) => name.unwrap_or("-").to_owned(),
             (None, Some(_)) => "-".to_owned(),
         };
-        // A connected execution worker means tools run on the user's own device;
-        // otherwise completed turns ran entirely on the serverless runtime host.
-        let has_worker = env_name.is_some()
-            || snap
-                .active_workers
-                .iter()
-                .any(|w| w.tenant_id == tenant && w.session_id == session);
-        let runtime_kind = if has_worker {
-            "local"
-        } else if usage.is_some_and(|u| u.model.is_some() || u.tokens.is_some()) {
-            "serverless"
-        } else {
-            "-"
-        };
         let error_cell = usage
             .and_then(|u| u.last_error.as_ref())
             .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
@@ -1082,7 +1067,8 @@ pub(super) fn render_session_rows(
                 &env_label,
                 &hardware,
                 error_cell.as_deref().unwrap_or("-"),
-                runtime_kind,
+                // Gateway sessions run here even when EXEC ENV points to a local worker.
+                "serverless",
                 &build_label(usage.and_then(|u| u.client_version.as_deref())),
                 client_flag(usage.and_then(|u| u.client_version.as_deref()), "main"),
                 client_flag(usage.and_then(|u| u.client_version.as_deref()), "au"),
@@ -1130,7 +1116,8 @@ pub(super) fn render_session_rows(
     lines
 }
 
-/// Executor CPU share of the host over the last window plus the session file size.
+/// Executor CPU share of the host over the last window, peak heap of the
+/// current/last turn, and the session file size.
 /// Partial attribution: shared RSS and I/O waits are not assignable to a session.
 fn session_resources(snap: &GatewayStatusSnapshot, tenant: &str, session: &str) -> String {
     let Some(hw) = snap.tenant_hardware.as_ref() else {
@@ -1148,12 +1135,18 @@ fn session_resources(snap: &GatewayStatusSnapshot, tenant: &str, session: &str) 
         .get(tenant)
         .and_then(|m| m.get(session))
         .copied();
-    if cpu.is_none() && disk.is_none() {
+    let ram = hw
+        .session_ram_bytes
+        .get(tenant)
+        .and_then(|m| m.get(session))
+        .copied();
+    if cpu.is_none() && ram.is_none() && disk.is_none() {
         return "-".into();
     }
     format!(
-        "{} {}",
+        "{} {} {}",
         cpu.map_or("-".into(), |c| format!("{:.1}%", c * 100.0)),
+        ram.map_or("-".into(), short_bytes),
         disk.map_or("-".into(), short_bytes)
     )
 }
