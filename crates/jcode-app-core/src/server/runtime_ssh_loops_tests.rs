@@ -44,6 +44,40 @@ fn persisted_policy_continues_unchanged_todos_across_reload() {
 }
 
 #[test]
+fn failed_followup_preserves_auto_poke_across_reload_and_respects_stop() {
+    let mut state = enabled_state();
+    let snapshot = open_snapshot();
+    assert!(next_followup(&mut state, &snapshot).follow_up.is_some());
+    record_followup_error(&mut state, &"502 Bad Gateway");
+    state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(state.poke_enabled);
+    assert!(next_followup(&mut state, &snapshot).follow_up.is_some());
+
+    state.poke_enabled = false;
+    state.policy.disable();
+    state.last_notice = Some("Stopped".into());
+    record_followup_error(&mut state, &"502 Bad Gateway");
+    assert_eq!(state.last_notice.as_deref(), Some("Stopped"));
+    assert!(next_followup(&mut state, &snapshot).follow_up.is_none());
+}
+
+#[test]
+fn failed_workflow_pauses_even_with_auto_poke_off() {
+    let mut state = LoopState {
+        workflow: Some(Workflow {
+            kind: "refactor".into(),
+            plan_only: false,
+            focus: None,
+            active: true,
+        }),
+        ..Default::default()
+    };
+    record_followup_error(&mut state, &"502 Bad Gateway");
+    assert!(!state.workflow.as_ref().unwrap().active);
+    assert!(state.last_notice.unwrap().contains("/refactor resume"));
+}
+
+#[test]
 fn paused_plan_and_unregistered_sessions_never_continue() {
     let snapshot = open_snapshot();
     assert!(

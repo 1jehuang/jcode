@@ -626,6 +626,25 @@ fn next_followup(
     decision
 }
 
+// Returning the error ends this dispatch. It is not a /poke off command:
+// preserve both the user's preference and any concurrent pause or stop.
+fn record_followup_error(state: &mut LoopState, error: &dyn std::fmt::Display) {
+    if let Some(workflow) = state.workflow.as_mut() {
+        if !workflow.active {
+            return;
+        }
+        workflow.active = false;
+        state.last_notice = Some(format!(
+            "Paused after runtime error: {error}. Use /{} resume after recovery.",
+            workflow.kind
+        ));
+    } else if state.poke_enabled {
+        state.last_notice = Some(format!(
+            "Follow-up failed: {error}. Auto-poke remains enabled for the next successful turn."
+        ));
+    }
+}
+
 fn publish_skip(session_id: &str, event_tx: &mpsc::UnboundedSender<ServerEvent>, notice: String) {
     crate::logging::info(&format!(
         "Remote continuation paused for session {session_id}: {notice}"
@@ -762,14 +781,7 @@ pub(super) async fn run_reserved_followups(
         .await;
         if let Err(error) = &result {
             update_state(&session_id, |state| {
-                state.policy.disable();
-                state.poke_enabled = false;
-                if let Some(workflow) = state.workflow.as_mut() {
-                    workflow.active = false;
-                }
-                state.last_notice = Some(format!(
-                    "Paused after runtime error: {error}. Use /poke or /improve resume after recovery."
-                ));
+                record_followup_error(state, error);
                 Ok(())
             })?;
         }
