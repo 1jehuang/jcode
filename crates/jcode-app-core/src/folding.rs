@@ -19,6 +19,9 @@ const JSON_ARRAY_KEEP: usize = 20;
 /// Consecutive identical-line runs of at least this count fold to one line.
 const IDENTICAL_LINE_RUN_MIN: usize = 3;
 /// Folded text must be under this fraction of the original bytes and tokens.
+/// A fold must save real context, not just shave a few lines: a marginal
+/// reduction is not worth trading away the verbatim original on the wire,
+/// so only folds that keep at least 40% of the bytes out ship.
 const MAX_FOLD_RATIO: f64 = 0.6;
 /// Numeric rows this many MADs from the median are outliers and always kept.
 const OUTLIER_MAD_FACTOR: f64 = 3.5;
@@ -206,11 +209,17 @@ fn store_original(base: &Path, output: &str) -> Option<String> {
     let ref_id = format!("{}-{}.txt", &digest[..16], output.len());
     let path = base.join(&ref_id);
     if !path.exists() {
-        std::fs::write(&path, output).ok()?;
+        // Write to a sibling temp file and rename into place so a concurrent
+        // expand_ref never observes a partially written ledger entry.
+        let tmp = base.join(format!(".tmp-{ref_id}"));
+        if std::fs::write(&tmp, output).is_err() {
+            return None;
+        }
+        std::fs::rename(&tmp, &path).ok()?;
     }
     let count = STORES_SINCE_PRUNE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if count.is_multiple_of(LEDGER_PRUNE_INTERVAL) {
-        prune_ledger(base);
+        prune_ledger(base, Some(&ref_id));
     }
     Some(ref_id)
 }
@@ -226,13 +235,21 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Best-effort prune: never fails the fold, never propagates errors.
-fn prune_ledger(base: &Path) {
-    prune_ledger_with_budget(base, LEDGER_PRUNE_TRIGGER_BYTES, LEDGER_PRUNE_TARGET_BYTES)
+/// `keep` exempts the entry this store just created: pruning away the ref
+/// that the fold message is about to hand out would strand the model with a
+/// dead reference in the same turn.
+fn prune_ledger(base: &Path, keep: Option<&str>) {
+    prune_ledger_with_budget(base, LEDGER_PRUNE_TRIGGER_BYTES, LEDGER_PRUNE_TARGET_BYTES, keep)
 }
 
 /// Prune variant with explicit budgets so tests can exercise the eviction
 /// path without writing hundreds of MiB.
-fn prune_ledger_with_budget(base: &Path, trigger_bytes: u64, target_bytes: u64) {
+fn prune_ledger_with_budget(
+    base: &Path,
+    trigger_bytes: u64,
+    target_bytes: u64,
+    keep: Option<&str>,
+) {
     let entries = {
         let Ok(rd) = std::fs::read_dir(base) else {
             return;
@@ -262,6 +279,9 @@ fn prune_ledger_with_budget(base: &Path, trigger_bytes: u64, target_bytes: u64) 
     for (path, len, _) in entries {
         if total <= target_bytes {
             break;
+        }
+        if keep.is_some_and(|id| path.file_name().is_some_and(|name| name == id)) {
+            continue;
         }
         if std::fs::remove_file(&path).is_ok() {
             total = total.saturating_sub(len);
@@ -676,12 +696,50 @@ mod tests {
         // Trigger just under the current total, target that keeps the small
         // entry once the big one is gone.
         let total = (big.len() + small.len()) as u64;
-        prune_ledger_with_budget(&dir, total - 1, small.len() as u64);
+        prune_ledger_with_budget(&dir, total - 1, small.len() as u64, None);
         assert!(!dir.join(&first).exists(), "oldest entry must be pruned");
         assert!(dir.join(&second).exists(), "newest entry must survive");
         // Under the trigger nothing is touched.
-        prune_ledger_with_budget(&dir, total * 10, 0);
+        prune_ledger_with_budget(&dir, total * 10, 0, None);
         assert!(dir.join(&second).exists());
+    }
+
+    #[test]
+    fn prune_never_removes_the_just_stored_ref() {
+        let dir = tmp_ledger("prune-keep");
+        let big = "x\n".repeat(2000);
+        let small = "y\n".repeat(500);
+        let old = store_original(&dir, &big).unwrap();
+        let kept = store_original(&dir, &small).unwrap();
+        // Backdate the just-stored ref: without the keep exemption prune
+        // would drop the very ref this store is about to hand out.
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(dir.join(&kept))
+            .unwrap();
+        file.set_modified(old_time).unwrap();
+        drop(file);
+        let total = (big.len() + small.len()) as u64;
+        prune_ledger_with_budget(&dir, total - 1, 0, Some(&kept));
+        assert!(dir.join(&kept).exists(), "just-stored ref must survive prune");
+        assert!(!dir.join(&old).exists(), "older entry pruned instead");
+    }
+
+    #[test]
+    fn store_leaves_no_partial_entries_visible() {
+        // store_original renames into place, so the ledger only ever holds
+        // complete entries and no .tmp- leftovers on success.
+        let dir = tmp_ledger("atomic-store");
+        let text = rep_line(120);
+        let ref_id = store_original(&dir, &text).unwrap();
+        assert_eq!(expand_ref_in(&dir, &ref_id).as_deref(), Some(text.as_str()));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files may linger");
     }
 
     #[test]
@@ -734,6 +792,16 @@ mod tests {
         assert!(!row_has_error_shape(&not_obj));
         let no_keys = serde_json::json!({});
         assert!(!row_has_error_shape(&no_keys));
+        // Status-like strings that clearly indicate failure must qualify even
+        // when they do not contain the literal words the guard checks.
+        let err_status = serde_json::json!({ "status": "error" });
+        assert!(row_has_error_shape(&err_status));
+        let busy_status = serde_json::json!({ "status": "busy" });
+        assert!(row_has_error_shape(&busy_status));
+        let code_status = serde_json::json!({ "status": "429" });
+        assert!(row_has_error_shape(&code_status));
+        let healthy_status = serde_json::json!({ "status": "healthy" });
+        assert!(!row_has_error_shape(&healthy_status));
     }
 
     #[test]
@@ -827,7 +895,7 @@ mod tests {
         let _ref = store_original(&dir, &text).unwrap();
         // Subdirectory adds nothing to the byte total (is_file gate), so a
         // trigger just under the file total must prune the file.
-        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
+        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0, None);
         assert!(dir.join("nested").exists(), "dirs never pruned");
         assert!(!dir.join(&_ref).exists(), "file pruned past trigger");
 
@@ -835,7 +903,7 @@ mod tests {
         let not_a_dir =
             std::env::temp_dir().join(format!("jcode-folding-notdir-{}", std::process::id()));
         std::fs::write(&not_a_dir, "x").unwrap();
-        prune_ledger_with_budget(&not_a_dir, 0, 0);
+        prune_ledger_with_budget(&not_a_dir, 0, 0, None);
         std::fs::remove_file(&not_a_dir).unwrap();
     }
 
@@ -857,7 +925,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
-        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
+        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0, None);
         assert!(dir.join(&_ref).exists(), "unremovable entry must survive");
         {
             use std::os::unix::fs::PermissionsExt;
@@ -876,7 +944,7 @@ mod tests {
         std::os::unix::fs::symlink("loop.txt", &looped).unwrap();
         let text = rep_line(120);
         let _ref = store_original(&dir, &text).unwrap();
-        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0);
+        prune_ledger_with_budget(&dir, text.len() as u64 - 1, 0, None);
         assert!(
             dir.join("dangling.txt").symlink_metadata().is_ok(),
             "dangling symlink left alone"
@@ -912,6 +980,19 @@ mod tests {
         // A CSI sequence cut off by end-of-input must not loop or panic.
         assert_eq!(strip_ansi_and_progress("ok\u{1b}["), "ok\n");
         assert_eq!(strip_ansi_and_progress("x\u{1b}"), "x\n");
+    }
+
+    #[test]
+    fn strip_ansi_leaves_bare_escape_bytes_for_non_csi_sequences() {
+        // ESC not followed by '[' (single-char escapes like ESC M) is skipped
+        // as one byte. OSC sequences (ESC ] ... BEL) are not CSI, so their
+        // payload survives byte-wise; callers relying on OSC stripping would
+        // need a dedicated parser. What must hold: no panic, no loop, and the
+        // ESC bytes themselves always removed.
+        assert_eq!(strip_ansi_and_progress("a\u{1b}M"), "a\n");
+        let osc = strip_ansi_and_progress("\u{1b}]0;title\u{7}ok");
+        assert!(!osc.contains('\u{1b}'), "ESC must never survive: {osc:?}");
+        assert!(osc.contains("ok"), "tail after OSC survives: {osc:?}");
     }
 
     #[test]
