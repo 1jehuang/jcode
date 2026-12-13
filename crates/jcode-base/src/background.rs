@@ -21,7 +21,9 @@ use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
 
 mod elapsed_review;
 mod model;
+mod ownership;
 mod progress;
+mod scoped;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
 
@@ -452,7 +454,7 @@ impl BackgroundTaskManager {
             .enter_session(session_id)
             .await;
         let (notify, wake) = normalize_delivery(notify, wake);
-        let task_id = Self::generate_task_id();
+        let task_id = Self::new_task_id(session_id);
         let output_path = self.output_dir.join(format!("{}.output", task_id));
         let status_path = self.output_dir.join(format!("{}.status.json", task_id));
         let started_at_rfc3339 = chrono::Utc::now().to_rfc3339();
@@ -671,7 +673,7 @@ impl BackgroundTaskManager {
             .enter_session(session_id)
             .await;
         let (notify, wake) = normalize_delivery(notify, wake);
-        let task_id = Self::generate_task_id();
+        let task_id = Self::new_task_id(session_id);
         let output_path = self.output_dir.join(format!("{}.output", task_id));
         let status_path = self.output_dir.join(format!("{}.status.json", task_id));
 
@@ -1056,7 +1058,7 @@ impl BackgroundTaskManager {
                 }
                 event = bus_rx.recv() => {
                     match event {
-                        Ok(BusEvent::BackgroundTaskCompleted(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskCompleted(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             let task = self.status(task_id).await?;
                             return Some(BackgroundTaskWaitResult {
                                 reason: BackgroundTaskWaitReason::Finished,
@@ -1065,7 +1067,7 @@ impl BackgroundTaskManager {
                                 event_record: None,
                             });
                         }
-                        Ok(BusEvent::BackgroundTaskProgress(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskProgress(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             if return_on_progress {
                                 let task = self.status(task_id).await?;
                                 let event_record = task.event_history.last().cloned();
@@ -1077,7 +1079,7 @@ impl BackgroundTaskManager {
                                 });
                             }
                         }
-                        Ok(BusEvent::BackgroundTaskStalled(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskStalled(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             // A stall is always worth returning: the caller
                             // should decide whether to keep waiting or act.
                             let task = self.status(task_id).await?;

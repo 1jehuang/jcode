@@ -14,7 +14,7 @@ uv run --no-project --with z3-solver==4.13.4.0 python verification/hosted/induct
 verification/tla/run.sh
 cargo test --locked -p jcode-serverless --lib
 cargo test --locked -p jcode-app-core --lib serverless
-cargo test --locked -p jcode-base --lib serverless_external_store
+cargo test --locked -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
 ```
 
 The formal workflow checks the first four commands (using a Python venv for
@@ -60,6 +60,16 @@ fault witnesses.
   Native tests reject workspace callback overrides and prompt overlays for
   hosted sessions and swarm aliases, with a positive unscoped SDK control.
   Swarm worker dispatch is handled separately by its parent binding.
+* **Background tasks.** Kani checks exact session and task matching on the
+  representative labels above and the accepted single-byte ID alphabet. The
+  hosted `bg` tool checks explicit and implicit selection, including every ID
+  in a multi-wait, before action dispatch. Global cleanup is unavailable to
+  hosted callers. Session-owned discovery checks status records before task
+  reconciliation. Native tests cover two owners, mixed selections, output,
+  cancellation, delivery aliases and foreign progress events with the same ID.
+  The manager assumes trusted task files and stable ownership between selection
+  and use. Hosted spawned/adopted IDs include a random UUID to avoid reuse.
+  This is not a proof of filesystem integrity or all internal manager callers.
 * **Live tool calls.** The global in-flight map keys registrations and RAII
   release by `(scoped session, provider call ID)`. Kani checks actual key
   equality for the representative strings above. Native tests reuse provider

@@ -148,3 +148,23 @@ fn hosted_inflight_calls_are_session_scoped() {
     let (a, b, x, y) = (label(), label(), label(), label());
     assert_eq!(inflight::key(a, x) == inflight::key(b, y), a == b && x == y);
 }
+
+#[path = "../../crates/jcode-base/src/background/ownership.rs"]
+mod background;
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn hosted_background_ownership() {
+    let (owner, requester, id, stored) = (label(), label(), label(), label());
+    assert_eq!(
+        background::matches(requester, id, owner, stored),
+        owner == requester && id == stored
+    );
+    assert!(background::valid_id(id));
+    let byte = kani::any::<u8>();
+    if let Ok(candidate) = std::str::from_utf8(&[byte]) {
+        assert_eq!(background::valid_id(candidate), policy::valid_byte(byte));
+    }
+    assert!(!background::valid_id(""));
+    assert!(!background::valid_id("../other"));
+}

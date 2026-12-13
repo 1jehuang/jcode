@@ -11,7 +11,7 @@ HARNESSES = ('hosted_namespace_is_safe', 'hosted_session_component_is_safe',
              'hosted_routes_do_not_alias',
              'hosted_worker_keys_preserve_scope', 'hosted_handoff_only_consumes_owned_state',
              'hosted_worker_routes_are_private', 'hosted_worker_namespace_is_recognized',
-             'hosted_inflight_calls_are_session_scoped')
+             'hosted_inflight_calls_are_session_scoped', 'hosted_background_ownership')
 
 
 def run(out):
