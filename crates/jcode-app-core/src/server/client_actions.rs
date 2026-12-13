@@ -4,8 +4,8 @@ use super::client_lifecycle::process_reserved_message_streaming_mpsc;
 use super::{
     ClientConnectionInfo, SessionInterruptQueues, SwarmEvent, SwarmMember, SwarmState,
     VersionedPlan, broadcast_swarm_status, fanout_session_event, persist_swarm_state_for,
-    queue_soft_interrupt_for_session, remove_session_channel_subscriptions,
-    remove_session_from_swarm, swarm_id_for_session, truncate_detail, update_member_status,
+    remove_session_channel_subscriptions, remove_session_from_swarm, swarm_id_for_session,
+    truncate_detail, update_member_status,
 };
 use crate::agent::Agent;
 use crate::protocol::{FeatureToggle, NotificationType, ServerEvent};
@@ -106,26 +106,49 @@ pub(super) async fn handle_notify_session(
         }
     };
 
+    // Delivered or notified means a live consumer took it. PersistedOnly is
+    // disk-only: a reconnect backstop, not delivery, so it must not report
+    // success or the scheduled task silently rots.
     let queued_interrupt = if ran_immediately {
-        false
+        None
     } else {
-        queue_soft_interrupt_for_session(
-            &session_id,
-            message.clone(),
-            false,
-            SoftInterruptSource::System,
-            ctx.soft_interrupt_queues,
-            ctx.sessions,
+        Some(
+            super::state::queue_soft_interrupt_with_images_for_session(
+                &session_id,
+                message.clone(),
+                Vec::new(),
+                false,
+                SoftInterruptSource::System,
+                ctx.soft_interrupt_queues,
+                ctx.sessions,
+            )
+            .await,
         )
-        .await
+    };
+    let delivered = match queued_interrupt {
+        None => true,
+        Some(super::state::QueueOutcome::Delivered) => true,
+        Some(super::state::QueueOutcome::PersistedOnly) => notified,
+        Some(super::state::QueueOutcome::NotFound) => notified,
     };
 
-    if ran_immediately || notified || queued_interrupt {
+    if ran_immediately || notified || delivered {
         let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
     } else {
+        // Unknown sessions cannot be resumed; known-but-dead ones can, and
+        // the runner picks its fallback from which message this is.
+        let error_message = match queued_interrupt {
+            Some(super::state::QueueOutcome::NotFound) => {
+                format!("Session '{}' is not currently live", session_id)
+            }
+            _ => format!(
+                "Session '{}' is not currently live and the message could not be persisted",
+                session_id
+            ),
+        };
         let _ = ctx.client_event_tx.send(ServerEvent::Error {
             id,
-            message: format!("Session '{}' is not currently live", session_id),
+            message: error_message,
             retry_after_secs: None,
         });
     }
