@@ -239,7 +239,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// that the fold message is about to hand out would strand the model with a
 /// dead reference in the same turn.
 fn prune_ledger(base: &Path, keep: Option<&str>) {
-    prune_ledger_with_budget(base, LEDGER_PRUNE_TRIGGER_BYTES, LEDGER_PRUNE_TARGET_BYTES, keep)
+    prune_ledger_with_budget(
+        base,
+        LEDGER_PRUNE_TRIGGER_BYTES,
+        LEDGER_PRUNE_TARGET_BYTES,
+        keep,
+    )
 }
 
 /// Prune variant with explicit budgets so tests can exercise the eviction
@@ -722,7 +727,10 @@ mod tests {
         drop(file);
         let total = (big.len() + small.len()) as u64;
         prune_ledger_with_budget(&dir, total - 1, 0, Some(&kept));
-        assert!(dir.join(&kept).exists(), "just-stored ref must survive prune");
+        assert!(
+            dir.join(&kept).exists(),
+            "just-stored ref must survive prune"
+        );
         assert!(!dir.join(&old).exists(), "older entry pruned instead");
     }
 
