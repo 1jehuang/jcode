@@ -297,8 +297,10 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         drain.abort();
     }
     result?;
+    // A fresh agent restores this context next turn. Don't resurrect the
+    // entire transcript that just triggered compaction.
+    let messages = agent.gateway_continuation_history().await;
     let session = agent.session_for_history();
-    let messages = session.messages_for_provider_uncached();
     let response = session
         .messages
         .iter()
@@ -349,6 +351,7 @@ mod tests {
     struct ObservingProvider {
         requests: Arc<Mutex<Vec<(Vec<Message>, String)>>>,
         tool_first: bool,
+        reject_first: Option<&'static str>,
     }
 
     #[async_trait::async_trait]
@@ -365,6 +368,11 @@ mod tests {
                 requests.push((messages.to_vec(), system.to_string()));
                 requests.len()
             };
+            if step == 1
+                && let Some(error) = self.reject_first
+            {
+                anyhow::bail!(error);
+            }
             if self.tool_first && step == 1 {
                 return Ok(Box::pin(futures::stream::iter(vec![
                     Ok(StreamEvent::ToolUseStart { id: "gateway-env-1".into(), name: "env".into() }),
@@ -379,6 +387,9 @@ mod tests {
                     stop_reason: Some("end_turn".into()),
                 }),
             ])))
+        }
+        fn supports_compaction(&self) -> bool {
+            self.reject_first.is_some()
         }
         fn name(&self) -> &str {
             "mock-native-conversation"
@@ -396,6 +407,44 @@ mod tests {
                 None => crate::env::remove_var("JCODE_HOME"),
             }
             crate::config::Config::invalidate_cache();
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_retries_context_overflow_and_saves_reduced_history() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        for error in [
+            "Stream error: invalid_request_error (context_length_exceeded): Your input exceeds the context window of this model.",
+            "Anthropic API error (400 Bad Request): prompt is too long: 1478156 tokens > 1000000 maximum",
+        ] {
+            let observed = Arc::new(ObservingProvider {
+                reject_first: Some(error),
+                ..Default::default()
+            });
+            let mut session = Session::create(None, None);
+            session.use_external_store();
+            for i in 0..41 {
+                let role = if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                };
+                session.add_message(
+                    role.clone(),
+                    text_message(role, format!("turn {i}")).content,
+                );
+            }
+            let registry = crate::serverless_runtime::serverless_registry(observed.clone()).await;
+            let mut agent = Agent::new_with_session(observed.clone(), registry, session, None);
+            let result = execute(&mut agent).await.unwrap();
+            assert_eq!(result.response, "native answer");
+            let requests = observed.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[1].0.len() < requests[0].0.len());
+            let saved = result.context.unwrap().history;
+            assert!(saved.len() < requests[0].0.len());
+            assert!(saved.iter().any(|m| m.to_string().contains("turn 40")));
+            assert!(saved.last().unwrap().to_string().contains("native answer"));
         }
     }
 

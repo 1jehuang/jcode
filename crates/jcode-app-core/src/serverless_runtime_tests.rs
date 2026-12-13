@@ -758,6 +758,15 @@ async fn byok_exact_route_missing_account_and_legacy_proxy_never_fetch_primary()
 }
 
 #[tokio::test]
+async fn byok_gateway_compacts_both_native_providers() {
+    for (provider, server) in [byok_mock(vec![]).await, openai_mock(vec![]).await] {
+        assert!(provider.supports_compaction());
+        assert!(provider.uses_jcode_compaction());
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn byok_exact_route_forks_own_model_and_account_state() {
     let (provider, server) = byok_mock(vec![]).await;
     provider

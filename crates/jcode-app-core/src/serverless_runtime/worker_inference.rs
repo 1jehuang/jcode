@@ -61,6 +61,11 @@ impl Provider for WorkerInference {
         )
         .await
     }
+    fn supports_compaction(&self) -> bool {
+        // An agent-style worker manages its own conversation. Raw inference
+        // workers rely on the gateway to keep the native history in budget.
+        !self.owns_loop
+    }
     fn owns_agent_loop(&self) -> bool {
         self.owns_loop
     }
