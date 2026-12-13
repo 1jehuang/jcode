@@ -235,7 +235,10 @@ impl Agent {
                             self.sync_bound_account_route();
                             match result {
                                 Ok(stream) => break stream,
-                                Err(e) if self.provider.owns_agent_loop() => return Err(e),
+                                Err(e) if self.provider.owns_agent_loop() => {
+                                    self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                                    return Err(e);
+                                }
                                 Err(e) => {
                                     let err_chain = crate::util::format_error_chain(&e);
                                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -461,6 +464,7 @@ impl Agent {
                     Ok(event) => event,
                     Err(e) if self.provider.owns_agent_loop() => {
                         usage_recorder.finish();
+                        self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
                         return Err(e);
                     }
                     Err(e) => {
@@ -1147,6 +1151,7 @@ impl Agent {
                         retry_after_secs,
                     } => {
                         usage_recorder.finish();
+                        self.checkpoint_relay_error(&message);
                         if self.try_auto_compact_after_context_limit(&message) {
                             log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,

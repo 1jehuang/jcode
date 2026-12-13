@@ -7,6 +7,7 @@ impl Agent {
     /// visible user input, never harness reminders or a synthesized inference prompt.
     pub(in crate::agent) fn native_agent_messages(&mut self) -> Vec<Message> {
         if self.provider.name() == "serverless" {
+            self.preflight_relay_context();
             // Send the active native history, including any restored summary.
             // The gateway reconciles this prefix with its own tool rounds.
             let (messages, _) = self.messages_for_provider();
