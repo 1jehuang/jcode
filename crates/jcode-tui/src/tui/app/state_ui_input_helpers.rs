@@ -268,8 +268,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
 
 /// Every non-hidden slash command with its one-line description, in
 /// registration order. The `/help` overlay uses this to list commands its
-/// hand-written sections have not covered, so a newly registered command can
-/// never be invisible to users.
+/// hand-written sections have not covered, so a newly registered command can never be invisible to users.
 pub(crate) fn registered_command_entries() -> impl Iterator<Item = (&'static str, &'static str)> {
     REGISTERED_COMMANDS
         .iter()
@@ -520,9 +519,12 @@ impl App {
 
         // @file completions (checked before /, but / takes priority). The
         // cursor decides which @ token is active, so typing @ in the middle
-        // of a sentence still completes at the cursor.
+        // of a sentence still completes at the cursor. Shell-command input is
+        // excluded: the popover is hidden there, but generating suggestions
+        // would still let Enter claim the key and replace the whole command.
         if crate::tui::ui::input_ui::has_active_at_mention_at(input, cursor)
             && !input.starts_with('/')
+            && super::input::extract_input_shell_command(input).is_none()
         {
             return self.file_mention_suggestions();
         }
@@ -1325,8 +1327,7 @@ impl App {
             .set(self.command_suggestions_epoch.get().wrapping_add(1));
     }
 
-    /// Snapshot the non-input state that `command_suggestions` branches on
-    /// before consulting the input buffer.
+    /// Snapshot the non-input state that `command_suggestions` branches on before consulting the input buffer.
     pub(super) fn command_suggestions_signature(&self) -> CommandSuggestionsSignature {
         CommandSuggestionsSignature {
             pending_login: self.pending_login.is_some(),
@@ -1490,9 +1491,7 @@ impl App {
             if cmd.is_empty() || cmd.starts_with("⏳") {
                 return false;
             }
-            // File mentions must not attach over SSH remotes: the chips
-            // would expand from the client's local filesystem at send time
-            // (greptile A2).
+            // File mentions must not attach over SSH remotes: the chips would expand from the client's local filesystem at send time (greptile A2).
             if crate::tui::is_ssh_remote() {
                 self.set_status_notice("File mentions are unavailable over SSH remotes");
                 return false;
