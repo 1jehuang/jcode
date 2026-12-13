@@ -26,8 +26,7 @@ const QUERY_INTERVAL: Duration = Duration::from_secs(5);
 const UNFOCUSED_QUERY_INTERVAL: Duration = Duration::from_secs(60);
 /// No user input for this long means background-pane query cadence: focus
 /// reports alone are not enough (a terminal may not send them), and each
-/// query reply wakes the input thread and event loop, measured at about
-/// one wakeup a second per parked client.
+/// query reply wakes the input thread, measured at ~1 wakeup/s per client.
 const INPUT_IDLE_AFTER: Duration = Duration::from_secs(60);
 /// How often to re-check whether runtime queries became enabled when
 /// nothing else needs the timer.
@@ -87,8 +86,7 @@ impl ColorReports {
     /// When the in-flight report (if any) must be expired: the unrecognized
     /// prefix keeps its inactivity clock (a slow pty can stretch the whole
     /// introducer past the stray-input timeout), but a recognized report must
-    /// not gain time from later typing, or keys after a stalled reply would
-    /// be held until MAX_REPORT_LEN and dropped.
+    /// not gain time from later typing, or keys after a stalled reply drop.
     fn deadline(&self) -> Option<Instant> {
         let anchor = if self.recognized() {
             self.started
@@ -639,8 +637,7 @@ impl CsiTailGuard {
         if kind == 3 {
             // A release-only tap (`ESC [27;1:3u` with no press report
             // before it) reconstructs the press; a real press half already
-            // delivered one, so the release is swallowed instead.
-            // (4837006853)
+            // delivered one, so the release is swallowed. (4837006853)
             let esc = KeyCode::Esc;
             if code == 27 && mods == 1 && !self.esc_press_out {
                 return Some(Self::key_event(
@@ -671,8 +668,8 @@ impl CsiTailGuard {
     }
 
     /// Map a kitty `CSI u` codepoint to the crossterm `KeyCode` for keys that
-    /// can arrive split; functional codepoints (0xE000+) only arrive intact
-    /// and are dropped rather than mis-decoded.
+    /// can arrive split; functional codepoints (keypad block and the
+    /// private-use area U+E000..U+F8FF) only arrive intact and are dropped.
     fn csi_u_key(code: u32, modifiers: &KeyModifiers) -> Option<KeyCode> {
         match char::from_u32(code)? {
             '\x1b' => Some(KeyCode::Esc),
@@ -686,7 +683,10 @@ impl CsiTailGuard {
             }
             '\x7f' => Some(KeyCode::Backspace),
             _ if (57399..=57427).contains(&code) => Some(Self::keypad_or_arrow(code)),
-            ch if code < 0xE000 && !ch.is_control() => Some(KeyCode::Char(ch)),
+            // Kitty reserves U+E000..U+F8FF for functional keys: keep
+            // dropping those, but real text above the area must come through.
+            _ if (57344..=63743).contains(&code) => None,
+            ch if !ch.is_control() => Some(KeyCode::Char(ch)),
             _ => None,
         }
     }
@@ -1004,8 +1004,7 @@ fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
 
 /// Feed one raw crossterm event through the CSI-tail guard, then the color
 /// report filter. Guard-held events reach neither; replayed bursts and guard
-/// passes land in `reports.ready` in arrival order, so the async reader and
-/// burst drains see one stream.
+/// passes land in `reports.ready` in arrival order.
 fn push_raw_event(state: &mut RuntimeTheme, event: Event, now: Instant) {
     match state.csi_guard.push(event, now) {
         GuardOutcome::Pass(events) => {
@@ -1072,8 +1071,8 @@ impl EventStream {
 
     /// Arm the timer for the next instant it has work; `fired` re-arms
     /// unconditionally. A pending guard hold always moves the deadline in:
-    /// it is shorter than the query cadence, and a timer that skipped it
-    /// would release a held Escape seconds late.
+    /// it is shorter than the query cadence, and skipping it would release
+    /// a held Escape seconds late.
     fn rearm(&mut self, state: &RuntimeTheme, fired: bool, cx: &mut Context<'_>) {
         let now = Instant::now();
         let want = state.next_wake(now);

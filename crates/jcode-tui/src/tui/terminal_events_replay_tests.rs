@@ -61,4 +61,18 @@ mod replay {
         }
         assert_eq!(delivered, vec![Event::FocusLost, press('1'), press('M')]);
     }
+
+    #[test]
+    fn split_high_unicode_press_report_reaches_the_composer() {
+        let _lock = guard_test_lock();
+        // Split Alt+fullwidth-Ａ (`[65313;3u`): U+FF21 is above the
+        // functional private-use range, so it is real text, not a drop.
+        let mut guard = CsiTailGuard::default();
+        let now = Instant::now();
+        let delivered = feed_guard_split_tail(&mut guard, escape(), b"[65313;3u", now);
+        assert_eq!(
+            delivered,
+            vec![Event::Key(KeyEvent::new(KeyCode::Char('\u{ff21}'), KeyModifiers::ALT))]
+        );
+    }
 }
