@@ -729,6 +729,41 @@ impl Drop for TurnEventChannel {
     }
 }
 
+/// Try to enqueue without consuming the message: clones only when the lock
+/// is healthy, so a poisoned lock leaves the caller holding the original and
+/// free to persist it to disk instead of silently dropping it.
+fn enqueue_soft_interrupt_ref(
+    queue: &SoftInterruptQueue,
+    content: &str,
+    images: &[(String, String)],
+    urgent: bool,
+    source: SoftInterruptSource,
+) -> bool {
+    let Ok(mut pending) = queue.lock() else {
+        return false;
+    };
+    let content_bytes = content.len();
+    let content_chars = content.chars().count();
+    let pending_before = pending.len();
+    pending.push(SoftInterruptMessage {
+        content: content.to_string(),
+        images: images.to_vec(),
+        urgent,
+        source,
+        client_id: None,
+    });
+    crate::logging::info(&format!(
+        "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
+        source,
+        urgent,
+        content_bytes,
+        content_chars,
+        pending_before,
+        pending.len()
+    ));
+    true
+}
+
 fn enqueue_soft_interrupt(
     session_id: &str,
     queue: &SoftInterruptQueue,
@@ -1130,7 +1165,6 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
                 return QueueOutcome::Delivered;
             }
         }
-
     }
 
     let session_exists = {
@@ -1141,7 +1175,6 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     if !session_exists {
         return QueueOutcome::NotFound;
     }
-
 
     // No live queue took the message (none registered, agent busy, or a
     // poisoned queue lock): persist it so reconnect or headless resume finds it.

@@ -95,7 +95,22 @@ impl FileIndexManager {
                         | EventKind::Any => {}
                         _ => return,
                     }
-                    let _ = tx.send(());
+                    // Skip paths that cannot affect the indexed files (the
+                    // same folders the walkdir fallback skips): cargo writing
+                    // to target/ would otherwise mark the index dirty roughly
+                    // once a second while a build runs, bypassing the adaptive
+                    // refresh timer. Events with no paths (some platforms)
+                    // stay relevant so changes are never missed.
+                    let relevant = event.paths.is_empty()
+                        || event.paths.iter().any(|path| {
+                            path.components().all(|component| {
+                                !super::search::SKIP_DIRS
+                                    .contains(&component.as_os_str().to_string_lossy().as_ref())
+                            })
+                        });
+                    if relevant {
+                        let _ = tx.send(());
+                    }
                 }
             },
             notify::Config::default(),

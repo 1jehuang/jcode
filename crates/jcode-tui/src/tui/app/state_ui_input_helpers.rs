@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use crate::protocol::builtin_commands::REGISTERED_COMMANDS;
 
-
 /// Every non-hidden slash command with its one-line description, in
 /// registration order. The `/help` overlay uses this to list commands its
 /// hand-written sections have not covered, so a newly registered command can never be invisible to users.

@@ -1818,8 +1818,7 @@ dependencies = [
  "bitflags 2.10.0",
  "crossterm_winapi",
  "futures-core",
- "mio",
-
+ "mio 1.2.5",
  "parking_lot",
  "rustix 0.38.44",
  "signal-hook",

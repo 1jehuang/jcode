@@ -308,7 +308,6 @@ impl DaemonSessions {
             .await,
             super::state::QueueOutcome::Delivered | super::state::QueueOutcome::PersistedOnly
         ) {
-
             Ok(())
         } else {
             anyhow::bail!("that session is busy and could not queue the message")
