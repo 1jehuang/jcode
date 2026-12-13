@@ -598,9 +598,6 @@ impl App {
                     .map(ToString::to_string)
                     .collect()
             };
-            // Suggestion help must be 'static; known levels share the
-            // rendered display label, configured custom ones fall back to a
-            // generic description.
             return self.rank_suggestions(
                 input,
                 efforts
