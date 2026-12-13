@@ -459,16 +459,17 @@ pub(super) async fn wait_for_model_changed(session: &DaemonSession, request_id: 
                 model,
                 provider_name,
                 error,
+                reasoning_effort,
                 ..
             } if id == request_id => {
                 if let Some(error) = error {
                     anyhow::bail!(error);
                 }
-                let mut state = session.ui_state.lock().await;
-                state.model = Some(model);
-                if provider_name.is_some() {
-                    state.provider_name = provider_name;
-                }
+                session.ui_state.lock().await.apply_model_changed(
+                    model,
+                    provider_name,
+                    reasoning_effort,
+                );
                 return Ok(());
             }
             ServerEvent::Error { id, message, .. } if id == request_id => {

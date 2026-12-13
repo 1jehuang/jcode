@@ -1916,6 +1916,7 @@ impl AcpRuntime {
                     model,
                     provider_name,
                     error,
+                    reasoning_effort,
                     ..
                 } => {
                     // Mid-prompt model changes happen on provider failover;
@@ -1923,10 +1924,7 @@ impl AcpRuntime {
                     if error.is_none() {
                         let config_options = {
                             let mut state = session.ui_state.lock().await;
-                            state.model = Some(model);
-                            if provider_name.is_some() {
-                                state.provider_name = provider_name;
-                            }
+                            state.apply_model_changed(model, provider_name, reasoning_effort);
                             session_config_options(&state)
                         };
                         if !config_options.is_empty() {
@@ -2315,7 +2313,7 @@ mod session_configuration;
 use session_configuration::*;
 
 struct EventMapper {
-    _session_id: String,
+    session_id: String,
     profile: AcpProfile,
     notices_enabled: bool,
     /// Whether the client advertised `session.compaction`, gating the
@@ -2333,6 +2331,8 @@ struct EventMapper {
     last_notification: Option<(String, Option<String>, Option<String>, String)>,
     current_tool_id: Option<String>,
     tool_inputs: HashMap<String, String>,
+    /// Last content sent per tool call, so later images keep its text.
+    tool_contents: HashMap<String, Vec<Value>>,
     /// Tool ids started this turn but not yet reported done, in start order.
     /// Turn-end cleanup closes them so aborted tools cannot stay
     /// `in_progress` in the client forever.

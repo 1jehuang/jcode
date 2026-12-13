@@ -34,7 +34,7 @@ impl EventMapper {
         subagents_supported: bool,
     ) -> Self {
         Self {
-            _session_id: session_id,
+            session_id,
             profile,
             notices_enabled,
             compaction_enabled: false,
@@ -43,6 +43,7 @@ impl EventMapper {
             last_notification: None,
             current_tool_id: None,
             tool_inputs: HashMap::new(),
+            tool_contents: HashMap::new(),
             open_tools: Vec::new(),
             subagents_supported,
             plan_supported: false,
@@ -88,7 +89,7 @@ impl EventMapper {
     /// Adopt the daemon-assigned session id on a mapper constructed for a
     /// probe session before subscribe/attach completed.
     pub(super) fn set_session_id(&mut self, session_id: String) {
-        self._session_id = session_id;
+        self.session_id = session_id;
     }
 
     /// Adopt the session's working directory for subagent announcements.
@@ -174,19 +175,15 @@ impl EventMapper {
                 // Long sessions would otherwise retain every tool input buffer.
                 let input = self.tool_inputs.remove(&id);
                 self.open_tools.retain(|open| open != &id);
+                let content = vec![tool_text_content(&output)];
+                self.tool_contents.insert(id.clone(), content.clone());
                 let mut update = json!({
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": id,
                     "title": tool_title(&name),
                     "kind": tool_kind(&name),
                     "status": if error.is_some() { "failed" } else { "completed" },
-                    "content": [{
-                        "type": "content",
-                        "content": {
-                            "type": "text",
-                            "text": output,
-                        }
-                    }],
+                    "content": content,
                     "rawOutput": {
                         "output": output,
                         "error": error,
@@ -206,18 +203,23 @@ impl EventMapper {
                 output_format,
                 revised_prompt,
                 ..
-            } => vec![json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": id,
-                "status": "completed",
-                "content": [{
-                    "type": "content",
-                    "content": {
-                        "type": "text",
-                        "text": format!("Generated image: {path} ({output_format}){}", revised_prompt.map_or_else(String::new, |prompt| format!("\nRevised prompt: {prompt}"))),
-                    }
-                }]
-            })],
+            } => {
+                let content = vec![tool_text_content(&format!(
+                    "Generated image: {path} ({output_format}){}",
+                    revised_prompt
+                        .map_or_else(String::new, |prompt| format!("\nRevised prompt: {prompt}"))
+                ))];
+                self.tool_contents.insert(id.clone(), content.clone());
+                vec![json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": id,
+                    "status": "completed",
+                    "content": content,
+                })]
+            }
+            ServerEvent::SidePaneImages { session_id, images } if session_id == self.session_id => {
+                self.map_images(images)
+            }
             ServerEvent::SwarmStatus { members } => self.map_swarm_status(&members),
             // A peer client's prompt on a shared session is conversation
             // history: report it as a user message chunk so a multi-client
@@ -420,7 +422,7 @@ impl EventMapper {
             return Vec::new();
         }
         let sequence = self.compaction_ids.len() as u64 + 1;
-        let compaction_id = format!("jcode-compaction-{}-{sequence}", self._session_id);
+        let compaction_id = format!("jcode-compaction-{}-{sequence}", self.session_id);
         self.compaction_ids.insert(sequence, compaction_id.clone());
         vec![
             json!({
@@ -475,7 +477,7 @@ impl EventMapper {
         // the chain transitively from the snapshot; unrelated swarms stay
         // invisible. Previously announced members stay reachable: a terminal
         // parent ages out of broadcasts while its children still update.
-        let session_id = self._session_id.clone();
+        let session_id = self.session_id.clone();
         let mut ours: Vec<&crate::protocol::SwarmMemberStatus> = Vec::new();
         let mut reachable: Vec<String> = Vec::with_capacity(self.announced_subagents.len() + 1);
         reachable.push(session_id.clone());
@@ -642,6 +644,53 @@ impl EventMapper {
                 "entries": entries,
             })]
         }
+    }
+
+    /// Forward tool-produced images (for example `read` on a PNG, or a
+    /// provider-generated image) as native ACP image content. The daemon only
+    /// carries the pixels on `side_pane_images`, so dropping that event leaves
+    /// ACP clients with nothing but the tool's text.
+    ///
+    /// Images anchored to a known tool call extend that call's content. ACP
+    /// `tool_call_update.content` replaces the collection, so the earlier text
+    /// is resent alongside the image. Unanchored images become message chunks.
+    /// Prompt images came from the client and are not echoed back.
+    fn map_images(&mut self, images: Vec<crate::session::RenderedImage>) -> Vec<Value> {
+        let mut updates = Vec::new();
+        let mut touched_tools: Vec<String> = Vec::new();
+        for image in images {
+            if matches!(image.source, crate::session::RenderedImageSource::UserInput) {
+                continue;
+            }
+            let block = json!({
+                "type": "image",
+                "data": image.data,
+                "mimeType": image.media_type,
+            });
+            if let Some(crate::session::RenderedImageAnchor::ToolCall { id }) = image.anchor
+                && let Some(content) = self.tool_contents.get_mut(&id)
+            {
+                content.push(json!({ "type": "content", "content": block }));
+                if !touched_tools.contains(&id) {
+                    touched_tools.push(id);
+                }
+            } else {
+                updates.push(json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": block,
+                }));
+            }
+        }
+        for id in touched_tools {
+            if let Some(content) = self.tool_contents.get(&id) {
+                updates.push(json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": id,
+                    "content": content,
+                }));
+            }
+        }
+        updates
     }
 }
 
@@ -849,3 +898,17 @@ fn strip_display_state_symbol(state: &str) -> &str {
         .find_map(|symbol| state.strip_prefix(symbol))
         .unwrap_or(state)
 }
+
+fn tool_text_content(text: &str) -> Value {
+    json!({
+        "type": "content",
+        "content": {
+            "type": "text",
+            "text": text,
+        }
+    })
+}
+
+#[cfg(test)]
+#[path = "image_tests.rs"]
+mod image_tests;
