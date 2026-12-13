@@ -301,7 +301,7 @@ struct Reservation {
 impl Reservation {
     fn acquire(ctx: &TenantContext) -> Result<Self> {
         let store = Store {
-            root: ctx.store.root().join("serverless-usage"),
+            root: ctx.store().root().join("serverless-usage"),
         };
         // Include tenant key in the override lookup without trusting client input.
         let (amount, month) = store.reserve(now_ms()?)?;
@@ -342,7 +342,7 @@ pub async fn meter<T>(
     ctx: &TenantContext,
     future: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    if ctx.tenant_id.is_local() {
+    if ctx.tenant_id().is_local() {
         return future.await;
     }
     let mut reservation = Reservation::acquire(ctx)?;

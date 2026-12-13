@@ -681,7 +681,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         in_flight: true,
         updated_at_unix_s: now_unix_s(),
     };
-    ctx.store
+    ctx.store()
         .write_scoped(
             "sessions/s-interrupted.checkpoint.json",
             &serde_json::to_vec(&cp).unwrap(),
@@ -724,7 +724,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
 
     // Wait briefly for the background boot-resume task to finish.
     for _ in 0..40 {
-        if let Ok(raw) = ctx.store.read_scoped("sessions/s-interrupted.json")
+        if let Ok(raw) = ctx.store().read_scoped("sessions/s-interrupted.json")
             && String::from_utf8_lossy(&raw).contains("resumed:s-interrupted:finish refactor")
         {
             break;
@@ -732,7 +732,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     let saved = String::from_utf8(
-        ctx.store
+        ctx.store()
             .read_scoped("sessions/s-interrupted.json")
             .unwrap(),
     )
@@ -744,7 +744,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
 
     // Checkpoint should now be cleared (in_flight == false).
     let cleared: TurnCheckpoint = serde_json::from_slice(
-        &ctx.store
+        &ctx.store()
             .read_scoped("sessions/s-interrupted.checkpoint.json")
             .unwrap(),
     )

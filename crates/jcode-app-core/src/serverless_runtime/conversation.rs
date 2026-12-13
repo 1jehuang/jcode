@@ -18,7 +18,7 @@ struct Conversation {
 }
 
 fn read_optional(ctx: &TenantContext, path: &str) -> Result<Option<Vec<u8>>> {
-    match ctx.store.read_scoped(path) {
+    match ctx.store().read_scoped(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error)
             if error
@@ -585,14 +585,16 @@ mod tests {
         let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let root = tempfile::tempdir().unwrap();
-        let ctx = TenantContext::remote(
+        let ctx = TenantContext::hosted(
             TenantId::remote("legacy").unwrap(),
             root.path(),
             "http://127.0.0.1:1",
-            SecretString::new("grant"),
+            &jcode_serverless::auth_proxy::TenantGrantSigner::new(SecretString::new("grant")),
+            "test",
+            60,
         )
         .unwrap();
-        ctx.store
+        ctx.store()
             .write_scoped(
                 "sessions/shared.json",
                 br#"{"turns":[{"prompt":"old prompt","response":"old answer"}]}"#,
@@ -621,7 +623,7 @@ mod tests {
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(session.messages.len(), 1);
         assert!(session.system_prompt.is_none());
-        ctx.store
+        ctx.store()
             .write_scoped("sessions/shared.json", b"corrupt")
             .unwrap();
         req.context = None;
@@ -637,7 +639,7 @@ mod tests {
             {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"native-only", "content":"native-only result"}]},
             {"role":"assistant", "content":[{"type":"text", "text":"old answer"}]}
         ]);
-        ctx.store
+        ctx.store()
             .write_scoped(
                 "sessions/shared.json",
                 &serde_json::to_vec(&serde_json::json!({

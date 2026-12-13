@@ -271,7 +271,7 @@ async fn ssh_free_client_exchanges_grant_and_runs_turn() {
                 context: None,
                 response: format!(
                     "tenant={} session={} echo={}",
-                    ctx.tenant_id.as_key(),
+                    ctx.tenant_id().as_key(),
                     sid,
                     req.prompt
                 ),

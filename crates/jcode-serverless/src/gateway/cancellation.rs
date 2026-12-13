@@ -196,7 +196,7 @@ impl TurnCancellations {
         request: InterleaveRequest,
     ) -> bool {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         let Some((_, progress)) = state.active.get(&key) else {
             return false;
         };
@@ -236,7 +236,7 @@ impl TurnCancellations {
         state
             .cancelled
             .retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         let cancelled = state.cancelled.contains_key(&key);
         let (sender, signal) = watch::channel(cancelled);
         let progress = Arc::new(StdMutex::new(LiveTurnProgress::default()));
@@ -308,7 +308,7 @@ impl TurnCancellations {
         token: &str,
     ) -> Option<LiveTurnProgress> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         state
             .active
             .get(&key)
@@ -317,7 +317,7 @@ impl TurnCancellations {
 
     pub(super) fn cancel(&self, tenant: &str, session: &str, token: &str) -> Result<()> {
         let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        let key = (tenant.to_string(), session.to_string(), token.to_string());
+        let key = crate::isolation::turn_key(tenant, session, token);
         if let Some((signal, _)) = state.active.get(&key) {
             signal.send_replace(true);
             return Ok(());
@@ -385,7 +385,7 @@ pub(super) async fn handle_progress(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    match registry.progress(ctx.tenant_id.as_key(), session_id, turn_id) {
+    match registry.progress(ctx.tenant_id().as_key(), session_id, turn_id) {
         Some(progress) => {
             let body = serde_json::to_vec(&progress)?;
             respond(stream, "200 OK", "application/json", &body).await
@@ -442,7 +442,7 @@ pub(super) async fn handle_interleave(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    if registry.interleave(ctx.tenant_id.as_key(), session_id, turn_id, request) {
+    if registry.interleave(ctx.tenant_id().as_key(), session_id, turn_id, request) {
         respond(
             stream,
             "202 Accepted",
@@ -487,7 +487,7 @@ pub(super) async fn handle_cancel(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    match registry.cancel(ctx.tenant_id.as_key(), session_id, turn_id) {
+    match registry.cancel(ctx.tenant_id().as_key(), session_id, turn_id) {
         Ok(()) => {
             respond(
                 stream,

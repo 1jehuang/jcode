@@ -77,14 +77,13 @@ impl Hub {
 
     fn room(&self, ctx: &TenantContext, session: &str) -> Result<Arc<Room>> {
         ensure!(
-            ctx.store.tenant_id() == &ctx.tenant_id
-                && !session.is_empty()
+            !session.is_empty()
                 && session
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
             "invalid swarm scope"
         );
-        let root = scoped_session_id(&ctx.tenant_id, session);
+        let root = scoped_session_id(ctx.tenant_id(), session);
         ensure!(
             !root.starts_with("gateway-swarm:::"),
             "reserved swarm namespace"
@@ -97,7 +96,7 @@ impl Hub {
             return Ok(room);
         }
         rooms.retain(|_, v| v.strong_count() > 0);
-        let path = ctx.store.resolve(format!("swarms/{session}.json"))?;
+        let path = ctx.store().resolve(format!("swarms/{session}.json"))?;
         // During rolling deployments an old generation may still own workers.
         // Never mark them interrupted or overwrite their journal while it is live.
         std::fs::create_dir_all(path.parent().context("swarm path has no parent")?)?;
@@ -139,10 +138,10 @@ impl Hub {
             .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         limits.retain(|_, v| v.strong_count() > 0);
         let limit = limits
-            .get(&ctx.tenant_id)
+            .get(ctx.tenant_id())
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| Arc::new(Semaphore::new(8)));
-        limits.insert(ctx.tenant_id.clone(), Arc::downgrade(&limit));
+        limits.insert(ctx.tenant_id().clone(), Arc::downgrade(&limit));
         let room = Arc::new(Room {
             root: root.clone(),
             path,
@@ -779,11 +778,15 @@ mod tests {
         }
     }
     fn tenant(dir: &std::path::Path, id: &str) -> TenantContext {
-        TenantContext::remote(
+        TenantContext::hosted(
             TenantId::remote(id).unwrap(),
             dir,
             "unused",
-            jcode_serverless::SecretString::new("test"),
+            &jcode_serverless::auth_proxy::TenantGrantSigner::new(
+                jcode_serverless::SecretString::new("test"),
+            ),
+            "test",
+            60,
         )
         .unwrap()
     }

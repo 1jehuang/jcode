@@ -80,12 +80,9 @@ fn reservations_stop_exactly_at_month_boundary() {
 async fn exhausted_meter_never_polls_executor() {
     let dir = tempfile::tempdir().unwrap();
     let tenant = crate::TenantId::remote("test").unwrap();
-    let ctx = TenantContext {
-        tenant_id: tenant.clone(),
-        store: crate::TenantStore::for_tenant(dir.path(), tenant).unwrap(),
-        transport: crate::CredentialTransport::Direct,
-    };
-    store(&ctx.store.root().join("serverless-usage"))
+    let ctx = TenantContext::remote(tenant, dir.path(), "test", crate::SecretString::new("test"))
+        .unwrap();
+    store(&ctx.store().root().join("serverless-usage"))
         .transaction(now_ms().unwrap(), |s, limit, _| {
             s.used_ms = limit;
             Ok(())
@@ -104,11 +101,7 @@ async fn exhausted_meter_never_polls_executor() {
 #[tokio::test]
 async fn local_meter_never_creates_accounting_storage() {
     let dir = tempfile::tempdir().unwrap();
-    let ctx = TenantContext {
-        tenant_id: crate::TenantId::Local,
-        store: crate::TenantStore::local(dir.path().to_path_buf()),
-        transport: crate::CredentialTransport::Direct,
-    };
+    let ctx = TenantContext::local(dir.path().to_path_buf());
     assert_eq!(meter(&ctx, async { Ok(42) }).await.unwrap(), 42);
     assert!(!dir.path().join("serverless-usage").exists());
 }
@@ -164,7 +157,7 @@ async fn running_turn_is_dropped_at_remaining_allowance_and_cancel_refunds() {
         crate::SecretString::new("test"),
     )
     .unwrap();
-    let ledger = store(&ctx.store.root().join("serverless-usage"));
+    let ledger = store(&ctx.store().root().join("serverless-usage"));
     ledger
         .transaction(now_ms().unwrap(), |s, limit, _| {
             s.used_ms = limit - 25;

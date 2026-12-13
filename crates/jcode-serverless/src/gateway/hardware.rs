@@ -232,7 +232,7 @@ impl Hardware {
             let cpu = self.cpu.clone();
             let ram = self.ram.clone();
             Arc::new(move |ctx, session, req| {
-                let tenant = ctx.tenant_id.as_key().to_owned();
+                let tenant = ctx.tenant_id().as_key().to_owned();
                 let session_id = session.clone();
                 let ram_key = (tenant.clone(), session_id.clone());
                 let heap_before = crate::alloc_meter::thread_net_bytes();

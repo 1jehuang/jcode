@@ -187,15 +187,9 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), dropped.notified())
             .await
             .unwrap();
-        let ctx = jcode_serverless::TenantContext::remote(
-            tenant,
-            root.path(),
-            "http://127.0.0.1:1",
-            grant,
-        )
-        .unwrap();
+        let store = jcode_serverless::TenantStore::for_tenant(root.path(), tenant).unwrap();
         let checkpoint: serde_json::Value = serde_json::from_slice(
-            &ctx.store
+            &store
                 .read_scoped("sessions/cancel-session.checkpoint.json")
                 .unwrap(),
         )

@@ -44,12 +44,12 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
     assert!(load_transcript(&ctx, "session").unwrap().turns.is_empty());
-    ctx.store
+    ctx.store()
         .write_scoped("sessions/session.json", b"not json")
         .unwrap();
     assert!(load_transcript(&ctx, "session").is_err());
-    std::fs::remove_file(ctx.store.resolve("sessions/session.json").unwrap()).unwrap();
-    std::fs::create_dir(ctx.store.resolve("sessions/session.json").unwrap()).unwrap();
+    std::fs::remove_file(ctx.store().resolve("sessions/session.json").unwrap()).unwrap();
+    std::fs::create_dir(ctx.store().resolve("sessions/session.json").unwrap()).unwrap();
     assert!(load_transcript(&ctx, "session").is_err());
 }
 
@@ -60,7 +60,7 @@ async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript()
     let cp = checkpoint();
     store_checkpoint(&ctx, &cp).unwrap();
     let original = br#"{"turns":[{"prompt":"old","response":"keep me"}]}"#;
-    ctx.store
+    ctx.store()
         .write_scoped("sessions/session.json", original)
         .unwrap();
     let executor: TurnExecutor =
@@ -68,7 +68,7 @@ async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript()
     assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     assert_eq!(
-        ctx.store.read_scoped("sessions/session.json").unwrap(),
+        ctx.store().read_scoped("sessions/session.json").unwrap(),
         original
     );
 }
@@ -79,7 +79,7 @@ async fn recovery_refuses_to_overwrite_a_corrupt_transcript_or_execute_again() {
     let ctx = context(root.path());
     let cp = checkpoint();
     store_checkpoint(&ctx, &cp).unwrap();
-    ctx.store
+    ctx.store()
         .write_scoped("sessions/session.json", b"corrupt but recoverable")
         .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -88,7 +88,7 @@ async fn recovery_refuses_to_overwrite_a_corrupt_transcript_or_execute_again() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     assert_eq!(
-        ctx.store.read_scoped("sessions/session.json").unwrap(),
+        ctx.store().read_scoped("sessions/session.json").unwrap(),
         b"corrupt but recoverable"
     );
 }
@@ -127,7 +127,7 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
     let recovered = scan_inflight_checkpoints(root.path()).pop().unwrap();
     let expected = serde_json::to_value(&cp.context).unwrap();
     let executor: TurnExecutor = Arc::new(move |ctx, sid, req| {
-        assert_eq!(ctx.tenant_id.as_key(), "test-tenant");
+        assert_eq!(ctx.tenant_id().as_key(), "test-tenant");
         assert_eq!(sid, "session");
         assert_eq!(serde_json::to_value(&req.context).unwrap(), expected);
         Box::pin(async move {
@@ -187,7 +187,7 @@ async fn admitted_turn(
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
     let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
         "http://unused".into(),
-        ctx.store.root().to_path_buf(),
+        ctx.store().root().to_path_buf(),
     )));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut client = TcpStream::connect(listener.local_addr().unwrap())
@@ -250,7 +250,7 @@ async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let ledger = ctx.store.root().join("serverless-usage/usage.json");
+    let ledger = ctx.store().root().join("serverless-usage/usage.json");
     assert!(!ledger.exists());
     gate.notify_one();
     let (response, _) = task.await.unwrap();
@@ -280,7 +280,7 @@ async fn cross_generation_owner_blocks_replay_until_release() {
 async fn broken_lease_storage_is_not_a_busy_session() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
-    ctx.store
+    ctx.store()
         .write_scoped("handoffs", b"invalid directory")
         .unwrap();
     let (response, _) = live_turn(ctx, None).await;
@@ -293,7 +293,7 @@ async fn failed_checkpoint_write_returns_500_without_executing_and_settles_metri
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
     std::fs::create_dir_all(
-        ctx.store
+        ctx.store()
             .resolve("sessions/session.checkpoint.json")
             .unwrap(),
     )
@@ -370,14 +370,16 @@ async fn missing_vault_account_is_recorded_only_in_admin_session_usage() {
 #[tokio::test]
 async fn proxy_connection_failure_returns_502_and_settles_metrics() {
     let root = tempfile::tempdir().unwrap();
-    let mut ctx = context(root.path());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     drop(listener);
-    ctx.transport = crate::CredentialTransport::AuthProxy {
-        endpoint: format!("http://{address}"),
-        grant: SecretString::new("test-grant"),
-    };
+    let ctx = TenantContext::remote(
+        TenantId::remote("test-tenant").unwrap(),
+        root.path(),
+        format!("http://{address}"),
+        SecretString::new("test-grant"),
+    )
+    .unwrap();
     let (response, metrics) = live_turn(ctx, None).await;
     assert!(response.starts_with("HTTP/1.1 502"), "{response}");
     let metrics = metrics.lock().unwrap();
@@ -394,7 +396,7 @@ async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_rec
     let executor = successful_executor(calls.clone());
     let (first, _) = live_turn(ctx.clone(), Some(executor.clone())).await;
     assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-    let path = ctx.store.root().join("serverless-usage/usage.json");
+    let path = ctx.store().root().join("serverless-usage/usage.json");
     let mut ledger: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ledger["used_ms"] = serde_json::json!(180_000_000);
@@ -497,4 +499,22 @@ async fn streaming_turn_reports_failures_in_the_end_event() {
     let metrics = metrics.lock().unwrap();
     assert_eq!(metrics.failed_turns, 1);
     assert_eq!(metrics.active_turns, 0);
+}
+
+#[tokio::test]
+async fn recovery_rejects_foreign_and_completed_checkpoints_before_execution() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let mut foreign = checkpoint();
+    foreign.tenant_id = "other".into();
+    assert!(store_checkpoint(&ctx, &foreign).is_err());
+    let mut completed = checkpoint();
+    completed.in_flight = false;
+    for cp in [foreign, completed] {
+        assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!ctx.store().root().exists());
 }

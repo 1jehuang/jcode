@@ -33,11 +33,8 @@ pub(super) struct Lease {
 impl Lease {
     /// None means a live owner. Never conflate a storage failure with contention.
     pub fn acquire(ctx: &TenantContext, session: &str) -> Result<Option<Self>> {
-        ensure!(
-            ctx.store.tenant_id() == &ctx.tenant_id && valid_session_id(session),
-            "invalid turn scope"
-        );
-        let dir = ctx.store.resolve("handoffs")?;
+        ensure!(valid_session_id(session), "invalid turn scope");
+        let dir = ctx.store().resolve("handoffs")?;
         std::fs::create_dir_all(&dir)?;
         let lock = std::fs::OpenOptions::new()
             .read(true)
@@ -79,9 +76,12 @@ impl Lease {
         }
         let token = token.context("session waiting for handoff")?;
         ensure!(
-            pending.tenant == ctx.tenant_id.as_key()
-                && pending.session == session
-                && pending.turn == turn
+            crate::isolation::owns_session(
+                ctx.tenant_id().as_key(),
+                session,
+                &pending.tenant,
+                &pending.session
+            ) && pending.turn == turn
                 && ct_eq(pending.token.as_bytes(), token.as_bytes())
                 && pending.request.provider == request.provider
                 && pending.request.prompt == request.prompt
@@ -104,7 +104,7 @@ impl Lease {
     ) -> Result<String> {
         let token = uuid::Uuid::new_v4().to_string();
         let pending = Pending {
-            tenant: ctx.tenant_id.as_key().into(),
+            tenant: ctx.tenant_id().as_key().into(),
             session: session.into(),
             turn: turn.into(),
             token: token.clone(),

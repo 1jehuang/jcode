@@ -228,7 +228,7 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
 
     let provider_factory: ProviderFactory = Arc::new(|ctx, _provider| {
         Ok(Arc::new(TenantTaggedWriteProvider {
-            tenant: ctx.tenant_id.as_key().to_string(),
+            tenant: ctx.tenant_id().as_key().to_string(),
             calls: AtomicUsize::new(0),
         }))
     });

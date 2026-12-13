@@ -347,7 +347,9 @@ pub fn scan_inflight_checkpoints(storage_root: &std::path::Path) -> Vec<TurnChec
         .filter_map(|(tenant, id)| {
             let bytes = inventory::checkpoint_bytes(storage_root, &tenant, &id)?;
             let cp: TurnCheckpoint = serde_json::from_slice(&bytes).ok()?;
-            (cp.tenant_id == tenant && cp.session_id == id && cp.in_flight).then_some(cp)
+            (crate::isolation::owns_session(&tenant, &id, &cp.tenant_id, &cp.session_id)
+                && cp.in_flight)
+                .then_some(cp)
         })
         .collect()
 }
@@ -481,12 +483,13 @@ impl ServerlessGateway {
                             continue;
                         }
                     };
-                    let grant = signer_bg.issue(&tid, &cp.provider, INTERNAL_TURN_GRANT_TTL_SECS);
-                    let ctx = match TenantContext::remote(
+                    let ctx = match TenantContext::hosted(
                         tid,
                         &storage_root_bg,
                         proxy_endpoint_bg.clone(),
-                        grant,
+                        &signer_bg,
+                        &cp.provider,
+                        INTERNAL_TURN_GRANT_TTL_SECS,
                     ) {
                         Ok(ctx) => ctx,
                         Err(error) => {
@@ -496,7 +499,7 @@ impl ServerlessGateway {
                             continue;
                         }
                     };
-                    let _turn = idle.track(ctx.tenant_id.as_key(), &cp.session_id, true);
+                    let _turn = idle.track(ctx.tenant_id().as_key(), &cp.session_id, true);
                     match turns::resume_checkpoint(ctx, cp, &executor).await {
                         Ok(turn) => recovery_metrics
                             .lock()
@@ -565,11 +568,7 @@ async fn respond(
 
 /// Session identifiers accepted by the gateway and safe as local store keys.
 pub fn valid_session_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    crate::isolation::valid_component(id.as_bytes())
 }
 
 async fn handle_request(
@@ -1136,9 +1135,9 @@ async fn handle_request(
             let mut raw = String::new();
             proxy_sock.read_to_string(&mut raw).await?;
             if !raw.starts_with("HTTP/1.1 200") {
-                if let TenantId::Remote(ref id) = tenant_id {
+                if let TenantId::Remote(_) = tenant_id {
                     onboarding::record_event(
-                        &storage_root.join("tenants").join(id),
+                        &storage_root.join("tenants").join(tenant_id.as_key()),
                         "vault_import_failed",
                         None,
                         &format!("{} · {}", req.provider, raw.lines().next().unwrap_or("")),
@@ -1193,9 +1192,9 @@ async fn handle_request(
         // Persist cosmetic account metadata (email) so the operator dashboard can
         // display it instead of the opaque tenant ID key.
         if let Some(ref email) = req.account_email
-            && let TenantId::Remote(ref id) = tenant_id
+            && let TenantId::Remote(_) = tenant_id
         {
-            let dir = storage_root.join("tenants").join(id);
+            let dir = storage_root.join("tenants").join(tenant_id.as_key());
             let meta = serde_json::json!({ "email": email });
             if let Err(err) = std::fs::create_dir_all(&dir)
                 .and_then(|()| std::fs::write(dir.join("account.json"), meta.to_string()))
@@ -1205,9 +1204,9 @@ async fn handle_request(
                 ));
             }
         }
-        if let TenantId::Remote(ref id) = tenant_id {
+        if let TenantId::Remote(_) = tenant_id {
             onboarding::record_event(
-                &storage_root.join("tenants").join(id),
+                &storage_root.join("tenants").join(tenant_id.as_key()),
                 "grant",
                 None,
                 &format!(
@@ -1274,9 +1273,14 @@ async fn handle_request(
     // client renews only when under a minute remains), so mid-turn Auth Proxy
     // calls used to fail with 403. Mint a gateway-internal grant that covers
     // the whole turn. It never leaves this host.
-    let internal_grant = signer.issue(&tenant_id, &grant_provider, INTERNAL_TURN_GRANT_TTL_SECS);
-    let Ok(ctx) = TenantContext::remote(tenant_id, &storage_root, proxy_endpoint, internal_grant)
-    else {
+    let Ok(ctx) = TenantContext::hosted(
+        tenant_id,
+        &storage_root,
+        proxy_endpoint,
+        &signer,
+        &grant_provider,
+        INTERNAL_TURN_GRANT_TTL_SECS,
+    ) else {
         return respond(
             &mut stream,
             "500 Internal Server Error",
@@ -1390,7 +1394,7 @@ async fn handle_request(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .idle
-                        .track(ctx.tenant_id.as_key(), session_id, false)
+                        .track(ctx.tenant_id().as_key(), session_id, false)
                 })
                 .flatten();
             let shutdown = if idle.is_some() {
@@ -1409,7 +1413,7 @@ async fn handle_request(
             let connection = {
                 let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
                 m.worker_opened(WorkerSnapshot {
-                    tenant_id: ctx.tenant_id.as_key().to_string(),
+                    tenant_id: ctx.tenant_id().as_key().to_string(),
                     session_id: session_id.to_string(),
                     workdir: workdir_header.clone(),
                     connected_at_unix_s: now_unix_s(),
@@ -1477,7 +1481,7 @@ async fn handle_request(
                 .await;
             }
             let errors = turns::TurnErrorSink {
-                tenant: ctx.tenant_id.as_key(),
+                tenant: ctx.tenant_id().as_key(),
                 session: session_id,
                 metrics: &metrics,
             };
@@ -1506,7 +1510,7 @@ async fn handle_request(
             let allowed = metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .check_rate_limit(ctx.tenant_id.as_key(), max_rpm);
+                .check_rate_limit(ctx.tenant_id().as_key(), max_rpm);
             if !allowed {
                 return errors
                     .plain(
@@ -1545,7 +1549,7 @@ async fn handle_request(
         }
         let rel = format!("sessions/{session_id}.json");
         match method {
-            "PUT" => match ctx.store.write_scoped(&rel, &body) {
+            "PUT" => match ctx.store().write_scoped(&rel, &body) {
                 Ok(_) => {
                     return respond(
                         &mut stream,
@@ -1565,7 +1569,7 @@ async fn handle_request(
                     .await;
                 }
             },
-            "GET" => match ctx.store.read_scoped(&rel) {
+            "GET" => match ctx.store().read_scoped(&rel) {
                 Ok(data) => return respond(&mut stream, "200 OK", "application/json", &data).await,
                 Err(_) => {
                     return respond(&mut stream, "404 Not Found", "text/plain", b"not found").await;

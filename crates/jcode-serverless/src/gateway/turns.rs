@@ -26,7 +26,7 @@ pub(super) struct StoredTurn {
 
 fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTranscript> {
     let rel = format!("sessions/{session_id}.json");
-    match ctx.store.read_scoped(&rel) {
+    match ctx.store().read_scoped(&rel) {
         Ok(bytes) => serde_json::from_slice(&bytes).context("decode stored transcript"),
         Err(error)
             if error
@@ -39,9 +39,18 @@ fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTransc
     }
 }
 
+fn validate_checkpoint(ctx: &TenantContext, cp: &TurnCheckpoint) -> Result<()> {
+    anyhow::ensure!(
+        ctx.tenant_id().as_key() == cp.tenant_id && valid_session_id(&cp.session_id),
+        "invalid checkpoint scope"
+    );
+    Ok(())
+}
+
 fn store_checkpoint(ctx: &TenantContext, checkpoint: &TurnCheckpoint) -> Result<()> {
+    validate_checkpoint(ctx, checkpoint)?;
     let rel = format!("sessions/{}.checkpoint.json", checkpoint.session_id);
-    ctx.store
+    ctx.store()
         .write_scoped(rel, &serde_json::to_vec(checkpoint)?)
         .context("persist turn checkpoint")?;
     Ok(())
@@ -53,6 +62,7 @@ fn store_result(
     mut transcript: StoredTranscript,
     result: TurnResult,
 ) -> Result<super::session_usage::CompletedTurn> {
+    validate_checkpoint(ctx, checkpoint)?;
     transcript.relay_history = checkpoint.context.as_ref().map(|context| {
         let mut history = context.history.clone();
         history.push(context.current_message.clone().unwrap_or_else(|| {
@@ -73,7 +83,7 @@ fn store_result(
         response: result.response,
     });
     let rel = format!("sessions/{}.json", checkpoint.session_id);
-    ctx.store
+    ctx.store()
         .write_scoped(rel, &serde_json::to_vec(&transcript)?)
         .context("persist turn transcript")?;
     // Only clear a checkpoint after the result is durable. A failed recovery
@@ -87,7 +97,7 @@ fn store_result(
         },
     )?;
     Ok(super::session_usage::CompletedTurn {
-        tenant: ctx.tenant_id.as_key().to_owned(),
+        tenant: ctx.tenant_id().as_key().to_owned(),
         session: checkpoint.session_id.clone(),
         provider: checkpoint.provider.clone(),
         count: transcript.turns.len(),
@@ -100,10 +110,8 @@ pub(super) async fn resume_checkpoint(
     checkpoint: TurnCheckpoint,
     executor: &TurnExecutor,
 ) -> Result<super::session_usage::CompletedTurn> {
-    anyhow::ensure!(
-        valid_session_id(&checkpoint.session_id),
-        "invalid checkpoint session id"
-    );
+    validate_checkpoint(&ctx, &checkpoint)?;
+    anyhow::ensure!(checkpoint.in_flight, "checkpoint already completed");
     let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
     let result = super::usage::meter(&ctx, async {
         executor(
@@ -136,7 +144,7 @@ async fn execute_turn(
         req.context.is_none(),
         "native conversation context requires an agent executor"
     );
-    let crate::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport else {
+    let crate::CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport() else {
         bail!("missing auth proxy transport");
     };
     let proxy_addr = endpoint.strip_prefix("http://").unwrap_or(endpoint);
@@ -223,7 +231,7 @@ pub(super) async fn handle_live_turn(
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
     let errors = TurnErrorSink {
-        tenant: ctx.tenant_id.as_key(),
+        tenant: ctx.tenant_id().as_key(),
         session: session_id,
         metrics: &metrics,
     };
@@ -241,14 +249,14 @@ pub(super) async fn handle_live_turn(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .idle
-        .track(ctx.tenant_id.as_key(), session_id, true);
+        .track(ctx.tenant_id().as_key(), session_id, true);
     let cancellations = Arc::clone(
         &metrics
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    let (tenant_key, token) = (ctx.tenant_id.as_key(), turn_id.unwrap_or(""));
+    let (tenant_key, token) = (ctx.tenant_id().as_key(), turn_id.unwrap_or(""));
     let registered = if supersede_stale {
         cancellations
             .register_superseding(tenant_key, session_id, token)
@@ -315,7 +323,7 @@ pub(super) async fn handle_live_turn(
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
         if migration.resume.is_none() {
             m.session_usage.submitted(
-                ctx.tenant_id.as_key(),
+                ctx.tenant_id().as_key(),
                 session_id,
                 &req.prompt,
                 client_version,
@@ -327,14 +335,14 @@ pub(super) async fn handle_live_turn(
         m.total_turns += 1;
     }
     let onboarding_dir =
-        matches!(ctx.tenant_id, TenantId::Remote(_)).then(|| ctx.store.root().to_owned());
+        matches!(ctx.tenant_id(), TenantId::Remote(_)).then(|| ctx.store().root().to_owned());
     if let Some(dir) = &onboarding_dir
         && migration.resume.is_none()
     {
         super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
     }
     let checkpoint = TurnCheckpoint {
-        tenant_id: ctx.tenant_id.as_key().to_string(),
+        tenant_id: ctx.tenant_id().as_key().to_string(),
         session_id: session_id.to_string(),
         context: req.context.clone(),
         prompt: req.prompt.clone(),
@@ -440,7 +448,7 @@ pub(super) async fn handle_live_turn(
         {
             let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
             m.active_turns = m.active_turns.saturating_sub(1);
-            m.turn_finished(ctx.tenant_id.as_key(), session_id, now_unix_s());
+            m.turn_finished(ctx.tenant_id().as_key(), session_id, now_unix_s());
         }
         drop(active);
         drop(lease);
@@ -458,7 +466,7 @@ pub(super) async fn handle_live_turn(
         let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
         m.active_turns = m.active_turns.saturating_sub(1);
         let finished_at = now_unix_s();
-        m.turn_finished(ctx.tenant_id.as_key(), session_id, finished_at);
+        m.turn_finished(ctx.tenant_id().as_key(), session_id, finished_at);
         if outcome.is_err() {
             m.failed_turns += 1;
         }
@@ -466,7 +474,7 @@ pub(super) async fn handle_live_turn(
             m.recent_turns.pop_front();
         }
         m.recent_turns.push_back(TurnSnapshot {
-            tenant_id: ctx.tenant_id.as_key().to_string(),
+            tenant_id: ctx.tenant_id().as_key().to_string(),
             session_id: session_id.to_string(),
             provider: req.provider.clone(),
             latency_ms: started.elapsed().as_millis() as u64,
@@ -500,7 +508,7 @@ pub(super) async fn handle_live_turn(
         };
         super::turn_log::append(
             std::path::Path::new(&storage_root),
-            ctx.tenant_id.as_key(),
+            ctx.tenant_id().as_key(),
             session_id,
             &super::turn_log::TurnLogEntry {
                 at_unix_s: now_unix_s(),
@@ -540,7 +548,7 @@ pub(super) async fn handle_live_turn(
             let out = serde_json::json!({
                 "served_account": served_account,
                 "session_id": session_id,
-                "tenant_id": ctx.tenant_id.as_key(),
+                "tenant_id": ctx.tenant_id().as_key(),
                 "response": response,
                 "turn_count": turn_count,
             })

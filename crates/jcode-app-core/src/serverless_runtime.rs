@@ -109,7 +109,7 @@ pub type ProviderFactory =
 /// Namespace a session ID by tenant so two tenants using the same session ID
 /// never collide in the shared runtime's worker pool.
 pub fn scoped_session_id(tenant_id: &TenantId, session_id: &str) -> String {
-    format!("{}::{}", tenant_id.as_key(), session_id)
+    tenant_id.session_key(session_id)
 }
 
 /// Verifies a user's Jcode account token against `https://api.jcode.sh/v1/me`
@@ -875,18 +875,18 @@ pub fn byok_provider_factory() -> ProviderFactory {
     let routing_states = Arc::new(std::sync::Mutex::new(TenantRoutingStates::new()));
     Arc::new(move |ctx, provider_name| {
         require_supported_byok_provider(provider_name)?;
-        let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = &ctx.transport
+        let jcode_serverless::CredentialTransport::AuthProxy { endpoint, grant } = ctx.transport()
         else {
             anyhow::bail!("serverless turn missing AuthProxy transport");
         };
-        let state_key = (ctx.tenant_id.as_key().to_string(), endpoint.clone());
+        let state_key = (ctx.tenant_id().as_key().to_string(), endpoint.clone());
         let routing_state = {
             let mut states = routing_states.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(state) = states.get(&state_key) {
                 Arc::clone(state)
             } else {
                 let state = Arc::new(std::sync::Mutex::new(routing::RoutingState::restore(
-                    ctx.store.clone(),
+                    ctx.store().clone(),
                 )?));
                 states.insert(state_key, Arc::clone(&state));
                 state
@@ -910,7 +910,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
 /// Marker recording that a session has had a client execution worker, so its
 /// tools never fall back to the runtime host after a restart.
 fn worker_marker(ctx: &jcode_serverless::TenantContext, session_id: &str) -> Option<PathBuf> {
-    ctx.store
+    ctx.store()
         .resolve(std::path::Path::new("workers").join(session_id))
         .ok()
 }
@@ -943,7 +943,7 @@ pub async fn start_agent_gateway(
     let worker_attach: WorkerAttachHandler =
         Arc::new(|ctx, session_id, stream, workdir, env_name, client_env| {
             Box::pin(async move {
-                let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+                let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
                 // Remember, across runtime restarts, that this session's
                 // workspace lives on a client device.
                 remote_exec::require_session_worker(scoped.clone());
@@ -976,7 +976,7 @@ pub async fn start_agent_gateway(
         let swarms = swarms.clone();
         let provider_factory = Arc::clone(&provider_factory);
         Box::pin(async move {
-            let scoped = scoped_session_id(&ctx.tenant_id, &session_id);
+            let scoped = scoped_session_id(ctx.tenant_id(), &session_id);
             if worker_marker(&ctx, &session_id).is_some_and(|m| m.exists()) {
                 remote_exec::require_session_worker(scoped.clone());
             }
