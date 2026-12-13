@@ -5,6 +5,7 @@ edition = "2024"
 description = "Unified local-first & multi-tenant serverless primitives for jcode (TenantContext, TenantStore, CredentialTransport, AuthProxy)"
 
 [dependencies]
+uuid = { version = "1", features = ["v4"] }
 semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
 unicode-general-category = "1"

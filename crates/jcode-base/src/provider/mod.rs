@@ -533,7 +533,7 @@ impl MultiProvider {
             if !exists {
                 anyhow::bail!(
                     "Saved account '{}' no longer exists. Select an account with /model.",
-                    crate::auth::account_store::account_display_name(&bound_label)
+                    crate::auth::account_store::provider_account_name(key, &bound_label)
                 );
             }
             if let Some(reason) =
@@ -561,7 +561,7 @@ impl MultiProvider {
                 anyhow::bail!(
                     "{} ({}) is unavailable: {}",
                     Self::provider_label(active),
-                    crate::auth::account_store::account_display_name(&bound_label),
+                    crate::auth::account_store::provider_account_name(key, &bound_label),
                     reason
                 );
             }

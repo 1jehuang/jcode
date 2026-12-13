@@ -211,7 +211,10 @@ impl Agent {
             self.sync_bound_account_route();
             let mut stream = match completion {
                 Ok(stream) => stream,
-                Err(e) if self.provider.owns_agent_loop() => return Err(e),
+                Err(e) if self.provider.owns_agent_loop() => {
+                    self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                    return Err(e);
+                }
                 Err(e) => {
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
@@ -315,7 +318,10 @@ impl Agent {
             while let Some(event) = stream.next().await {
                 let event = match event {
                     Ok(event) => event,
-                    Err(e) if self.provider.owns_agent_loop() => return Err(e),
+                    Err(e) if self.provider.owns_agent_loop() => {
+                        self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                        return Err(e);
+                    }
                     Err(e) => {
                         let err_str = crate::util::format_error_chain(&e);
                         usage_recorder.finish();
@@ -845,6 +851,7 @@ impl Agent {
                             eprintln!("[trace] stream_error {}", message);
                         }
                         usage_recorder.finish();
+                        self.checkpoint_relay_error(&message);
                         if self.try_auto_compact_after_context_limit(&message) {
                             log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,

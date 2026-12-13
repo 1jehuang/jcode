@@ -58,7 +58,7 @@ async fn verified_account_allowance_syncs_upgrade_and_removes_stale_override() {
     let updated: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(
         updated,
-        serde_json::json!({"limit_seconds":null,"active":true,"plan":"none"})
+        serde_json::json!({"limit_seconds":null,"active":true,"plan":"none","account_created_at_unix_s":null})
     );
     server.await.unwrap();
 }
@@ -160,7 +160,32 @@ async fn byok_mock(
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
                                     .unwrap();
-                            assert_eq!(body["reasoning"]["effort"].as_str(), Some(expected_effort));
+                            if expected_effort == "persistent" {
+                                assert_eq!(
+                                    body["reasoning"],
+                                    serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})
+                                );
+                                assert!(
+                                    body["tools"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .any(|tool| tool["type"] == "clock")
+                                );
+                            } else {
+                                assert!(
+                                    body["tools"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .all(|tool| tool["type"] != "clock")
+                                );
+                                assert!(body["reasoning"].get("experimental").is_none());
+                                assert_eq!(
+                                    body["reasoning"]["effort"].as_str(),
+                                    Some(expected_effort)
+                                );
+                            }
                         }
                         if let Some(rejected_secret) = rejected_secret {
                             let body: serde_json::Value =
@@ -342,6 +367,77 @@ async fn byok_openai_legacy_jwt_infers_account_and_opaque_snapshot_fails_closed(
     assert!(error.to_string().contains("routing metadata"));
     assert!(!error.to_string().contains("opaque-ambiguous-token"));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn byok_astra_oauth_persistent_uses_codex_effort() {
+    use futures::StreamExt;
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, openai_routing_response()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|effort|disabled",
+            200,
+            responses_sse("ok"),
+        ),
+    ])
+    .await;
+    provider.set_model("openai-oauth@a:gpt-6.1-sol").unwrap();
+    assert!(provider.set_reasoning_effort("persistent").is_err());
+    provider.set_model("openai-oauth@a:gpt-6.3-astra").unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let stream = provider.complete(&[], &[], "", None).await.unwrap();
+    let events: Vec<_> = stream.collect().await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
+    );
+}
+
+#[tokio::test]
+async fn byok_astra_api_persistent_retries_at_max_on_clock_rejection() {
+    use futures::StreamExt;
+    let mut routing: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
+    routing["routing"]["routes"][0]["account_key"] = "openai-api".into();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, routing.to_string()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|effort|persistent",
+            400,
+            r#"{"detail":"Unsupported tool type: clock"}"#.into(),
+        ),
+        (
+            "sk-primary-regression-secret|model|gpt-6.3-astra|effort|max",
+            200,
+            responses_sse("ok"),
+        ),
+    ])
+    .await;
+    provider.set_model("openai-api-key:gpt-6.3-astra").unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let events: Vec<_> = provider
+        .complete(&[], &[], "", None)
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::TextDelta(text)) if text == "ok"))
+    );
 }
 
 #[tokio::test]
@@ -657,6 +753,15 @@ async fn byok_exact_route_missing_account_and_legacy_proxy_never_fetch_primary()
             .set_model("claude-oauth@missing:claude-future-2077")
             .unwrap();
         assert!(provider.complete(&[], &[], "", None).await.is_err());
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn byok_gateway_compacts_both_native_providers() {
+    for (provider, server) in [byok_mock(vec![]).await, openai_mock(vec![]).await] {
+        assert!(provider.supports_compaction());
+        assert!(provider.uses_jcode_compaction());
         server.await.unwrap();
     }
 }

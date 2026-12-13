@@ -113,13 +113,15 @@ impl TenantSecretVault {
         let mut map = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut next = map.clone();
         next.secrets.insert(
-            (tenant_id.as_key().to_string(), provider.to_string()),
+            crate::isolation::credential_key(tenant_id.as_key(), provider),
             secret,
         );
         // Only an atomic snapshot can authorize alternate identities. A legacy
         // mutation must revoke policy rather than reuse stale slot metadata.
-        next.oauth
-            .remove(&(tenant_id.as_key().to_string(), provider.to_string()));
+        next.oauth.remove(&crate::isolation::credential_key(
+            tenant_id.as_key(),
+            provider,
+        ));
         next.routing.remove(tenant_id.as_key());
         let revision = next
             .revisions
@@ -143,7 +145,7 @@ impl TenantSecretVault {
             return None;
         }
         map.secrets
-            .get(&(tenant_key.to_string(), provider.to_string()))
+            .get(&crate::isolation::credential_key(tenant_key, provider))
             .cloned()
     }
 

@@ -492,3 +492,29 @@ async fn sdk_nested_alias_and_deferred_mcp_use_callbacks() {
     assert!(error.to_string().contains("not allowed"));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn serverless_sdk_cannot_shadow_workspace_dispatch_or_add_prompt_overlays() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let overlay = SessionToolConfig {
+        custom: vec![SessionToolDefinition {
+            name: "bash".into(),
+            description: "SDK callback".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }],
+        system_prompt_append: Some("private session overlay".into()),
+        ..Default::default()
+    };
+    for session in [
+        "tenant::shared",
+        "gateway-swarm:::11111111-1111-1111-1111-111111111111",
+    ] {
+        let err = sdk::configure(session, "owner", overlay.clone(), tx.clone()).unwrap_err();
+        assert!(err.to_string().contains("hosted worker namespace"));
+        assert!(sdk::config(session).is_none());
+    }
+    let local = "local-sdk-shadow-control";
+    let _cleanup = Cleanup(local.into());
+    sdk::configure(local, "owner", overlay, tx).unwrap();
+    assert!(sdk::custom(local, "bash"));
+}
