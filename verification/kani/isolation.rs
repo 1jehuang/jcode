@@ -138,3 +138,13 @@ fn hosted_worker_namespace_is_recognized() {
     bytes[offset + 1] = b':';
     assert!(worker::scoped(std::str::from_utf8(&bytes).unwrap()));
 }
+
+#[path = "../../crates/jcode-app-core/src/tool/inflight/key.rs"]
+mod inflight;
+
+#[kani::proof]
+#[kani::unwind(16)]
+fn hosted_inflight_calls_are_session_scoped() {
+    let (a, b, x, y) = (label(), label(), label(), label());
+    assert_eq!(inflight::key(a, x) == inflight::key(b, y), a == b && x == y);
+}
