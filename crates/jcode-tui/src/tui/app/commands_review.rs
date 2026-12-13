@@ -694,6 +694,7 @@ fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     child.compaction = app.session.compaction.clone();
     child.system_prompt = app.session.system_prompt.clone();
     child.tool_allowlist = app.session.tool_allowlist.clone();
+    child.tool_denylist = app.session.tool_denylist.clone();
     child.working_dir = app.session.working_dir.clone();
     child.model = app.session.model.clone();
     child.provider_key = app.session.provider_key.clone();

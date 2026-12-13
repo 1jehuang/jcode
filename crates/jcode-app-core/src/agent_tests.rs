@@ -594,6 +594,30 @@ async fn exact_mcp_definition_cannot_manage_mcp_servers() {
 }
 
 #[tokio::test]
+async fn cleared_conversation_keeps_the_tool_deny_list_after_resume() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new_with_session(
+        provider.clone(),
+        registry.clone(),
+        Session::create(None, None),
+        None,
+    );
+    agent.narrow_tools(None, &["bash".to_string()]).await;
+    agent.clear();
+    assert_eq!(agent.session.tool_denylist, Some(vec!["bash".to_string()]));
+    let saved = agent.session.clone();
+    let id = saved.id.clone();
+    drop(agent);
+    let _resumed = Agent::new_with_session(provider, registry, saved, None);
+    assert_eq!(
+        crate::tool::session_tool_policy_allows_tool_for_test(&id, "bash"),
+        Some(false)
+    );
+}
+
+#[tokio::test]
 async fn denied_mcp_tool_stays_denied_when_mcp_is_listed() {
     let _guard = crate::storage::lock_test_env();
     let (agent, _registry, id) = mcp_agent(None, &["mcp"], &["mcp__server__danger"]).await;

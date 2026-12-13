@@ -693,6 +693,7 @@ impl Session {
             && self.parent_id.is_none()
             && self.system_prompt.is_none()
             && self.tool_allowlist.is_none()
+            && self.tool_denylist.is_none()
             && !self.is_canary
             && !self.is_debug
         {
