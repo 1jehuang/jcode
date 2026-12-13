@@ -483,7 +483,7 @@ mod tests {
         let attempts = AtomicUsize::new(0);
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let token = lifecycle
-            .grant_with(|| async {
+            .grant_with("openai", || async {
                 if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                     client
                         .get("http://127.0.0.1:0")
