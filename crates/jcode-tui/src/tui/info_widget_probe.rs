@@ -89,24 +89,29 @@ impl ProbeCache {
 /// so the memo skips it until those inputs move again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RetryMemo {
-    /// Signature (viewport + mergeable anchor kinds and rect dims) of the
-    /// last rejected Overview reclaim retry.
+    /// Signature (viewport, margins, and mergeable anchor kinds and rect
+    /// dims) of the last rejected Overview reclaim retry. The margins carry
+    /// the scroll position and free rows, so a scroll that opens or closes
+    /// pocket space invalidates a saved rejection.
     pub(crate) reclaim_rejected: Option<ReclaimSignature>,
-    /// (resident Overview width, height, needed height) of the last rejected
-    /// cloud reflow repack.
-    pub(crate) reflow_rejected: Option<(u16, u16, u16)>,
+    /// (resident Overview width, height, needed height, margins) of the last
+    /// rejected cloud reflow repack.
+    pub(crate) reflow_rejected: Option<(u16, u16, u16, Margins)>,
 }
 
-/// Inputs a reclaim retry depends on: the viewport plus which anchored
-/// mergeable widgets (kind and rect dims) held the slots.
-pub(super) type ReclaimSignature = (Rect, Vec<(WidgetKind, u16, u16)>);
+/// Inputs a reclaim retry depends on: the viewport, the margins (free rows
+/// and scroll position), and which anchored mergeable widgets (kind and
+/// rect dims) held the slots.
+pub(super) type ReclaimSignature = (Rect, Margins, Vec<(WidgetKind, u16, u16)>);
 
 pub(super) fn reclaim_retry_signature(
     messages_area: Rect,
+    margins: &Margins,
     mergeable_only: &[WidgetAnchor],
 ) -> ReclaimSignature {
     (
         messages_area,
+        margins.clone(),
         mergeable_only
             .iter()
             .map(|a| {
@@ -159,12 +164,20 @@ pub(crate) fn calculate_placements_with_cloud_reflow(
     }
     // Same repack, same answer: a height-starved Overview whose inputs have
     // not moved would re-run the full placement every frame, so memo the
-    // rejected (width, height, needed) and skip until one of them changes.
-    let signature = (overview.rect.width, overview.rect.height, needed);
+    // rejected (width, height, needed, margins) and skip until one of them
+    // changes. The margins carry the scroll position and free rows, so a
+    // scroll or new output can free the rows the repack needs and must
+    // invalidate a saved rejection.
+    let signature = (
+        overview.rect.width,
+        overview.rect.height,
+        needed,
+        margins.clone(),
+    );
     let already_rejected = memo
         .as_ref()
-        .and_then(|m| m.reflow_rejected)
-        .map(|prev| prev == signature)
+        .and_then(|m| m.reflow_rejected.as_ref())
+        .map(|prev| *prev == signature)
         .unwrap_or(false);
     if already_rejected {
         return resident;

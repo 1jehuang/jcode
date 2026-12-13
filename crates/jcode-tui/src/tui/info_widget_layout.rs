@@ -159,7 +159,7 @@ pub(crate) struct PlacementOutcome {
 }
 
 /// Margin information for layout calculation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Margins {
     /// Free widths on the right side for each row.
     pub right_widths: Vec<u16>,
@@ -328,7 +328,7 @@ pub(crate) fn calculate_placements_anchored_with_retry_memo(
             .cloned()
             .collect();
         if !mergeable_only.is_empty() {
-            let signature = reclaim_retry_signature(messages_area, &mergeable_only);
+            let signature = reclaim_retry_signature(messages_area, margins, &mergeable_only);
             let already_rejected = memo
                 .as_ref()
                 .and_then(|m| m.reclaim_rejected.as_ref())
