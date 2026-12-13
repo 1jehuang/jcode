@@ -1032,7 +1032,7 @@ async fn handle_request(
             )
             .await;
         };
-        let Ok(tenant_id) = verifier(req.account_token.clone()).await else {
+        let Ok(tenant_id @ TenantId::Remote(_)) = verifier(req.account_token.clone()).await else {
             metrics
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1054,6 +1054,7 @@ async fn handle_request(
             )
             .await;
         }
+        let store = crate::TenantStore::for_tenant(&storage_root, tenant_id.clone())?;
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
         let mut imported_providers = 0usize;
@@ -1093,14 +1094,12 @@ async fn handle_request(
             let mut raw = String::new();
             proxy_sock.read_to_string(&mut raw).await?;
             if !raw.starts_with("HTTP/1.1 200") {
-                if let TenantId::Remote(_) = tenant_id {
-                    onboarding::record_event(
-                        &storage_root.join("tenants").join(tenant_id.as_key()),
-                        "vault_import_failed",
-                        None,
-                        &format!("{} · {}", req.provider, raw.lines().next().unwrap_or("")),
-                    );
-                }
+                onboarding::record_event(
+                    &store,
+                    "vault_import_failed",
+                    None,
+                    &format!("{} · {}", req.provider, raw.lines().next().unwrap_or("")),
+                );
                 return respond(
                     &mut stream,
                     "502 Bad Gateway",
@@ -1149,32 +1148,25 @@ async fn handle_request(
             .insert(tenant_id.as_key().to_string());
         // Persist cosmetic account metadata (email) so the operator dashboard can
         // display it instead of the opaque tenant ID key.
-        if let Some(ref email) = req.account_email
-            && let TenantId::Remote(_) = tenant_id
-        {
-            let dir = storage_root.join("tenants").join(tenant_id.as_key());
+        if let Some(ref email) = req.account_email {
             let meta = serde_json::json!({ "email": email });
-            if let Err(err) = std::fs::create_dir_all(&dir)
-                .and_then(|()| std::fs::write(dir.join("account.json"), meta.to_string()))
-            {
+            if let Err(err) = store.replace_scoped("account.json", meta.to_string().as_bytes()) {
                 crate::gateway::oplog::log(format!(
                     "gateway could not persist account metadata: {err}"
                 ));
             }
         }
-        if let TenantId::Remote(_) = tenant_id {
-            onboarding::record_event(
-                &storage_root.join("tenants").join(tenant_id.as_key()),
-                "grant",
-                None,
-                &format!(
-                    "login · {} · uploaded {} · vault has [{}]",
-                    req.provider,
-                    imported_providers,
-                    stored_providers.join(", ")
-                ),
-            );
-        }
+        onboarding::record_event(
+            &store,
+            "grant",
+            None,
+            &format!(
+                "login · {} · uploaded {} · vault has [{}]",
+                req.provider,
+                imported_providers,
+                stored_providers.join(", ")
+            ),
+        );
         let out = serde_json::json!({
             "tenant_id": tenant_id.as_key(),
             "provider": req.provider,

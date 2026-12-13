@@ -16,13 +16,26 @@ impl TenantStore {
         if path == self.root {
             return Err(invalid());
         }
+        let leaf = path.file_name().ok_or_else(invalid)?;
+        let dir = self.pinned_directory(path.parent().ok_or_else(invalid)?, write)?;
+        Ok((dir, leaf))
+    }
+
+    pub(crate) fn open_sessions_dir(&self) -> io::Result<File> {
+        self.pinned_directory(&self.sessions_dir(), false)
+    }
+
+    fn pinned_directory(&self, path: &Path, write: bool) -> io::Result<File> {
+        let invalid = || io::Error::new(ErrorKind::InvalidInput, "invalid hosted directory");
+        if !path.starts_with(&self.root) {
+            return Err(invalid());
+        }
         let base = self
             .root
             .parent()
             .and_then(Path::parent)
             .ok_or_else(invalid)?;
         let relative = path.strip_prefix(base).map_err(|_| invalid())?;
-        let leaf = relative.file_name().ok_or_else(invalid)?;
         let base = if base.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -34,7 +47,7 @@ impl TenantStore {
         let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let directory = flags | OFlags::DIRECTORY | OFlags::RDONLY;
         let mut dir = open(base, directory, Mode::empty())?;
-        for part in relative.parent().ok_or_else(invalid)?.components() {
+        for part in relative.components() {
             let Component::Normal(name) = part else {
                 return Err(invalid());
             };
@@ -46,7 +59,7 @@ impl TenantStore {
             }
             dir = openat(&dir, name, directory, Mode::empty())?;
         }
-        Ok((File::from(dir), leaf))
+        Ok(File::from(dir))
     }
 
     pub(super) fn open_hosted(&self, path: &Path, write: bool) -> io::Result<File> {

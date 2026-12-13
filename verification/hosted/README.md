@@ -70,6 +70,12 @@ fault witnesses.
 
 On Unix, hosted handoff receipts, swarm journals, routing snapshots and usage
 accounting now share descriptor-relative locks or atomic snapshot operations.
+Onboarding mutations enumerate sessions via a pinned directory, bound ledger
+reads to 512 KiB and replace snapshots under the authenticated store lock.
+Account exchange rejects local identities and uses the same tenant store for
+cosmetic account metadata. Tests cover linked directories and ledgers, oversized
+input and a verifier returning a local identity. Operator-only snapshot reads
+remain separate from the mutation path.
 Worker markers use scoped I/O and storage failures abort attachment or dispatch.
 The accounting override key comes from the store identity rather than parsing a
 path. Native tests reject linked directories during snapshot replacement, locking,

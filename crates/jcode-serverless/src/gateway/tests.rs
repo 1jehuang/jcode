@@ -551,6 +551,8 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
         Box::pin(async move {
             if tok == "jcode-acct-alice" {
                 TenantId::remote("user-alice")
+            } else if tok == "local-fixture" {
+                Ok(TenantId::Local)
             } else {
                 anyhow::bail!("unknown account token")
             }
@@ -581,6 +583,12 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     )
     .await;
     assert!(bad.contains("401 Unauthorized"), "{bad}");
+
+    let local = http_call(gw.addr(), "POST", "/v1/auth/exchange", None,
+        r#"{"account_token":"local-fixture","provider":"anthropic","account_email":"test@example.org"}"#).await;
+    assert!(local.starts_with("HTTP/1.1 401"));
+    assert!(!dir.path().join("account.json").exists());
+    assert!(!dir.path().join("tenants/local").exists());
 
     // Valid Jcode account token exchanges for a grant AND imports Alice's BYOK key into AuthProxy.
     let exch = http_call(

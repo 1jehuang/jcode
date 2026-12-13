@@ -213,16 +213,20 @@ impl TenantStore {
         Ok(path)
     }
 
-    pub fn read_scoped(&self, rel: impl AsRef<Path>) -> Result<Vec<u8>> {
+    pub(crate) fn scoped_reader(&self, rel: impl AsRef<Path>) -> Result<std::fs::File> {
         let path = self.resolve(rel)?;
         #[cfg(unix)]
         if !self.tenant_id.is_local() {
-            use std::io::Read;
-            let mut bytes = Vec::new();
-            self.open_hosted(&path, false)?.read_to_end(&mut bytes)?;
-            return Ok(bytes);
+            return Ok(self.open_hosted(&path, false)?);
         }
-        std::fs::read(&path).with_context(|| format!("failed to read {}", path.display()))
+        std::fs::File::open(&path).with_context(|| format!("failed to read {}", path.display()))
+    }
+
+    pub fn read_scoped(&self, rel: impl AsRef<Path>) -> Result<Vec<u8>> {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        self.scoped_reader(rel)?.read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 }
 

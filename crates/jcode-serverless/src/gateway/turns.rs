@@ -334,9 +334,8 @@ pub(super) async fn handle_live_turn(
         m.active_turns += 1;
         m.total_turns += 1;
     }
-    let onboarding_dir =
-        matches!(ctx.tenant_id(), TenantId::Remote(_)).then(|| ctx.store().root().to_owned());
-    if let Some(dir) = &onboarding_dir
+    let onboarding_store = (!ctx.tenant_id().is_local()).then_some(ctx.store());
+    if let Some(dir) = onboarding_store
         && migration.resume.is_none()
     {
         super::onboarding::record_submission(dir, session_id, &req.provider, &req.prompt);
@@ -529,7 +528,7 @@ pub(super) async fn handle_live_turn(
             },
         );
     }
-    if let Some(dir) = &onboarding_dir {
+    if let Some(dir) = onboarding_store {
         let (detail, turn) = match &outcome {
             Ok((_, count, _, _)) => (String::new(), Some(*count as u64)),
             Err((_, error)) => (client_error_body(&format!("{error:#}")), None),
