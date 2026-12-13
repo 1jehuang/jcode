@@ -1,5 +1,5 @@
 {
-  "total": 156,
+  "total": 155,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
@@ -54,7 +54,7 @@
     "crates/jcode-tui/src/tui/ui_inline_interactive.rs": 1,
     "crates/jcode-voice/src/speech.rs": 1,
     "src/bin/memory_recall_bench.rs": 14,
-    "src/cli/acp.rs": 2,
+    "src/cli/acp.rs": 1,
     "src/cli/cloud_managed.rs": 1,
     "src/cli/commands/menubar.rs": 1,
     "src/cli/login/device_login.rs": 6,
