@@ -137,7 +137,7 @@ shared storage failures are independent, or cover disk effects, refresh or impor
 
 ### Form proof of vault traces
 
-Run from the Jcode root with form-lang at `96b8a273549ec6067f503a30fb15c942186dda9e`:
+Run from the Jcode root with form-lang at `07405895463be72f6bf681497982712f8ae1d988`:
 
 ```sh
 proof="$PWD/verification/hosted/Vault.lean"
@@ -172,3 +172,21 @@ proves that the selected tenant's slots and route history match an isolated
 registry that only chooses attached or offline, independent of worker mode
 and the required flag. This models `remote_exec/policy.rs` and atomic slot
 updates, not stream identity, transport, swarm redirection or lock ordering.
+
+### Rust contracts through Form
+
+With JustRust signed in, Lean on PATH and the Form checkout above, run
+`verification/hosted/check-form.sh`. In addition to the two manual models it
+builds the serverless library and runs an explicit export test. The test compiles
+`src/isolation.rs` as an independent Rust library on the hosted builder and
+returns text MIR. This avoids a second implementation of the four policies.
+`check-policy.py` invokes Form's `scripts/form-rust.py` on that fresh artifact,
+then checks that removing tenant comparison and introducing an unknown operation
+both fail. `Policy.lean.in` states the contracts independently of the MIR.
+
+Normal returns only: ownership requires both IDs, credential and turn tuples are
+injective, and session parts have the expected order and delimiter. The compiler,
+MIR bridge, reference/string semantics, and correspondence of this standalone
+module to the gateway build are trusted. The artifact is not extracted from a
+deployed binary. No assertion about all Rust semantics, exceptional paths or
+callers follows. See Form's `docs/RUST-SURFACE.md` for the coverage boundary.
