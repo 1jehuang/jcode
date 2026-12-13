@@ -56,6 +56,14 @@ jobs:
           path: ${{ runner.temp }}/kani-results
           if-no-files-found: warn
 
+  hosted-turn-replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare shared and solo hosted turn registries
+        run: cargo test --locked -p jcode-serverless --lib hosted_turn_matches_solo_execution
+
   tlc:
     name: TLC lifecycle and negative controls
     runs-on: ubuntu-latest

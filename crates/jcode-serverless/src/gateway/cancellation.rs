@@ -636,3 +636,7 @@ mod tests {
         assert!(!*next.signal.borrow());
     }
 }
+
+#[cfg(test)]
+#[path = "turn_isolation_tests.rs"]
+mod turn_isolation_tests;
