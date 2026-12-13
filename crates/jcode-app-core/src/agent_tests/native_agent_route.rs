@@ -199,6 +199,32 @@ impl Provider for ServerlessRelayProvider {
 }
 
 #[tokio::test]
+async fn serverless_relay_does_not_announce_local_mcp_tools() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let registry = Registry::empty();
+    register_fake_deferred_mcp_surface(&registry).await;
+    registry
+        .register(
+            "mcp__local__private".into(),
+            Arc::new(FakeMcpTool {
+                name: "private".into(),
+            }),
+        )
+        .await;
+    let mut agent = Agent::new(Arc::new(ServerlessRelayProvider::default()), registry);
+    let initial_messages = agent.session.messages.len();
+    for mode in [
+        crate::config::McpToolsMode::Auto,
+        crate::config::McpToolsMode::OnDemand,
+    ] {
+        agent.mcp_tools_mode = mode;
+        agent.announce_late_mcp_tools().await;
+        assert!(agent.announced_mcp_tools.is_empty());
+        assert_eq!(agent.session.messages.len(), initial_messages);
+    }
+}
+
+#[tokio::test]
 async fn serverless_relay_outer_agent_forwards_native_history_and_saved_system() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
