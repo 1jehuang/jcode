@@ -16,6 +16,7 @@ const USAGE: &str = "Usage:\n  \
     /colors reset [role]          Reset one role, or all of them\n  \
     /colors harmony               Score the palette and list what to fix\n  \
     /colors generate <#rrggbb>    Build a whole harmonious palette from one seed color\n  \
+    /colors preset [name]          Apply a named palette preset, or list them\n  \
     /colors export                Print the palette as config TOML";
 
 pub(super) fn handle_colors_command(app: &mut App, trimmed: &str) -> bool {
@@ -38,6 +39,8 @@ pub(super) fn handle_colors_command(app: &mut App, trimmed: &str) -> bool {
         Some("export") => export_colors(app),
         Some("reset") => reset_colors(app, words.next()),
         Some("generate") | Some("gen") => generate_palette(app, words.next()),
+        Some("presets") => list_presets(app),
+        Some("preset") => apply_preset(app, words.next()),
         Some(role) => match words.next() {
             Some(value) => set_color(app, role, value),
             None => app.push_display_message(DisplayMessage::error(format!(
@@ -60,7 +63,15 @@ fn configured_palette() -> Palette {
 
 fn list_colors(app: &mut App) {
     let palette = configured_palette();
-    let mut lines = vec!["Configurable TUI colors (`/colors <role> <#rrggbb>`):".to_string()];
+    let active = jcode_tui_style::StylePreset::detect_from_any(
+        &crate::config::config().display.colors,
+    )
+    .map(|preset| format!(" (preset: {})", preset.key()))
+    .unwrap_or_default();
+    let mut lines = vec![format!(
+        "Configurable TUI colors (`/colors <role> <#rrggbb>`){}:",
+        active
+    )];
     for role in ALL_ROLES.iter().copied() {
         let rgb = palette.rgb(role);
         let marker = if palette.is_overridden(role) {
@@ -184,6 +195,82 @@ fn generate_palette(app: &mut App, seed: Option<&str>) {
     }
 }
 
+/// Apply a named preset, or list the available ones.
+///
+/// A preset is the same `[display.colors]` map `/colors generate` writes, so
+/// it rides the one canonical persistence path and applies without a restart.
+/// The preset name is remembered in `display.style_preset` so `/colors` can
+/// report which preset is active, but the role overrides are what recolor the
+/// TUI; hand-tuning a role afterwards leaves a stale label that detection
+/// then corrects.
+fn apply_preset(app: &mut App, name: Option<&str>) {
+    let Some(name) = name else {
+        list_presets(app);
+        return;
+    };
+    let Some(preset) = jcode_tui_style::StylePreset::from_key(name) else {
+        app.push_display_message(DisplayMessage::error(format!(
+            "Unknown style preset '{name}'. Run /colors presets to list them."
+        )));
+        return;
+    };
+
+    let background = active_background();
+    let palette = preset.palette();
+    let report = jcode_tui_style::analyze_harmony(&palette, background);
+    let label = preset.key().to_string();
+
+    let result = persist_preset(
+        preset,
+        |colors| {
+            // Default *is* the built-in palette, so applying it is a reset.
+            if preset == jcode_tui_style::StylePreset::Default {
+                colors.clear();
+            } else {
+                for (role, rgb) in preset.overrides() {
+                    colors.insert(role.key().to_string(), to_hex(*rgb));
+                }
+            }
+        },
+    );
+
+    match result {
+        Ok(()) => app.push_display_message(DisplayMessage::system(format!(
+            "Applied the '{}' preset: {}. Harmony {}/100 ({}). Applied immediately.\n\n{}",
+            label,
+            preset.description(),
+            report.score,
+            report.grade(),
+            if preset == jcode_tui_style::StylePreset::Default {
+                "Every role is back to its built-in default. Run /colors harmony to check."
+                    .to_string()
+            } else {
+                "Run /colors harmony for details, or /colors reset to undo.".to_string()
+            }
+        ))),
+        Err(error) => app.push_display_message(DisplayMessage::error(format!(
+            "Failed to apply the '{label}' preset: {error}"
+        ))),
+    }
+}
+
+fn list_presets(app: &mut App) {
+    let mut lines = vec![
+        "TUI style presets (`/colors preset <name>`):".to_string(),
+        String::new(),
+    ];
+    for preset in jcode_tui_style::ALL_PRESETS.iter().copied() {
+        lines.push(format!("  {:<12} {}", preset.key(), preset.description()));
+    }
+    lines.push(String::new());
+    lines.push(
+        "A preset writes the whole palette at once, so you can then hand-tune any \
+         role with /colors <role> <#rrggbb>. /colors harmony scores the result."
+            .to_string(),
+    );
+    app.push_display_message(DisplayMessage::system(lines.join("\n")));
+}
+
 fn set_color(app: &mut App, role_key: &str, value: &str) {
     let Some(role) = Role::from_key(role_key) else {
         app.push_display_message(DisplayMessage::error(format!(
@@ -246,11 +333,32 @@ fn reset_colors(app: &mut App, role_key: Option<&str>) {
 ///
 /// Reload-then-patch-then-save (rather than serializing cached state) so a
 /// concurrent config edit by another jcode session is not clobbered.
-fn persist(
+pub(super) fn persist(
     mutate: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
 ) -> anyhow::Result<()> {
     let mut config = crate::config::Config::load();
     mutate(&mut config.display.colors);
+    // A hand edit never leaves the palette matching a whole preset, so drop a
+    // stale label rather than let `/colors` claim a preset the colors no longer
+    // materialize.
+    config.display.style_preset.clear();
+    config.save()?;
+    crate::tui::theme_detect::init_palette();
+    Ok(())
+}
+
+/// Apply a preset's roles, save, and reinstall the live palette.
+///
+/// Same reload-then-patch-then-save guarantee as [`persist`], but also records
+/// the preset name in `display.style_preset` so `/colors` can report what is
+/// active. Only whole-preset applications write that label.
+fn persist_preset(
+    preset: jcode_tui_style::StylePreset,
+    mutate: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
+) -> anyhow::Result<()> {
+    let mut config = crate::config::Config::load();
+    mutate(&mut config.display.colors);
+    config.display.style_preset = preset.key().to_string();
     config.save()?;
     crate::tui::theme_detect::init_palette();
     Ok(())

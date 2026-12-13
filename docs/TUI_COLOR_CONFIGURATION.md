@@ -36,6 +36,8 @@ apply immediately; no restart.
 | `/colors` | List every configurable role |
 | `/colors <role> <#rrggbb>` | Set one role (saved to config) |
 | `/colors generate <#rrggbb>` | Derive a whole harmonious palette from one seed |
+| `/colors preset <name>` | Apply a named whole-palette preset |
+| `/colors preset` / `/colors presets` | List the presets |
 | `/colors harmony` | Score the palette and list specific fixes |
 | `/colors export` | Print the palette as config TOML |
 | `/colors reset [role]` | Reset one role, or all of them |
@@ -155,6 +157,38 @@ If a scoring change inverts any of these orderings, the metric has drifted away
 from what people mean by "harmonious" and the change is wrong. Calibrating
 against real palettes caught three genuine miscalibrations that a
 self-consistent test suite would have happily accepted forever.
+
+## Named style presets
+
+A preset is a complete, pre-tuned `[display.colors]` map under a memorable name.
+`/colors preset <name>` writes it and it applies immediately; `/colors
+preset` (or `/colors presets`) lists them.
+
+| Preset | Look |
+| --- | --- |
+| `default` | jcode's built-in palette (applying it clears the overrides) |
+| `warm` | Low-glare amber and green, reads like a 90s terminal |
+| `cool` | High-contrast blues and cyans, for bright rooms and OLED |
+| `forest` | Emerald and teal accents |
+| `violet` | Purple and violet, calmer than the default accent |
+| `rose` | Bold pink and rose accents |
+| `mono` | Near-neutral grays with one saturated accent |
+| `terracotta` | Warm sand and terracotta on dark |
+| `nocturne` | Everything a shade of gray |
+
+A preset is the same map `/colors generate` writes, so it rides one canonical
+persistence path and needs no new machinery to save or reload. Every preset
+overrides all 22 roles, which keeps frame-time role substitution, light-mode
+adaptation, and harmony scoring working unchanged.
+
+A preset is only recognized as such when the saved map matches it *exactly*. A
+palette you hand-tuned afterwards reads as `custom` rather than silently
+claiming membership of the preset it started from, because the honest answer to
+"which preset is this?" after a manual edit is "none".
+
+Each preset scores at least 55/100 on its own dark background, gated by
+`every_preset_scores_acceptably_on_its_own_background`. That bar is deliberately
+low: presets are a starting point you are expected to edit, not a score to chase.
 
 ## Generating a palette
 

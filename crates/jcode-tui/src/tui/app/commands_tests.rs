@@ -365,6 +365,124 @@ mod colors {
             "/colorscheme must not be claimed by /colors"
         );
     }
+
+    /// Every preset must round-trip through the command: apply it, and the
+    /// saved `colors` map must be exactly what that preset declares, so
+    /// `/colors preset <name>` is a real palette switch and not a label.
+    #[test]
+    fn applying_a_preset_writes_exactly_that_presets_roles() {
+        for preset in jcode_tui_style::ALL_PRESETS.iter().copied() {
+            let key = preset.key();
+            if preset == jcode_tui_style::StylePreset::Default {
+                continue;
+            }
+            with_clean_config(|| {
+                let mut app = create_test_app();
+                assert!(
+                    dispatch_local_command(&mut app, &format!("/colors preset {key}")),
+                    "/colors preset {key} should be claimed"
+                );
+                let output = last_message(&app);
+                assert!(
+                    output.contains("/100"),
+                    "applying {key} should report its harmony: {output}"
+                );
+                assert!(
+                    output.contains(key),
+                    "applying {key} should name the preset: {output}"
+                );
+
+                let saved = crate::config::Config::load();
+                assert_eq!(
+                    saved.display.style_preset, key,
+                    "the preset name should be recorded"
+                );
+                for (role, rgb) in preset.overrides() {
+                    let expected = jcode_tui_style::palette::to_hex(*rgb);
+                    assert_eq!(
+                        saved.display.colors.get(role.key()).map(String::as_str),
+                        Some(expected.as_str()),
+                        "{} should be set from the {} preset",
+                        role.key(),
+                        key
+                    );
+                }
+                assert_eq!(
+                    saved.display.colors.len(),
+                    preset.overrides().len(),
+                    "{key} should write exactly its own roles"
+                );
+
+                // The palette is live without a restart, and detection agrees.
+                let detected = jcode_tui_style::StylePreset::detect_from_any(
+                    &crate::config::Config::load().display.colors,
+                );
+                assert_eq!(detected, Some(preset), "{key} should be detectable");
+
+                assert!(dispatch_local_command(&mut app, "/colors reset"));
+            });
+        }
+    }
+
+    #[test]
+    fn the_default_preset_resets_every_role() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/colors preset forest"));
+            assert!(
+                !crate::config::Config::load().display.colors.is_empty(),
+                "forest should have written roles"
+            );
+
+            assert!(dispatch_local_command(&mut app, "/colors preset default"));
+            assert!(
+                crate::config::Config::load().display.colors.is_empty(),
+                "the default preset is the built-in palette, so applying it is a reset"
+            );
+        });
+    }
+
+    #[test]
+    fn an_unknown_preset_is_rejected_without_touching_the_config() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/colors preset dracula"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("Unknown style preset"),
+                "should name the problem: {output}"
+            );
+            assert!(
+                crate::config::Config::load().display.colors.is_empty(),
+                "a rejected preset must not write anything"
+            );
+        });
+    }
+
+    #[test]
+    fn asking_for_presets_lists_every_one_of_them() {
+        let mut app = create_test_app();
+        assert!(dispatch_local_command(&mut app, "/colors presets"));
+        let output = last_message(&app);
+        for preset in jcode_tui_style::ALL_PRESETS.iter().copied() {
+            assert!(
+                output.contains(preset.key()),
+                "the list should mention {}: {output}",
+                preset.key()
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_preset_argument_lists_the_presets() {
+        let mut app = create_test_app();
+        assert!(dispatch_local_command(&mut app, "/colors preset"));
+        let output = last_message(&app);
+        assert!(
+            output.contains("warm"),
+            "a bare /colors preset should list the presets: {output}"
+        );
+    }
 }
 
 #[test]
