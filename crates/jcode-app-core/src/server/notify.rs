@@ -114,7 +114,11 @@ pub(in crate::server) async fn handle_notify_session(
     };
 
     if ran_immediately || notified || delivered {
-        let _ = ctx.client_event_tx.send(ServerEvent::Done { id });
+        if let Err(error) = ctx.client_event_tx.send(ServerEvent::Done { id }) {
+            crate::logging::debug(&format!(
+                "Scheduled task completion was not delivered: {error}"
+            ));
+        }
     } else {
         // Unknown sessions cannot be resumed; known-but-dead ones can, and
         // the runner picks its fallback from which message this is.
@@ -127,10 +131,14 @@ pub(in crate::server) async fn handle_notify_session(
                 session_id
             ),
         };
-        let _ = ctx.client_event_tx.send(ServerEvent::Error {
+        if let Err(error) = ctx.client_event_tx.send(ServerEvent::Error {
             id,
             message: error_message,
             retry_after_secs: None,
-        });
+        }) {
+            crate::logging::debug(&format!(
+                "Scheduled task failure was not delivered: {error}"
+            ));
+        }
     }
 }
