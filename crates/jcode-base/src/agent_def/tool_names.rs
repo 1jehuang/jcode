@@ -19,12 +19,31 @@ pub fn map_claude_tool(entry: &str) -> Vec<String> {
         "Task" | "Agent" => &["swarm", "subagent"],
         "TodoWrite" | "TodoRead" | "todo" => &["todo"],
         "NotebookEdit" => &[],
-        other if is_plain_tool_name(other) => {
+        other if is_mcp_tool_name(other) => return vec![other.to_string()],
+        other if is_plain_tool_name(other) && !other.starts_with("mcp__") => {
             return vec![jcode_tool_types::resolve_tool_name(other).to_string()];
         }
         _ => &[],
     };
     mapped.iter().map(|tool| (*tool).to_string()).collect()
+}
+
+/// An exact MCP tool name, `mcp__<server>__<tool>`. Server names are
+/// configuration keys, so they may carry upper case, `-` and `.`. The entry is
+/// kept verbatim and means that one tool only: there is no wildcard or prefix
+/// form.
+fn is_mcp_tool_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("mcp__") else {
+        return false;
+    };
+    let Some((server, tool)) = rest.split_once("__") else {
+        return false;
+    };
+    !server.is_empty()
+        && !tool.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
 }
 
 /// jcode tool names are lowercase identifiers. Anything else is not a tool.
@@ -66,6 +85,38 @@ mod tests {
     fn web_search_spellings_name_the_local_websearch_tool() {
         for entry in ["WebSearch", "web_search", "websearch"] {
             assert_eq!(map_claude_tool(entry), ["websearch"], "{entry}");
+        }
+    }
+
+    #[test]
+    fn exact_mcp_names_are_kept_verbatim() {
+        for entry in [
+            "mcp__my-server__danger",
+            "mcp__Srv.1__Do_It",
+            "mcp__s__t__u",
+        ] {
+            assert_eq!(map_claude_tool(entry), [entry], "{entry}");
+        }
+        assert_eq!(
+            map_claude_tool("mcp__my-server__danger(x)"),
+            ["mcp__my-server__danger"]
+        );
+    }
+
+    #[test]
+    fn malformed_mcp_names_are_dropped() {
+        for entry in [
+            "mcp__x",
+            "mcp____t",
+            "mcp__s__",
+            "mcp__my server__t",
+            "mcp__s__t x",
+            "mcp__*",
+            "mcp__s__*",
+            "mcp__s-__t*",
+            "MCP__s__t",
+        ] {
+            assert!(map_claude_tool(entry).is_empty(), "{entry}");
         }
     }
 
