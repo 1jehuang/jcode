@@ -28,6 +28,13 @@ pub(in crate::server) fn is_running_status(status: &str) -> bool {
     )
 }
 
+/// States whose next end status closes a turn. A task assigned to a busy
+/// worker replaces `running` with `queued`, but the running turn is still in
+/// flight and its end must be reported.
+fn is_in_flight_status(status: &str) -> bool {
+    is_running_status(status) || status == "queued"
+}
+
 /// Details of a freshly spawned worker.
 pub(in crate::server) struct SpawnedWorker<'a> {
     pub session_id: &'a str,
@@ -102,7 +109,7 @@ pub(in crate::server) struct StatusTransition<'a> {
 /// for an end state. Repeated updates of the same status never refire.
 pub(in crate::server) fn member_status_changed(transition: &StatusTransition<'_>) {
     if !transition.status_changed
-        || !is_running_status(transition.old_status)
+        || !is_in_flight_status(transition.old_status)
         || !is_end_status(transition.new_status)
         || !hooks::hook_configured("swarm_member_end")
     {
@@ -278,6 +285,26 @@ mod tests {
         );
         assert!(recorded.contains("\"cwd\":"), "{recorded}");
         assert!(recorded.contains("\"session_id\":\"coord\""), "{recorded}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_event_fires_when_a_queued_assignment_replaced_running() {
+        register_worker("swarm-hooks-end-queued");
+        let recorded = record_hook("JCODE_HOOK_SWARM_MEMBER_END", || {
+            member_status_changed(&transition(
+                "swarm-hooks-end-queued",
+                "queued",
+                "ready",
+                true,
+                None,
+            ));
+        });
+        hooks::forget_swarm_identity("swarm-hooks-end-queued");
+        assert!(
+            recorded.contains("\"hook_event_name\":\"SubagentStop\""),
+            "{recorded}"
+        );
     }
 
     #[cfg(unix)]
