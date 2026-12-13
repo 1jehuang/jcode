@@ -241,11 +241,18 @@ fn reinstall_palette() {
 /// `/theme light` used to flip back to dark on the next report).
 static RUNTIME_MODE: Mutex<Option<ThemeMode>> = Mutex::new(None);
 
+/// The user re-enabled auto detection at runtime with `/theme system|auto`.
+/// The env var is a startup preference; a later explicit runtime choice must
+/// win over it, or `JCODE_THEME=dark` would keep detection off even after the
+/// user asked for `system` (Greptile 4307637330 follow-up).
+static RUNTIME_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Install a theme mode chosen at runtime and disable auto detection.
 pub(crate) fn set_runtime_theme_mode(mode: ThemeMode) {
     if let Ok(mut slot) = RUNTIME_MODE.lock() {
         *slot = Some(mode);
     }
+    RUNTIME_AUTO.store(false, std::sync::atomic::Ordering::Release);
     jcode_tui_style::set_theme_mode(mode);
 }
 
@@ -261,6 +268,7 @@ pub(crate) fn refresh_theme_mode_now() -> ThemeMode {
     if let Ok(mut slot) = RUNTIME_MODE.lock() {
         *slot = None;
     }
+    RUNTIME_AUTO.store(true, std::sync::atomic::Ordering::Release);
     super::terminal_events::request_theme_requery();
     jcode_tui_style::theme_mode()
 }
@@ -292,7 +300,9 @@ fn is_auto_theme(configured: &str) -> bool {
 }
 
 pub(super) fn auto_theme_enabled() -> bool {
-    !runtime_mode_set() && is_auto_theme(&configured_theme())
+    !runtime_mode_set()
+        && (RUNTIME_AUTO.load(std::sync::atomic::Ordering::Acquire)
+            || is_auto_theme(&configured_theme()))
 }
 
 pub(super) fn runtime_queries_enabled() -> bool {
@@ -603,6 +613,30 @@ mod tests {
         }
         for value in ["", "auto", " AUTO ", "unknown"] {
             assert!(super::is_auto_theme(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn runtime_auto_reenables_detection_even_when_the_env_pins_a_mode() {
+        let _lock = lock_test_env();
+        let prev = jcode_env::var("JCODE_THEME");
+        crate::env::set_var("JCODE_THEME", "dark");
+
+        super::set_runtime_theme_mode(jcode_tui_style::ThemeMode::Dark);
+        assert!(!super::auto_theme_enabled());
+
+        // `/theme system` clears the pinned mode; the env var must not keep
+        // detection off after the user explicitly asked for auto.
+        super::refresh_theme_mode_now();
+        assert!(super::auto_theme_enabled());
+
+        // And forcing a mode again turns detection back off.
+        super::set_runtime_theme_mode(jcode_tui_style::ThemeMode::Light);
+        assert!(!super::auto_theme_enabled());
+
+        match prev {
+            Ok(value) => crate::env::set_var("JCODE_THEME", value),
+            Err(_) => crate::env::remove_var("JCODE_THEME"),
         }
     }
 
