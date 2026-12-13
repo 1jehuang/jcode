@@ -400,9 +400,8 @@ impl DaemonSession {
 
     /// Send a prompt unless `session/cancel` already won the writer lock.
     /// Serializing the check with sends and connection replacement means a
-    /// prompt cancelled while the session was reattaching never reaches the
-    /// restored daemon, and a later cancel always follows the prompt on the
-    /// same connection. Returns whether the prompt was sent.
+    /// prompt cancelled mid-reattach never reaches the restored daemon, and a
+    /// later cancel always follows the prompt on the same connection.
     async fn send_prompt(&self, request: &Request) -> Result<bool> {
         let mut writer = self.writer.lock().await;
         if self.cancel_requested.load(Ordering::SeqCst) {
@@ -492,7 +491,7 @@ impl AcpRuntime {
             client_capabilities: Arc::default(),
             socket_override: None,
             elicitation_form: Arc::new(AtomicBool::new(false)),
-            pending_requests: Arc::new(Mutex::new(HashMap::new())),
+            pending_requests: Arc::new(Mutex::new(elicitation::PendingRequests::default())),
             next_request_id: Arc::new(AtomicU64::new(1)),
         }
     }
@@ -791,9 +790,9 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         if let Some(session) = session {
-            // Only forward a cancel when an ACP prompt is in flight. An idle
-            // daemon cancel can emit a stray interrupt that the next prompt
-            // would otherwise misattribute to itself.
+            // Only forward a cancel when an ACP prompt is in flight; an idle
+            // daemon cancel can emit a stray interrupt the next prompt would
+            // misattribute to itself.
             if session.prompt_running.load(Ordering::SeqCst) {
                 self.cancel_pending_requests(&session.session_id).await;
                 let _ = session.cancel_prompt().await;
@@ -875,9 +874,9 @@ impl AcpRuntime {
                     .await
                 {
                     Ok(session) => {
-                        // A fork must stay addressable by the id just returned. If the
-                        // daemon attached a different (for example transient) session,
-                        // the client would resume a conversation that never reached disk.
+                        // A fork must stay addressable by the returned id; a
+                        // different session would resume a conversation that
+                        // never reached disk.
                         if session.session_id != child_id {
                             self.write_error_value(
                                 id,
@@ -976,8 +975,8 @@ impl AcpRuntime {
         let _foreground = session.foreground().await;
 
         // Model and effort changes are idempotent, so a dead connection is
-        // reattached and the change retried. Any failure becomes a JSON-RPC
-        // error rather than ending the ACP process.
+        // reattached and retried; failures become a JSON-RPC error instead of
+        // ending the ACP process.
         let apply_result = self
             .with_reconnect(&session, || {
                 apply_config_option(&session, &config_id, &value)
@@ -1014,8 +1013,8 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Compatibility entry points used by ACP hosts that implemented the
-    /// pre-configOptions model and reasoning controls. Normalize them through
+    /// Compatibility entry points for ACP hosts that implemented the
+    /// pre-configOptions model and reasoning controls; normalized through
     /// the standard config option path so both interfaces stay in sync.
     async fn handle_compat_config_option(
         &self,
@@ -1096,10 +1095,9 @@ impl AcpRuntime {
         Ok(stream.into_split())
     }
 
-    /// Reattach `session` after its daemon connection dropped, for example
-    /// because the shared daemon restarted. The daemon persists sessions
-    /// across restarts, so this resubscribes to the same session id on a new
-    /// socket, the way a TUI client reconnects, and swaps the socket in place.
+    /// Reattach `session` after its daemon connection dropped (shared daemon
+    /// restart). The daemon persists sessions, so this resubscribes to the
+    /// same session id on a new socket, like a TUI client reconnecting.
     async fn reconnect_session(&self, session: &DaemonSession) -> Result<()> {
         let cwd = session
             .working_dir
@@ -1482,10 +1480,11 @@ impl AcpRuntime {
                     tool_call_id: _,
                     options,
                 } => {
-                    // Forward out-of-band: awaiting the client's form reply
-                    // inline would stall this loop on daemon events while the
-                    // form is open. The spawned waiter is retired by
-                    // cancel_pending_requests on turn teardown or cancel.
+                    // Forward out-of-band: awaiting the form reply inline would
+                    // stall this loop. The epoch read before the spawn lets
+                    // cancel_pending_requests also retire a spawned waiter that
+                    // has not registered yet.
+                    let epoch = self.session_cancel_epoch(&session.session_id).await;
                     let runtime = self.clone();
                     let decision_session = Arc::clone(&session);
                     tokio::spawn(async move {
@@ -1495,6 +1494,7 @@ impl AcpRuntime {
                                 request_id,
                                 question,
                                 options,
+                                epoch,
                             )
                             .await
                         {
