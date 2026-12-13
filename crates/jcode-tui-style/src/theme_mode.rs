@@ -270,10 +270,17 @@ fn adapt_buffer_impl(buf: &mut Buffer, mode: ThemeMode, palette: Option<&crate::
     if mode != ThemeMode::Light && palette.is_none() {
         return;
     }
+    // The active theme may force an explicit light background (the "light"
+    // theme pins rgb(252, 252, 252)). Flipping it would invert the whole frame
+    // to near-black, so the theme's own surface must pass through unchanged.
+    let theme_background = crate::theme::background_color();
     // Frames contain few distinct colors; memoize the flip per unique color.
     let mut cache = std::collections::HashMap::new();
-    let mut adapt = |c: Color| -> (Color, bool) {
+    let mut adapt = |c: Color, is_bg: bool| -> (Color, bool) {
         if c == Color::Reset {
+            return (c, false);
+        }
+        if is_bg && c == theme_background {
             return (c, false);
         }
         *cache.entry(c).or_insert_with(|| {
@@ -300,9 +307,9 @@ fn adapt_buffer_impl(buf: &mut Buffer, mode: ThemeMode, palette: Option<&crate::
             .or_insert_with(|| readable_light_foreground(color, background))
     };
     for cell in buf.content.iter_mut() {
-        let (fg, fg_override) = adapt(cell.fg);
-        let (bg, bg_override) = adapt(cell.bg);
-        let (underline, underline_override) = adapt(cell.underline_color);
+        let (fg, fg_override) = adapt(cell.fg, false);
+        let (bg, bg_override) = adapt(cell.bg, true);
+        let (underline, underline_override) = adapt(cell.underline_color, false);
         cell.fg = fg;
         cell.bg = bg;
         cell.underline_color = underline;
@@ -457,6 +464,33 @@ mod tests {
             assert!(luminance(fg) < 0.3, "near-white text should become dark");
             assert!(luminance(bg) > 0.7, "dark panel bg should become light");
         });
+    }
+
+    #[test]
+    fn forced_light_theme_background_is_not_flipped_to_dark() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ThemeGuard;
+        crate::color::pin_truecolor_for_tests();
+        crate::theme::set_theme("light", None).expect("set light theme");
+        set_theme_mode(ThemeMode::Light);
+        let theme_bg = crate::theme::background_color();
+        assert_eq!(theme_bg, Color::Rgb(252, 252, 252));
+        let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+        for cell in &mut buf.content {
+            cell.bg = theme_bg;
+            cell.fg = Color::Rgb(40, 40, 46);
+        }
+        adapt_buffer(&mut buf, ThemeMode::Light);
+        assert_eq!(
+            buf.content[0].bg,
+            Color::Rgb(252, 252, 252),
+            "the 'light' theme's explicit background must stay a light surface"
+        );
+        assert_eq!(
+            buf.content[0].fg,
+            crate::color::rgb(86, 86, 99),
+            "dark-ink foregrounds may get contrast repair but never a light flip"
+        );
     }
 
     #[test]
