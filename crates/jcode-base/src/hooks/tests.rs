@@ -838,8 +838,7 @@ async fn hook_process_replaces_daemon_terminal_env_with_client_snapshot() {
 #[test]
 fn user_prompt_submit_timeout_override_is_read_through_the_jcode_env_overlay() {
     let _guard = crate::storage::lock_test_env();
-    let _timeout =
-        jcode_env::EnvVarGuard::set("JCODE_HOOK_USER_PROMPT_SUBMIT_TIMEOUT_MS", "4321");
+    let _timeout = jcode_env::EnvVarGuard::set("JCODE_HOOK_USER_PROMPT_SUBMIT_TIMEOUT_MS", "4321");
     let mut config = crate::config::Config::default();
     config.apply_env_overrides();
     assert_eq!(config.hooks.user_prompt_submit_timeout_ms, 4321);
