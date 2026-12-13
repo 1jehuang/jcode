@@ -1338,20 +1338,9 @@ impl AcpRuntime {
         // (or `$skill [prompt]`, as some ACP hosts serialize command names)
         // against the session's registry. Unknown or path-like slash text is
         // passed through to the model unchanged.
-        let mut text = text;
-        let mut skill_arguments = None;
         let skills = session.skills();
-        let selected_skill = match explicit_skill {
-            Some(name) => Some(name),
-            None => match resolve_acp_skill_invocation(&skills, &text) {
-                Some((name, prompt)) => {
-                    skill_arguments = prompt.clone();
-                    text = prompt.unwrap_or_default();
-                    Some(name)
-                }
-                None => None,
-            },
-        };
+        let (text, selected_skill, skill_arguments) =
+            select_acp_skill(&skills, text, explicit_skill);
         if let Some(name) = selected_skill {
             let Some(skill) = skills.get(&name) else {
                 cleanup_prompt_state(&session).await;
@@ -2025,6 +2014,23 @@ fn resolve_acp_skill_invocation(
         invocation.name.to_string(),
         invocation.prompt.map(str::to_string),
     ))
+}
+
+/// Pick the skill for a prompt and the arguments it is rendered with. An
+/// explicit client selection takes the whole prompt as its arguments.
+fn select_acp_skill(
+    skills: &crate::skill::SkillRegistry,
+    text: String,
+    explicit_skill: Option<String>,
+) -> (String, Option<String>, Option<String>) {
+    if let Some(name) = explicit_skill {
+        let arguments = Some(text.clone());
+        return (text, Some(name), arguments);
+    }
+    match resolve_acp_skill_invocation(skills, &text) {
+        Some((name, prompt)) => (prompt.clone().unwrap_or_default(), Some(name), prompt),
+        None => (text, None, None),
+    }
 }
 
 /// ACP `availableCommands` entries for installed skills. Skills whose names
