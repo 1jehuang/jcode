@@ -17,8 +17,69 @@ pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
 pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
     let configured = crate::config::config().provider.default_model.clone();
     let catalog = |keys: &[String]| build(keys, models_for_key);
-    configured_default_selection(configured.as_deref(), keys, catalog)
-        .unwrap_or_else(|| initial_selection_with(provider, keys, catalog))
+    // Resolve intent first. Simply hiding an unavailable account could move
+    // a configured OAuth model to a paid API key or lose the configured model.
+    let mut selected = configured_default_selection(configured.as_deref(), keys, catalog)
+        .unwrap_or_else(|| initial_selection_with(provider, keys, catalog));
+    if crate::config::config()
+        .provider
+        .same_provider_account_failover
+    {
+        prefer_ready_sibling(&mut selected, keys, routes);
+    }
+    selected
+}
+
+/// Bootstrap only. Preserve the gateway's normal failover source if there
+/// isn't a healthy, pool-approved sibling offering exactly the same model.
+fn prefer_ready_sibling(
+    selected: &mut super::exact_route::Selection,
+    keys: &[String],
+    catalog: impl Fn(&[String]) -> Vec<ModelRoute>,
+) {
+    if !selected.allow_account_failover {
+        return;
+    }
+    let Some(label) = selected.account_label() else {
+        return;
+    };
+    let family = match selected.provider.as_str() {
+        "anthropic" => "claude",
+        "openai" => "openai",
+        _ => return,
+    };
+    let source = crate::auth::account_pool::account_key(family, Some(&label));
+    let Some(route) = selected.route.as_mut() else {
+        return;
+    };
+    let supports = |key: &str| {
+        catalog(&[key.to_owned()])
+            .iter()
+            .any(|r| r.available && r.model == route.model)
+    };
+    if supports(&source) {
+        return;
+    }
+    let pool = crate::auth::account_pool::AccountPool::load();
+    let siblings: Vec<_> = keys
+        .iter()
+        .filter(|k| k.split_once(':').is_some_and(|(base, _)| base == family))
+        .map(|k| (k.clone(), true))
+        .collect();
+    let (members, _) = pool.partition(&siblings);
+    if !members.contains(&source.as_str()) {
+        return;
+    }
+    for key in members {
+        if key == source {
+            continue;
+        }
+        let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
+        if jcode_provider_core::oauth_account_label(&method).is_some() && supports(key) {
+            route.api_method = Some(method);
+            return;
+        }
+    }
 }
 
 /// Honor the user's configured `[provider] default_model` at bootstrap so the
@@ -310,8 +371,12 @@ fn build_with_health(
         })
         .filter(|route| provider::is_listable_model_name(&route.model))
         .filter(|route| {
-            !route.api_method.starts_with("openai-oauth")
-                || !jcode_provider_core::is_openai_api_only_pro_model(&route.model)
+            let provider = if route.api_method.starts_with("openai-") {
+                "openai"
+            } else {
+                "anthropic"
+            };
+            super::exact_route::compatible(provider, Some(&route.api_method), &route.model)
         })
         .filter(|route| seen.insert((route.model.clone(), route.api_method.clone())))
         .collect()
@@ -320,6 +385,40 @@ fn build_with_health(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cooldown_uses_only_ready_same_model_oauth_siblings_at_bootstrap() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let keys = ["openai:busy", "openai-api", "openai:wrong", "openai:ready"].map(str::to_owned);
+        let models = |k: &str| {
+            vec![
+                if k == "openai:wrong" {
+                    "gpt-other"
+                } else {
+                    "gpt-future"
+                }
+                .to_owned(),
+            ]
+        };
+        let catalog = |keys: &[String]| build_with_health(keys, models, |k| k != "openai:busy");
+        let mut selected = initial_selection_with("openai", &keys, |keys| build(keys, models));
+        let mut pinned = selected.clone();
+        pinned.allow_account_failover = false;
+        prefer_ready_sibling(&mut pinned, &keys, catalog);
+        assert_eq!(pinned.account_label().as_deref(), Some("busy"));
+        prefer_ready_sibling(&mut selected, &keys[..3], catalog);
+        assert_eq!(selected.account_label().as_deref(), Some("busy"));
+        let mut pool = crate::auth::account_pool::AccountPool::default();
+        pool.excluded.push("openai:ready".into());
+        pool.save().unwrap();
+        prefer_ready_sibling(&mut selected, &keys, catalog);
+        assert_eq!(selected.account_label().as_deref(), Some("busy"));
+        pool.excluded.clear();
+        pool.save().unwrap();
+        prefer_ready_sibling(&mut selected, &keys, catalog);
+        assert_eq!(selected.account_label().as_deref(), Some("ready"));
+        assert_eq!(selected.route.unwrap().model, "gpt-future");
+    }
 
     #[test]
     fn default_session_pins_uploaded_primary_account_and_actual_model() {

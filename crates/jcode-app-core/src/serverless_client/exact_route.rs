@@ -12,6 +12,29 @@ pub(super) struct Selection {
     pub reasoning_effort: Option<String>,
 }
 
+/// Native vault routes are not arbitrary OpenAI-compatible endpoints. Reject
+/// known mismatches without turning the offline catalog into an allowlist.
+pub(super) fn compatible(provider: &str, method: Option<&str>, model: &str) -> bool {
+    if model == jcode_provider_core::CHATGPT_WEB_MODEL {
+        return false;
+    }
+    if matches!(
+        (
+            provider,
+            jcode_provider_core::core_provider_for_model(model)
+        ),
+        ("openai", Some("claude" | "gemini")) | ("anthropic", Some("openai" | "gemini"))
+    ) {
+        return false;
+    }
+    !(method.is_some_and(|m| {
+        matches!(
+            jcode_provider_core::ModelRouteApiMethod::parse(m),
+            jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth
+        )
+    }) && jcode_provider_core::is_openai_api_only_pro_model(model))
+}
+
 impl Selection {
     pub(super) fn available_efforts(&self) -> Vec<&'static str> {
         jcode_provider_core::inferred_reasoning_efforts(
@@ -91,6 +114,10 @@ impl Selection {
             !model.chars().any(char::is_control),
             "Invalid serverless model"
         );
+        ensure!(
+            compatible(&provider, method.as_deref(), &model),
+            "Model '{model}' cannot use this {provider} route. Choose a compatible model and account with /model. No request was sent."
+        );
         let mut next = Self {
             provider,
             route: Some(TurnRoute {
@@ -152,6 +179,34 @@ mod tests {
                 std::env::current_dir().unwrap(),
             ),
         }
+    }
+
+    #[test]
+    fn incompatible_model_never_replaces_the_saved_route() {
+        let provider = gateway();
+        provider.set_model("openai-oauth@work:gpt-future").unwrap();
+        for wrong in [
+            "claude-opus-5-5",
+            "openai-oauth@work:claude-opus-5-5",
+            "gpt-5.4-pro",
+            jcode_provider_core::CHATGPT_WEB_MODEL,
+        ] {
+            assert!(
+                provider
+                    .set_model(wrong)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("/model")
+            );
+            assert_eq!(provider.model(), "gpt-future");
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("work"));
+        }
+        provider.set_model("future-alias-2099").unwrap();
+        provider.set_model("openai-api:gpt-5.4-pro").unwrap();
+        provider
+            .set_model("claude-oauth@other:claude-opus-5-5")
+            .unwrap();
+        assert!(provider.set_model("gpt-future").is_err());
     }
 
     #[tokio::test]
