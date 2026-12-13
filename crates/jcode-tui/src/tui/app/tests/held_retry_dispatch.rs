@@ -227,3 +227,108 @@ fn remote_disconnect_releases_unconfirmed_switch_and_restores_waiting_prompt() {
         }
     }
 }
+
+/// Auto-retry can be switched off while a rate-limit hold is armed but its
+/// deadline has not expired yet (config.toml edit, env change, provider
+/// profile switch). The dispatch tick must re-evaluate the flag before the
+/// deadline gate: the held turn is restored on the next tick instead of
+/// staying locked until the deadline expires.
+#[test]
+fn auto_retry_disabled_mid_hold_restores_prompt_before_deadline() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = jcode_env::var_os("JCODE_AUTO_RETRY_ENABLED");
+    crate::env::set_var("JCODE_AUTO_RETRY_ENABLED", "false");
+    crate::config::invalidate_config_cache();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _rt_guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+
+    // The hold is armed with a deadline minutes in the future: the rate-limit
+    // reset window is still open.
+    app.rate_limit_reset = Some(Instant::now() + Duration::from_secs(300));
+    app.rate_limit_pending_message = Some(held_retry_message(1, true));
+    app.last_submitted_input = Some("private draft text".into());
+
+    let request_id = connection.next_request_id_for_test();
+    assert!(rt.block_on(remote::dispatch_due_remote_retry(
+        &mut app,
+        &mut connection
+    )));
+    // No retry was sent: the restore path only touches local state.
+    assert_eq!(
+        connection.next_request_id_for_test(),
+        request_id,
+        "a disabled auto-retry must not resend the held turn"
+    );
+    assert!(
+        app.rate_limit_reset.is_none(),
+        "the disabled check must disarm the hold, not wait for the deadline"
+    );
+    assert!(
+        app.rate_limit_pending_message.is_none(),
+        "the held turn must be restored, not kept pending"
+    );
+    assert!(
+        app.display_messages()
+            .iter()
+            .any(|m| m.role == "system" && m.content.contains("Auto-retry disabled")),
+        "the restore notice should be shown"
+    );
+
+    // A second tick stays quiet: no repeated drops or notices.
+    let before = app.display_messages().len();
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(
+        &mut app,
+        &mut connection
+    )));
+    assert_eq!(app.display_messages().len(), before);
+
+    crate::config::invalidate_config_cache();
+    if let Some(prev) = prev {
+        crate::env::set_var("JCODE_AUTO_RETRY_ENABLED", prev);
+    } else {
+        crate::env::remove_var("JCODE_AUTO_RETRY_ENABLED");
+    }
+    crate::config::invalidate_config_cache();
+}
+
+/// With auto-retry still enabled, a mid-hold tick must NOT restore early:
+/// the deadline gate alone decides when the retry fires.
+#[test]
+fn auto_retry_enabled_mid_hold_keeps_prompt_held_until_deadline() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = jcode_env::var_os("JCODE_AUTO_RETRY_ENABLED");
+    crate::env::set_var("JCODE_AUTO_RETRY_ENABLED", "true");
+    crate::config::invalidate_config_cache();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _rt_guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+
+    app.rate_limit_reset = Some(Instant::now() + Duration::from_secs(300));
+    app.rate_limit_pending_message = Some(held_retry_message(1, true));
+
+    let request_id = connection.next_request_id_for_test();
+    assert!(!rt.block_on(remote::dispatch_due_remote_retry(
+        &mut app,
+        &mut connection
+    )));
+    assert_eq!(connection.next_request_id_for_test(), request_id);
+    assert!(app.rate_limit_reset.is_some(), "the hold stays armed");
+    assert!(app.rate_limit_pending_message.is_some());
+
+    crate::config::invalidate_config_cache();
+    if let Some(prev) = prev {
+        crate::env::set_var("JCODE_AUTO_RETRY_ENABLED", prev);
+    } else {
+        crate::env::remove_var("JCODE_AUTO_RETRY_ENABLED");
+    }
+    crate::config::invalidate_config_cache();
+}
