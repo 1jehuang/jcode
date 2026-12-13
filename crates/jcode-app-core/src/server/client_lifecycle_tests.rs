@@ -1046,6 +1046,16 @@ async fn terminal_reconciliation_waits_for_terminal_enqueue_for_done_and_error()
 fn accepted_reload_recovery_continuation_marks_intent_delivered() -> anyhow::Result<()> {
     let _lock = crate::storage::lock_test_env();
     let _env = IsolatedReloadRecoveryEnv::new();
+    // Another serverless window starts draining just as this server resumes.
+    crate::server::ReloadState {
+        request_id: "other-window".into(),
+        hash: "other-build".into(),
+        phase: crate::server::ReloadPhase::Starting,
+        pid: std::process::id() + 1,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        detail: None,
+    }
+    .write();
     let session_id = "session_accepted_reload_recovery";
     let continuation = "stored continuation accepted by server";
 
