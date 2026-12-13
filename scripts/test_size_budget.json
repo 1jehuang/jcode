@@ -42,6 +42,7 @@
     "crates/jcode-tui/src/tui/session_picker/loading_tests.rs": 1497,
     "crates/jcode-tui/src/tui/session_picker_tests.rs": 2598,
     "crates/jcode-tui/src/tui/ui_messages/tests.rs": 3616,
+    "crates/jcode-tui/src/tui/ui_todo_stages_tests.rs": 1204,
     "crates/jcode-tui/src/tui/ui_tests/prepare.rs": 1278,
     "crates/jcode-tui/src/tui/ui_tests/tools.rs": 1461,
     "src/cli/commands_tests.rs": 1737
