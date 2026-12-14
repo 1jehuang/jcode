@@ -66,6 +66,15 @@ consumed by jcode.sh and the GitHub release body.
   before **Improvements**. Like the other sections, it is an array of strings.
   Older entries without it render unchanged. Avoid repeating an item across
   sections.
+- For each `visual_ui` bullet, capture matching previous and new TUI frames
+  (`client:cells:64x34`) showing that change. Use `scripts/compose_before_after.py`
+  with `--before-cells` and `--after-cells` to make and inspect a separate
+  `changelog/discord/v<version>-<bullet-slug>-before-after.png` for each pair.
+  Create `changelog/discord/v<version>.json` with the current `changelog_sha256`
+  and full notes. Use `{"content": "...", "attachments": ["...png"]}` entries
+  in `messages`. Copy visual bullets verbatim and attach one distinct comparison
+  per bullet in order on the message containing it. Top-level attachments apply
+  only to the first message. Check with `python3 -m unittest scripts/test_post_discord_release.py`.
 - `title` is optional. Use it only when a release has an obvious theme.
 - Keep the full commit log as the source of truth; the changelog is a
   user-facing layer over it, never a replacement.

@@ -516,6 +516,33 @@ Fast startup.
         before_suffix = truncated.removesuffix(f"\n… (full notes: <{url}>)")
         self.assertTrue(before_suffix.endswith("🙂" * 40))
 
+    def test_visual_bullets_have_individual_discord_comparisons(self) -> None:
+        for path in MODULE.ANNOUNCEMENT_DIR.parent.glob("v*.json"):
+            # Do not retroactively require comparisons for published releases.
+            version = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", path.stem)
+            if not version or tuple(map(int, version.groups())) <= (1, 8, 0):
+                continue
+            bullets = json.loads(path.read_text(encoding="utf-8")).get("visual_ui", [])
+            if not bullets:
+                continue
+            with self.subTest(tag=path.stem):
+                parts = MODULE.load_announcement_parts(path.stem)
+                self.assertIsNotNone(parts, "Visual & UI requires a current Discord announcement")
+                posted = []
+                images = set()
+                for content, attachments in parts:
+                    items = [line[2:] for line in content.splitlines()
+                             if line.startswith("- ") and line[2:] in bullets]
+                    if not items:
+                        continue
+                    posted.extend(items)
+                    pngs = [file for file in attachments if file.suffix == ".png"]
+                    self.assertEqual(len(pngs), len(items),
+                                     "Attach one before/after PNG per Visual & UI bullet on its message")
+                    images.update(file.read_bytes() for file in pngs)
+                self.assertEqual(posted, bullets, "Copy visual bullets verbatim in changelog order")
+                self.assertEqual(len(images), len(bullets), "Do not reuse a comparison across bullets")
+
     def test_checked_in_discord_announcements_are_valid_and_not_stale(self) -> None:
         if not MODULE.ANNOUNCEMENT_DIR.exists():
             return
