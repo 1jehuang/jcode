@@ -26,6 +26,86 @@ impl Agent {
         id
     }
 
+    /// Narrow this worker's tool surface to an agent definition's policy. The
+    /// result never widens what the global policy allows: the configured
+    /// allowlist (not the displayed tool names, which list the broad `mcp`
+    /// tool whenever any MCP tool is allowed) is intersected with `allow`
+    /// (when given) and `deny` joins the disabled set. The tool list is
+    /// unlocked so the next request picks the change up.
+    pub(crate) async fn narrow_tools(&mut self, allow: Option<&[String]>, deny: &[String]) {
+        let names: Option<HashSet<String>> = match (self.allowed_tools.as_ref(), allow) {
+            (base, None) => base.cloned(),
+            (None, Some(allow)) => Some(allow.iter().cloned().collect()),
+            (Some(base), Some(allow)) => Some(crate::tool::intersect_allowed(
+                base,
+                &allow.iter().cloned().collect(),
+            )),
+        };
+        // Persist the definition's allowlist as the session's creation ceiling
+        // so a revived or resumed worker keeps it and every dispatch path
+        // enforces it. It is the exact-name intersection with any ceiling the
+        // session already has, so a definition can only lower that ceiling.
+        if let Some(allow) = allow {
+            // The ceiling matches exact names, so a broad `mcp` entry is spelled
+            // out as the MCP tools registered right now. This happens before
+            // the intersection below, so it never adds a name an existing
+            // ceiling lacks, and MCP tools registered later stay blocked. An
+            // exact `mcp__s__t` entry stays exact: it does not bring the `mcp`
+            // management surface along.
+            let registered = self.registry.tool_names().await;
+            let allow = expand_mcp_names(allow, &registered);
+            let mut persisted: Vec<String> = match self.session.tool_allowlist.as_ref() {
+                Some(ceiling) => allow
+                    .iter()
+                    .filter(|name| ceiling.contains(name))
+                    .cloned()
+                    .collect(),
+                None => allow,
+            };
+            persisted.sort();
+            persisted.dedup();
+            self.session.tool_allowlist = Some(persisted);
+        }
+        // Names alone cannot express "all MCP tools except one": the `mcp`
+        // entry stays allowed, so keep the deny list as live and saved policy.
+        self.disabled_tools.extend(deny.iter().cloned());
+        if !deny.is_empty() {
+            let mut denied: Vec<String> = self.disabled_tools.iter().cloned().collect();
+            denied.sort();
+            self.session.tool_denylist = Some(denied);
+        }
+        self.allowed_tools = names;
+        self.locked_tools = None;
+        // Nested calls (batch and friends) are checked against the registered
+        // session policy, so it must narrow with the agent's own filter.
+        self._tool_policy_registration = crate::tool::register_session_tool_policy(
+            &self.session.id,
+            self.allowed_tools.clone(),
+            self.disabled_tools.clone(),
+        );
+        // Registering a policy replaces the stored one, ceiling included, so
+        // the creation ceiling is installed again afterwards.
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
+        );
+        self.persist_session_best_effort("agent tool restriction");
+    }
+
+    /// Add a hidden persona message (an agent definition body) to the
+    /// transcript of a freshly spawned worker. The system prompt is unchanged.
+    pub(crate) fn add_persona_message(&mut self, text: &str) {
+        self.add_message_with_display_role(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+            Some(StoredDisplayRole::System),
+        );
+        self.persist_session_best_effort("agent persona");
+    }
+
     pub(crate) fn add_message_with_display_role(
         &mut self,
         role: Role,
@@ -289,4 +369,20 @@ mod durable_error_tests {
                 .contains("invalid_request_error: missing call_id")
         );
     }
+}
+
+/// Spell an agent definition's broad `mcp` entry out as exact names: the
+/// surface plus every registered `mcp__*` tool. Every other name, an exact
+/// `mcp__s__t` included, passes unchanged.
+fn expand_mcp_names(allow: &[String], registered: &[String]) -> Vec<String> {
+    let mut out = allow.to_vec();
+    if allow.iter().any(|name| name == "mcp") {
+        out.extend(
+            registered
+                .iter()
+                .filter(|tool| tool.starts_with("mcp__"))
+                .cloned(),
+        );
+    }
+    out
 }

@@ -289,6 +289,349 @@ fn message_text(message: &Message) -> &str {
     content_text(&message.content)
 }
 
+#[tokio::test]
+async fn narrowed_agent_keeps_denied_mcp_tool_blocked_while_mcp_stays_allowed() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    register_fake_deferred_mcp_surface(&registry).await;
+    for name in ["danger", "safe"] {
+        registry
+            .register(
+                format!("mcp__server__{name}"),
+                Arc::new(VerboseFakeMcpTool {
+                    name: name.to_string(),
+                    description: String::new(),
+                }) as Arc<dyn crate::tool::Tool>,
+            )
+            .await;
+    }
+    let session = Session::create(None, None);
+    let session_id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider.clone(), registry.clone(), session, None);
+    agent
+        .narrow_tools(None, &["mcp__server__danger".to_string()])
+        .await;
+
+    let allowed = |id: &str, alias: &str| {
+        crate::tool::session_mcp_alias_is_allowed(id, alias, alias, "mcp_call")
+    };
+    assert!(!allowed(&session_id, "mcp__server__danger"));
+    assert!(allowed(&session_id, "mcp__server__safe"));
+    assert_eq!(
+        agent.session.tool_denylist,
+        Some(vec!["mcp__server__danger".to_string()])
+    );
+
+    // A resumed worker keeps the deny list.
+    let saved = agent.session.clone();
+    drop(agent);
+    let resumed_id = saved.id.clone();
+    let _resumed = Agent::new_with_session(provider, registry, saved, None);
+    assert!(!allowed(&resumed_id, "mcp__server__danger"));
+    assert!(allowed(&resumed_id, "mcp__server__safe"));
+}
+
+#[tokio::test]
+async fn narrowing_never_grants_mcp_tools_the_operator_excluded() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    register_fake_deferred_mcp_surface(&registry).await;
+    for name in ["danger", "safe"] {
+        registry
+            .register(
+                format!("mcp__server__{name}"),
+                Arc::new(VerboseFakeMcpTool {
+                    name: name.to_string(),
+                    description: String::new(),
+                }) as Arc<dyn crate::tool::Tool>,
+            )
+            .await;
+    }
+    // Operator policy: `read` and one specific MCP tool.
+    let operator: HashSet<String> = ["read", "mcp__server__safe"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let session = Session::create(None, None);
+    let session_id = session.id.clone();
+    let mut agent = Agent::new_with_session(
+        provider.clone(),
+        registry.clone(),
+        session,
+        Some(operator.clone()),
+    );
+    // A definition with only `disallowedTools: Bash`.
+    agent.narrow_tools(None, &["bash".to_string()]).await;
+
+    let allowed = |id: &str, alias: &str| {
+        crate::tool::session_mcp_alias_is_allowed(id, alias, alias, "mcp_call")
+    };
+    assert!(!allowed(&session_id, "mcp__server__danger"));
+    assert!(allowed(&session_id, "mcp__server__safe"));
+
+    // The saved restriction must not widen the operator policy on resume.
+    let saved = agent.session.clone();
+    drop(agent);
+    let resumed_id = saved.id.clone();
+    let _resumed = Agent::new_with_session(provider, registry, saved, Some(operator));
+    assert!(!allowed(&resumed_id, "mcp__server__danger"));
+    assert!(allowed(&resumed_id, "mcp__server__safe"));
+}
+
+#[tokio::test]
+async fn definition_allowlist_and_denylist_never_widen_the_creation_ceiling() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let effective = |id: &str, name: &str| {
+        crate::tool::creation_allows(id, name)
+            && crate::tool::session_tool_policy_allows_tool_for_test(id, name).unwrap_or(true)
+    };
+
+    // The definition names `write`, which the creation ceiling excludes.
+    let mut session = Session::create(None, None);
+    session.tool_allowlist = Some(owned(&["read", "bash"]));
+    let id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider.clone(), registry.clone(), session, None);
+    agent
+        .narrow_tools(Some(&owned(&["read", "write"])), &owned(&["bash"]))
+        .await;
+    assert!(effective(&id, "read"));
+    assert!(!effective(&id, "write"), "definition widened the ceiling");
+    assert!(
+        !effective(&id, "bash"),
+        "denied tool is outside the allowlist"
+    );
+    assert_eq!(agent.session.tool_allowlist, Some(owned(&["read"])));
+    // Setting a creation ceiling afterwards cannot widen it either.
+    agent
+        .set_creation_tool_allowlist(owned(&["read", "write", "bash"]))
+        .unwrap();
+    assert_eq!(agent.session.tool_allowlist, Some(owned(&["read"])));
+    assert!(!effective(&id, "write"));
+
+    // A denied tool inside the ceiling is refused, the rest stays available.
+    let mut session = Session::create(None, None);
+    session.tool_allowlist = Some(owned(&["read", "bash"]));
+    let id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider.clone(), registry.clone(), session, None);
+    agent.narrow_tools(None, &owned(&["bash"])).await;
+    assert!(crate::tool::creation_allows(&id, "bash"));
+    assert!(
+        !effective(&id, "bash"),
+        "denylisted tool inside the ceiling"
+    );
+    assert!(effective(&id, "read"));
+    assert!(!effective(&id, "write"));
+
+    // A resumed worker keeps the ceiling and the deny list.
+    let saved = agent.session.clone();
+    drop(agent);
+    let resumed_id = saved.id.clone();
+    let _resumed = Agent::new_with_session(provider, registry, saved, None);
+    assert!(effective(&resumed_id, "read"));
+    assert!(!effective(&resumed_id, "bash"));
+    assert!(!effective(&resumed_id, "write"));
+}
+
+async fn mcp_agent(
+    ceiling: Option<&[&str]>,
+    allow: &[&str],
+    deny: &[&str],
+) -> (Agent, Registry, String) {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    register_fake_deferred_mcp_surface(&registry).await;
+    for name in ["danger", "safe"] {
+        registry
+            .register(
+                format!("mcp__server__{name}"),
+                Arc::new(VerboseFakeMcpTool {
+                    name: name.to_string(),
+                    description: String::new(),
+                }) as Arc<dyn crate::tool::Tool>,
+            )
+            .await;
+    }
+    let mut session = Session::create(None, None);
+    session.tool_allowlist = ceiling.map(|names| names.iter().map(|n| n.to_string()).collect());
+    let id = session.id.clone();
+    let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+    let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    agent.narrow_tools(Some(&owned(allow)), &owned(deny)).await;
+    (agent, registry, id)
+}
+
+#[tokio::test]
+async fn definition_mcp_entries_keep_the_mcp_tools_they_name() {
+    let _guard = crate::storage::lock_test_env();
+    // `mcp` admits the surface and the MCP tools registered now, nothing else.
+    let (_agent, registry, id) = mcp_agent(None, &["read", "mcp"], &[]).await;
+    for name in ["read", "mcp", "mcp__server__safe", "mcp__server__danger"] {
+        assert!(crate::tool::creation_allows(&id, name), "{name}");
+    }
+    assert!(!crate::tool::creation_allows(&id, "bash"));
+    // An MCP tool registered later stays blocked.
+    registry
+        .register(
+            "mcp__server__late".to_string(),
+            Arc::new(VerboseFakeMcpTool {
+                name: "late".to_string(),
+                description: String::new(),
+            }) as Arc<dyn crate::tool::Tool>,
+        )
+        .await;
+    assert!(!crate::tool::creation_allows(&id, "mcp__server__late"));
+
+    // An exact MCP tool keeps only itself: not its siblings, not the `mcp`
+    // management surface.
+    let (_agent, _registry, id) = mcp_agent(None, &["mcp__server__safe"], &[]).await;
+    assert!(crate::tool::creation_allows(&id, "mcp__server__safe"));
+    assert!(!crate::tool::creation_allows(&id, "mcp"));
+    assert!(!crate::tool::creation_allows(&id, "mcp__server__danger"));
+    assert!(!crate::tool::creation_allows(&id, "bash"));
+}
+
+#[tokio::test]
+async fn definition_mcp_expansion_never_adds_to_an_existing_ceiling() {
+    let _guard = crate::storage::lock_test_env();
+    let (agent, _registry, id) = mcp_agent(Some(&["read"]), &["read", "mcp"], &[]).await;
+    assert!(crate::tool::creation_allows(&id, "read"));
+    for name in ["mcp", "mcp__server__safe", "mcp__server__danger"] {
+        assert!(!crate::tool::creation_allows(&id, name), "{name}");
+    }
+    assert_eq!(agent.session.tool_allowlist, Some(vec!["read".to_string()]));
+
+    // A ceiling that holds one MCP tool keeps only that one.
+    let (_agent, _registry, id) =
+        mcp_agent(Some(&["mcp", "mcp__server__safe"]), &["mcp"], &[]).await;
+    assert!(crate::tool::creation_allows(&id, "mcp__server__safe"));
+    assert!(!crate::tool::creation_allows(&id, "mcp__server__danger"));
+}
+
+async fn mcp_management_leaks(registry: &Registry, id: &str, who: &str) -> Vec<String> {
+    let mut leaks = Vec::new();
+    let ctx = || crate::tool::ToolContext {
+        session_id: id.to_string(),
+        message_id: "m".into(),
+        tool_call_id: uuid::Uuid::new_v4().to_string(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    // Every management action must stop at a policy gate, before any server or
+    // process is touched (the connect command does not exist either way).
+    for input in [
+        serde_json::json!({"action":"connect","server":"x","command":"jcode-no-such-binary-for-test","args":[]}),
+        serde_json::json!({"action":"disconnect","server":"server"}),
+        serde_json::json!({"action":"reload"}),
+        serde_json::json!({"action":"logout","server":"server"}),
+        serde_json::json!({"action":"list"}),
+    ] {
+        match registry.execute("mcp", input.clone(), ctx()).await {
+            Err(err) if err.to_string().contains("is not allowed") => {}
+            other => leaks.push(format!("{who}: {input}: got past the gates: {other:?}")),
+        }
+    }
+    leaks
+}
+
+#[tokio::test]
+async fn exact_mcp_definition_cannot_manage_mcp_servers() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let (agent, registry, id) = mcp_agent(None, &["read", "mcp__server__safe"], &[]).await;
+    // The exact entry does not bring the `mcp` surface along.
+    assert!(!crate::tool::creation_allows(&id, "mcp"));
+    let mut leaks = mcp_management_leaks(&registry, &id, "fresh worker").await;
+    // The named tool is callable by its own name, its siblings are not.
+    let ctx = crate::tool::ToolContext {
+        session_id: id.clone(),
+        message_id: "m".into(),
+        tool_call_id: uuid::Uuid::new_v4().to_string(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
+    };
+    registry
+        .execute("mcp__server__safe", serde_json::json!({}), ctx.clone())
+        .await
+        .unwrap();
+    assert!(
+        registry
+            .execute("mcp__server__danger", serde_json::json!({}), ctx)
+            .await
+            .is_err()
+    );
+
+    // A swarm child of the fresh worker.
+    let child = Session::create(None, None);
+    let child_id = child.id.clone();
+    let _child_agent = Agent::new_with_session(provider.clone(), registry.clone(), child, None);
+    crate::tool::restrict_swarm_child(&id, &child_id).unwrap();
+    leaks.extend(mcp_management_leaks(&registry, &child_id, "swarm child of fresh worker").await);
+
+    // A revived worker: the live policy is gone, only the ceiling is saved.
+    let saved = agent.session.clone();
+    drop(agent);
+    let resumed_id = saved.id.clone();
+    let resumed = Agent::new_with_session(provider.clone(), registry.clone(), saved, None);
+    leaks.extend(mcp_management_leaks(&registry, &resumed_id, "resumed worker").await);
+
+    // A swarm child of the revived worker.
+    let child = Session::create(None, None);
+    let child_id = child.id.clone();
+    let _child_agent = Agent::new_with_session(provider, registry.clone(), child, None);
+    crate::tool::restrict_swarm_child(&resumed_id, &child_id).unwrap();
+    leaks.extend(mcp_management_leaks(&registry, &child_id, "swarm child of resumed worker").await);
+    drop(resumed);
+    assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+#[tokio::test]
+async fn cleared_conversation_keeps_the_tool_deny_list_after_resume() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new_with_session(
+        provider.clone(),
+        registry.clone(),
+        Session::create(None, None),
+        None,
+    );
+    agent.narrow_tools(None, &["bash".to_string()]).await;
+    agent.clear();
+    assert_eq!(agent.session.tool_denylist, Some(vec!["bash".to_string()]));
+    let saved = agent.session.clone();
+    let id = saved.id.clone();
+    drop(agent);
+    let _resumed = Agent::new_with_session(provider, registry, saved, None);
+    assert_eq!(
+        crate::tool::session_tool_policy_allows_tool_for_test(&id, "bash"),
+        Some(false)
+    );
+}
+
+#[tokio::test]
+async fn denied_mcp_tool_stays_denied_when_mcp_is_listed() {
+    let _guard = crate::storage::lock_test_env();
+    let (agent, _registry, id) = mcp_agent(None, &["mcp"], &["mcp__server__danger"]).await;
+    assert!(crate::tool::creation_allows(&id, "mcp__server__danger"));
+    let allowed =
+        |alias: &str| crate::tool::session_mcp_alias_is_allowed(&id, alias, alias, "mcp_call");
+    assert!(!allowed("mcp__server__danger"));
+    assert!(allowed("mcp__server__safe"));
+    assert_eq!(
+        agent.session.tool_denylist,
+        Some(vec!["mcp__server__danger".to_string()])
+    );
+}
+
 #[test]
 fn agent_drop_removes_its_configured_session_tool_policy() {
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);

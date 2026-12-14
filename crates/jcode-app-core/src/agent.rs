@@ -402,7 +402,7 @@ impl Agent {
         registry: Registry,
         working_dir: Option<&str>,
     ) -> Self {
-        Self::new_with_initial_ownership(provider, registry, working_dir, None, true)
+        Self::new_with_initial_ownership(provider, registry, working_dir, None, true, true)
     }
 
     /// A connection may only be a viewer attaching to an existing Agent.
@@ -412,16 +412,35 @@ impl Agent {
         registry: Registry,
         working_dir: Option<&str>,
     ) -> Self {
-        Self::new_with_initial_ownership(provider, registry, working_dir, None, false)
+        Self::new_with_initial_ownership(provider, registry, working_dir, None, false, true)
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_parent_and_initial_working_dir(
         provider: Arc<dyn Provider>,
         registry: Registry,
         working_dir: Option<&str>,
         parent_id: Option<String>,
     ) -> Self {
-        Self::new_with_initial_ownership(provider, registry, working_dir, parent_id, true)
+        Self::new_with_initial_ownership(provider, registry, working_dir, parent_id, true, true)
+    }
+
+    /// Like [`Self::new_with_parent_and_initial_working_dir`], but leaves the
+    /// `session_start` hook to the caller. Swarm workers register their hook
+    /// identity after construction, so the caller fires the hook with
+    /// [`Self::fire_session_start_hook`] once the identity is in place.
+    pub(crate) fn new_with_parent_deferred_start_hook(
+        provider: Arc<dyn Provider>,
+        registry: Registry,
+        working_dir: Option<&str>,
+        parent_id: Option<String>,
+    ) -> Self {
+        Self::new_with_initial_ownership(provider, registry, working_dir, parent_id, true, false)
+    }
+
+    /// Fire the `session_start` hook deferred at construction.
+    pub(crate) fn fire_session_start_hook(&self) {
+        self.fire_session_lifecycle_hook("session_start", "create");
     }
 
     fn new_with_initial_ownership(
@@ -430,6 +449,7 @@ impl Agent {
         working_dir: Option<&str>,
         parent_id: Option<String>,
         track_concurrency: bool,
+        fire_start_hook: bool,
     ) -> Self {
         let start = Instant::now();
         let mut marks: Vec<(&'static str, u128)> = Vec::with_capacity(10);
@@ -473,7 +493,9 @@ impl Agent {
         mark("compaction", &mut lap);
         agent.log_env_snapshot("create");
         mark("env_snapshot", &mut lap);
-        agent.fire_session_lifecycle_hook("session_start", "create");
+        if fire_start_hook {
+            agent.fire_session_lifecycle_hook("session_start", "create");
+        }
         if track_concurrency {
             agent.activate_concurrency_tracking();
         }
@@ -514,13 +536,16 @@ impl Agent {
         } else {
             crate::config::config().tools.selection()
         };
-        let mut agent = Self::build_base(
-            provider,
-            registry,
-            session,
-            tool_selection.allowed_tools,
-            tool_selection.disabled_tools,
-        );
+        // The allowlist a definition narrowed survives a resume through the
+        // session's creation ceiling (installed by `build_base`). Only the
+        // deny list needs to rejoin the disabled set here.
+        let allowed_tools = tool_selection.allowed_tools;
+        let mut disabled_tools = tool_selection.disabled_tools;
+        if let Some(denied) = &session.tool_denylist {
+            disabled_tools.extend(denied.iter().cloned());
+        }
+        let mut agent =
+            Self::build_base(provider, registry, session, allowed_tools, disabled_tools);
         // begin_concurrency_tracking below writes the presence markers.
         agent.session.mark_active_unregistered();
         if agent.session.provider_key.is_none() {

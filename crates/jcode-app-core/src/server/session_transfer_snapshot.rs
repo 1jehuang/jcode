@@ -52,6 +52,7 @@ fn clone_split_session_with_working_dir(
     child.compaction = parent.compaction.clone();
     child.system_prompt = parent.system_prompt.clone();
     child.tool_allowlist = parent.tool_allowlist.clone();
+    child.tool_denylist = parent.tool_denylist.clone();
     child.working_dir = working_dir
         .map(str::to_owned)
         .or_else(|| parent.working_dir.clone());
@@ -139,6 +140,7 @@ pub(super) fn create_transfer_child_session(
     child.compaction = compaction;
     child.system_prompt = parent.system_prompt.clone();
     child.tool_allowlist = parent.tool_allowlist.clone();
+    child.tool_denylist = parent.tool_denylist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
     child.provider_key = parent.provider_key.clone();

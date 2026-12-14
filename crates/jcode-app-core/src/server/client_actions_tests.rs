@@ -249,6 +249,7 @@ fn fork_session_copies_runtime_settings_and_plan() {
     parent.autojudge_enabled = Some(false);
     parent.is_canary = true;
     parent.testing_build = Some("canary-build".into());
+    parent.tool_denylist = Some(vec!["bash".to_string()]);
     parent.save().expect("save parent");
     crate::todo::save_todos(
         &parent.id,
@@ -287,6 +288,7 @@ fn fork_session_copies_runtime_settings_and_plan() {
     let (child_id, _) = fork_session(&parent.id, None).expect("fork");
     let child = crate::session::Session::load(&child_id).expect("load child");
 
+    assert_eq!(child.tool_denylist, parent.tool_denylist);
     assert_eq!(child.reasoning_effort, parent.reasoning_effort);
     assert_eq!(child.context_cap, parent.context_cap);
     assert_eq!(child.subagent_model, parent.subagent_model);
@@ -569,6 +571,36 @@ fn split_and_transfer_inherit_independent_ephemeral_environment() {
         crate::session_env::remove_session_env(child_id);
         let _loaded = crate::session::Session::load(child_id).unwrap();
         assert!(crate::session_env::session_env(child_id).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn split_and_transfer_children_keep_the_tool_deny_list() {
+    let _guard = crate::storage::lock_test_env();
+    let _home = SplitTestHome::new();
+    let provider: Arc<dyn Provider> = Arc::new(MockProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut parent = crate::session::Session::create(None, None);
+    parent.tool_denylist = Some(vec!["bash".to_string()]);
+    parent.save().unwrap();
+    // A session that only has a deny list is still written to disk.
+    assert_eq!(
+        crate::session::Session::load(&parent.id)
+            .unwrap()
+            .tool_denylist,
+        parent.tool_denylist
+    );
+    let (split_id, _) = clone_split_session(&parent.id, Some(&parent)).unwrap();
+    let (transfer_id, _) = create_transfer_child_session(&parent.id, &parent, None).unwrap();
+    for (kind, child_id) in [("split", split_id), ("transfer", transfer_id)] {
+        let child = crate::session::Session::load(&child_id).unwrap();
+        assert_eq!(child.tool_denylist, parent.tool_denylist, "{kind}");
+        let _agent = Agent::new_with_session(provider.clone(), registry.clone(), child, None);
+        assert_eq!(
+            crate::tool::session_tool_policy_allows_tool_for_test(&child_id, "bash"),
+            Some(false),
+            "{kind} child can run the denied tool"
+        );
     }
 }
 
