@@ -1,5 +1,5 @@
 //! Renders one real TUI frame per release "Visual & UI" bullet and dumps it as
-//! `client:cells` JSON for `scripts/compose_before_after.py --cells`.
+//! `client:cells` JSON for `cargo run --locked -p jcode-compose -- --cells`.
 //! Run: scripts/render_release_screenshots.sh <out-dir>
 use super::*;
 use ratatui::style::{Color, Modifier};
