@@ -413,12 +413,17 @@ impl Endpoint {
                 initial_message,
                 model,
                 working_dir,
+                agent,
                 ..
             } => {
                 self.check(&session_id, true)?;
                 ensure!(
                     model.is_none() && working_dir.is_none(),
                     "hosted workers inherit the current model and environment"
+                );
+                ensure!(
+                    agent.is_none(),
+                    "hosted workers do not support agent definitions"
                 );
                 let new_session_id = self.spawn(
                     label.context("label required")?,
@@ -920,6 +925,43 @@ mod tests {
         let notices = queue.lock().unwrap();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].content.contains("final report"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_spawn_rejects_agent_definitions_before_spawning() -> Result<()> {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let dir = tempfile::tempdir()?;
+        let ctx = TenantContext::local(dir.path().to_owned());
+        let hub = Hub::default();
+        let room = hub.room(&ctx, "agentdef")?;
+        let provider: Arc<dyn Provider> = Arc::new(Mock);
+        let registry = serverless_registry(provider.clone()).await;
+        let queue = SoftInterruptQueue::default();
+        let _endpoint = hub
+            .attach(&ctx, "agentdef", &registry, &provider, queue)
+            .await?;
+        let (client, _peer) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(client);
+        let _disconnected = remote_exec::attach_named_session_worker_stream(
+            &room.root, None, None, reader, writer, None,
+        )
+        .await;
+        let root = &room.root;
+        let before = room.state.lock().unwrap().saved.members.len();
+        let input = json!({"action":"spawn", "intent":"test worker", "label":"Todo hello",
+            "agent":"reviewer", "tasks":["worker-test-task hello"]});
+        let err = registry
+            .execute("swarm", input, call(root))
+            .await
+            .expect_err("agent definitions are not supported on the hosted path");
+        assert!(err.to_string().contains("agent definitions"), "{err}");
+        assert_eq!(room.state.lock().unwrap().saved.members.len(), before);
+        let input = json!({"action":"spawn", "intent":"test worker", "label":"Todo hello",
+            "tasks":["worker-test-task hello"]});
+        registry.execute("swarm", input, call(root)).await?;
+        assert_eq!(room.state.lock().unwrap().saved.members.len(), before + 1);
+        remote_exec::unregister_session_worker(root).await;
         Ok(())
     }
 
