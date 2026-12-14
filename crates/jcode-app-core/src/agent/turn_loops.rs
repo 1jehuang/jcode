@@ -219,16 +219,7 @@ impl Agent {
                     let err_chain = crate::util::format_error_chain(&e);
                     if self.try_auto_compact_after_context_limit(&err_chain) {
                         self.record_failed_account_route(&err_chain);
-                        context_limit_retries += 1;
-                        if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                            logging::warn(
-                                "Context-limit compaction retry limit reached; giving up",
-                            );
-                            return Err(anyhow::anyhow!(
-                                "Context limit exceeded after {} compaction retries",
-                                Self::MAX_CONTEXT_LIMIT_RETRIES
-                            ));
-                        }
+                        Self::count_compaction_retry(&mut context_limit_retries)?;
                         continue 'turn_loop;
                     }
                     if let Some(reason) =
@@ -341,16 +332,7 @@ impl Agent {
                                     ),
                                 ],
                             );
-                            context_limit_retries += 1;
-                            if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                                logging::warn(
-                                    "Context-limit compaction retry limit reached; giving up",
-                                );
-                                return Err(anyhow::anyhow!(
-                                    "Context limit exceeded after {} compaction retries",
-                                    Self::MAX_CONTEXT_LIMIT_RETRIES
-                                ));
-                            }
+                            Self::count_compaction_retry(&mut context_limit_retries)?;
                             retry_after_compaction = true;
                             break;
                         }
@@ -867,16 +849,7 @@ impl Agent {
                                     ),
                                 ],
                             );
-                            context_limit_retries += 1;
-                            if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                                logging::warn(
-                                    "Context-limit compaction retry limit reached; giving up",
-                                );
-                                return Err(anyhow::anyhow!(
-                                    "Context limit exceeded after {} compaction retries",
-                                    Self::MAX_CONTEXT_LIMIT_RETRIES
-                                ));
-                            }
+                            Self::count_compaction_retry(&mut context_limit_retries)?;
                             retry_after_compaction = true;
                             break;
                         }

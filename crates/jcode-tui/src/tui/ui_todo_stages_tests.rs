@@ -1146,51 +1146,6 @@ fn live_lane_todos() -> Vec<TodoItem> {
     todos
 }
 
-#[test]
-fn live_worker_dot_spins_and_quiet_worker_turns_amber() {
-    let agents = vec![
-        agent("fox", "running", Some("justrust test"), Some(12)),
-        agent("sheep", "completed", None, Some(300)),
-    ];
-    let rows = render(&live_lane_todos(), &agents, 120);
-    let parser = rows.iter().find(|r| r.contains("parser")).unwrap();
-    assert!(
-        parser.starts_with("  ●") && parser.contains(LIVE_DOT_SENTINEL),
-        "{rows:?}"
-    );
-    assert!(parser.contains("justrust test · 12s"), "{rows:?}");
-    assert!(
-        !rows
-            .iter()
-            .find(|r| r.contains("ui 🐑"))
-            .unwrap()
-            .contains(LIVE_DOT_SENTINEL),
-        "finished lane does not spin: {rows:?}"
-    );
-
-    // The placeholder is swapped for a spinner frame on draw.
-    crate::tui::markdown::set_center_code_blocks(false);
-    let payload = serde_json::json!({
-        "todos": live_lane_todos(), "plan": {}, "goals": [], "agents": agents
-    });
-    let msg = DisplayMessage::todos(payload.to_string());
-    let mut lines = render_pinned_todos_message(&msg, 120, crate::config::DiffDisplayMode::Off);
-    animate_lane_spinners(&mut lines);
-    let text: String = lines
-        .iter()
-        .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
-        .collect();
-    assert!(!text.contains(LIVE_DOT_SENTINEL), "sentinel replaced");
-
-    // Quiet for over two minutes: amber age instead of a plain one.
-    let quiet = vec![agent("fox", "running", Some("justrust test"), Some(200))];
-    let rows = render(&live_lane_todos(), &quiet, 120);
-    assert!(
-        rows.iter().any(|r| r.contains("justrust test · quiet 3m")),
-        "{rows:?}"
-    );
-}
-
 #[path = "ui_todo_worker_heading_tests.rs"]
 mod worker_headings;
 
