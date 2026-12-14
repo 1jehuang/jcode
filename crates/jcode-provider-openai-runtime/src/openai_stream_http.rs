@@ -442,7 +442,7 @@ pub(crate) async fn stream_response_explicit(
                         if tenant {
                             "<tenant upstream error omitted>".to_owned()
                         } else {
-                            e.to_string()
+                            format!("{e:#}")
                         },
                     ),
                     (
@@ -457,10 +457,9 @@ pub(crate) async fn stream_response_explicit(
                     "https_stream_error",
                     fields,
                 );
-                return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
-                    "Stream error: {}",
-                    e
-                )));
+                // The SSE parser already attaches "Stream error". Keep its typed
+                // cause for transport classification, retries and tenant redaction.
+                return Err(OpenAIStreamFailure::Other(e));
             }
         }
     }

@@ -48,6 +48,14 @@ fn tenant_routes_and_native_tools_images_do_not_touch_environment() {
 }
 
 async fn mock(status: u16, body: String) -> (String, tokio::task::JoinHandle<(String, Value)>) {
+    mock_response(status, body, 0).await
+}
+
+async fn mock_response(
+    status: u16,
+    body: String,
+    missing_bytes: usize,
+) -> (String, tokio::task::JoinHandle<(String, Value)>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -80,7 +88,7 @@ async fn mock(status: u16, body: String) -> (String, tokio::task::JoinHandle<(St
         let request = serde_json::from_slice(&bytes[body_start..body_start + length]).unwrap();
         let response = format!(
             "HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
+            body.len() + missing_bytes
         );
         socket.write_all(response.as_bytes()).await.unwrap();
         (header.to_ascii_lowercase(), request)
@@ -148,4 +156,24 @@ async fn tenant_rejected_oauth_fails_without_local_refresh() {
         .await;
     assert!(events.iter().any(Result::is_err));
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn truncated_sse_preserves_transport_cause() {
+    let (endpoint, server) = mock_response(200, ": ping\n\n".into(), 100).await;
+    let mut injected = spec(true);
+    injected.endpoint = Some(endpoint);
+    let provider = TenantOpenAIProvider::new(injected).unwrap();
+    let mut stream = provider
+        .complete(&[ChatMessage::user("hello")], &[], "", None)
+        .await
+        .unwrap();
+    let error = loop {
+        if let Err(error) = stream.next().await.expect("expected truncated body error") {
+            break error;
+        }
+    };
+    server.await.unwrap();
+    assert!(error.chain().any(|e| e.is::<reqwest::Error>()), "{error:#}");
+    assert!(!format!("{error:#}").contains("Stream error: Stream error"));
 }
