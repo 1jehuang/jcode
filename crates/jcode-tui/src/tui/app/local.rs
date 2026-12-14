@@ -96,6 +96,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     let mut needs_redraw = reset_redraw
         | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.poll_oauth_account_telemetry();
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.flush_pending_resize_redraw();
@@ -691,6 +692,7 @@ pub(super) fn finish_turn(app: &mut App) {
     if !followup_scheduled {
         app.clear_visible_turn_started();
         if !app.pending_queued_dispatch && app.queued_messages.is_empty() {
+            app.maybe_offer_experience_feedback();
             app.maybe_notify_turn_complete(turn_duration_secs);
         }
     }
