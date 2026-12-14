@@ -440,6 +440,24 @@ pub fn persist_anthropic_model_catalog_for_scope(scope: &str, catalog: &Anthropi
     );
 }
 
+// Keep explicit config separate so later catalog publications cannot replace it.
+static CONFIG_CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// Look up a cached limit, preferring the provider-scoped key (`<provider>:<model>`)
+/// that catalog publication uses over the bare model id.
+pub(super) fn cached_provider_context_limit(
+    model: &str,
+    provider_hint: Option<&str>,
+) -> Option<usize> {
+    provider_hint
+        .and_then(|provider| {
+            let provider = provider.trim().to_ascii_lowercase();
+            cached_context_limit_for_model(&format!("{provider}:{model}"))
+        })
+        .or_else(|| cached_context_limit_for_model(model))
+}
+
 /// Look up a cached context limit for a model.
 pub fn cached_context_limit_for_model(model: &str) -> Option<usize> {
     // Precedence: explicit per-model config > live /models data > family/name

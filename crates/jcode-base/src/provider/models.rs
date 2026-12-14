@@ -164,10 +164,6 @@ pub(crate) fn ensure_model_allowed_for_subscription(model: &str) -> Result<()> {
 static CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
-// Keep explicit config separate so later catalog publications cannot replace it.
-static CONFIG_CONTEXT_LIMIT_CACHE: std::sync::LazyLock<RwLock<HashMap<String, usize>>> =
-    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
-
 #[derive(Debug, Clone)]
 struct RuntimeProviderUnavailability {
     reason: String,
@@ -257,11 +253,10 @@ pub fn format_account_model_availability_detail(
 
 #[path = "models/model_catalog_state.rs"]
 mod model_catalog_state;
-#[cfg(test)]
-pub(crate) use model_catalog_state::CONFIG_SEED_TEST_LOCK;
 pub(crate) use model_catalog_state::normalize_model_id;
 pub(crate) use model_catalog_state::openai_route_context_limit_resolver;
-pub(crate) use model_catalog_state::seed_context_limits_from_config;
+#[cfg(test)]
+pub(crate) use model_catalog_state::{CONFIG_SEED_TEST_LOCK, seed_context_limits_from_config};
 pub use model_catalog_state::{
     anthropic_catalog_scope_for_route, cached_anthropic_model_ids,
     cached_anthropic_model_ids_for_scope, cached_context_limit_for_model, cached_openai_model_ids,
@@ -279,9 +274,10 @@ pub use model_catalog_state::{
     refresh_openai_model_catalog_in_background_for_scope,
 };
 use model_catalog_state::{
-    anthropic_static_model_ids, configured_openai_api_key_catalog_scope,
-    current_anthropic_catalog_scope, current_openai_account_scope,
-    current_provider_runtime_scope_key, openai_static_model_ids, provider_runtime_scope_key,
+    anthropic_static_model_ids, cached_provider_context_limit,
+    configured_openai_api_key_catalog_scope, current_anthropic_catalog_scope,
+    current_openai_account_scope, current_provider_runtime_scope_key, openai_static_model_ids,
+    provider_runtime_scope_key,
 };
 #[cfg(test)]
 use model_catalog_state::{
@@ -619,12 +615,7 @@ pub fn context_limit_for_model_with_provider(
     provider_hint: Option<&str>,
 ) -> Option<usize> {
     context_limit_for_model_with_provider_and_cache(model, provider_hint, |model| {
-        provider_hint
-            .and_then(|provider| {
-                let provider = provider.trim().to_ascii_lowercase();
-                cached_context_limit_for_model(&format!("{provider}:{model}"))
-            })
-            .or_else(|| cached_context_limit_for_model(model))
+        cached_provider_context_limit(model, provider_hint)
     })
 }
 
