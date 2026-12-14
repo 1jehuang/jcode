@@ -9,35 +9,14 @@ use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
 pub(in crate::tui::app) use event_dispatch::handle_server_event;
+#[cfg(test)]
 use event_dispatch::should_defer_history_for_runtime_identity_with_allow;
 
 #[cfg(test)]
 #[path = "turn_identity_tests.rs"]
 mod turn_identity_tests;
 
-// These gateway rejections require a different route or a later attempt, not
-// another copy of the same prompt. Keep structured failover offers separate.
-fn hosted_route_rejection(message: &str) -> Option<&'static str> {
-    let (_, failure) = message.split_once("turn failed (")?;
-    let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
-    match detail.trim() {
-        "selected serverless account is cooling down" => Some(
-            "Jcode received your message, but this account is temporarily unavailable. Wait for it to recover or choose another account with /model.",
-        ),
-        "selected serverless account has exhausted its usage quota" => Some(
-            "Jcode received your message, but this account is out of quota. Check /account for the reset or choose another account with /model.",
-        ),
-        detail
-            if detail.starts_with("OpenAI API error 400 ")
-                && detail.contains("not supported when using Codex with a ChatGPT account") =>
-        {
-            Some(
-                "Jcode received your message, but this ChatGPT account cannot use the selected model. Choose a supported model with /model.",
-            )
-        }
-        _ => None,
-    }
-}
+use event_dispatch::{hosted_route_rejection, should_defer_history_for_runtime_identity};
 
 use crate::tool::selfdev::ReloadContext;
 use crate::tui::TuiState;
@@ -47,28 +26,11 @@ use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
-fn allow_runtime_identity_mismatch() -> bool {
-    jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
-}
-
 #[path = "release_comparison.rs"]
 mod release_comparison;
 #[cfg(test)]
 use release_comparison::parse_release_semver;
 use release_comparison::{client_release_version, server_release_is_older_than_client};
-
-fn should_defer_history_for_runtime_identity(
-    server_has_update: Option<bool>,
-    server_version: Option<&str>,
-) -> bool {
-    let client_detected_stale =
-        server_release_is_older_than_client(server_version, &client_release_version());
-    should_defer_history_for_runtime_identity_with_allow(
-        server_has_update,
-        client_detected_stale,
-        allow_runtime_identity_mismatch(),
-    )
-}
 
 #[cfg(test)]
 #[path = "kv_cache_miss_tests.rs"]

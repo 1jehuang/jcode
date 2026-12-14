@@ -1,3 +1,4 @@
+use crate::tui::reload_notice::reload_notice_rank;
 #[path = "state_ui_messages_tool_durations.rs"]
 mod tool_durations;
 use tool_durations::carry_over_tool_durations;
@@ -1203,25 +1204,4 @@ impl App {
             compacted_info.hidden_user_prompts,
         );
     }
-}
-
-/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
-fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
-    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
-        return None;
-    }
-    let content = message.content.as_str();
-    if content.starts_with("✓ Reconnected successfully")
-        || content.starts_with("Reload complete - continuing")
-    {
-        return Some(1);
-    }
-    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
-    if content.starts_with("[auto] Your session was interrupted by a server reload")
-        || stripped.starts_with("Reload succeeded (")
-        || stripped.starts_with("Reload complete.")
-    {
-        return Some(2);
-    }
-    None
 }
