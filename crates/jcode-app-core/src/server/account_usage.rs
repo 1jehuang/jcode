@@ -198,6 +198,12 @@ fn wire_snapshot(
             .then_some(value.five_hour_ratio)
             .flatten(),
         secondary_label: value.secondary_label,
+        five_hour_resets_at: (!failed || preserve_last_known)
+            .then_some(value.five_hour_resets_at)
+            .flatten(),
+        seven_day_resets_at: (!failed || preserve_last_known)
+            .then_some(value.seven_day_resets_at)
+            .flatten(),
         seven_day_ratio: (!failed || preserve_last_known)
             .then_some(value.seven_day_ratio)
             .flatten(),
@@ -224,6 +230,8 @@ mod tests {
             primary_label: None,
             five_hour_ratio: Some(1.0),
             secondary_label: None,
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: None,
             resets_at: None,
             error: error.map(str::to_string),

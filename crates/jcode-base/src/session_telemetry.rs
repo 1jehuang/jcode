@@ -73,6 +73,8 @@ pub fn save_context(
                         primary_label: usage.primary_label,
                         five_hour_ratio: usage.five_hour_ratio,
                         secondary_label: usage.secondary_label,
+                        five_hour_resets_at: usage.five_hour_resets_at,
+                        seven_day_resets_at: usage.seven_day_resets_at,
                         seven_day_ratio: usage.seven_day_ratio,
                         resets_at: usage.resets_at,
                         error: usage.error,

@@ -393,23 +393,19 @@ impl LimitBar<'_> {
         }
 
         let percentage_suffix = format!(" {}% {}", display_pct, display_word);
-        let full_suffix = match reset_time {
-            Some(reset) if left_pct == 0 => format!(" resets {}", reset),
-            Some(reset) => format!("{} · {}", percentage_suffix, reset),
-            None => percentage_suffix.clone(),
-        };
-        // On narrow widgets keep the percentage wording unambiguous, dropping the
-        // reset countdown before sacrificing the bar. Exhausted wording is unchanged.
-        let suffix = match reset_time {
-            Some(_) if left_pct > 0 => {
-                let budget = usize::from(width).saturating_sub(label_column + MIN_BAR_WIDTH);
-                if UnicodeWidthStr::width(full_suffix.as_str()) <= budget {
-                    full_suffix
-                } else {
-                    percentage_suffix
-                }
+        let budget = usize::from(width).saturating_sub(label_column + MIN_BAR_WIDTH);
+        let suffix = if let Some(reset) = reset_time {
+            let full = format!("{percentage_suffix} · {reset}");
+            if UnicodeWidthStr::width(full.as_str()) <= budget {
+                full
+            } else if left_pct == 0 {
+                // On narrow rows the reset matters more than a zero balance.
+                format!(" resets {reset}")
+            } else {
+                percentage_suffix
             }
-            _ => full_suffix,
+        } else {
+            percentage_suffix
         };
         let suffix_width = UnicodeWidthStr::width(suffix.as_str());
         let label_width = label_column.min(usize::from(width).saturating_sub(suffix_width));

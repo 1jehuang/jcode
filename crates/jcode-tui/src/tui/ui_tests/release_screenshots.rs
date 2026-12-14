@@ -190,6 +190,8 @@ fn release_screenshots() {
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(five),
             secondary_label: Some("7-day".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(week),
             additional_windows: Vec::new(),
             resets_at: None,
