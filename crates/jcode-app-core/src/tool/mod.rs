@@ -21,7 +21,7 @@ mod debug_socket;
 mod desktop_selfdev;
 mod edit;
 mod edit_stats;
-mod feedback;
+pub(crate) mod feedback;
 mod file_diff;
 pub(crate) mod file_lock;
 mod gmail;

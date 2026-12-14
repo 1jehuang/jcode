@@ -347,6 +347,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         }],
         onboarding: vec![jcode_serverless::gateway::TenantOnboardingSnapshot {
             tenant_id: "jeremy".into(),
+            feedback: None,
             state: "stuck".into(),
             tracked_since_unix_s: Some(now.saturating_sub(600)),
             first_completed_turn_unix_s: None,

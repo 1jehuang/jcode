@@ -166,6 +166,8 @@ pub const SERVERLESS_BLOCKED_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "d
 /// tools such as `selfdev`, `desktop_selfdev`, and `debug_socket`).
 pub async fn serverless_registry(provider: Arc<dyn Provider>) -> Registry {
     let registry = Registry::new(provider).await;
+    // Never use the gateway process's own feedback identity for tenant sessions.
+    registry.unregister("maintainer_feedback").await;
     for tool in SERVERLESS_BLOCKED_TOOLS {
         registry.unregister(tool).await;
     }
@@ -1040,6 +1042,16 @@ pub async fn start_agent_gateway(
                 provider.set_reasoning_effort(effort)?;
             }
             let registry = serverless_registry(Arc::clone(&provider)).await;
+            if req.context.as_ref().is_some_and(|c| c.feedback_enabled) {
+                registry
+                    .register(
+                        "maintainer_feedback".into(),
+                        Arc::new(crate::tool::feedback::MaintainerFeedbackTool::hosted(
+                            ctx.store(),
+                        )),
+                    )
+                    .await;
+            }
             let mut session = Session::create_with_id(
                 scoped.clone(),
                 None,

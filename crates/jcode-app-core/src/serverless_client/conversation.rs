@@ -72,6 +72,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
         TurnContext {
             worker_owns_loop: false,
             inference_binding: None,
+            feedback_enabled: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
@@ -296,6 +297,7 @@ mod tests {
             Some(TurnContext {
                 worker_owns_loop: false,
                 inference_binding: None,
+                feedback_enabled: false,
                 submitting_client_env: None,
                 allow_account_failover: false,
                 reasoning_effort: turn_controls.then(|| "high".into()),

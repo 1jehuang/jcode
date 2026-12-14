@@ -9,6 +9,9 @@ pub struct TurnRoute {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// Client permits the user-confirmed feedback tool. Old clients default off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feedback_enabled: bool,
     /// Ephemeral handle on the submitting worker, never a vault credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_binding: Option<String>,

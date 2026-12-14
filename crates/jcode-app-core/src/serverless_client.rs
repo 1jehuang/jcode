@@ -286,6 +286,28 @@ pub struct ServerlessGatewayProvider {
     interrupts: std::sync::Mutex<Option<jcode_agent_runtime::SoftInterruptQueue>>,
 }
 
+pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
+    anyhow::ensure!(
+        crate::telemetry::is_enabled() && jcode_serverless::gateway::valid_session_id(session),
+        "Invalid feedback request"
+    );
+    let url = optional_serverless_env(SERVERLESS_URL_ENV).context("Missing gateway URL")?;
+    let lifecycle = credential_lifecycle::GrantLifecycle::new(
+        url.clone(),
+        jcode_env::var(SERVERLESS_GRANT_ENV)?,
+        jcode_env::var(SERVERLESS_PROVIDER_ENV)?,
+        jcode_env::var(SERVERLESS_TENANT_ENV)?,
+    );
+    let request = build_client(&url, None)?
+        .post(format!(
+            "{}/v1/feedback/invite/{session}",
+            url.trim_end_matches('/')
+        ))
+        .timeout(Duration::from_secs(10))
+        .header(GRANT_HEADER, lifecycle.grant().await?);
+    Ok(request.send().await?.error_for_status()?.json().await?)
+}
+
 impl ServerlessGatewayProvider {
     pub fn from_env() -> Result<Self> {
         let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
@@ -421,6 +443,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        context.feedback_enabled = crate::telemetry::is_enabled();
         context.submitting_client_env = Some(self.execution.client_env.to_string());
         context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
         context.route = match &self.inference {

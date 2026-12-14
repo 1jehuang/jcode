@@ -160,6 +160,7 @@ mod tests {
                 Some(TurnContext {
                     worker_owns_loop: false,
                     inference_binding: None,
+                    feedback_enabled: false,
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
