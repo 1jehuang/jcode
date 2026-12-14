@@ -360,14 +360,21 @@ impl Tool for HostedTool {
         ensure!(ctx.session_id == endpoint.caller, "swarm session mismatch");
         let action = input["action"].as_str().context("swarm action required")?;
         ensure!(self.2.contains(&action), "unsupported hosted swarm action");
-        let _guard = if action == "spawn" {
-            Some(endpoint.room.spawn_lock.lock().await)
-        } else {
-            None
-        };
-        HOSTED
+        if action != "spawn" {
+            return HOSTED.scope(endpoint, self.1.execute(input, ctx)).await;
+        }
+        // CommunicateTool seeds the requested lane before asking the gateway
+        // to launch. A rejected launch must not leave a phantom lane or append
+        // duplicate tasks to an existing one when the caller retries.
+        let _guard = endpoint.room.spawn_lock.lock().await;
+        let before = crate::todo::load_todos(&endpoint.caller)?;
+        let result = HOSTED
             .scope(endpoint.clone(), self.1.execute(input, ctx))
-            .await
+            .await;
+        if result.is_err() && crate::todo::load_todos(&endpoint.caller)? != before {
+            crate::todo::save_todos(&endpoint.caller, &before)?;
+        }
+        result
     }
 }
 // Serialize read/modify/write and lane mirroring with both kinds of spawn.
@@ -1178,6 +1185,21 @@ mod tests {
         assert!(endpoint.tool_activity(&event));
         assert_eq!(endpoint.statuses()[worker], "running");
         assert!(todos[1..].iter().all(|t| t.assigned_to.is_none()));
+        let denied = registry
+            .execute(
+                "swarm",
+                json!({"action":"spawn", "intent":"over limit",
+            "label":"phantom", "tasks":["worker-test-task should not persist"]}),
+                call(root),
+            )
+            .await;
+        assert!(
+            denied
+                .unwrap_err()
+                .to_string()
+                .contains("tenant worker limit")
+        );
+        assert_eq!(crate::todo::load_todos(root)?, todos);
         drop(held);
         wait(2).await?;
         for _ in 0..3 {
