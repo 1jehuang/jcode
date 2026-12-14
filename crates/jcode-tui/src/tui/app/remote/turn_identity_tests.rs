@@ -471,3 +471,41 @@ fn unscoped_terminal_cannot_idle_scoped_observer() {
     handle_server_event(&mut app, ServerEvent::Done { id: 1 }, &mut remote);
     assert!(app.is_processing);
 }
+
+#[test]
+fn failed_local_request_does_not_mask_server_wake_tool_failure() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let mut remote = RemoteConnection::dummy();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.current_message_id = Some(42);
+    let failure = |id| ServerEvent::Error {
+        id,
+        message: "Provider request failed".into(),
+        retry_after_secs: None,
+    };
+    start(&mut app, &mut remote, "runtime", 3);
+    handle_server_event(&mut app, scoped("runtime", 3, failure(42)), &mut remote);
+    assert_eq!(app.current_message_id, None);
+
+    start(&mut app, &mut remote, "runtime", 4);
+    handle_server_event(
+        &mut app,
+        scoped(
+            "runtime",
+            4,
+            ServerEvent::ToolStart {
+                id: "call".into(),
+                name: "codemode".into(),
+            },
+        ),
+        &mut remote,
+    );
+    assert!(matches!(app.status, ProcessingStatus::RunningTool(_)));
+    handle_server_event(&mut app, scoped("runtime", 4, failure(0)), &mut remote);
+    assert!(!app.is_processing);
+    assert!(matches!(app.status, ProcessingStatus::Idle));
+    assert!(app.streaming_tool_calls.is_empty());
+    assert!(app.remote_turn_fence.active.is_none());
+}

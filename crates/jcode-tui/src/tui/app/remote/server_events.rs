@@ -1165,6 +1165,14 @@ fn handle_server_event_inner(
                 remote.reset_call_output_tokens_seen();
                 return false;
             }
+            // A retry keeps its payload, not ownership of this finished request.
+            // Otherwise a server wake (id 0) can start but its terminal event
+            // gets rejected as unrelated, leaving the last tool running forever.
+            app.current_message_id = None;
+            app.processing_started = None;
+            app.remote_resume_activity = None;
+            app.batch_progress = None;
+            app.streaming_tool_calls.clear();
             // Snapshot the failed turn's payload before the cleanup below (and
             // the retry-budget bookkeeping) clears it, so a fallback offer
             // armed at a terminal no-retry point can resend it after the user
