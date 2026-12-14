@@ -48,7 +48,7 @@ pub use group_transfer::{GroupTransferBundle, GroupTransferSelection, GroupTrans
 pub use swarm_persistence::{PersistedSwarmMember, PersistedSwarmState, PersistedVersionedPlan};
 mod idle_hibernation;
 mod jade_relay;
-mod lane_dispatch;
+pub(crate) mod lane_dispatch;
 mod lifecycle;
 mod live_status;
 mod live_turn;

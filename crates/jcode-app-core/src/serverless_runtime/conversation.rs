@@ -207,7 +207,10 @@ fn live_event(
     })
 }
 
-pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
+pub(super) async fn execute(
+    agent: &mut Agent,
+    endpoint: Option<std::sync::Arc<super::swarm::Endpoint>>,
+) -> Result<TurnResult> {
     // Run the turn already assembled above. The ordinary capture API appends a
     // text-only user message and would duplicate/drop the native current input.
     let prior_message_ids: std::collections::HashSet<_> = agent
@@ -231,7 +234,11 @@ pub(super) async fn execute(agent: &mut Agent) -> Result<TurnResult> {
         // Worker lane mirrors also publish here, even without a parent tool call.
         let mut last = None;
         let mut refresh = || {
-            if let Some(event) = crate::serverless_todos::snapshot(&session_id, &mut last) {
+            if let Some(event) = crate::serverless_todos::snapshot_with_workers(
+                &session_id,
+                &mut last,
+                endpoint.as_ref().map(|e| e.statuses()).unwrap_or_default(),
+            ) {
                 report(event);
             }
         };
@@ -436,7 +443,7 @@ mod tests {
             }
             let registry = crate::serverless_runtime::serverless_registry(observed.clone()).await;
             let mut agent = Agent::new_with_session(observed.clone(), registry, session, None);
-            let result = execute(&mut agent).await.unwrap();
+            let result = execute(&mut agent, None).await.unwrap();
             assert_eq!(result.response, "native answer");
             let requests = observed.requests.lock().unwrap();
             assert_eq!(requests.len(), 2);

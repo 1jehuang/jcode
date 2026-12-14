@@ -64,6 +64,7 @@ struct Room {
     state: Mutex<State>,
     limit: Arc<Semaphore>,
     spawn_lock: tokio::sync::Mutex<()>,
+    rescan: tokio::sync::watch::Sender<()>,
 }
 
 impl Hub {
@@ -147,6 +148,7 @@ impl Hub {
             }),
             limit,
             spawn_lock: Default::default(),
+            rescan: tokio::sync::watch::channel(()).0,
         });
         rooms.insert(root, Arc::downgrade(&room));
         Ok(room)
@@ -194,13 +196,15 @@ impl Hub {
         // without an admission guard must still respect the journal lock.
         let room = self.room(ctx, session)?;
         room.attach(&room.root, queue)?;
-        Ok(Endpoint {
+        let endpoint = Endpoint {
             caller: room.root.clone(),
             room,
             launch: Some((ctx.clone(), provider.clone())),
         }
         .install(registry)
-        .await)
+        .await;
+        endpoint.schedule_lanes();
+        Ok(endpoint)
     }
 }
 
@@ -316,7 +320,13 @@ impl Room {
         for id in fired {
             self.notify(&mut state, format!("Swarm wait {id} satisfied"));
         }
+        self.changed();
         self.save(&state)
+    }
+
+    fn changed(&self) {
+        crate::bus::Bus::global().publish(crate::bus::BusEvent::TodoStateStored(self.root.clone()));
+        self.rescan.send_replace(());
     }
 }
 
@@ -357,7 +367,87 @@ impl Tool for HostedTool {
             .await
     }
 }
+// Serialize read/modify/write and lane mirroring with both kinds of spawn.
+// Otherwise simultaneous worker saves can each overwrite the other's lane.
+struct HostedTodo(Weak<Endpoint>, Arc<dyn Tool>);
+#[async_trait::async_trait]
+impl Tool for HostedTodo {
+    fn name(&self) -> &str {
+        self.1.name()
+    }
+    fn description(&self) -> &str {
+        self.1.description()
+    }
+    fn parameters_schema(&self) -> Value {
+        self.1.parameters_schema()
+    }
+    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        let endpoint = self.0.upgrade().context("todo turn ended")?;
+        let _guard = endpoint.room.spawn_lock.lock().await;
+        endpoint.check(&ctx.session_id, false)?;
+        let result = self.1.execute(input, ctx).await?;
+        endpoint.room.rescan.send_replace(());
+        Ok(result)
+    }
+}
+
 impl Endpoint {
+    pub(super) fn statuses(&self) -> BTreeMap<String, String> {
+        let state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .saved
+            .members
+            .iter()
+            .filter_map(|(id, m)| Some((id.clone(), m.status.clone()?)))
+            .collect()
+    }
+
+    // Only an attached coordinator may dispatch. Never keep the gateway lease
+    // or provider alive while idle. Re-read on attach, worker saves and exits.
+    fn schedule_lanes(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let mut rescan = self.room.rescan.subscribe();
+        tokio::spawn(async move {
+            loop {
+                let Some(endpoint) = weak.upgrade() else {
+                    break;
+                };
+                let queued = {
+                    let _guard = endpoint.room.spawn_lock.lock().await;
+                    endpoint.dispatch_ready()
+                };
+                drop(endpoint);
+                tokio::select! {
+                    result = rescan.changed() => if result.is_err() { break },
+                    // Another room can free a tenant slot, without notifying us.
+                    _ = tokio::time::sleep(Duration::from_secs(2)), if queued => (),
+                }
+            }
+        });
+    }
+
+    fn dispatch_ready(&self) -> bool {
+        let Ok(todos) = crate::todo::load_todos(&self.room.root) else {
+            return false;
+        };
+        let mut retry = false;
+        for lane in crate::server::lane_dispatch::dispatchable_lanes(&todos) {
+            if self.room.limit.available_permits() == 0 {
+                return true;
+            }
+            let label = todos
+                .iter()
+                .find(|t| crate::todo::stages::lane_id(t) == lane)
+                .and_then(crate::todo::stages::lane_group)
+                .unwrap_or_else(|| lane.clone());
+            if let Err(e) = self.spawn(label, lane.clone(), "") {
+                crate::logging::warn(&format!("gateway lane {lane} dispatch failed: {e}"));
+                retry = true;
+            }
+        }
+        retry
+    }
+
     fn actions(&self) -> &'static [&'static str] {
         if self.launch.is_some() {
             &[
@@ -374,6 +464,14 @@ impl Endpoint {
     }
     async fn install(self, registry: &Registry) -> Arc<Self> {
         let endpoint = Arc::new(self);
+        if let Some(todo) = registry.unregister("todo").await {
+            registry
+                .register(
+                    "todo".into(),
+                    Arc::new(HostedTodo(Arc::downgrade(&endpoint), todo)),
+                )
+                .await;
+        }
         registry
             .register(
                 "swarm".into(),
@@ -649,6 +747,8 @@ impl Endpoint {
             state.saved.members.len() < 256,
             "session worker history limit reached"
         );
+        let mut todos = crate::todo::load_todos(&room.root)?;
+        crate::server::swarm_todo_link::apply_assignment(&mut todos, &lane, "", &child);
         let tasks = crate::todo::link_worker_lane(&room.root, &child, &lane)?;
         ensure!(!tasks.is_empty(), "empty worker lane");
         let input = format!(
@@ -671,6 +771,11 @@ impl Endpoint {
         );
         if let Err(e) = room.save(&state) {
             state.saved.members.remove(&child);
+            return Err(e);
+        }
+        if let Err(e) = crate::todo::save_todos(&room.root, &todos) {
+            state.saved.members.remove(&child);
+            room.save(&state)?;
             return Err(e);
         }
         state.active.insert(child.clone(), token.clone());
@@ -726,6 +831,7 @@ impl Endpoint {
                     Err(_)=>("failed","worker panicked".into()),
                 }
             };
+            drop(_permit);
             if let Err(e) = room.finish(&id, status, report) {
                 crate::logging::warn(&format!("gateway worker status persistence failed: {e}"));
             }
@@ -920,6 +1026,118 @@ mod tests {
         let notices = queue.lock().unwrap();
         assert_eq!(notices.len(), 1);
         assert!(notices[0].content.contains("final report"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Result<()> {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        let dir = tempfile::tempdir()?;
+        let ctx = TenantContext::local(dir.path().to_owned());
+        let hub = Hub::default();
+        let room = hub.room(&ctx, "automated")?;
+        let provider: Arc<dyn Provider> = Arc::new(Mock);
+        let registry = serverless_registry(provider.clone()).await;
+        let (client, _peer) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(client);
+        let _disconnected = remote_exec::attach_named_session_worker_stream(
+            &room.root, None, None, reader, writer, None,
+        )
+        .await;
+        let root = &room.root;
+        let endpoint = hub
+            .attach(
+                &ctx,
+                "automated",
+                &registry,
+                &provider,
+                SoftInterruptQueue::default(),
+            )
+            .await?;
+        // Leave one slot: the second ready lane must wait. The later phase
+        // depends only on the first lane, not the coordinator's unrelated task.
+        let held = room.limit.clone().acquire_many_owned(7).await?;
+        let lane = |name: &str, task: &str| {
+            json!({"lane":name,"owner":"worker","items":[{
+            "name":task,"status":"pending","priority":"high","confidence":"plausible"}]})
+        };
+        let first = "worker-test-task block-worker";
+        let mut later = lane("later", "worker-test-task later");
+        later["dependencies"] = json!([first]);
+        let plan = json!({"intent":"test auto dispatch", "phases":[
+            {"phase":1,"lanes":[lane("one",first),lane("two","worker-test-task two"),
+                {"lane":"mine","items":[{"name":"self","status":"pending","priority":"high","confidence":"plausible"}]}]},
+            {"phase":2,"lanes":[later]}]});
+        registry
+            .execute(
+                "codemode",
+                json!({
+                    "intent":"plan through codemode", "code":format!("await tools.todo({plan});")
+                }),
+                call(root),
+            )
+            .await?;
+        let wait = |n: usize| {
+            let room = &room;
+            async move {
+                tokio::time::timeout(Duration::from_secs(15), async {
+                    loop {
+                        let state = room.state.lock().unwrap();
+                        if state.saved.members.len() >= n && (n == 1 || state.active.len() == 1) {
+                            break;
+                        }
+                        drop(state);
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+            }
+        };
+        wait(1).await?;
+        let todos = crate::todo::load_todos(root)?;
+        let worker = todos[0]
+            .assigned_to
+            .as_ref()
+            .context("worker not assigned at launch")?;
+        assert_eq!(endpoint.statuses()[worker], "running");
+        assert!(todos[1..].iter().all(|t| t.assigned_to.is_none()));
+        drop(held);
+        wait(2).await?;
+        for _ in 0..3 {
+            registry
+                .execute("todo", json!({"intent":"rescan", "update":[]}), call(root))
+                .await?;
+        }
+        assert_eq!(endpoint.statuses().len(), 2);
+        let child = serverless_registry(provider).await;
+        let _child_endpoint = Endpoint {
+            caller: worker.clone(),
+            room: room.clone(),
+            launch: None,
+        }
+        .install(&child)
+        .await;
+        child.execute("todo",json!({"intent":"finish lane", "update":[{"name":first,"status":"completed","completion_confidence":"verified"}]}),call(worker)).await?;
+        wait(3).await?;
+        let todos = crate::todo::load_todos(root)?;
+        assert_eq!(todos[0].status, "completed");
+        assert!(todos[2].assigned_to.is_none());
+        assert!(todos[3].assigned_to.is_some());
+        assert_eq!(endpoint.statuses().len(), 3);
+        registry
+            .execute(
+                "swarm",
+                json!({"action":"stop","intent":"stop worker","to_session":worker}),
+                call(root),
+            )
+            .await?;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while endpoint.statuses()[worker] == "running" {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        assert_eq!(endpoint.statuses()[worker], "stopped");
         Ok(())
     }
 

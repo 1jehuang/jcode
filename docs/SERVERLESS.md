@@ -248,6 +248,18 @@ Only the coordinator can spawn, stop and wait. List, status and direct messages
 are room-local. Cross-room targeting, model overrides and nested spawn are not
 supported. Todo lanes use the normal worker link and mirror.
 
+While a coordinator turn is attached, the gateway checks `owner: "worker"`
+lanes on attachment, todo updates (including `codemode` and worker mirrors)
+and worker exit. The local and hosted servers share the same dependency and
+ownership rules. Ready lanes queue at the tenant limit and are checked again
+when capacity becomes available. A manual `spawn` is not required. Assignment
+is saved at launch, not on the first worker edit. A finished agent is not a
+substitute for completing its tasks. Previously assigned lanes are not replayed.
+
+Live todo snapshots include the room's worker statuses even when no todo text
+changes. The client treats these as transient telemetry, not as durable task
+progress. Ownership alone is not evidence that a worker is running.
+
 Membership, results, pending waits and offline coordinator notices live under
 `<tenant>/swarms/`. A room lease prevents concurrent generations writing the
 same journal. During an upgrade, a new turn waits for workers on the previous

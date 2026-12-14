@@ -1104,7 +1104,7 @@ pub async fn start_agent_gateway(
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
-            let _swarm_endpoint = swarms
+            let swarm_endpoint = swarms
                 .attach(
                     &ctx,
                     &session_id,
@@ -1118,7 +1118,7 @@ pub async fn start_agent_gateway(
                 &served.model(),
                 TURN_HUB.scope(
                     (swarms, submitting_env.clone()),
-                    conversation::execute(&mut agent),
+                    conversation::execute(&mut agent, Some(swarm_endpoint)),
                 ),
             )
             .await;
