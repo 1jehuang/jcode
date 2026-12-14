@@ -251,7 +251,12 @@ pub(super) async fn execute(
                 }
                 change = changes.recv() => match change {
                     Ok(crate::bus::BusEvent::TodoStateStored(id)) if id == session_id => refresh(),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => refresh(),
+                    Ok(crate::bus::BusEvent::ToolUpdated(event))
+                        if endpoint.as_ref().is_some_and(|e| e.tool_activity(&event)) => refresh(),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if let Some(e) = &endpoint { e.clear_activity(); }
+                        refresh();
+                    }
                     _ => {}
                 }
             }

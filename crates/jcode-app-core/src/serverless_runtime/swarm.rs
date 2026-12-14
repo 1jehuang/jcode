@@ -54,6 +54,8 @@ impl Wait {
 struct State {
     saved: Snapshot,
     active: HashMap<String, CancellationToken>,
+    // Transient, never journal tool inputs or results.
+    activity: HashMap<String, (String, String)>,
     queues: HashMap<String, Weak<Mutex<Vec<SoftInterruptMessage>>>>,
 }
 struct Room {
@@ -283,6 +285,7 @@ impl Room {
             status
         };
         state.queues.remove(worker);
+        state.activity.remove(worker);
         let member = state
             .saved
             .members
@@ -392,13 +395,68 @@ impl Tool for HostedTodo {
 }
 
 impl Endpoint {
+    // The bus is process-wide. Only show events from active members of this
+    // authenticated room. Late results must not clear a newer tool's intent.
+    pub(super) fn tool_activity(&self, event: &crate::bus::ToolEvent) -> bool {
+        let mut state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.active.contains_key(&event.session_id) {
+            return false;
+        }
+        if matches!(event.status, crate::bus::ToolStatus::Running) {
+            let intent = event
+                .intent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&event.tool_name)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect();
+            state.activity.insert(
+                event.session_id.clone(),
+                (event.tool_call_id.clone(), intent),
+            );
+            true
+        } else if state
+            .activity
+            .get(&event.session_id)
+            .is_some_and(|(id, _)| *id == event.tool_call_id)
+        {
+            state.activity.remove(&event.session_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn clear_activity(&self) {
+        self.room
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .activity
+            .clear();
+    }
+
     pub(super) fn statuses(&self) -> BTreeMap<String, String> {
         let state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
         state
             .saved
             .members
             .iter()
-            .filter_map(|(id, m)| Some((id.clone(), m.status.clone()?)))
+            .filter_map(|(id, m)| {
+                let mut status = m.status.clone()?;
+                if status == "running"
+                    && let Some((_, intent)) = state.activity.get(id)
+                {
+                    status = format!("running:{intent}");
+                }
+                Some((id.clone(), status))
+            })
             .collect()
     }
 
@@ -1099,6 +1157,25 @@ mod tests {
             .assigned_to
             .as_ref()
             .context("worker not assigned at launch")?;
+        assert_eq!(endpoint.statuses()[worker], "running");
+        let mut event = crate::bus::ToolEvent {
+            session_id: "foreign".into(),
+            message_id: "m".into(),
+            tool_call_id: "c".into(),
+            tool_name: "bash".into(),
+            status: crate::bus::ToolStatus::Running,
+            intent: Some("Check packages\nother line".into()),
+            title: None,
+        };
+        assert!(!endpoint.tool_activity(&event));
+        event.session_id = worker.clone();
+        assert!(endpoint.tool_activity(&event));
+        assert_eq!(endpoint.statuses()[worker], "running:Check packages");
+        event.status = crate::bus::ToolStatus::Completed;
+        event.tool_call_id = "previous".into();
+        assert!(!endpoint.tool_activity(&event));
+        event.tool_call_id = "c".into();
+        assert!(endpoint.tool_activity(&event));
         assert_eq!(endpoint.statuses()[worker], "running");
         assert!(todos[1..].iter().all(|t| t.assigned_to.is_none()));
         drop(held);
