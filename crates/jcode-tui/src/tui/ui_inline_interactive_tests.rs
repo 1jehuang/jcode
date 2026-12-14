@@ -608,3 +608,88 @@ fn agent_target_picker_uses_specific_column_labels() {
     assert_eq!(picker.tertiary_label(), "CONFIG");
     assert!(!picker.shows_default_shortcut_hint());
 }
+
+#[test]
+fn picker_pretty_name_shows_configured_label_and_keeps_raw_id_for_filter() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.label-gw]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.label-gw.models]]
+id = "vendor/my-model"
+name = "Juno"
+"#,
+    )
+    .expect("write config");
+
+    let entry = crate::tui::PickerEntry {
+        name: "vendor/my-model".to_string(),
+        options: vec![crate::tui::PickerOption {
+            provider: "label-gw".to_string(),
+            api_method: "openai-compatible:label-gw".to_string(),
+            available: true,
+            detail: String::new(),
+            estimated_reference_cost_micros: None,
+        }],
+        action: crate::tui::PickerAction::Model,
+        selected_option: 0,
+        is_current: false,
+        is_default: false,
+        is_favorite: false,
+        recommended: false,
+        recommendation_rank: usize::MAX,
+        usage_score: 0,
+        old: false,
+        created_date: None,
+        effort: None,
+    };
+    assert_eq!(
+        picker_entry_pretty_name(&entry),
+        "Juno",
+        "configured label replaces the raw id on screen"
+    );
+
+    // Effort rows keep the suffix while using the label.
+    let mut effort_entry = entry.clone();
+    effort_entry.effort = Some("high".to_string());
+    effort_entry.name = "vendor/my-model (high)".to_string();
+    assert_eq!(
+        picker_entry_pretty_name(&effort_entry),
+        "Juno (high)",
+        "label applies to effort rows too"
+    );
+
+    // Unnamed models keep whatever the pretty-name policy renders.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    assert_eq!(
+        picker_entry_pretty_name(&entry),
+        "vendor/my-model",
+        "without an active profile the raw id stays"
+    );
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    if let Some(prev_marker) = prev_marker {
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", prev_marker);
+    } else {
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    }
+    crate::config::Config::invalidate_cache();
+}

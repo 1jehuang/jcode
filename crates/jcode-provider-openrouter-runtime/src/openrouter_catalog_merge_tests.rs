@@ -86,6 +86,7 @@ fn named_profile_static_models_survive_live_catalog_refresh() {
         model_catalog: true,
         default_model: Some("my-custom-model".to_string()),
         models: vec![jcode_base::config::NamedProviderModelConfig {
+            name: None,
             id: "my-custom-model".to_string(),
             ..Default::default()
         }],
@@ -155,6 +156,7 @@ fn profile_shadowing_builtin_name_with_other_base_is_user_named() {
         api_key_env: Some("TEST_SHADOW_KEY".to_string()),
         model_catalog: true,
         models: vec![jcode_base::config::NamedProviderModelConfig {
+            name: None,
             id: "shadowed-model".to_string(),
             ..Default::default()
         }],

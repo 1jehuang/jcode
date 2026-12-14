@@ -124,6 +124,14 @@ fn picker_entry_pretty_name(entry: &crate::tui::PickerEntry) -> String {
         },
         None => (entry.name.as_str(), String::new()),
     };
+    // A configured short label (`[providers.<profile>.models]` `name`) wins
+    // over the raw id: `entry.name` stays the wire id so selection keeps
+    // sending it, only the visible text swaps.
+    if let Some(label) =
+        crate::tui::app::helpers::model_names::named_profile_model_display_label(base)
+    {
+        return format!("{label}{suffix}");
+    }
     match crate::tui::app::helpers::model_names::pretty_known_model_family(base) {
         Some(pretty) => format!("{pretty}{suffix}"),
         None => entry.name.clone(),
