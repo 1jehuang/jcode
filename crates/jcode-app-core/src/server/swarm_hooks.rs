@@ -35,6 +35,38 @@ fn is_in_flight_status(status: &str) -> bool {
     is_running_status(status) || status == "queued"
 }
 
+/// When each worker's current turn began. A status change such as
+/// `running` to `queued` restarts the member's status timer, so the full turn
+/// is tracked here instead.
+fn turn_starts() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>
+{
+    static STARTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    STARTS.get_or_init(Default::default)
+}
+
+/// Note a status change and return the milliseconds since the turn began, if
+/// the change ends it.
+fn track_turn(transition: &StatusTransition<'_>) -> Option<u64> {
+    if !transition.status_changed {
+        return None;
+    }
+    let mut starts = turn_starts().lock().unwrap_or_else(|e| e.into_inner());
+    if is_running_status(transition.new_status) {
+        starts
+            .entry(transition.session_id.to_string())
+            .or_insert_with(std::time::Instant::now);
+        None
+    } else if is_end_status(transition.new_status) {
+        starts
+            .remove(transition.session_id)
+            .map(|start| start.elapsed().as_millis() as u64)
+    } else {
+        None
+    }
+}
+
 /// Details of a freshly spawned worker.
 pub(in crate::server) struct SpawnedWorker<'a> {
     pub session_id: &'a str,
@@ -108,6 +140,7 @@ pub(in crate::server) struct StatusTransition<'a> {
 /// Fire `swarm_member_end` when a registered worker leaves the running state
 /// for an end state. Repeated updates of the same status never refire.
 pub(in crate::server) fn member_status_changed(transition: &StatusTransition<'_>) {
+    let turn_ms = track_turn(transition);
     if !transition.status_changed
         || !is_in_flight_status(transition.old_status)
         || !is_end_status(transition.new_status)
@@ -118,6 +151,7 @@ pub(in crate::server) fn member_status_changed(transition: &StatusTransition<'_>
     let Some(identity) = hooks::swarm_identity(transition.session_id) else {
         return;
     };
+    let duration_ms = turn_ms.unwrap_or(transition.duration_ms);
     let agent_type = identity.agent_type.as_ref().or(identity.label.as_ref());
     let mut payload = hooks::common_payload(
         "SubagentStop",
@@ -138,7 +172,7 @@ pub(in crate::server) fn member_status_changed(transition: &StatusTransition<'_>
     }
     let extra = hooks::jcode_object(&mut payload);
     extra.insert("status".into(), transition.new_status.into());
-    extra.insert("duration_ms".into(), transition.duration_ms.into());
+    extra.insert("duration_ms".into(), duration_ms.into());
     extra.insert("label".into(), json!(identity.label));
     extra.insert("swarm".into(), identity.to_json());
     let mut event = HookEvent::new("swarm_member_end")
@@ -146,7 +180,7 @@ pub(in crate::server) fn member_status_changed(transition: &StatusTransition<'_>
         .field("AGENT_ID", transition.session_id)
         .field("SWARM_ID", identity.swarm_id.clone())
         .field("STATUS", transition.new_status)
-        .field("DURATION_MS", transition.duration_ms.to_string())
+        .field("DURATION_MS", duration_ms.to_string())
         .stdin_json(serde_json::Value::Object(payload).to_string());
     if let Some(agent_type) = agent_type {
         event = event.field("AGENT_TYPE", agent_type.clone());
@@ -305,6 +339,41 @@ mod tests {
             recorded.contains("\"hook_event_name\":\"SubagentStop\""),
             "{recorded}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_event_duration_spans_the_whole_turn_across_a_queued_assignment() {
+        register_worker("swarm-hooks-end-duration");
+        let recorded = record_hook("JCODE_HOOK_SWARM_MEMBER_END", || {
+            member_status_changed(&transition(
+                "swarm-hooks-end-duration",
+                "ready",
+                "running",
+                true,
+                None,
+            ));
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            member_status_changed(&transition(
+                "swarm-hooks-end-duration",
+                "running",
+                "queued",
+                true,
+                None,
+            ));
+            member_status_changed(&transition(
+                "swarm-hooks-end-duration",
+                "queued",
+                "ready",
+                true,
+                None,
+            ));
+        });
+        hooks::forget_swarm_identity("swarm-hooks-end-duration");
+        let stdin = recorded.split_once('|').map(|(_, s)| s).unwrap_or("");
+        let payload: serde_json::Value = serde_json::from_str(stdin).expect("payload json");
+        let duration = payload["jcode"]["duration_ms"].as_u64().expect("duration");
+        assert!(duration >= 80, "duration {duration} left out earlier work");
     }
 
     #[cfg(unix)]
