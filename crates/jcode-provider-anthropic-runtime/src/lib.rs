@@ -453,8 +453,7 @@ const DEFAULT_MODEL: &str = jcode_provider_core::DEFAULT_CLAUDE_MODEL;
 /// API version header
 const API_VERSION: &str = "2023-06-01";
 
-/// Maximum number of retries for transient errors
-const MAX_RETRIES: u32 = 3;
+use jcode_provider_core::transport::{MAX_ATTEMPTS as MAX_RETRIES, RETRY_BASE_DELAY_MS};
 
 /// Attempt budget for pure transport faults (connection reset, DNS failure,
 /// HTTP/2 stream error). A Wi-Fi roam or DHCP renewal takes several seconds to
@@ -465,9 +464,6 @@ const TRANSPORT_MAX_RETRIES: u32 = 6;
 /// Extended transport retries stop once this much time has passed since the
 /// first failure, so slow per-attempt timeouts cannot stall a turn for minutes.
 const TRANSPORT_RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Base delay for exponential backoff (in milliseconds)
-const RETRY_BASE_DELAY_MS: u64 = 1000;
 
 /// Cached OAuth credentials
 #[derive(Clone)]

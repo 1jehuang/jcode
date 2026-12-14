@@ -200,7 +200,11 @@ struct ByokTenantProvider {
 /// Only account-specific quota/auth failures can benefit from rotating the
 /// same provider. Context-size and transport errors cannot.
 fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
-    if native_transport::is_transport_error(error) {
+    if native_transport::is_transport_error(error)
+        || error
+            .to_string()
+            .starts_with(crate::network_retry::HOSTED_RETRIES_EXHAUSTED)
+    {
         return false;
     }
     jcode_provider_core::classify_failover_error_message(&format!("{error:#}"))
@@ -251,17 +255,7 @@ fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
 }
 
 fn initial_auth_rejection(error: &anyhow::Error) -> bool {
-    let message = format!("{error:#}").to_ascii_lowercase();
-    // Inspect the native transport's HTTP status prefix, not arbitrary error
-    // bodies (a model/request error may itself quote the number 401).
-    [
-        "openai api error 401 ",
-        "openai api error 401:",
-        "anthropic api error (401 ",
-        "anthropic api error (401)",
-    ]
-    .iter()
-    .any(|prefix| message.contains(prefix))
+    jcode_provider_core::transport::native_http_status(&error.to_string()) == Some(401)
 }
 
 #[derive(serde::Deserialize)]

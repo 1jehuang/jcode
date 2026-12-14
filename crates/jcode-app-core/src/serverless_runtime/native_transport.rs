@@ -7,10 +7,48 @@ use crate::provider::{
 use futures::StreamExt;
 use std::sync::Arc;
 
-/// Consume only setup events before exposing the stream. Initial HTTP/auth/quota
-/// errors must remain synchronous so the tenant account router can fail over.
+/// Retry only the current inference, never the gateway turn (which may already
+/// have executed tools). Once preflight returns a stream, ownership irrevocably
+/// passes to the agent. Auth, quota and context failures go to their own handlers.
 pub(super) async fn complete(
     provider: Arc<dyn Provider>,
+    messages: &[Message],
+    tools: &[ToolDefinition],
+    system: &str,
+    token: &str,
+    grant: &str,
+) -> anyhow::Result<crate::provider::EventStream> {
+    use jcode_provider_core::retry_after::{retry_after_from_error, retry_delay};
+    use jcode_provider_core::transport::{MAX_ATTEMPTS, RETRY_BASE_DELAY_MS};
+
+    let mut attempt = 1;
+    loop {
+        match preflight(provider.as_ref(), messages, tools, system, token, grant).await {
+            Err(error) if retryable_preflight(&error) => {
+                if attempt == MAX_ATTEMPTS {
+                    return Err(error.context(crate::network_retry::HOSTED_RETRIES_EXHAUSTED));
+                }
+                let delay =
+                    retry_delay(attempt, RETRY_BASE_DELAY_MS, retry_after_from_error(&error));
+                // Sleep in the turn future so cancellation also cancels retries.
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn retryable_preflight(error: &anyhow::Error) -> bool {
+    let message = error.to_string();
+    jcode_provider_core::transport::is_transient_provider_error(&message)
+        && (jcode_provider_core::transport::native_http_status(&message).is_some()
+            || is_transport_error(error)
+            || !jcode_provider_core::classify_failover_error_message(&message).should_failover())
+}
+
+async fn preflight(
+    provider: &dyn Provider,
     messages: &[Message],
     tools: &[ToolDefinition],
     system: &str,
@@ -109,6 +147,47 @@ pub(super) fn sanitized_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(Clone, Default)]
+    struct Throttled(Arc<std::sync::atomic::AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Provider for Throttled {
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> anyhow::Result<crate::provider::EventStream> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::pin(futures::stream::iter([Ok(StreamEvent::Error {
+                message: "overloaded".into(),
+                retry_after_secs: Some(15),
+            })])))
+        }
+        fn name(&self) -> &str {
+            "throttled"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retry_after_is_observed_and_cancelling_backoff_stops_requests() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let provider = Arc::new(Throttled::default());
+        let request = complete(provider.clone(), &[], &[], "", "secret", "grant");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), request)
+                .await
+                .is_err()
+        );
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    }
+
     struct Fixture(bool);
     #[async_trait::async_trait]
     impl Provider for Fixture {

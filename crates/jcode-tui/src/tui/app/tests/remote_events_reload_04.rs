@@ -159,6 +159,7 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
 #[test]
 fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
     for message in [
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted inference retries exhausted: connection reset by peer",
         "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
         "The selected account is missing from the cloud vault. Check /login.",
         "No AI provider account is signed in on this machine.",

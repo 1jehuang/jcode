@@ -87,7 +87,7 @@ pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
     // TLS BadRecordMac / fatal-alert, TLS handshake EOF, DNS/route failures,
     // and HTTP/2 stream/protocol faults). Keeping the OpenAI path delegated
     // here ensures retry behavior is unified across providers (issue #338).
-    jcode_provider_core::is_transient_transport_error(error_str)
+    jcode_provider_core::transport::is_transient_provider_error(error_str)
         // OpenAI-specific transport wrapper.
         || error_str.contains("failed to send request to openai api")
         // Stream/decode errors specific to the OpenAI streaming runtime.
@@ -95,12 +95,6 @@ pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
         || error_str.contains("stream disconnected before completion")
         || error_str.contains("ended before message completion marker")
         || error_str.contains("falling back from websockets to https transport")
-        // Server errors (5xx)
-        || error_str.contains("500 internal server error")
-        || error_str.contains("502 bad gateway")
-        || error_str.contains("503 service unavailable")
-        || error_str.contains("504 gateway timeout")
-        || error_str.contains("overloaded")
         // Transient model-access verification failures: retry the same model.
         || is_transient_model_access_message(&error_str.to_ascii_lowercase())
         // Rate limiting (429): transient, recovers on retry. Unified with the
@@ -108,10 +102,6 @@ pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
         || error_str.contains("429 too many requests")
         || error_str.contains("rate limit")
         || error_str.contains("rate_limit")
-        // API-level server errors
-        || error_str.contains("api_error")
-        || error_str.contains("server_error")
-        || error_str.contains("internal server error")
         || error_str.contains("an error occurred while processing your request")
         || error_str.contains("please include the request id")
         // Auth: we just force-refreshed the OpenAI token in place and want the

@@ -576,6 +576,55 @@ async fn byok_openai_second_401_does_not_refresh_again_or_leak_either_snapshot()
 }
 
 #[tokio::test]
+async fn byok_openai_retries_pre_header_503_on_same_account() {
+    use futures::StreamExt;
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, openai_routing_response()),
+        ("x-jcode-provider: openai\r\n", 200, credential(PRIMARY_SECRET)),
+        (PRIMARY_SECRET, 503, "upstream connect error or disconnect/reset before headers. reset reason: connection termination".into()),
+        (PRIMARY_SECRET, 200, responses_sse("recovered")),
+    ]).await;
+    let mut events = provider.complete(&[], &[], "", None).await.unwrap();
+    let mut text = String::new();
+    while let Some(event) = events.next().await {
+        if let StreamEvent::TextDelta(delta) = event.unwrap() {
+            text.push_str(&delta);
+        }
+    }
+    assert_eq!(text, "recovered");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn byok_anthropic_transient_budget_returns_last_redacted_error_without_rotation() {
+    let (provider, server) = byok_mock(vec![
+        ("get /v1/vault/routing ", 200, routing_response()),
+        (
+            "x-jcode-provider: anthropic\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (PRIMARY_SECRET, 529, r#"{"retry_after_seconds":0}"#.into()),
+        (PRIMARY_SECRET, 502, r#"{"retry_after_seconds":0}"#.into()),
+        (
+            PRIMARY_SECRET,
+            503,
+            format!("provider unavailable {PRIMARY_SECRET} {TEST_GRANT}"),
+        ),
+    ])
+    .await;
+    let error = provider.complete(&[], &[], "", None).await.err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED
+    );
+    assert!(format!("{error:#}").contains("503"));
+    assert!(!format!("{error:#}").contains(PRIMARY_SECRET));
+    assert!(!format!("{error:#}").contains(TEST_GRANT));
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn byok_openai_late_auth_error_never_replays_after_text() {
     use futures::StreamExt;
     let body = format!(

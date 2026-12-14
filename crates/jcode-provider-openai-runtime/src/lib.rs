@@ -71,11 +71,8 @@ use model_capabilities::{
 };
 mod model_capabilities;
 
-/// Maximum number of retries for transient errors
-const MAX_RETRIES: u32 = 3;
+use jcode_provider_core::transport::{MAX_ATTEMPTS as MAX_RETRIES, RETRY_BASE_DELAY_MS};
 
-/// Base delay for exponential backoff (in milliseconds)
-const RETRY_BASE_DELAY_MS: u64 = 1000;
 const WEBSOCKET_UPGRADE_REQUIRED_ERROR: StatusCode = StatusCode::UPGRADE_REQUIRED;
 const WEBSOCKET_CONNECT_TIMEOUT_SECS: u64 = 8;
 /// Maximum age of a persistent WebSocket connection before forcing reconnect

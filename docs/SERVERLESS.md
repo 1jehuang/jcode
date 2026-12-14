@@ -271,6 +271,19 @@ coordinator receives queued notices on its next turn, not an unsolicited billabl
 model call. Stopping a worker cancels its agent future, not already dispatched
 external side effects.
 
+### Native inference retries
+
+For vault-backed OpenAI and Anthropic calls, the gateway retries transient
+transport and upstream service failures on the same account before exposing
+model output. It makes up to three attempts per inference request, using the
+local providers' backoff and bounded `Retry-After` hints. Stop cancels the wait.
+Authentication renewal and quota failover remain separate routing decisions.
+
+Only the failed inference is retried. Earlier tool rounds are not rerun, and
+the gateway does not replay a stream after exposing text or tool calls. If the
+runtime reports `hosted inference retries exhausted`, the client pauses rather
+than resubmitting the whole turn. Check any completed tools before resending.
+
 ### Worker-backed model inference
 
 The agent gateway supports `worker_inference.v1`. Anthropic and OpenAI keep

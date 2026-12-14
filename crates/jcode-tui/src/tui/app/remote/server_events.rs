@@ -1109,6 +1109,8 @@ fn handle_server_event_inner(
                 ]
                 .iter()
                 .any(|reason| message.contains(&format!("turn failed (409 Conflict): {reason}")));
+            let hosted_retries_exhausted =
+                message.contains(crate::network_retry::HOSTED_RETRIES_EXHAUSTED);
             let cancelled = message.contains("turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled");
             // The serverless client already attempted a vault refresh once.
             let missing_login = message
@@ -1118,6 +1120,7 @@ fn handle_server_event_inner(
                 .then(|| hosted_route_rejection(&message))
                 .flatten();
             let reset_duration = if uncertain
+                || hosted_retries_exhausted
                 || cancelled
                 || missing_login
                 || is_failover_prompt
@@ -1215,12 +1218,16 @@ fn handle_server_event_inner(
             }
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
-            if uncertain || cancelled || missing_login {
+            if uncertain || cancelled || missing_login || hosted_retries_exhausted {
                 app.restore_terminal_remote_retry_input();
                 app.clear_pending_remote_retry();
                 crate::tui::app::commands::disable_auto_poke(app);
                 app.overnight_auto_poke = None;
-                if uncertain {
+                if hosted_retries_exhausted {
+                    app.push_display_message(DisplayMessage::system(
+                        "The runtime retried the provider. Check completed tools before resending the turn.".to_string(),
+                    ));
+                } else if uncertain {
                     app.push_display_message(DisplayMessage::system(
                         "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically.".to_string(),
                     ));

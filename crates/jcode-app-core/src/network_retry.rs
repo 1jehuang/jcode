@@ -154,8 +154,12 @@ pub fn classify_message(message: &str) -> Option<String> {
     classify_text(&message.to_ascii_lowercase())
 }
 
+/// A gateway inference failure isn't evidence that the client's connection
+/// dropped. Replaying the submission could repeat earlier tool rounds.
+pub const HOSTED_RETRIES_EXHAUSTED: &str = "hosted inference retries exhausted";
+
 fn classify_text(text: &str) -> Option<String> {
-    if is_stream_idle_timeout_message(text) {
+    if text.contains(HOSTED_RETRIES_EXHAUSTED) || is_stream_idle_timeout_message(text) {
         return None;
     }
 
@@ -640,6 +644,12 @@ mod tests {
     #[test]
     fn classifies_common_network_errors() {
         assert!(classify_message("connection reset by peer").is_some());
+        assert!(
+            classify_message(&format!(
+                "{HOSTED_RETRIES_EXHAUSTED}: connection reset by peer"
+            ))
+            .is_none()
+        );
         assert!(classify_message("temporary failure in name resolution").is_some());
         assert!(classify_message("network is unreachable").is_some());
         assert!(classify_message("401 unauthorized").is_none());
