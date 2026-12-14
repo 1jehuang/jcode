@@ -50,13 +50,34 @@ impl Wait {
         }
     }
 }
+struct WorkerActivity {
+    call_id: String,
+    tool: String,
+    intent: String,
+}
+
 #[derive(Default)]
 struct State {
     saved: Snapshot,
     active: HashMap<String, CancellationToken>,
     // Transient, never journal tool inputs or results.
-    activity: HashMap<String, (String, String)>,
+    activity: HashMap<String, WorkerActivity>,
     queues: HashMap<String, Weak<Mutex<Vec<SoftInterruptMessage>>>>,
+}
+impl State {
+    fn member_info(&self, member: &AgentInfo) -> AgentInfo {
+        let mut info = member.clone();
+        if self.active.contains_key(&member.session_id) {
+            info.activity = Some(crate::protocol::SessionActivitySnapshot {
+                is_processing: true,
+                current_tool_name: self
+                    .activity
+                    .get(&member.session_id)
+                    .map(|a| a.tool.clone()),
+            });
+        }
+        info
+    }
 }
 struct Room {
     root: String,
@@ -425,13 +446,17 @@ impl Endpoint {
                 .collect();
             state.activity.insert(
                 event.session_id.clone(),
-                (event.tool_call_id.clone(), intent),
+                WorkerActivity {
+                    call_id: event.tool_call_id.clone(),
+                    tool: event.tool_name.clone(),
+                    intent,
+                },
             );
             true
         } else if state
             .activity
             .get(&event.session_id)
-            .is_some_and(|(id, _)| *id == event.tool_call_id)
+            .is_some_and(|a| a.call_id == event.tool_call_id)
         {
             state.activity.remove(&event.session_id);
             true
@@ -458,9 +483,9 @@ impl Endpoint {
             .filter_map(|(id, m)| {
                 let mut status = m.status.clone()?;
                 if status == "running"
-                    && let Some((_, intent)) = state.activity.get(id)
+                    && let Some(activity) = state.activity.get(id)
                 {
-                    status = format!("running:{intent}");
+                    status = format!("running:{}", activity.intent);
                 }
                 Some((id.clone(), status))
             })
@@ -601,15 +626,11 @@ impl Endpoint {
                     role: Some("coordinator".into()),
                     ..Default::default()
                 }];
-                members.extend(
-                    room.state
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?
-                        .saved
-                        .members
-                        .values()
-                        .cloned(),
-                );
+                let state = room
+                    .state
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
+                members.extend(state.saved.members.values().map(|m| state.member_info(m)));
                 Ok(ServerEvent::CommMembers { id, members })
             }
             Request::CommStatus {
@@ -628,7 +649,7 @@ impl Endpoint {
                     .get(&target_session)
                     .context("unknown worker")?;
                 let mut snapshot: crate::protocol::AgentStatusSnapshot =
-                    serde_json::from_value(serde_json::to_value(m)?)?;
+                    serde_json::from_value(serde_json::to_value(state.member_info(m))?)?;
                 snapshot.detail = m
                     .latest_completion_report
                     .clone()
@@ -1178,6 +1199,30 @@ mod tests {
         event.session_id = worker.clone();
         assert!(endpoint.tool_activity(&event));
         assert_eq!(endpoint.statuses()[worker], "running:Check packages");
+        let status = registry
+            .execute(
+                "swarm",
+                json!({"action":"status","intent":"check activity","to_session":worker}),
+                call(root),
+            )
+            .await?;
+        assert!(
+            status.output.contains("Activity: busy (bash)"),
+            "{}",
+            status.output
+        );
+        let list = registry
+            .execute(
+                "swarm",
+                json!({"action":"list","intent":"check activity"}),
+                call(root),
+            )
+            .await?;
+        assert!(
+            list.output.contains("Activity: working (bash)"),
+            "{}",
+            list.output
+        );
         event.status = crate::bus::ToolStatus::Completed;
         event.tool_call_id = "previous".into();
         assert!(!endpoint.tool_activity(&event));
