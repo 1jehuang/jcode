@@ -7,11 +7,8 @@ pub fn is_listable_model_name(model: &str) -> bool {
     jcode_provider_core::is_listable_model_name(trimmed) && !model_name_is_likely_non_chat(trimmed)
 }
 
-/// Label for one named-provider model id from the user's config.
-///
-/// Reads `[providers.<profile>.models]` entries so a configured `name` can
-/// replace the raw id in picker rows. Unnamed or unconfigured models resolve
-/// to `None` and keep the raw id everywhere.
+/// Label for one named-provider model id from `[providers.<profile>.models]`.
+/// `None` for missing or unnamed models, which keep their raw id.
 pub fn named_profile_model_label(profile_id: &str, model_id: &str) -> Option<String> {
     let model_id = model_id.trim();
     if model_id.is_empty() {
@@ -29,16 +26,16 @@ pub fn named_profile_model_label(profile_id: &str, model_id: &str) -> Option<Str
 }
 
 /// Every named-provider model label keyed by profile id and wire id.
-///
-/// The picker builder copies the label onto the row's filter/search text, so
-/// `juno` still matches a row labeled `Juno` whose id stays
-/// `qwen3.8-27b-on-juno`. Collecting once per rebuild beats re-reading config
-/// for each row.
+/// Collected once per picker render instead of re-reading config per row.
 pub fn named_profile_model_labels() -> HashMap<(String, String), String> {
     let mut labels = HashMap::new();
     for (profile_id, profile) in crate::config::config().providers.iter() {
         for model in &profile.models {
-            let Some(label) = model.name.as_deref().map(str::trim).filter(|l| !l.is_empty())
+            let Some(label) = model
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
             else {
                 continue;
             };
@@ -46,24 +43,21 @@ pub fn named_profile_model_labels() -> HashMap<(String, String), String> {
             if id.is_empty() {
                 continue;
             }
-            labels.insert(
-                (profile_id.clone(), id.to_string()),
-                label.to_string(),
-            );
+            labels.insert((profile_id.clone(), id.to_string()), label.to_string());
         }
     }
     labels
 }
 
 /// Config profile ids that could own the routes currently on screen.
-///
 /// `apply_named_provider_profile_env` stamps the active profile's config key
-/// into `JCODE_NAMED_PROVIDER_PROFILE` (and mirrors it in the OpenRouter
-/// cache namespace), so picker rows only take labels from that profile.
-/// Unknown or unset values yield an empty vec and every row keeps its raw id.
+/// into these env vars, so other profiles' labels never apply.
 pub fn active_named_profile_ids() -> Vec<String> {
     let mut ids = Vec::new();
-    for env_name in ["JCODE_NAMED_PROVIDER_PROFILE", "JCODE_OPENROUTER_CACHE_NAMESPACE"] {
+    for env_name in [
+        "JCODE_NAMED_PROVIDER_PROFILE",
+        "JCODE_OPENROUTER_CACHE_NAMESPACE",
+    ] {
         let Some(value) = jcode_env::var(env_name)
             .ok()
             .map(|value| value.trim().to_string())
