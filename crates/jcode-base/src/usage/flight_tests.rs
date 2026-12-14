@@ -121,6 +121,34 @@ fn concurrent_callers_make_one_probe() {
 }
 
 #[test]
+fn fresh_process_cache_adopts_newer_shared_response_limits_without_probing() {
+    with_home(|runtime| {
+        runtime.block_on(async {
+            let key = "label:flight-shared-telemetry";
+            let old = disk_cache::store_success(key, &sample());
+            // Keep this process's still-valid RAM copy while simulating a
+            // second daemon recording more recent subscription telemetry.
+            let mut old = old;
+            old.fetched_at = Some(Instant::now() - Duration::from_secs(60));
+            old.last_success_at = old.fetched_at;
+            store_anthropic_usage(key.into(), old);
+            let reset = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+            disk_cache::store_response_limits(key, (0.87, reset.clone()), (0.62, reset));
+
+            let current = fetch(key.into(), || async {
+                panic!("new shared telemetry must not trigger an endpoint probe")
+            })
+            .await
+            .unwrap();
+            assert_eq!(current.five_hour, 0.87);
+            assert_eq!(current.seven_day, 0.62);
+            assert!(current.last_error.is_none());
+            assert_eq!(cached_anthropic_usage(key).unwrap().five_hour, 0.87);
+        });
+    });
+}
+
+#[test]
 fn different_accounts_can_probe_concurrently() {
     with_home(|runtime| {
         runtime.block_on(async {

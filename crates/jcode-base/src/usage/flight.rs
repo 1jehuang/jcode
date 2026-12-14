@@ -45,12 +45,12 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<UsageData>>,
 {
-    if let Some(data) = cached_anthropic_usage(&key) {
+    if let Some(data) = cached_or_shared_anthropic_usage(&key) {
         return Ok(data);
     }
     let flight = flight(&key);
     let _local = flight.lock().await;
-    if let Some(data) = cached_anthropic_usage(&key) {
+    if let Some(data) = cached_or_shared_anthropic_usage(&key) {
         return Ok(data);
     }
     let _shared = match disk_cache::lock_probe(&key).await {

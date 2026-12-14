@@ -282,6 +282,7 @@ fn usage_status_label(usage: Option<&crate::usage::AccountUsageSnapshot>) -> Str
                 }
             }
             Some(error) if error.contains("401") => "usage fetch needs login".into(),
+            Some(crate::usage::STALE_USAGE_NOTICE) => "usage sample stale".into(),
             Some(_) => "usage fetch failed".into(),
             None => "limits not reported".into(),
         },
@@ -1068,6 +1069,7 @@ mod tests {
                 "usage fetch needs login",
             ),
             ("secret transport diagnostic", "usage fetch failed"),
+            (crate::usage::STALE_USAGE_NOTICE, "usage sample stale"),
         ] {
             usage.error = Some(error.into());
             assert_eq!(usage_status_label(Some(&usage)), expected);

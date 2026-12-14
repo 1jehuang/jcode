@@ -115,24 +115,16 @@ impl RemoteAccounts {
 /// Daemon-reported OAuth accounts `(anthropic, openai)`, once a response arrived.
 pub fn remote_account_list() -> Option<(Vec<AccountUsageSnapshot>, Vec<AccountUsageSnapshot>)> {
     let state = try_remote_lock(REMOTE.get()?)?;
-    state.received?;
-    let convert = |list: &[jcode_protocol::AccountUsageSnapshot]| {
+    let age = state.received?.elapsed();
+    let convert = |provider, list: &[jcode_protocol::AccountUsageSnapshot]| {
         list.iter()
-            .map(|data| AccountUsageSnapshot {
-                additional_windows: data.additional_windows.clone(),
-                label: data.label.clone(),
-                email: data.email.clone(),
-                exhausted: data.exhausted,
-                primary_label: data.primary_label.clone(),
-                five_hour_ratio: data.five_hour_ratio,
-                secondary_label: data.secondary_label.clone(),
-                seven_day_ratio: data.seven_day_ratio,
-                resets_at: data.resets_at.clone(),
-                error: data.error.clone(),
-            })
+            .map(|data| account_snapshot(provider, data, age))
             .collect()
     };
-    Some((convert(&state.anthropic), convert(&state.openai)))
+    Some((
+        convert(MultiAccountProviderKind::Anthropic, &state.anthropic),
+        convert(MultiAccountProviderKind::OpenAI, &state.openai),
+    ))
 }
 
 pub(super) fn cached(
@@ -154,9 +146,8 @@ impl RemoteAccounts {
         label: &str,
         now: Instant,
     ) -> Option<AccountUsageSnapshot> {
-        if now.duration_since(self.received?)
-            > super::CACHE_DURATION + std::time::Duration::from_secs(60)
-        {
+        let age = now.duration_since(self.received?);
+        if age > REMOTE_TTL {
             return None;
         }
         let accounts = match provider {
@@ -164,19 +155,49 @@ impl RemoteAccounts {
             MultiAccountProviderKind::OpenAI => &self.openai,
         };
         let data = accounts.iter().find(|data| data.label == label.trim())?;
-        Some(AccountUsageSnapshot {
-            additional_windows: data.additional_windows.clone(),
-            label: data.label.clone(),
-            email: data.email.clone(),
-            exhausted: data.exhausted,
-            primary_label: data.primary_label.clone(),
-            five_hour_ratio: data.five_hour_ratio,
-            secondary_label: data.secondary_label.clone(),
-            seven_day_ratio: data.seven_day_ratio,
-            resets_at: data.resets_at.clone(),
-            error: data.error.clone(),
-        })
+        Some(account_snapshot(provider, data, age))
     }
+}
+
+const REMOTE_TTL: std::time::Duration =
+    std::time::Duration::from_secs(super::CACHE_DURATION.as_secs() + 60);
+
+fn account_snapshot(
+    provider: MultiAccountProviderKind,
+    data: &jcode_protocol::AccountUsageSnapshot,
+    age: std::time::Duration,
+) -> AccountUsageSnapshot {
+    let mut snapshot = AccountUsageSnapshot {
+        additional_windows: data.additional_windows.clone(),
+        label: data.label.clone(),
+        email: data.email.clone(),
+        exhausted: data.exhausted,
+        primary_label: data.primary_label.clone(),
+        five_hour_ratio: data.five_hour_ratio,
+        secondary_label: data.secondary_label.clone(),
+        seven_day_ratio: data.seven_day_ratio,
+        resets_at: data.resets_at.clone(),
+        error: data.error.clone(),
+    };
+    if provider == MultiAccountProviderKind::Anthropic {
+        let expired = age > REMOTE_TTL;
+        if expired || super::display::reset_timestamp_passed(data.resets_at.as_deref()) {
+            // The wire format has only one reset for the two primary windows.
+            snapshot.five_hour_ratio = None;
+            snapshot.seven_day_ratio = None;
+            snapshot.resets_at = None;
+            snapshot.exhausted = false;
+        }
+        snapshot.additional_windows.retain(|w| {
+            !expired && !super::display::reset_timestamp_passed(w.resets_at.as_deref())
+        });
+        if expired {
+            snapshot
+                .error
+                .get_or_insert_with(|| super::STALE_USAGE_NOTICE.into());
+        }
+    }
+    snapshot
 }
 
 /// Daemon-reported banked resets for one account, when the daemon knows them.
@@ -204,6 +225,36 @@ pub fn remote_account_banked_resets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anthropic_inventory_keeps_identity_but_not_expired_quota() {
+        let mut data: jcode_protocol::AccountUsageSnapshot =
+            serde_json::from_value(serde_json::json!({
+                "label": "account", "exhausted": true, "five_hour_ratio": 1.0
+            }))
+            .unwrap();
+        fn snapshot(
+            data: &jcode_protocol::AccountUsageSnapshot,
+            age: std::time::Duration,
+        ) -> AccountUsageSnapshot {
+            account_snapshot(MultiAccountProviderKind::Anthropic, data, age)
+        }
+        assert_eq!(
+            snapshot(&data, std::time::Duration::ZERO).five_hour_ratio,
+            Some(1.0)
+        );
+        let old = snapshot(&data, REMOTE_TTL + std::time::Duration::from_secs(1));
+        assert_eq!(old.label, "account");
+        assert!(old.error.unwrap().contains("stale"));
+        assert!(!old.exhausted);
+        assert!(old.five_hour_ratio.is_none());
+        data.resets_at = Some("2000-01-01T00:00:00Z".into());
+        assert!(
+            snapshot(&data, std::time::Duration::ZERO)
+                .five_hour_ratio
+                .is_none()
+        );
+    }
 
     #[test]
     fn delayed_snapshot_cannot_overwrite_live_or_reconnected_usage() {
