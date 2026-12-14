@@ -6,6 +6,7 @@ pub mod account_picker;
 pub(crate) mod app;
 pub mod jarvis;
 pub mod justrust_status;
+mod reload_notice;
 pub(crate) mod screen_context;
 pub mod sync_wait_ratio;
 
@@ -1856,9 +1857,7 @@ impl InlineInteractiveState {
             "total_estimate_bytes": entries_bytes + filtered_bytes + filter_bytes,
         })
     }
-}
 
-impl InlineInteractiveState {
     pub fn schema(&self) -> InlineInteractiveSchema {
         if self.is_agent_target_picker() {
             InlineInteractiveSchema {

@@ -1,3 +1,4 @@
+use crate::tui::reload_notice::reload_build_transition;
 #[path = "ui_messages_overnight_progress.rs"]
 mod overnight_progress;
 use overnight_progress::{
@@ -4440,20 +4441,3 @@ mod tests;
 #[cfg(test)]
 #[path = "ui_messages/kv_cache_footer_tests.rs"]
 mod kv_cache_footer_tests;
-
-/// Extract the `Build: before → after` transition from a reload continuation
-/// directive so the collapsed notice can still show the version change.
-fn reload_build_transition(content: &str) -> Option<(&str, &str)> {
-    let line = content
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("Build: "))?;
-    let (before, after) = line.split_once(" → ")?;
-    let after = after
-        .split(". ")
-        .next()
-        .unwrap_or(after)
-        .trim()
-        .trim_end_matches('.');
-    let before = before.trim();
-    (!before.is_empty() && !after.is_empty()).then_some((before, after))
-}
