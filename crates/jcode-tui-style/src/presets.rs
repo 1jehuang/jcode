@@ -40,6 +40,8 @@ pub enum StylePreset {
     Terracotta,
     /// A black-and-white terminal look: everything is a shade of gray.
     Nocturne,
+    /// The Centre Rail world: olive ground, sage identity, terracotta alerts.
+    Olive,
 }
 
 impl StylePreset {
@@ -55,6 +57,7 @@ impl StylePreset {
             StylePreset::Mono => "mono",
             StylePreset::Terracotta => "terracotta",
             StylePreset::Nocturne => "nocturne",
+            StylePreset::Olive => "olive",
         }
     }
 
@@ -76,6 +79,7 @@ impl StylePreset {
             StylePreset::Mono => "near-neutral grays with a single saturated accent",
             StylePreset::Terracotta => "warm sand and terracotta on a dark background",
             StylePreset::Nocturne => "fully grayscale: every role is a shade of gray",
+            StylePreset::Olive => "olive and sage on a dark olive ground; the Centre Rail world",
         }
     }
 
@@ -292,6 +296,30 @@ impl StylePreset {
                 (Role::Border, (93, 93, 93)),
                 (Role::SelectionBg, (18, 18, 20)),
             ],
+            StylePreset::Olive => &[
+                (Role::User, (127, 178, 232)),
+                (Role::Ai, (168, 214, 154)),
+                (Role::Tool, (168, 169, 154)),
+                (Role::FileLink, (127, 178, 232)),
+                (Role::Dim, (138, 145, 127)),
+                (Role::Accent, (154, 138, 208)),
+                (Role::System, (224, 138, 90)),
+                (Role::Queued, (111, 117, 102)),
+                (Role::Asap, (201, 160, 46)),
+                (Role::Pending, (111, 117, 102)),
+                (Role::UserText, (223, 224, 213)),
+                (Role::UserBg, (15, 18, 16)),
+                (Role::AiText, (200, 203, 189)),
+                (Role::HeaderIcon, (168, 214, 154)),
+                (Role::HeaderName, (223, 224, 213)),
+                (Role::HeaderSession, (138, 145, 127)),
+                (Role::Success, (168, 214, 154)),
+                (Role::Warning, (201, 160, 46)),
+                (Role::Error, (194, 80, 60)),
+                (Role::Info, (127, 178, 232)),
+                (Role::Border, (58, 66, 50)),
+                (Role::SelectionBg, (28, 34, 26)),
+            ],
         }
     }
 
@@ -339,6 +367,7 @@ pub const ALL_PRESETS: &[StylePreset] = &[
     StylePreset::Mono,
     StylePreset::Terracotta,
     StylePreset::Nocturne,
+    StylePreset::Olive,
 ];
 
 #[cfg(test)]
