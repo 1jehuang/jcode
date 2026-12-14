@@ -24,6 +24,8 @@ export interface MockServer {
   clientCount(): number;
   /** Push an unsolicited event to every connected client. */
   broadcast(event: any): void;
+  /** Write an arbitrary payload to every connected client, for malformed-frame tests. */
+  broadcastRaw(data: string): void;
 }
 
 export async function startMockHarness(options: MockOptions = {}): Promise<MockServer> {
@@ -65,6 +67,9 @@ export async function startMockHarness(options: MockOptions = {}): Promise<MockS
     },
     broadcast(event: any) {
       for (const socket of clients) socket.write(`${JSON.stringify(event)}\n`);
+    },
+    broadcastRaw(data: string) {
+      for (const socket of clients) socket.write(data);
     },
     close() {
       for (const socket of clients) socket.destroy();

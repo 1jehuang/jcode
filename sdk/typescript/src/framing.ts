@@ -3,6 +3,26 @@
 import { StringDecoder } from "node:string_decoder";
 
 /**
+ * A complete NDJSON line failed to parse.
+ *
+ * The decoder throws this instead of the raw JSON.parse error so callers can
+ * still deliver frames that were decoded before the malformed line in the same
+ * chunk. A decode error means the stream is no longer trustworthy; discard the
+ * decoder rather than continuing to use it.
+ */
+export class NdjsonDecodeError extends Error {
+  /** Frames decoded before the malformed line, in wire order. */
+  readonly frames: unknown[];
+
+  constructor(cause: unknown, frames: unknown[]) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(`invalid NDJSON frame: ${detail}`, { cause });
+    this.name = "NdjsonDecodeError";
+    this.frames = frames;
+  }
+}
+
+/**
  * Incremental newline-delimited JSON decoder.
  *
  * Sockets can split both UTF-8 characters and JSON lines across chunks. Keep
@@ -21,7 +41,16 @@ export class NdjsonDecoder {
     while (index !== -1) {
       const line = this.buffer.slice(0, index).trim();
       this.buffer = this.buffer.slice(index + 1);
-      if (line !== "") out.push(JSON.parse(line));
+      if (line !== "") {
+        try {
+          out.push(JSON.parse(line));
+        } catch (error) {
+          // Drop the corrupt tail: the connection is failing, and a later
+          // push() must not resume from the middle of a malformed stream.
+          this.buffer = "";
+          throw new NdjsonDecodeError(error, out);
+        }
+      }
       index = this.buffer.indexOf("\n");
     }
     return out;
