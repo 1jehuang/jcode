@@ -541,7 +541,7 @@ impl MultiProvider {
                     .or_else(|| {
                         account_failover::multi_account_provider_kind(active)
                             .filter(|kind| {
-                                crate::usage::account_known_exhausted(*kind, &bound_label)
+                                crate::usage::request_account_exhausted(*kind, &bound_label)
                             })
                             .map(|_| "OAuth usage exhausted".to_string())
                     })

@@ -131,6 +131,34 @@ pub fn account_known_exhausted(provider: super::MultiAccountProviderKind, label:
     }
 }
 
+/// Only on the request path: before refusing a cached Claude account, check
+/// whether another process (e.g. Desktop polling) already observed recovery.
+/// Never probe the network or hold the cache lock across disk I/O.
+pub(crate) fn request_account_exhausted(
+    provider: super::MultiAccountProviderKind,
+    label: &str,
+) -> bool {
+    if !account_known_exhausted(provider, label) {
+        return false;
+    }
+    if provider != super::MultiAccountProviderKind::Anthropic
+        || super::remote_accounts::cached(provider, label).is_some()
+    {
+        return true;
+    }
+    let key = format!("label:{}", label.trim());
+    if let Some(shared) = super::disk_cache::fresh(&key)
+        && shared.last_error.is_none()
+        && let Ok(mut cache) = anthropic_usage_cache().lock()
+        && let Some(current) = cache.get_mut(&key)
+        && shared.last_success_at > current.last_success_at
+    {
+        *current = shared;
+        return anthropic_known_exhausted(current);
+    }
+    true
+}
+
 fn reset_in_future(reset: Option<&str>) -> bool {
     reset
         .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
