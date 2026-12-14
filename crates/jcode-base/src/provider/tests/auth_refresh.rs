@@ -458,6 +458,116 @@ fn test_on_auth_changed_preserves_openrouter_model_and_explicit_provider_pin() {
 }
 
 #[test]
+fn test_on_auth_changed_keeps_openrouter_slot_cooldown() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = bare_multi_provider();
+
+        crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "precondition: slot cooldown recorded"
+        );
+
+        provider.on_auth_changed();
+
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "on_auth_changed also runs from use-site auth reconciliation, which is not a login"
+        );
+
+        // The cooldown ledger is process-global and `with_clean_provider_test_env`
+        // does not reset it, so do not leak the simulated 401 into later tests.
+        crate::provider::clear_provider_unavailable_for_account("openrouter");
+    });
+}
+
+/// `session_restore` retries `set_model` on an already-open session by asking
+/// the provider to reload auth from disk. That is not a renewed login, so a
+/// genuine `openrouter` cooldown must survive it.
+#[test]
+fn test_on_auth_changed_preserve_current_provider_keeps_openrouter_slot_cooldown() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = bare_multi_provider();
+
+        crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "precondition: slot cooldown recorded"
+        );
+
+        provider.on_auth_changed_preserve_current_provider();
+
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "reloading auth for an open session is not a login; cooldown must stay"
+        );
+
+        crate::provider::clear_provider_unavailable_for_account("openrouter");
+    });
+}
+
+/// `reconcile_auth_if_provider_missing` runs `on_auth_changed` when a use site
+/// finds a provider slot empty (for example restoring a session whose Claude
+/// route is unavailable). That is a disk reload, not a renewed login, so it must
+/// not erase a valid `openrouter` cooldown recorded by another session.
+#[test]
+fn test_reconcile_auth_if_provider_missing_keeps_openrouter_slot_cooldown() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+        let provider = bare_multi_provider();
+
+        crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "precondition: slot cooldown recorded"
+        );
+
+        // `bare_multi_provider` has no Claude runtime and no credentials on disk,
+        // so reconciling the Claude slot reloads auth from disk and still comes
+        // up empty.
+        assert!(!provider.provider_slot_available(ActiveProvider::Claude));
+        assert!(
+            !provider.reconcile_auth_if_provider_missing(ActiveProvider::Claude),
+            "precondition: Claude slot stays unavailable"
+        );
+
+        assert!(
+            crate::provider::provider_unavailability_detail_for_account("openrouter").is_some(),
+            "a disk-only auth reconcile must not clear another session's slot cooldown"
+        );
+
+        crate::provider::clear_provider_unavailable_for_account("openrouter");
+    });
+}
+
+fn bare_multi_provider() -> MultiProvider {
+    MultiProvider {
+        anthropic: RwLock::new(None),
+        openai: RwLock::new(None),
+        copilot_api: RwLock::new(None),
+        antigravity: RwLock::new(None),
+        gemini: RwLock::new(None),
+        cursor: RwLock::new(None),
+        bedrock: RwLock::new(None),
+        openrouter: RwLock::new(None),
+        openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+        active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
+        active: RwLock::new(ActiveProvider::OpenRouter),
+        startup_notices: RwLock::new(Vec::new()),
+        initial_provider: Some(ActiveProvider::OpenRouter),
+        catalog_scope: next_catalog_scope(),
+        routes_memo: std::sync::Mutex::new(None),
+        post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    }
+}
+
+#[test]
 fn test_on_auth_changed_hot_initializes_copilot_and_marks_routes_available() {
     with_clean_provider_test_env(|| {
         with_env_var("GITHUB_TOKEN", "gho_test_token", || {
@@ -796,5 +906,82 @@ fn test_on_auth_changed_hot_initializes_cursor_and_marks_routes_available() {
                 route.provider == "Cursor" && route.api_method == "cursor" && route.available
             }));
         })
+    });
+}
+
+#[test]
+fn test_login_slot_cooldown_clear_keeps_account_scoped_cooldowns() {
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+
+        let previous_claude = crate::auth::claude::get_active_account_override();
+        crate::auth::claude::set_active_account_override(Some("cooldown-keep-login".to_string()));
+        record_provider_unavailable_for_account("openrouter", "401 Unauthorized");
+        record_provider_unavailable_for_account("grok-build", "401 Unauthorized");
+        record_provider_unavailable_for_account("anthropic-api", "401 Unauthorized");
+        // A specific Claude login's cooldown belongs to that login, not to a
+        // slot-keyed API-key login, and must survive.
+        record_provider_unavailable_for_account("claude", "old refresh token rejected");
+        assert!(provider_unavailability_detail_for_account("openrouter").is_some());
+        assert!(provider_unavailability_detail_for_account("grok-build").is_some());
+        assert!(provider_unavailability_detail_for_account("anthropic-api").is_some());
+
+        let provider = MultiProvider {
+            anthropic: RwLock::new(None),
+            openai: RwLock::new(None),
+            copilot_api: RwLock::new(None),
+            antigravity: RwLock::new(None),
+            gemini: RwLock::new(None),
+            cursor: RwLock::new(None),
+            bedrock: RwLock::new(None),
+            openrouter: RwLock::new(None),
+            openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+            active_openai_compatible_profile: RwLock::new(None),
+            session_id: RwLock::new(None),
+            active: RwLock::new(ActiveProvider::OpenRouter),
+            startup_notices: RwLock::new(Vec::new()),
+            initial_provider: Some(ActiveProvider::OpenRouter),
+            catalog_scope: next_catalog_scope(),
+            routes_memo: std::sync::Mutex::new(None),
+            post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+
+        // Bare `on_auth_changed` also runs from disk reconciliation, so it must
+        // leave all cooldowns alone until an explicit login clear runs.
+        provider.on_auth_changed();
+        assert!(provider_unavailability_detail_for_account("openrouter").is_some());
+        assert!(provider_unavailability_detail_for_account("grok-build").is_some());
+        assert!(provider_unavailability_detail_for_account("anthropic-api").is_some());
+        assert!(provider_unavailability_detail_for_account("claude").is_some());
+
+        // Explicit login completion clears only the matching runtime slot(s)
+        // and leaves unrelated or account-scoped cooldowns untouched.
+        clear_provider_unavailable_for_auth_provider("openai-compatible");
+        assert!(
+            provider_unavailability_detail_for_account("openrouter").is_none(),
+            "openai-compatible login must clear the OpenRouter slot cooldown"
+        );
+        assert!(
+            provider_unavailability_detail_for_account("grok-build").is_none(),
+            "openai-compatible login must clear the paired grok-build slot cooldown"
+        );
+        assert!(
+            provider_unavailability_detail_for_account("anthropic-api").is_some(),
+            "openai-compatible login must not clear unrelated anthropic-api slot cooldown"
+        );
+
+        clear_provider_unavailable_for_auth_provider("claude-api");
+        assert!(provider_unavailability_detail_for_account("anthropic-api").is_none());
+        assert!(
+            provider_unavailability_detail_for_account("claude").is_some(),
+            "slot-keyed login clears must not clear a specific login's account-scoped cooldown"
+        );
+
+        clear_provider_unavailable_for_account("openrouter");
+        clear_provider_unavailable_for_account("grok-build");
+        clear_provider_unavailable_for_account("anthropic-api");
+        clear_provider_unavailable_for_account("claude");
+        crate::auth::claude::set_active_account_override(previous_claude);
     });
 }

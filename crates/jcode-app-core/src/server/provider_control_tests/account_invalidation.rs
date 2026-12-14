@@ -190,3 +190,80 @@ async fn notify_auth_changed_clears_renewed_claude_login_failure() {
     assert!(crate::provider::provider_unavailability_detail_for_account("claude").is_none());
     crate::auth::claude::set_active_account_override(previous);
 }
+
+#[tokio::test]
+async fn notify_auth_changed_clears_renewed_openai_compatible_login_failure() {
+    let _guard = EnvGuard::save(&[
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_INITIAL_PROVIDER_EXPLICIT",
+    ]);
+    // An `openai-compatible` request runs through the OpenRouter slot, so the
+    // 401 cooldown is recorded under `openrouter::global` even though the login
+    // hint reports `openai-compatible`. The handler must clear the slot.
+    crate::provider::record_provider_unavailable_for_account("openrouter", "old 401");
+    assert!(crate::provider::provider_unavailability_detail_for_account("openrouter").is_some());
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), Registry::empty())));
+    let session_id = agent.lock().await.session_id().to_string();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    handle_notify_auth_changed(
+        73,
+        Some("openai-compatible".to_string()),
+        None,
+        false,
+        &provider,
+        &provider,
+        &sessions,
+        &session_id,
+        &agent,
+        &tx,
+    )
+    .await;
+    recv_final_catalog_notification(&mut rx).await;
+    assert!(
+        crate::provider::provider_unavailability_detail_for_account("openrouter").is_none(),
+        "renewed openai-compatible login must clear the OpenRouter slot cooldown"
+    );
+}
+
+#[tokio::test]
+async fn notify_auth_changed_clears_renewed_claude_api_login_failure() {
+    let _guard = EnvGuard::save(&[
+        "JCODE_RUNTIME_PROVIDER",
+        "JCODE_ACTIVE_PROVIDER",
+        "JCODE_INITIAL_PROVIDER_EXPLICIT",
+    ]);
+    // An API-key Claude request records its cooldown under the `anthropic-api`
+    // runtime slot, while the login hint reports `claude-api`.
+    crate::provider::record_provider_unavailable_for_account("anthropic-api", "old 401");
+    assert!(crate::provider::provider_unavailability_detail_for_account("anthropic-api").is_some());
+    let provider: Arc<dyn Provider> = Arc::new(AuthChangeMockProvider::new());
+    let agent = Arc::new(Mutex::new(Agent::new(provider.clone(), Registry::empty())));
+    let session_id = agent.lock().await.session_id().to_string();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::new(),
+    ));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    handle_notify_auth_changed(
+        74,
+        Some("claude-api".to_string()),
+        None,
+        false,
+        &provider,
+        &provider,
+        &sessions,
+        &session_id,
+        &agent,
+        &tx,
+    )
+    .await;
+    recv_final_catalog_notification(&mut rx).await;
+    assert!(
+        crate::provider::provider_unavailability_detail_for_account("anthropic-api").is_none(),
+        "renewed Claude API-key login must clear the anthropic-api slot cooldown"
+    );
+}
