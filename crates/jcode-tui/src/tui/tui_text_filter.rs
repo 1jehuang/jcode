@@ -53,9 +53,17 @@ impl PickerKind {
                 let pretty =
                     crate::tui::app::helpers::model_names::pretty_known_model_family(&entry.name)
                         .unwrap_or_default();
+                // Include the configured short label too, so typing it matches
+                // a row that only shows the raw id (and vice versa, since
+                // labeled rows keep the id in `entry.name`).
+                let configured_label =
+                    crate::tui::app::helpers::model_names::named_profile_model_display_label(
+                        &entry.name,
+                    )
+                    .unwrap_or_default();
                 format!(
-                    "{} {} {} {} {}",
-                    entry.name, pretty, provider, method, detail
+                    "{} {} {} {} {} {}",
+                    entry.name, pretty, configured_label, provider, method, detail
                 )
             }
         }

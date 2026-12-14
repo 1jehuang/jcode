@@ -65,6 +65,7 @@ fn mistral_max_effort_is_sent_as_official_xhigh_value() {
         default_model: Some("mistral-medium-latest".to_string()),
         disable_reasoning_heuristics: true,
         models: vec![jcode_base::config::NamedProviderModelConfig {
+            name: None,
             id: "mistral-medium-latest".to_string(),
             reasoning: Some(true),
             reasoning_effort: Some("max".to_string()),

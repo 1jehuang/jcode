@@ -163,6 +163,7 @@ fn issue_2020_explicit_none_respects_compatible_profile_opt_in_on_wire() {
             default_model: Some(model.into()),
             supports_reasoning_effort: support,
             models: vec![jcode_base::config::NamedProviderModelConfig {
+                name: None,
                 id: model.into(),
                 reasoning: Some(reasoning),
                 ..Default::default()
