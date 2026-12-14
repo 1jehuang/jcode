@@ -769,6 +769,10 @@ pub trait TuiState {
     fn pinned_todos_payload(&self) -> Option<&str> {
         None
     }
+    /// Hosted workers do not appear in the local swarm roster.
+    fn has_live_todo_worker(&self) -> bool {
+        false
+    }
     /// Whether the pinned todo band is temporarily expanded to show every row.
     fn pinned_todos_expanded(&self) -> bool {
         false

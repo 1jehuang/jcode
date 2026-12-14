@@ -605,6 +605,14 @@ pub(super) fn draw_messages(
                 let Some(msg) = messages.get(msg_idx) else {
                     continue;
                 };
+                if msg.role == "todos" {
+                    if let Some(lines) = visible_lines
+                        .get_mut(start.max(scroll) - scroll..end.min(visible_end) - scroll)
+                    {
+                        super::messages::animate_lane_spinners(lines);
+                    }
+                    continue;
+                }
                 let Some(completed_at) =
                     crate::tui::ui::messages::todo_completion::completed_at(msg)
                 else {

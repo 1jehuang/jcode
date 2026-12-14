@@ -1357,6 +1357,7 @@ pub(super) fn handle_disconnect(
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
     app.clear_visible_turn_started();
+    app.disconnect_todo_workers();
     state.disconnect_start = Some(Instant::now());
     state.reconnect_attempts = state.reconnect_attempts.max(1);
     state.reload_recovery_attempted = false;

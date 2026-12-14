@@ -1597,6 +1597,8 @@ pub struct App {
     /// periodic poll is needed. Learned from the snapshots themselves and
     /// cleared on reconnect, since the next server may be an older build.
     remote_todos_pushed: bool,
+    /// Session with an active hosted lane. Keep redraw scheduling O(1).
+    live_todo_worker_session: Option<String>,
     /// Hash of the todo payload rendered into the inline chat todo card, used
     /// to keep the card live-updating while it stays in the transcript.
     todo_card_rendered_hash: u64,

@@ -677,6 +677,16 @@ impl crate::tui::TuiState for App {
         self.pinned_todos_payload_ref()
     }
 
+    fn has_live_todo_worker(&self) -> bool {
+        self.live_todo_worker_session.as_deref().is_some_and(|id| {
+            Some(id)
+                == self
+                    .active_client_session_id()
+                    .or(self.resume_session_id.as_deref())
+                && (self.pinned_todos_payload.is_some() || self.latest_todo_card_index().is_some())
+        })
+    }
+
     fn pinned_todos_expanded(&self) -> bool {
         self.pinned_todos_expanded
     }

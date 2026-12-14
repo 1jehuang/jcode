@@ -1167,3 +1167,67 @@ fn expanded_pinned_todo_band_scrolls_when_taller_than_budget() {
 
 #[path = "todo_card_additional_tests.rs"]
 mod additional_resumed_local_snapshot_keeps_polling_so_card_does_not_go_stale;
+
+#[test]
+fn gateway_lane_status_repaints_pinned_spinner_and_clears_on_disconnect() {
+    let _env_lock = crate::storage::lock_test_env();
+    let _render_lock = crate::tui::ui::render_state_test_lock();
+    let _pin = PinTodosEnvGuard::enable();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.onboarding_flow = None;
+    app.onboarding_startup_checked = true;
+    app.push_display_message(DisplayMessage::system("Start the hosted plan"));
+    let id = "hosted-worker-card";
+    app.remote_session_id = Some(id.into());
+    let worker = "gateway-swarm:::test";
+    let mut a = pinned_band_todo("a", "Verify changes", "in_progress");
+    a.stage = Some(1);
+    a.group = Some("checks".into());
+    a.assigned_to = Some(worker.into());
+    let mut b = pinned_band_todo("b", "Release", "pending");
+    b.stage = Some(2);
+    let mut card = serde_json::json!({"todos": [a, b], "plan": {}, "goals": []});
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(110, 30)).unwrap();
+    for (status, task_status, label) in [
+        ("", "pending", ""),
+        ("running", "pending", "Running"),
+        ("running", "in_progress", "Running"),
+        ("running:  Check: UI\nextra", "in_progress", "Check: UI"),
+        ("running: ", "in_progress", "Running"),
+        ("running:Test", "in_progress", "Test"),
+        ("failed", "in_progress", "Failed"),
+        ("stopped", "in_progress", "Stopped"),
+        ("completed", "in_progress", "Worker finished"),
+        ("running", "in_progress", "Running"),
+        ("disconnect", "in_progress", ""),
+    ] {
+        if status == "disconnect" {
+            app.disconnect_todo_workers();
+        } else {
+            if !status.is_empty() {
+                card["workers"] = serde_json::json!({(worker): status});
+            }
+            card["todos"][0]["status"] = task_status.into();
+            assert!(app.receive_remote_todos(id.into(), card.to_string()));
+        }
+        let text = render_and_snap(&app, &mut terminal);
+        let lane = text
+            .lines()
+            .find(|line| line.contains("Verify changes"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            lane.contains("checks 🦊") && lane.contains(label),
+            "{status}: {text}"
+        );
+        let spinning = lane
+            .chars()
+            .any(|ch| jcode_tui_style::theme::is_activity_indicator_frame(&ch.to_string()));
+        assert_eq!(spinning, status.starts_with("running"), "{status}: {text}");
+        assert_eq!(lane.contains("Running"), label == "Running");
+        assert!(!lane.contains("extra"));
+        assert_eq!(crate::tui::TuiState::has_live_todo_worker(&app), spinning);
+        assert!(!lane.contains("✓"));
+        assert_eq!(lane.contains("○"), task_status == "pending");
+    }
+}
