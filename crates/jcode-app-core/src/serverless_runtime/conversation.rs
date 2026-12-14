@@ -262,24 +262,12 @@ pub(super) async fn execute(
     // interrupt queue so they land at the next safe point, as in a local turn.
     let pump = jcode_serverless::gateway::live_interleave_taker().map(|take| {
         let queue = agent.soft_interrupt_queue();
+        let session_id = agent.session_id().to_owned();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
                 tick.tick().await;
-                let pending = take();
-                if pending.is_empty() {
-                    continue;
-                }
-                let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
-                for request in pending {
-                    queue.push(jcode_agent_runtime::SoftInterruptMessage {
-                        content: request.content,
-                        images: request.images,
-                        urgent: false,
-                        source: jcode_agent_runtime::SoftInterruptSource::User,
-                        client_id: request.client_id,
-                    });
-                }
+                enqueue_interleaves(&session_id, &queue, take());
             }
         })
     });
@@ -345,6 +333,28 @@ pub(super) async fn execute(
     })
 }
 
+fn enqueue_interleaves(
+    session_id: &str,
+    queue: &jcode_agent_runtime::SoftInterruptQueue,
+    pending: Vec<jcode_serverless::gateway::InterleaveRequest>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+    for request in pending {
+        queue.push(jcode_agent_runtime::SoftInterruptMessage {
+            content: request.content,
+            images: request.images,
+            urgent: false,
+            source: jcode_agent_runtime::SoftInterruptSource::User,
+            client_id: request.client_id,
+        });
+    }
+    drop(queue);
+    crate::wait_registry::notify_user_input(session_id);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +363,33 @@ mod tests {
     use jcode_serverless::auth_proxy::{GRANT_HEADER, TenantGrantSigner};
     use jcode_serverless::{SecretString, TenantId};
     use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn gateway_asap_wakes_live_wait_after_queueing() {
+        let session = "gateway-asap-wait";
+        let queue = jcode_agent_runtime::SoftInterruptQueue::default();
+        let wake = crate::wait_registry::user_input_arrived(session);
+        tokio::pin!(wake);
+        enqueue_interleaves(session, &queue, vec![]);
+        assert!(futures::poll!(&mut wake).is_pending());
+        enqueue_interleaves(
+            session,
+            &queue,
+            vec![jcode_serverless::gateway::InterleaveRequest {
+                content: "change direction".into(),
+                images: vec![],
+                client_id: Some("asap-1".into()),
+            }],
+        );
+        assert!(futures::poll!(&mut wake).is_ready());
+        let pending = queue.lock().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].source,
+            jcode_agent_runtime::SoftInterruptSource::User
+        );
+        assert_eq!(pending[0].client_id.as_deref(), Some("asap-1"));
+    }
 
     #[derive(Clone, Default)]
     struct ObservingProvider {

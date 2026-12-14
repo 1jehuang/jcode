@@ -188,6 +188,13 @@ impl Agent {
                 pending_before,
                 queue.len()
             ));
+            drop(queue);
+            if matches!(
+                source,
+                SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+            ) {
+                crate::wait_registry::notify_user_input(self.session_id());
+            }
         } else {
             logging::warn(&format!(
                 "AGENT_SOFT_INTERRUPT_QUEUE_PUSH_FAILED session={} source={:?} urgent={} content_bytes={} content_chars={} image_count={} reason=queue_lock_poisoned",

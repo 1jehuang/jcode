@@ -809,6 +809,7 @@ impl Agent {
                             tool_name.clone(),
                             ToolCall::normalize_input_to_object(input),
                             ctx,
+                            self.soft_interrupt_queue(),
                         )
                         .await;
                         if tool_result.is_err() {
@@ -1207,7 +1208,21 @@ impl Agent {
             let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
-            for tc in tool_calls {
+            for (index, tc) in tool_calls.into_iter().enumerate() {
+                if index > 0
+                    && super::turn_streaming_mpsc::has_user_prompt(&self.soft_interrupt_queue)
+                {
+                    self.add_message(
+                        Role::User,
+                        vec![ContentBlock::ToolResult {
+                            tool_use_id: tc.id,
+                            content: "[Skipped: user interrupted]".into(),
+                            is_error: Some(true),
+                        }],
+                    );
+                    tool_results_dirty = true;
+                    continue;
+                }
                 let message_id = assistant_message_id
                     .clone()
                     .unwrap_or_else(|| self.session.id.clone());
@@ -1349,6 +1364,7 @@ impl Agent {
                     tc.name.clone(),
                     tc.input.clone(),
                     ctx,
+                    self.soft_interrupt_queue(),
                 )
                 .await;
                 crate::telemetry::record_tool_call();

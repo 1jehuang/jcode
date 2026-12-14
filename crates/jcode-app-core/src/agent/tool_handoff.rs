@@ -10,8 +10,11 @@ pub(super) fn automatic_handoff_reason(budget: Duration) -> String {
 
 pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> bool {
     // Human decisions belong to the live turn that owns the response channel.
-    name != "ask_user"
-        && !(name == "bg" && input.get("action").and_then(|value| value.as_str()) == Some("wait"))
+    name != "ask_user" && !is_bg_wait(name, input)
+}
+
+pub(super) fn is_bg_wait(name: &str, input: &serde_json::Value) -> bool {
+    name == "bg" && input.get("action").and_then(|value| value.as_str()) == Some("wait")
 }
 
 /// Name a handed-off task after the call's `intent`, so wait rows read
@@ -22,14 +25,54 @@ pub(super) fn handoff_display_name(input: &serde_json::Value) -> Option<String> 
     (!intent.is_empty()).then(|| crate::util::truncate_str(&intent, 28).to_string())
 }
 
+pub(in crate::agent) fn has_user_prompt(queue: &SoftInterruptQueue) -> bool {
+    queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|m| {
+            matches!(
+                m.source,
+                SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+            )
+        })
+}
+
+/// ASAP is a user interleave (not necessarily `urgent`). Subscribe before
+/// checking the queue so input during tool startup cannot miss the wakeup.
+/// Recheck after waking in case the sender retracted the message.
+pub(super) async fn user_prompt(session: &str, queue: &SoftInterruptQueue) {
+    loop {
+        let arrived = crate::wait_registry::user_input_arrived(session);
+        if has_user_prompt(queue) {
+            return;
+        }
+        arrived.await;
+    }
+}
+
+pub(super) const PROMPT_REASON: &str = "to respond to a new user message";
+
+/// Stop only the waiter, never the underlying task. This also covers a
+/// prompt queued before bg wait could subscribe to the session signal.
+pub(super) fn stop_wait(
+    work: &tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
+) -> crate::tool::ToolOutput {
+    work.abort();
+    crate::tool::ToolOutput::new(
+        "Wait ended for a new user message. Background tasks were not cancelled. Respond to the user first, then wait again if needed.",
+    )
+}
+
 /// SDK callbacks and nonstreaming turns use the same policy as TUI turns.
 pub(in crate::agent) async fn execute_with_background(
     registry: Registry,
     name: String,
     input: serde_json::Value,
     ctx: ToolContext,
+    queue: SoftInterruptQueue,
 ) -> Result<crate::tool::ToolOutput> {
-    execute_with_background_budget(registry, name, input, ctx, foreground_budget()).await
+    execute_with_background_budget(registry, name, input, ctx, queue, foreground_budget()).await
 }
 
 async fn execute_with_background_budget(
@@ -37,9 +80,11 @@ async fn execute_with_background_budget(
     name: String,
     input: serde_json::Value,
     ctx: ToolContext,
+    queue: SoftInterruptQueue,
     budget: Duration,
 ) -> Result<crate::tool::ToolOutput> {
     let auto_background = auto_background_allowed(&name, &input);
+    let waiting = is_bg_wait(&name, &input);
     let session_id = ctx.session_id.clone();
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
@@ -47,19 +92,27 @@ async fn execute_with_background_budget(
         registry.execute(&tool_name, input, ctx).await
     })
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
-    tokio::select! {
+    let reason = tokio::select! {
         biased;
-        result = &mut work => result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
-        _ = tokio::time::sleep(budget), if auto_background && !budget.is_zero() => {
-            let info = crate::background::global()
-                .adopt_with_options(&name, display_name, &session_id, true, false, work)
-                .await;
-            Ok(crate::tool::ToolOutput::new(format!(
-                "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
-                name, automatic_handoff_reason(budget), info.task_id, crate::tool::BACKGROUND_WAIT_GUIDANCE
-            )))
+        result = &mut work => return result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
+        _ = user_prompt(&session_id, &queue), if auto_background || waiting => {
+            if waiting {
+                return Ok(stop_wait(&work));
+            }
+            PROMPT_REASON.to_string()
         }
-    }
+        _ = tokio::time::sleep(budget), if auto_background && !budget.is_zero() => automatic_handoff_reason(budget),
+    };
+    let info = crate::background::global()
+        .adopt_with_options(&name, display_name, &session_id, true, false, work)
+        .await;
+    Ok(crate::tool::ToolOutput::new(format!(
+        "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
+        name,
+        reason,
+        info.task_id,
+        crate::tool::BACKGROUND_WAIT_GUIDANCE
+    )))
 }
 
 /// Returns true for an automatic handoff, false for a user/reload signal.
