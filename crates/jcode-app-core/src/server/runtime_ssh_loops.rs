@@ -762,6 +762,8 @@ pub(super) async fn run_reserved_followups(
             followup.kind
         ));
         // Completion gate state is committed before dispatch so it survives reloads.
+        // A server-owned continuation is generated work, never a person's prompt.
+        crate::hooks::set_pending_prompt_origin(&session_id, crate::hooks::PromptOrigin::Auto);
         let result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
             agent,
             lease,
