@@ -78,11 +78,11 @@ pub use jcode_provider_core::{
 };
 pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
 pub use route_builders::{
-    build_anthropic_oauth_route, build_chatgpt_web_route, build_copilot_route,
-    build_openai_api_key_route, build_openai_oauth_route, build_openrouter_auto_route,
-    build_openrouter_endpoint_route, build_openrouter_fallback_provider_route,
-    is_listable_model_name, listable_model_names_from_routes,
-    active_named_profile_ids, named_profile_model_label, named_profile_model_labels,
+    active_named_profile_ids, build_anthropic_oauth_route, build_chatgpt_web_route,
+    build_copilot_route, build_openai_api_key_route, build_openai_oauth_route,
+    build_openrouter_auto_route, build_openrouter_endpoint_route,
+    build_openrouter_fallback_provider_route, is_listable_model_name,
+    listable_model_names_from_routes, named_profile_model_label, named_profile_model_labels,
     openrouter_catalog_model_id,
 };
 pub(crate) use routing::{

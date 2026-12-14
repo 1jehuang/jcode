@@ -250,3 +250,69 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
                 && span.style.add_modifier.contains(Modifier::UNDERLINED))
     );
 }
+
+#[test]
+fn model_picker_renders_configured_short_label_instead_of_raw_id() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.label-gw]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.label-gw.models]]
+id = "vendor/my-model"
+name = "Juno"
+"#,
+    )
+    .expect("write config");
+
+    let mut state = model_picker_state();
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries[0].name = "vendor/my-model".to_string();
+    picker.entries[0].options[0].provider = "label-gw".to_string();
+    picker.entries[0].options[0].api_method = "openai-compatible:label-gw".to_string();
+
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("Juno"),
+        "configured label should be rendered:\n{text}"
+    );
+    assert!(
+        !text.contains("vendor/my-model"),
+        "raw id should not be the visible row title:\n{text}"
+    );
+
+    // Without the profile active the row falls back to the raw id.
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    let lines = render_inline_picker(&state, 80, 12);
+    let text = lines.join("\n");
+    assert!(
+        text.contains("vendor/my-model"),
+        "no active profile keeps the raw id:\n{text}"
+    );
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    if let Some(prev_marker) = prev_marker {
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", prev_marker);
+    } else {
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    }
+    crate::config::Config::invalidate_cache();
+}
