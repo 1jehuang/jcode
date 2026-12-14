@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use ratatui::prelude::*;
 use serde::Serialize;
@@ -145,7 +146,9 @@ pub use render_core_adapter::{
     styled_line_to_line,
 };
 
-pub use render_full::{render_markdown_with_width, thread_render_count};
+pub use render_full::{
+    render_markdown_with_width, render_markdown_with_width_and_prose_color, thread_render_count,
+};
 pub use render_lazy::render_markdown_lazy;
 pub use render_support::extract_copy_targets_from_rendered_lines;
 
@@ -179,7 +182,7 @@ fn should_render_mermaid_block(lang: Option<&str>) -> bool {
 pub use render_support::{highlight_file_lines, highlight_line, render_table_with_width};
 
 // Syntax highlighting resources (loaded once)
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
 
 // Syntax highlighting cache - keyed by (code content hash, language)
@@ -1015,27 +1018,6 @@ fn is_closing_fence(line: &str, fence_char: char, min_len: usize) -> bool {
     trimmed[fence_len..].trim().is_empty()
 }
 
-fn count_unescaped_double_dollar(line: &str) -> usize {
-    let bytes = line.as_bytes();
-    let mut count = 0usize;
-    let mut ix = 0usize;
-
-    while ix + 1 < bytes.len() {
-        if bytes[ix] == b'\\' {
-            ix += 2;
-            continue;
-        }
-        if bytes[ix] == b'$' && bytes[ix + 1] == b'$' {
-            count += 1;
-            ix += 2;
-            continue;
-        }
-        ix += 1;
-    }
-
-    count
-}
-
 fn math_inline_span(math: &str) -> Span<'static> {
     let rendered = jcode_render_core::render_inline_latex(math);
     math_copy::register_inline_math(&rendered, math);
@@ -1091,49 +1073,10 @@ fn raw_math_display_lines(math: &str) -> Vec<Line<'static>> {
 /// Unicode approximation because no TeX toolchain is installed.
 pub const LATEX_INSTALL_HINT_TEXT: &str = "LaTeX is not installed, so math is shown as a text approximation. Install TeX Live (latex + dvipng) for typeset math, or set display.latex_rendering = \"unicode\" to hide this.";
 
-fn latex_install_hint_line() -> Line<'static> {
-    Line::from(vec![
-        Span::styled("  ⓘ ", Style::default().fg(rgb(100, 100, 100))),
-        Span::styled(
-            LATEX_INSTALL_HINT_TEXT,
-            Style::default()
-                .fg(rgb(140, 170, 200))
-                .add_modifier(Modifier::DIM | Modifier::ITALIC),
-        ),
-    ])
-}
+#[path = "latex_fallback.rs"]
+mod latex_fallback;
+use latex_fallback::{latex_image_lines, push_latex_install_hint_if_needed};
 
-/// Push the install hint after a Unicode fallback when the TeX toolchain is
-/// missing, at most once per render pass.
-fn push_latex_install_hint_if_needed(lines: &mut Vec<Line<'static>>, shown: &mut bool) {
-    if !*shown && mermaid::image_protocol_available() && latex_image::toolchain_missing() {
-        lines.push(latex_install_hint_line());
-        *shown = true;
-    }
-}
-
-fn latex_image_lines(
-    math: &str,
-    display: bool,
-    max_width: Option<usize>,
-) -> Option<Vec<Line<'static>>> {
-    if math.trim().is_empty() {
-        return None;
-    }
-    if let Some(lines) = latex_image::render_handterm_native_latex(math, display, max_width) {
-        return Some(lines);
-    }
-    match latex_image::render_latex_image(math, display, max_width) {
-        latex_image::LatexImageOutcome::Ready(lines) => Some(lines),
-        latex_image::LatexImageOutcome::Pending => Some(vec![mermaid_sidebar_placeholder(
-            MATH_PENDING_PLACEHOLDER_TEXT,
-        )]),
-        latex_image::LatexImageOutcome::Failed(error) => {
-            latex_image::report_error(&error);
-            None
-        }
-    }
-}
 fn table_color() -> Color {
     rgb(150, 150, 150)
 }

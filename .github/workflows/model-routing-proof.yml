@@ -1,0 +1,48 @@
+name: Model Routing Proof
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'verification/model_routing/**'
+      - 'crates/jcode-base/src/auth/**'
+      - 'crates/jcode-provider-core/src/models.rs'
+      - 'crates/jcode-provider-core/src/model_id.rs'
+      - '.github/workflows/model-routing-proof.yml'
+  push:
+    branches: [main, master]
+    paths:
+      - 'verification/model_routing/**'
+      - 'crates/jcode-base/src/auth/**'
+      - 'crates/jcode-provider-core/src/models.rs'
+      - 'crates/jcode-provider-core/src/model_id.rs'
+      - '.github/workflows/model-routing-proof.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: model-routing-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exhaustive:
+    name: Production ranking exhaustive catalogs and regression control
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check extraction and runner failure contracts
+        run: python3 -m unittest discover -s verification/model_routing -p 'test_*.py'
+      - name: Exhaust production ranking and reject original parser
+        # Explicit standalone mode compiles only the dependency-free extracted
+        # proof with rustc --test. No justrust account or network model API is used.
+        run: python3 verification/model_routing/check.py --runner rustc --artifacts "$RUNNER_TEMP/model-routing-results"
+      - name: Retain generated production source and proof evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-routing-proof
+          path: ${{ runner.temp }}/model-routing-results
+          if-no-files-found: warn

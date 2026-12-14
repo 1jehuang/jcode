@@ -1,7 +1,11 @@
 use super::*;
 
 mod cloud_directories;
+mod codemode_preview;
+mod compact_agent_dms;
 mod preview_redraw_schedule;
+mod queued_reminders;
+mod release_screenshots;
 mod resume_parity;
 use crate::tui::session_picker;
 use crate::tui::ui::tools_ui;
@@ -117,6 +121,7 @@ fn native_scrollbar_visibility_requires_overflow() {
 
 #[derive(Clone, Default)]
 struct TestState {
+    auth: Option<crate::auth::AuthStatus>,
     session_picker: Option<std::rc::Rc<std::cell::RefCell<session_picker::SessionPicker>>>,
     unfocused: bool,
     input: String,
@@ -129,6 +134,7 @@ struct TestState {
     display_messages: Vec<DisplayMessage>,
     messages_version: u64,
     streaming_text: String,
+    streaming_tools: Vec<ToolCall>,
     batch_progress: Option<crate::bus::BatchProgress>,
     queued_messages: Vec<String>,
     pending_soft_interrupts: Vec<String>,
@@ -166,6 +172,7 @@ struct TestState {
     swarm_panel_focused: bool,
     pinned_todos_payload: Option<String>,
     justrust_status: Option<crate::tui::justrust_status::StatusRow>,
+    sync_wait_ratio_row: Option<crate::tui::sync_wait_ratio::SyncWaitRow>,
     swarm_panel_full_page: bool,
 }
 
@@ -175,6 +182,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn justrust_status(&self) -> Option<&crate::tui::justrust_status::StatusRow> {
         self.justrust_status.as_ref()
+    }
+    fn sync_wait_ratio_row(&self) -> Option<&crate::tui::sync_wait_ratio::SyncWaitRow> {
+        self.sync_wait_ratio_row.as_ref()
     }
     fn pinned_todos_payload(&self) -> Option<&str> {
         self.pinned_todos_payload.as_deref()
@@ -271,7 +281,7 @@ impl crate::tui::TuiState for TestState {
         None
     }
     fn streaming_tool_calls(&self) -> Vec<ToolCall> {
-        Vec::new()
+        self.streaming_tools.clone()
     }
     fn elapsed(&self) -> Option<Duration> {
         None
@@ -403,7 +413,7 @@ impl crate::tui::TuiState for TestState {
         self.centered_mode
     }
     fn auth_status(&self) -> crate::auth::AuthStatus {
-        Default::default()
+        self.auth.clone().unwrap_or_default()
     }
     fn update_cost(&mut self) {}
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode {

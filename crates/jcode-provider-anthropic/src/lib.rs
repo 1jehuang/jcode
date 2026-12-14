@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 use jcode_message_types::{
     ContentBlock, Message, Role, TOOL_OUTPUT_MISSING_TEXT, ToolDefinition, sanitize_tool_id,
 };
@@ -342,18 +343,19 @@ pub fn downgrade_native_replay(messages: &mut [ApiMessage]) -> bool {
             };
             changed = true;
             let provider = provider_native::PROVIDER_NATIVE_ANTHROPIC;
-            let display = provider_native::provider_native_display(provider, item);
-            if let Some(display) = &display
+            let mut display = provider_native::provider_native_display(provider, item);
+            if let Some(display) = &mut display
                 && display.output.is_none()
-                && let Some(input) = &display.input
+                && let Some(input) = display.input.take()
             {
-                call_inputs.insert(display.id.clone(), input.clone());
+                call_inputs.insert(display.id.clone(), input);
             }
-            if let Some(text) = provider_native::provider_native_text_fallback(
-                provider,
-                item,
-                display.as_ref().and_then(|d| call_inputs.get(&d.id)),
-            ) {
+            if let Some(display) = &display
+                && let Some(text) = provider_native::provider_native_display_text_fallback(
+                    display,
+                    call_inputs.get(&display.id),
+                )
+            {
                 out.push(ApiContentBlock::Text {
                     text,
                     cache_control: None,
@@ -393,34 +395,56 @@ pub fn format_content_blocks_with_native(
 ) -> Vec<ApiContentBlock> {
     let mut result: Vec<ApiContentBlock> = Vec::new();
     // Inputs of server tool calls seen so far, so a downgraded result can name
-    // the query that produced it.
-    let mut native_call_inputs: std::collections::HashMap<String, Value> =
+    // the query that produced it. Raw replay inputs borrow the source blocks,
+    // while synthesized cross-provider inputs stay owned by this local map.
+    let mut native_call_inputs: std::collections::HashMap<String, std::borrow::Cow<'_, Value>> =
         std::collections::HashMap::new();
     for block in blocks {
         match block {
             ContentBlock::ProviderNative { provider, item } => {
                 use jcode_message_types::provider_native;
-                let display = provider_native::provider_native_display(provider, item);
-                if let Some(display) = &display
-                    && display.output.is_none()
-                    && let Some(input) = &display.input
-                {
-                    native_call_inputs.insert(display.id.clone(), input.clone());
-                }
-                let is_anthropic_block = provider == provider_native::PROVIDER_NATIVE_ANTHROPIC
+                // Replay raw blocks without constructing discarded result summaries.
+                // Call starts must still update the shared same-id map, including
+                // collisions with later cross-provider items.
+                let replay = native_replay
+                    && provider == provider_native::PROVIDER_NATIVE_ANTHROPIC
                     && item
                         .get("type")
                         .and_then(Value::as_str)
                         .is_some_and(provider_native::is_anthropic_server_tool_block);
-                if native_replay && is_anthropic_block {
+                if replay {
+                    if item.get("type").and_then(Value::as_str) == Some("server_tool_use")
+                        && let Some(id) = item.get("id").and_then(Value::as_str)
+                    {
+                        native_call_inputs.insert(
+                            id.to_string(),
+                            std::borrow::Cow::Borrowed(item.get("input").unwrap_or(&Value::Null)),
+                        );
+                    }
                     result.push(ApiContentBlock::Raw(item.clone()));
-                } else if let Some(text) = provider_native::provider_native_text_fallback(
-                    provider,
-                    item,
-                    display
-                        .as_ref()
-                        .and_then(|display| native_call_inputs.get(&display.id)),
-                ) {
+                    continue;
+                }
+                let mut display = provider_native::provider_native_display(provider, item);
+                if let Some(display) = &mut display
+                    && display.output.is_none()
+                    && let Some(input) = display.input.take()
+                {
+                    native_call_inputs.insert(
+                        std::mem::take(&mut display.id),
+                        std::borrow::Cow::Owned(input),
+                    );
+                    // A call start has no fallback output. Its id and input can
+                    // move into the map instead of cloning an otherwise unused id.
+                    continue;
+                }
+                if let Some(display) = &display
+                    && let Some(text) = provider_native::provider_native_display_text_fallback(
+                        display,
+                        native_call_inputs
+                            .get(&display.id)
+                            .map(|input| input.as_ref()),
+                    )
+                {
                     result.push(ApiContentBlock::Text {
                         text,
                         cache_control: None,
@@ -525,69 +549,9 @@ pub fn format_content_blocks_with_native(
     result
 }
 
-/// Normalize a tool schema for Anthropic's `input_schema`.
-///
-/// Anthropic accepts JSON Schema combinators inside object properties but
-/// rejects `oneOf`/`anyOf`/`allOf` at the top level, and requires an object
-/// schema with a `properties` map. The subset and the rewrites live in
-/// `jcode-schema-dialect` so every provider shares one implementation and one
-/// set of regression tests.
-///
-/// Widening a top-level combiner loses the per-branch constraint, which is
-/// intended: runtime tool deserialization remains the authority on which
-/// combination is actually valid.
-fn anthropic_input_schema(schema: &Value) -> Value {
-    jcode_schema_dialect::normalize(schema, &jcode_schema_dialect::registry::ANTHROPIC)
-}
-
-/// Convert tool definitions to Anthropic API format.
-///
-/// Every provider and auth route advertises the same registry tools with the
-/// same schemas. OAuth (subscription) only renames a few tools to their
-/// Claude-Code builtin names (`bash` -> `Bash`, ...); the definition itself is
-/// never replaced. Hand-curated OAuth schemas drifted from the real tools and
-/// silently dropped options like `intent` (#706, #1223).
-pub fn format_tools(tools: &[ToolDefinition], is_oauth: bool, cache_ttl_1h: bool) -> Vec<ApiTool> {
-    let out = tools
-        .iter()
-        .map(|tool| ApiTool {
-            name: if is_oauth {
-                map_tool_name_for_oauth(&tool.name)
-            } else {
-                tool.name.clone()
-            },
-            description: tool.description.clone(),
-            input_schema: anthropic_input_schema(&tool.input_schema),
-            cache_control: None,
-            defer_loading: tool.defer_loading,
-        })
-        .collect();
-    finish_tool_list(out, cache_ttl_1h)
-}
-
-/// Order eager tools before deferred ones and put the prompt-cache breakpoint
-/// on the last eager tool.
-///
-/// Deferred tools stay out of the cached system-prompt prefix, so they must
-/// neither carry `cache_control` (the API rejects that with a 400) nor sit
-/// between cached tools, where adding or removing one would shift the prefix.
-/// The API also requires at least one non-deferred tool, so a list of only
-/// deferred tools is sent eagerly instead.
-fn finish_tool_list(tools: Vec<ApiTool>, cache_ttl_1h: bool) -> Vec<ApiTool> {
-    let (mut out, mut deferred): (Vec<ApiTool>, Vec<ApiTool>) =
-        tools.into_iter().partition(|tool| !tool.defer_loading);
-    if out.is_empty() {
-        for tool in &mut deferred {
-            tool.defer_loading = false;
-        }
-        std::mem::swap(&mut out, &mut deferred);
-    }
-    if let Some(last) = out.last_mut() {
-        last.cache_control = Some(CacheControlParam::ephemeral(cache_ttl_1h));
-    }
-    out.extend(deferred);
-    out
-}
+#[path = "lib_tool_schema.rs"]
+mod tool_schema;
+pub use tool_schema::format_tools;
 
 #[derive(Serialize, Clone)]
 pub struct ApiRequest {
@@ -944,306 +908,8 @@ pub fn request_tools(custom: Vec<ApiTool>, server: Vec<Value>) -> Option<Vec<Api
 }
 
 #[cfg(test)]
-mod cache_prefix_invariant_tests {
-    //! Deterministic proof that injecting a trailing memory message can never move
-    //! the Anthropic prefix-cache breakpoints off the stable assistant prefix.
-    //!
-    //! Anthropic caching is strict-prefix: a `cache_control` breakpoint caches every
-    //! token up to and including the block it sits on. `add_message_cache_breakpoint`
-    //! always anchors the two breakpoints on the two most recent *assistant* messages.
-    //! Memory is injected by the agent as a trailing *user* message (see
-    //! `turn_loops.rs` / `turn_streaming_mpsc.rs`). Therefore the breakpoint anchors,
-    //! and every token they cache, are identical with or without the memory suffix.
-    //! These tests pin that invariant so a refactor cannot silently break the cache.
-
-    use super::*;
-    use jcode_message_types::{ContentBlock, Message, Role};
-
-    fn text_msg(role: Role, text: &str) -> Message {
-        Message {
-            role,
-            content: vec![ContentBlock::Text {
-                text: text.to_string(),
-                cache_control: None,
-            }],
-            timestamp: None,
-            tool_duration_ms: None,
-        }
-    }
-
-    /// A realistic warm conversation: user/assistant turns ending on a user message.
-    fn base_conversation() -> Vec<Message> {
-        vec![
-            text_msg(Role::User, "Q1"),
-            text_msg(Role::Assistant, "A1"),
-            text_msg(Role::User, "Q2"),
-            text_msg(Role::Assistant, "A2"),
-            text_msg(Role::User, "Q3"),
-        ]
-    }
-
-    /// Returns the indices of ApiMessages that carry a cache_control breakpoint,
-    /// paired with the role of that message.
-    fn breakpoint_anchors(messages: &[ApiMessage]) -> Vec<(usize, String)> {
-        messages
-            .iter()
-            .enumerate()
-            .filter_map(|(i, msg)| {
-                let has_bp = msg.content.iter().any(|block| {
-                    matches!(
-                        block,
-                        ApiContentBlock::Text {
-                            cache_control: Some(_),
-                            ..
-                        } | ApiContentBlock::ToolUse {
-                            cache_control: Some(_),
-                            ..
-                        }
-                    )
-                });
-                has_bp.then(|| (i, msg.role.clone()))
-            })
-            .collect()
-    }
-
-    /// Serialize only the prefix up to and including the last breakpoint. This is the
-    /// exact span Anthropic caches; if it is byte-identical across two requests, the
-    /// cache is guaranteed to be reused.
-    fn cached_prefix_json(messages: &[ApiMessage]) -> String {
-        let last_bp = breakpoint_anchors(messages)
-            .last()
-            .map(|(idx, _)| *idx)
-            .expect("expected at least one cache breakpoint");
-        serde_json::to_string(&messages[..=last_bp]).expect("serialize cached prefix")
-    }
-
-    fn formatted_with_breakpoints(messages: &[Message]) -> Vec<ApiMessage> {
-        let mut api = format_messages(messages, false);
-        add_message_cache_breakpoint(&mut api, false);
-        api
-    }
-
-    #[test]
-    fn breakpoints_anchor_on_assistant_messages_only() {
-        let api = formatted_with_breakpoints(&base_conversation());
-        let anchors = breakpoint_anchors(&api);
-        assert!(!anchors.is_empty(), "expected breakpoints to be placed");
-        for (idx, role) in &anchors {
-            assert_eq!(
-                role, "assistant",
-                "breakpoint at message {idx} must be on an assistant message, got {role}"
-            );
-        }
-    }
-
-    #[test]
-    fn trailing_memory_message_does_not_move_breakpoints() {
-        let base = base_conversation();
-        let mut with_memory = base.clone();
-        with_memory.push(text_msg(
-            Role::User,
-            "<memory>relevant recall injected for this turn</memory>",
-        ));
-
-        let base_api = formatted_with_breakpoints(&base);
-        let mem_api = formatted_with_breakpoints(&with_memory);
-
-        let base_anchors = breakpoint_anchors(&base_api);
-        let mem_anchors = breakpoint_anchors(&mem_api);
-
-        assert_eq!(
-            base_anchors, mem_anchors,
-            "memory suffix moved the cache breakpoints: {base_anchors:?} -> {mem_anchors:?}"
-        );
-    }
-
-    #[test]
-    fn cached_prefix_is_byte_identical_with_and_without_memory() {
-        let base = base_conversation();
-        let mut with_memory = base.clone();
-        with_memory.push(text_msg(
-            Role::User,
-            "<memory>turn-specific recall</memory>",
-        ));
-
-        let base_prefix = cached_prefix_json(&formatted_with_breakpoints(&base));
-        let mem_prefix = cached_prefix_json(&formatted_with_breakpoints(&with_memory));
-
-        assert_eq!(
-            base_prefix, mem_prefix,
-            "the cached prefix span differs once memory is appended; cache would be invalidated"
-        );
-    }
-
-    #[test]
-    fn different_memory_each_turn_keeps_identical_cached_prefix() {
-        // The memory content changes every turn. Because it is a trailing user message
-        // placed *after* the newest assistant breakpoint, the cached prefix must remain
-        // identical regardless of what memory is injected.
-        let base = base_conversation();
-        let cached = cached_prefix_json(&formatted_with_breakpoints(&base));
-
-        for memory in [
-            "<memory>recall A</memory>",
-            "<memory>completely different recall B with more text</memory>",
-            "",
-        ] {
-            let mut msgs = base.clone();
-            if !memory.is_empty() {
-                msgs.push(text_msg(Role::User, memory));
-            }
-            let candidate = cached_prefix_json(&formatted_with_breakpoints(&msgs));
-            assert_eq!(
-                cached, candidate,
-                "memory variant {memory:?} changed the cached prefix span"
-            );
-        }
-    }
-
-    fn tool_def(name: &str) -> ToolDefinition {
-        ToolDefinition {
-            name: name.to_string(),
-            description: format!("{name} description"),
-            input_schema: json!({"type":"object","properties":{}}),
-            defer_loading: false,
-        }
-    }
-
-    #[test]
-    fn format_tools_removes_top_level_combinators_for_anthropic_api() {
-        let tool = ToolDefinition {
-            name: "custom".to_string(),
-            description: "schema compatibility regression".to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "action": {"type": "string"},
-                    "nested_union": {
-                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]
-                    }
-                },
-                "required": ["action"],
-                "oneOf": [
-                    {"type": "object", "properties": {"label": {"type": "string"}}},
-                    {"type": "object", "properties": {"task_id": {"type": "string"}}}
-                ],
-                "allOf": [
-                    {"type": "object", "properties": {"intent": {"type": "string"}}, "required": ["intent"]}
-                ]
-            }),
-            defer_loading: false,
-        };
-
-        let formatted = format_tools(&[tool], false, false);
-        let schema = &formatted[0].input_schema;
-        for keyword in ["oneOf", "anyOf", "allOf"] {
-            assert!(
-                schema.get(keyword).is_none(),
-                "Anthropic rejects top-level {keyword}: {schema}"
-            );
-        }
-        for property in ["action", "nested_union", "label", "task_id", "intent"] {
-            assert!(
-                schema["properties"].get(property).is_some(),
-                "missing merged property {property}: {schema}"
-            );
-        }
-        assert!(
-            schema["properties"]["nested_union"].get("anyOf").is_some(),
-            "nested combinators remain supported and should not be flattened"
-        );
-        assert_eq!(schema["required"], json!(["action", "intent"]));
-    }
-
-    #[test]
-    fn oauth_format_tools_keeps_full_custom_toolset() {
-        // Registry includes builtins (remapped) plus extra tools that must survive.
-        let registry = vec![
-            tool_def("bash"),
-            tool_def("read"),
-            tool_def("write"),
-            tool_def("edit"),
-            tool_def("glob"),
-            tool_def("grep"),
-            tool_def("subagent"),
-            tool_def("websearch"),
-            tool_def("webfetch"),
-            tool_def("browser"),
-            tool_def("codesearch"),
-            tool_def("memory"),
-        ];
-
-        let formatted = format_tools(&registry, true, false);
-        let names: Vec<&str> = formatted.iter().map(|t| t.name.as_str()).collect();
-
-        // Builtins are present under their own Jcode names (no Claude Code rename).
-        for builtin in ["bash", "read", "subagent", "write", "edit", "glob", "grep"] {
-            assert!(
-                names.contains(&builtin),
-                "missing builtin {builtin} in {names:?}"
-            );
-        }
-        // The previously-dropped custom tools are now forwarded.
-        for custom in ["websearch", "webfetch", "browser", "codesearch", "memory"] {
-            assert!(
-                names.contains(&custom),
-                "custom tool {custom} was dropped on OAuth; got {names:?}"
-            );
-        }
-        // No duplicates from the registry.
-        assert_eq!(names.iter().filter(|n| **n == "subagent").count(), 1);
-        assert_eq!(names.iter().filter(|n| **n == "bash").count(), 1);
-        assert_eq!(names.iter().filter(|n| **n == "read").count(), 1);
-        for legacy in ["Bash", "Read", "Agent"] {
-            assert!(
-                !names.contains(&legacy),
-                "legacy Claude Code name {legacy} sent"
-            );
-        }
-    }
-
-    #[test]
-    fn oauth_format_tools_drops_builtins_missing_from_registry() {
-        // subagent and glob no longer exist in the registry, so the curated
-        // Agent/Glob builtins must not be advertised (see #572).
-        let registry = vec![
-            tool_def("bash"),
-            tool_def("read"),
-            tool_def("write"),
-            tool_def("edit"),
-            tool_def("agentgrep"),
-        ];
-        let formatted = format_tools(&registry, true, false);
-        let names: Vec<&str> = formatted.iter().map(|t| t.name.as_str()).collect();
-
-        for ghost in ["Agent", "Glob", "Grep", "Skill", "subagent", "glob", "grep"] {
-            assert!(
-                !names.contains(&ghost),
-                "advertised ghost builtin {ghost} without a backing registry tool: {names:?}"
-            );
-        }
-        for present in ["bash", "read", "write", "edit", "agentgrep"] {
-            assert!(names.contains(&present), "missing {present} in {names:?}");
-        }
-    }
-
-    #[test]
-    fn oauth_format_tools_places_single_cache_breakpoint_on_last_tool() {
-        let registry = vec![tool_def("bash"), tool_def("websearch")];
-        let formatted = format_tools(&registry, true, false);
-        let with_cache: Vec<&str> = formatted
-            .iter()
-            .filter(|t| t.cache_control.is_some())
-            .map(|t| t.name.as_str())
-            .collect();
-        assert_eq!(with_cache.len(), 1, "expected exactly one cache breakpoint");
-        assert_eq!(
-            formatted.last().map(|t| t.name.as_str()),
-            with_cache.first().copied(),
-            "cache breakpoint must be on the final tool"
-        );
-    }
-}
+#[path = "cache_prefix_invariant_tests.rs"]
+mod cache_prefix_invariant_tests;
 
 #[cfg(test)]
 #[path = "oauth_tool_schema_tests.rs"]
@@ -1268,3 +934,10 @@ mod native_web_search_repair_tests;
 #[cfg(test)]
 #[path = "deferred_tools_tests.rs"]
 mod deferred_tools_tests;
+
+#[cfg(test)]
+mod native_display_accepted;
+#[cfg(test)]
+mod native_display_legacy;
+#[cfg(test)]
+mod native_display_probe;

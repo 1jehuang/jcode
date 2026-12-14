@@ -159,7 +159,7 @@ mod tests {
     async fn terminal_usage_recorded_once_before_delivery() {
         let _lock = jcode_base::storage::lock_test_env();
         let temp = tempfile::tempdir().unwrap();
-        let old = std::env::var_os("JCODE_HOME");
+        let old = jcode_env::var_os("JCODE_HOME");
         jcode_base::env::set_var("JCODE_HOME", temp.path());
         let mut recorder = OAuthUsageRecorder {
             label: Some("captured".into()),

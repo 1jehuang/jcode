@@ -96,11 +96,11 @@ pub fn save_api_key(key: &str) -> Result<()> {
 }
 
 fn gemini_client_id() -> String {
-    std::env::var(GEMINI_CLIENT_ID_ENV).unwrap_or_else(|_| GEMINI_CLIENT_ID.to_string())
+    jcode_env::var(GEMINI_CLIENT_ID_ENV).unwrap_or_else(|_| GEMINI_CLIENT_ID.to_string())
 }
 
 fn gemini_client_secret() -> String {
-    std::env::var(GEMINI_CLIENT_SECRET_ENV).unwrap_or_else(|_| GEMINI_CLIENT_SECRET.to_string())
+    jcode_env::var(GEMINI_CLIENT_SECRET_ENV).unwrap_or_else(|_| GEMINI_CLIENT_SECRET.to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,7 +167,7 @@ struct GeminiCliOAuthCredentials {
 /// 3. `npx @google/gemini-cli`
 pub fn gemini_cli_command() -> GeminiCliCommand {
     resolve_gemini_cli_command_with(
-        std::env::var("JCODE_GEMINI_CLI_PATH").ok().as_deref(),
+        jcode_env::var("JCODE_GEMINI_CLI_PATH").ok().as_deref(),
         super::command_exists,
     )
 }
@@ -505,14 +505,14 @@ pub async fn exchange_callback_code(
     Ok(tokens)
 }
 
-async fn exchange_authorization_code(
+fn authorization_code_request(
+    client: &reqwest::Client,
+    client_id: String,
+    client_secret: String,
     code: &str,
     verifier: Option<&str>,
     redirect_uri: &str,
-) -> Result<GeminiTokens> {
-    let client_id = gemini_client_id();
-    let client_secret = gemini_client_secret();
-    let client = crate::provider::shared_http_client();
+) -> reqwest::RequestBuilder {
     let mut form = vec![
         ("grant_type", "authorization_code".to_string()),
         ("client_id", client_id),
@@ -523,12 +523,30 @@ async fn exchange_authorization_code(
     if let Some(verifier) = verifier {
         form.push(("code_verifier", verifier.to_string()));
     }
-    let resp = client
-        .post(GOOGLE_TOKEN_URL)
-        .form(&form)
-        .send()
-        .await
-        .context("Failed to exchange Gemini authorization code")?;
+    let request = client.post(GOOGLE_TOKEN_URL).form(&form);
+    // reqwest serializes the form eagerly. Release its owned source strings
+    // before the request can wait on network I/O.
+    drop(form);
+    request
+}
+
+async fn exchange_authorization_code(
+    code: &str,
+    verifier: Option<&str>,
+    redirect_uri: &str,
+) -> Result<GeminiTokens> {
+    let client = crate::provider::shared_http_client();
+    let resp = authorization_code_request(
+        &client,
+        gemini_client_id(),
+        gemini_client_secret(),
+        code,
+        verifier,
+        redirect_uri,
+    )
+    .send()
+    .await
+    .context("Failed to exchange Gemini authorization code")?;
 
     if !resp.status().is_success() {
         let body = crate::util::http_error_body(resp, "HTTP error").await;
@@ -684,3 +702,73 @@ fn parse_command_spec(raw: &str) -> Option<Vec<String>> {
 #[cfg(test)]
 #[path = "gemini_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod authorization_code_request_tests {
+    use super::*;
+
+    #[test]
+    fn serialized_exchange_survives_source_release() {
+        for verifier in [None, Some("verifier +/&=")] {
+            let builder = {
+                let client = reqwest::Client::new();
+                let code = String::from(" \tcode +/&=\n");
+                let redirect = String::from("http://localhost/callback?x=1&y=2");
+                let verifier = verifier.map(str::to_owned);
+                authorization_code_request(
+                    &client,
+                    "test-client +".to_owned(),
+                    "test-secret &=+".to_owned(),
+                    &code,
+                    verifier.as_deref(),
+                    &redirect,
+                )
+            };
+            // Build only after the helper's form and all caller inputs are gone.
+            // No request is sent and no credentials or environment are read.
+            let request = builder.build().unwrap();
+            assert_eq!(request.method(), reqwest::Method::POST);
+            assert_eq!(request.url().as_str(), GOOGLE_TOKEN_URL);
+            assert_eq!(
+                request.headers()[reqwest::header::CONTENT_TYPE],
+                "application/x-www-form-urlencoded"
+            );
+            let mut expected = String::from(
+                "grant_type=authorization_code&client_id=test-client+%2B&client_secret=test-secret+%26%3D%2B&code=code+%2B%2F%26%3D&redirect_uri=http%3A%2F%2Flocalhost%2Fcallback%3Fx%3D1%26y%3D2",
+            );
+            if verifier.is_some() {
+                expected.push_str("&code_verifier=verifier+%2B%2F%26%3D");
+            }
+            assert_eq!(
+                request.body().unwrap().as_bytes().unwrap(),
+                expected.as_bytes()
+            );
+        }
+    }
+}
+
+/// A fresh Google id token for the stored Gemini login, for proving its email
+/// to the Jcode account service. Refreshes (Google does not rotate refresh
+/// tokens for this grant, but a rotated one is saved anyway).
+pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
+    let tokens = load_tokens()?;
+    let refreshed = crate::auth::google_oauth::refresh_access_token(
+        "Gemini",
+        &gemini_client_id(),
+        &gemini_client_secret(),
+        &tokens.refresh_token,
+        None,
+    )
+    .await?;
+    let id_token = refreshed
+        .id_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("Gemini refresh returned no id token"))?;
+    save_tokens(&GeminiTokens {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at_ms,
+        email: tokens.email.clone(),
+    })?;
+    Ok((tokens.email, id_token))
+}

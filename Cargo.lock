@@ -68,7 +68,7 @@ dependencies = [
 [[package]]
 name = "agentgrep"
 version = "0.2.0"
-source = "git+https://github.com/1jehuang/agentgrep.git?tag=v0.2.0#a2c52bbfea9fbcf1d7e89d74ef607c6d1fb4ba14"
+source = "git+https://github.com/1jehuang/agentgrep.git?rev=ff7ba82913f4c3a1d69062767d7661de7de80e4b#ff7ba82913f4c3a1d69062767d7661de7de80e4b"
 dependencies = [
  "clap",
  "globset",
@@ -198,9 +198,9 @@ dependencies = [
 
 [[package]]
 name = "anyhow"
-version = "1.0.100"
+version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a23eb6b1614318a8071c9b2521f36b424b2c83db5eb3a0fead4a6c0809af6e61"
+checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "anymap3"
@@ -233,7 +233,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.60.2",
+ "windows-sys 0.59.0",
  "x11rb",
 ]
 
@@ -1294,6 +1294,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cassowary"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df8670b8c7b9dae1793364eafadf7239c40d669904660c5960d74cfd80b46a53"
+
+[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1513,6 +1519,20 @@ dependencies = [
 
 [[package]]
 name = "compact_str"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fd622ebbb56a5b2ccb651b32b911cdeb2a9b4b11776b2473bf26a26a286244e"
+dependencies = [
+ "castaway",
+ "cfg-if",
+ "itoa",
+ "rustversion",
+ "ryu",
+ "static_assertions",
+]
+
+[[package]]
+name = "compact_str"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3fdb1325a1cece981e8a296ab8f0f9b63ae357bd0784a9faaf548cc7b480707a"
@@ -1569,9 +1589,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "percent-encoding",
  "time",
@@ -1767,6 +1787,22 @@ checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
 
 [[package]]
 name = "crossterm"
+version = "0.28.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "829d955a0bb380ef178a640b91779e3987da38c9aea133b20614cfed8cdea9c6"
+dependencies = [
+ "bitflags 2.10.0",
+ "crossterm_winapi",
+ "mio",
+ "parking_lot",
+ "rustix 0.38.44",
+ "signal-hook",
+ "signal-hook-mio",
+ "winapi",
+]
+
+[[package]]
+name = "crossterm"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b"
@@ -1868,9 +1904,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -2221,9 +2257,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -2290,11 +2326,11 @@ dependencies = [
 
 [[package]]
 name = "email-encoding"
-version = "0.4.1"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9298e6504d9b9e780ed3f7dfd43a61be8cd0e09eb07f7706a945b0072b6670b6"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "memchr",
 ]
 
@@ -2379,7 +2415,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2414,11 +2450,10 @@ dependencies = [
 
 [[package]]
 name = "event-listener"
-version = "5.4.1"
+version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e13b66accf52311f30a0db42147dadea9850cb48cd070028831ae5f5d4b856ab"
+checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
- "concurrent-queue",
  "parking",
  "pin-project-lite",
 ]
@@ -2681,9 +2716,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -2855,7 +2890,7 @@ version = "0.2.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfe4fbac503b8d1f88e6676011885f34b7174f46e59956bba534ba83abded4df"
 dependencies = [
- "unicode-width",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -3001,19 +3036,12 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.14.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
-dependencies = [
- "ahash",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -3043,11 +3071,11 @@ dependencies = [
 
 [[package]]
 name = "hashlink"
-version = "0.9.1"
+version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ba4ff7128dee98c7dc9794b6a411377e1404dba1c97deb8d1a55297bd25d8af"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.14.5",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -3415,6 +3443,9 @@ checksum = "e6506c6c10786659413faa717ceebcb8f70731c0a60cbae39795fdf114519c1a"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
+ "image-webp",
  "moxcms",
  "num-traits",
  "png 0.18.1",
@@ -3595,7 +3626,7 @@ checksum = "92ecc6618181def0457392ccd0ee51198e065e016d1d527a7ac1b6dc7c1f09d2"
 
 [[package]]
 name = "jcode"
-version = "0.99.1"
+version = "1.8.0"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3603,14 +3634,14 @@ dependencies = [
  "block2",
  "chrono",
  "clap",
- "crossterm",
- "dirs",
+ "crossterm 0.29.0",
  "futures",
  "global-hotkey",
  "hex",
  "jcode-build-meta",
  "jcode-companion",
  "jcode-docs-data",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-harness-api-server",
  "jcode-provider-anthropic-runtime",
@@ -3624,6 +3655,7 @@ dependencies = [
  "jcode-provider-openai-runtime",
  "jcode-provider-openrouter-runtime",
  "jcode-selfdev-types",
+ "jcode-sys",
  "jcode-terminal-prompt",
  "jcode-tui",
  "jcode-tui-session-picker",
@@ -3635,7 +3667,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "open",
- "ratatui",
+ "ratatui 0.30.0",
  "reqwest 0.12.28",
  "rustls",
  "serde",
@@ -3647,7 +3679,7 @@ dependencies = [
  "tokio-stream",
  "tokio-tungstenite",
  "toml",
- "unicode-width",
+ "unicode-width 0.2.0",
  "uuid",
  "windows-sys 0.59.0",
 ]
@@ -3659,6 +3691,10 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
 ]
+
+[[package]]
+name = "jcode-alloc-counter"
+version = "0.1.0"
 
 [[package]]
 name = "jcode-ambient-types"
@@ -3679,11 +3715,11 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "core-graphics",
- "dirs",
  "flate2",
  "futures",
  "global-hotkey",
  "jcode-agent-runtime",
+ "jcode-alloc-counter",
  "jcode-ambient-types",
  "jcode-applet-types",
  "jcode-base",
@@ -3692,8 +3728,8 @@ dependencies = [
  "jcode-codemode",
  "jcode-command-risk",
  "jcode-core",
- "jcode-desktop-open",
  "jcode-docs-data",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-import-core",
  "jcode-message-types",
@@ -3702,12 +3738,16 @@ dependencies = [
  "jcode-pdf",
  "jcode-plan",
  "jcode-productivity-core",
+ "jcode-provider-anthropic-runtime",
  "jcode-provider-core",
+ "jcode-provider-openai-runtime",
  "jcode-schema-dialect",
  "jcode-selfdev-types",
+ "jcode-serverless",
  "jcode-session-types",
  "jcode-setup-hints",
  "jcode-swarm-core",
+ "jcode-sys",
  "jcode-task-types",
  "jcode-tool-core",
  "jcode-tool-types",
@@ -3720,15 +3760,18 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "socket2",
  "tar",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "toml",
  "url",
  "urlencoding",
  "uuid",
+ "webpki-roots",
  "windows-sys 0.59.0",
 ]
 
@@ -3770,6 +3813,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "bytes",
  "chrono",
  "dirs",
  "flate2",
@@ -3778,6 +3822,7 @@ dependencies = [
  "hex",
  "image",
  "jcode-agent-runtime",
+ "jcode-alloc-counter",
  "jcode-applet-types",
  "jcode-auth-types",
  "jcode-azure-auth",
@@ -3788,6 +3833,7 @@ dependencies = [
  "jcode-config-types",
  "jcode-core",
  "jcode-embedding",
+ "jcode-env",
  "jcode-gateway-types",
  "jcode-import-core",
  "jcode-logging",
@@ -3810,6 +3856,7 @@ dependencies = [
  "jcode-session-types",
  "jcode-side-panel-types",
  "jcode-storage",
+ "jcode-sys",
  "jcode-task-types",
  "jcode-telemetry-core",
  "jcode-terminal-image",
@@ -3855,6 +3902,9 @@ dependencies = [
 [[package]]
 name = "jcode-build-meta"
 version = "0.1.0"
+dependencies = [
+ "jcode-env",
+]
 
 [[package]]
 name = "jcode-build-support"
@@ -3863,6 +3913,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "jcode-core",
+ "jcode-env",
  "jcode-selfdev-types",
  "jcode-storage",
  "serde",
@@ -3884,6 +3935,7 @@ dependencies = [
 name = "jcode-command-risk"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "tempfile",
 ]
 
@@ -3902,14 +3954,16 @@ dependencies = [
  "anyhow",
  "async-io",
  "jcode-base",
+ "jcode-build-support",
  "jcode-desktop-open",
+ "jcode-env",
+ "jcode-sys",
  "jcode-transport",
  "jcode-voice",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3925,11 +3979,12 @@ name = "jcode-core"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-env",
+ "jcode-sys",
  "libc",
  "rand 0.9.3",
  "unicode-properties",
  "unicode-segmentation",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3937,6 +3992,8 @@ name = "jcode-desktop-open"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jcode-env",
+ "jcode-sys",
  "libc",
  "open",
  "serde",
@@ -3954,10 +4011,19 @@ name = "jcode-embedding"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jcode-env",
  "reqwest 0.12.28",
  "tokenizers",
  "tract-hir",
  "tract-onnx",
+]
+
+[[package]]
+name = "jcode-env"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "tokio",
 ]
 
 [[package]]
@@ -3976,6 +4042,7 @@ name = "jcode-harness-api"
 version = "0.1.0"
 dependencies = [
  "jcode-applet-types",
+ "jcode-env",
  "jcode-session-types",
  "jcode-side-panel-types",
  "jcode-todo-policy",
@@ -3991,8 +4058,10 @@ dependencies = [
  "anyhow",
  "jcode-background-types",
  "jcode-base",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-session-types",
+ "jcode-sys",
  "jcode-todo-policy",
  "jcode-transport",
  "libc",
@@ -4020,6 +4089,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "jcode-core",
+ "jcode-env",
  "jcode-storage",
  "serde_json",
  "tokio",
@@ -4040,6 +4110,7 @@ name = "jcode-message-types"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-alloc-counter",
  "serde",
  "serde_json",
 ]
@@ -4120,6 +4191,8 @@ dependencies = [
 name = "jcode-provider-anthropic"
 version = "0.1.0"
 dependencies = [
+ "jcode-alloc-counter",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
@@ -4137,6 +4210,7 @@ dependencies = [
  "chrono",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-anthropic",
  "jcode-provider-core",
@@ -4154,6 +4228,7 @@ name = "jcode-provider-antigravity"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-env",
  "jcode-provider-gemini",
  "jcode-schema-dialect",
  "serde",
@@ -4166,19 +4241,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "chrono",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-antigravity",
  "jcode-provider-core",
- "jcode-provider-gemini",
- "jcode-schema-dialect",
- "reqwest 0.12.28",
  "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
- "uuid",
 ]
 
 [[package]]
@@ -4198,6 +4269,7 @@ dependencies = [
  "chrono",
  "futures",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
@@ -4227,14 +4299,15 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dirs",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-copilot",
  "jcode-provider-core",
  "jcode-provider-openai",
  "reqwest 0.12.28",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4252,6 +4325,9 @@ dependencies = [
  "flate2",
  "futures",
  "httpdate",
+ "jcode-agent-runtime",
+ "jcode-alloc-counter",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
@@ -4278,6 +4354,7 @@ dependencies = [
  "h2",
  "http 1.4.0",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-core",
  "reqwest 0.12.28",
@@ -4298,6 +4375,7 @@ dependencies = [
  "anyhow",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-provider-anthropic-runtime",
  "jcode-provider-antigravity-runtime",
  "jcode-provider-copilot-runtime",
@@ -4318,6 +4396,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-provider-metadata",
  "jcode-storage",
@@ -4329,6 +4408,7 @@ name = "jcode-provider-gemini"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jcode-env",
  "jcode-message-types",
  "jcode-schema-dialect",
  "serde",
@@ -4341,8 +4421,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bytes",
  "chrono",
+ "jcode-alloc-counter",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-anthropic",
  "jcode-provider-antigravity",
@@ -4371,6 +4454,7 @@ dependencies = [
  "jcode-message-types",
  "jcode-provider-core",
  "jcode-provider-openrouter-runtime",
+ "serde_json",
  "tokio",
 ]
 
@@ -4389,6 +4473,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "jcode-alloc-counter",
  "jcode-core",
  "jcode-logging",
  "jcode-message-types",
@@ -4406,9 +4491,10 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dirs",
  "futures",
+ "jcode-alloc-counter",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-core",
  "jcode-provider-openai",
@@ -4430,9 +4516,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
- "dirs",
  "futures",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
@@ -4450,6 +4536,7 @@ dependencies = [
  "bytes",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-message-types",
  "jcode-provider-core",
  "jcode-provider-metadata",
@@ -4471,14 +4558,14 @@ version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
  "serde",
- "unicode-width",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
 name = "jcode-schema-dialect"
 version = "0.1.0"
 dependencies = [
- "dirs",
+ "jcode-env",
  "jcode-schema-dialect",
  "serde",
  "serde_json",
@@ -4491,9 +4578,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "jcode-applet-types",
+ "jcode-env",
  "jcode-harness-api",
  "jcode-logging",
  "jcode-provider-metadata",
+ "jcode-sys",
  "jcode-todo-policy",
  "jcode-transport",
  "jsonschema",
@@ -4516,9 +4605,49 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "jcode-env",
  "serde",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "jcode-serverless"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "hex",
+ "jcode-build-meta",
+ "jcode-env",
+ "jcode-provider-core",
+ "reqwest 0.12.28",
+ "rustix 1.1.3",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "unicode-general-category",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "jcode-serverless-tui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "crossterm 0.28.1",
+ "jcode-env",
+ "jcode-provider-metadata",
+ "jcode-serverless",
+ "ratatui 0.29.0",
+ "semver",
+ "serde_json",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -4526,7 +4655,9 @@ name = "jcode-session-types"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "jcode-alloc-counter",
  "jcode-message-types",
+ "jcode-sys",
  "memchr",
  "serde",
 ]
@@ -4536,19 +4667,19 @@ name = "jcode-setup-hints"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "global-hotkey",
  "jcode-build-meta",
  "jcode-config-types",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-storage",
+ "jcode-sys",
  "jcode-terminal-launch",
  "serde",
  "serde_json",
  "tempfile",
  "toml",
- "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4563,9 +4694,9 @@ name = "jcode-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
  "jcode-core",
- "libc",
+ "jcode-env",
+ "jcode-sys",
  "rand 0.9.3",
  "serde",
  "serde_json",
@@ -4578,6 +4709,15 @@ version = "0.1.0"
 dependencies = [
  "jcode-plan",
  "serde",
+]
+
+[[package]]
+name = "jcode-sys"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4597,6 +4737,7 @@ dependencies = [
  "chrono",
  "jcode-build-meta",
  "jcode-core",
+ "jcode-env",
  "jcode-logging",
  "jcode-provider-core",
  "jcode-selfdev-types",
@@ -4616,7 +4757,8 @@ name = "jcode-terminal-image"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "crossterm",
+ "crossterm 0.29.0",
+ "jcode-env",
 ]
 
 [[package]]
@@ -4624,7 +4766,7 @@ name = "jcode-terminal-launch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "dirs",
+ "jcode-env",
 ]
 
 [[package]]
@@ -4632,7 +4774,8 @@ name = "jcode-terminal-prompt"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "crossterm",
+ "crossterm 0.29.0",
+ "jcode-env",
  "libc",
  "qrcode",
 ]
@@ -4675,6 +4818,7 @@ name = "jcode-transport"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "jcode-sys",
  "sha2 0.10.9",
  "tokio",
  "windows-sys 0.59.0",
@@ -4689,22 +4833,25 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
- "crossterm",
- "dirs",
+ "clap",
+ "crossterm 0.29.0",
  "futures",
  "global-hotkey",
  "hex",
  "image",
  "jcode-app-core",
  "jcode-build-meta",
+ "jcode-companion",
  "jcode-config-types",
  "jcode-core",
+ "jcode-env",
  "jcode-fuzzy",
  "jcode-logging",
  "jcode-productivity-core",
  "jcode-provider-core",
  "jcode-selfdev-types",
  "jcode-session-types",
+ "jcode-sys",
  "jcode-terminal-image",
  "jcode-terminal-prompt",
  "jcode-tui-account-picker",
@@ -4725,7 +4872,7 @@ dependencies = [
  "libc",
  "open",
  "rand 0.9.3",
- "ratatui",
+ "ratatui 0.30.0",
  "regex",
  "serde",
  "serde_json",
@@ -4735,7 +4882,7 @@ dependencies = [
  "terminal-colorsaurus",
  "tokio",
  "unicode-segmentation",
- "unicode-width",
+ "unicode-width 0.2.0",
  "url",
  "urlencoding",
 ]
@@ -4745,8 +4892,8 @@ name = "jcode-tui-account-picker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "crossterm",
- "ratatui",
+ "crossterm 0.29.0",
+ "ratatui 0.30.0",
  "serde",
  "serde_json",
 ]
@@ -4759,7 +4906,7 @@ version = "0.1.0"
 name = "jcode-tui-core"
 version = "0.1.0"
 dependencies = [
- "crossterm",
+ "crossterm 0.29.0",
  "jcode-memory-types",
  "serde",
 ]
@@ -4768,19 +4915,20 @@ dependencies = [
 name = "jcode-tui-markdown"
 version = "0.1.0"
 dependencies = [
- "dirs",
  "image",
+ "jcode-env",
  "jcode-render-core",
  "jcode-tui-mermaid",
  "jcode-tui-workspace",
  "mdwright-latex",
  "pulldown-cmark",
- "ratatui",
+ "ratatui 0.30.0",
  "serde",
  "serde_json",
  "syntect",
  "tempfile",
- "unicode-width",
+ "two-face",
+ "unicode-width 0.2.0",
  "wait-timeout",
 ]
 
@@ -4790,13 +4938,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "crossterm",
- "dirs",
+ "crossterm 0.29.0",
  "image",
+ "jcode-env",
  "jcode-plan",
  "jcode-tui-workspace",
  "mermaid-rs-renderer",
- "ratatui",
+ "ratatui 0.30.0",
  "ratatui-image",
  "resvg 0.46.0",
  "serde",
@@ -4813,7 +4961,8 @@ dependencies = [
  "jcode-message-types",
  "jcode-session-types",
  "jcode-tui-markdown",
- "ratatui",
+ "ratatui 0.30.0",
+ "serde",
  "serde_json",
 ]
 
@@ -4823,11 +4972,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "crossterm",
+ "crossterm 0.29.0",
  "jcode-base",
  "jcode-core",
  "jcode-tui-style",
- "ratatui",
+ "ratatui 0.30.0",
  "serde_json",
 ]
 
@@ -4837,8 +4986,8 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "jcode-tui-style",
- "ratatui",
- "unicode-width",
+ "ratatui 0.30.0",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -4855,8 +5004,9 @@ dependencies = [
 name = "jcode-tui-style"
 version = "0.1.0"
 dependencies = [
+ "jcode-env",
  "jcode-logging",
- "ratatui",
+ "ratatui 0.30.0",
 ]
 
 [[package]]
@@ -4865,7 +5015,7 @@ version = "0.1.0"
 dependencies = [
  "jcode-logging",
  "serde_json",
- "unicode-width",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -4874,9 +5024,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "crossterm",
+ "crossterm 0.29.0",
  "jcode-usage-types",
- "ratatui",
+ "ratatui 0.30.0",
  "serde",
  "serde_json",
 ]
@@ -4885,9 +5035,9 @@ dependencies = [
 name = "jcode-tui-visual-debug"
 version = "0.1.0"
 dependencies = [
- "dirs",
+ "jcode-env",
  "jcode-logging",
- "ratatui",
+ "ratatui 0.30.0",
  "regex",
  "serde",
  "serde_json",
@@ -4897,7 +5047,8 @@ dependencies = [
 name = "jcode-tui-workspace"
 version = "0.1.0"
 dependencies = [
- "ratatui",
+ "jcode-env",
+ "ratatui 0.30.0",
 ]
 
 [[package]]
@@ -4928,8 +5079,11 @@ dependencies = [
  "cpal",
  "futures",
  "jcode-base",
+ "jcode-env",
  "jcode-provider-env",
+ "jcode-sys",
  "libc",
+ "rand 0.9.3",
  "regex",
  "reqwest 0.12.28",
  "rustls",
@@ -5175,12 +5329,12 @@ checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
 name = "lettre"
-version = "0.11.22"
+version = "0.11.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0da65617f6cb926332d039cb578aad56178da86e128db6a1b09f4c94fa5b3349"
+checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "email-encoding",
  "email_address",
  "fastrand",
@@ -5235,9 +5389,9 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.30.1"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
  "cc",
  "pkg-config",
@@ -5353,6 +5507,15 @@ dependencies = [
 
 [[package]]
 name = "lru"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "234cf4f4a04dc1f57e24b96cc0cd600cf2af460d4161ac5ecdd0af8e1f3b2a38"
+dependencies = [
+ "hashbrown 0.15.5",
+]
+
+[[package]]
+name = "lru"
 version = "0.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a1dc47f592c06f33f8e3aea9591776ec7c9f9e4124778ff8a3c3b87159f7e593"
@@ -5450,7 +5613,7 @@ checksum = "8f0cbb1d26a0d205c963a29220d71e23133836ead2ac344896a86d95c204cfba"
 dependencies = [
  "logos",
  "unicode-normalization",
- "unicode-width",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -5558,9 +5721,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.1.1"
+version = "1.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a69bcab0ad47271a0234d9422b131806bf3968021e5dc9328caf2d4cd58557fc"
+checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
 dependencies = [
  "libc",
  "log",
@@ -6268,9 +6431,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -6939,9 +7102,9 @@ dependencies = [
 
 [[package]]
 name = "quinn-proto"
-version = "0.11.18"
+version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9746dbde176634f4f2f1faf2404e30a31b2bc1e9cafb5329c95d8177a18c9fc"
+checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -6962,16 +7125,16 @@ dependencies = [
 
 [[package]]
 name = "quinn-udp"
-version = "0.5.14"
+version = "0.5.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "addec6a0dcad8a8d96a771f815f0eaf55f9d1805756410b39f5fa81332574cbd"
+checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
 dependencies = [
  "cfg_aliases",
  "libc",
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.60.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7113,6 +7276,27 @@ checksum = "973443cf09a9c8656b574a866ab68dfa19f0867d0340648c7d2f6a71b8a8ea68"
 
 [[package]]
 name = "ratatui"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eabd94c2f37801c20583fc49dd5cd6b0ba68c716787c2dd6ed18571e1e63117b"
+dependencies = [
+ "bitflags 2.10.0",
+ "cassowary",
+ "compact_str 0.8.2",
+ "crossterm 0.28.1",
+ "indoc",
+ "instability",
+ "itertools 0.13.0",
+ "lru 0.12.5",
+ "paste",
+ "strum 0.26.3",
+ "unicode-segmentation",
+ "unicode-truncate 1.1.0",
+ "unicode-width 0.2.0",
+]
+
+[[package]]
+name = "ratatui"
 version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1ce67fb8ba4446454d1c8dbaeda0557ff5e94d39d5e5ed7f10a65eb4c8266bc"
@@ -7131,13 +7315,13 @@ version = "0.1.0"
 dependencies = [
  "anstyle",
  "bitflags 2.10.0",
- "compact_str",
+ "compact_str 0.9.0",
  "document-features",
  "hashbrown 0.16.1",
  "indoc",
  "itertools 0.14.0",
  "kasuari",
- "lru",
+ "lru 0.16.3",
  "palette",
  "pretty_assertions",
  "rstest",
@@ -7146,8 +7330,8 @@ dependencies = [
  "strum 0.27.2",
  "thiserror 2.0.19",
  "unicode-segmentation",
- "unicode-truncate",
- "unicode-width",
+ "unicode-truncate 2.0.1",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -7157,7 +7341,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "577c9b9f652b4c121fb25c6a391dd06406d3b092ba68827e6d2f09550edc54b3"
 dependencies = [
  "cfg-if",
- "crossterm",
+ "crossterm 0.29.0",
  "instability",
  "ratatui-core",
 ]
@@ -7172,7 +7356,7 @@ dependencies = [
  "icy_sixel",
  "image",
  "rand 0.8.6",
- "ratatui",
+ "ratatui 0.30.0",
  "rustix 0.38.44",
  "thiserror 1.0.69",
  "windows 0.58.0",
@@ -7216,7 +7400,7 @@ dependencies = [
  "strum 0.27.2",
  "time",
  "unicode-segmentation",
- "unicode-width",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -7570,6 +7754,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsqlite-vfs"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c51c9ae4df8a7fba42103df5c621fa3c37eccf3a3c650879e90fc48b11cc192c"
+dependencies = [
+ "hashbrown 0.16.1",
+ "thiserror 2.0.19",
+]
+
+[[package]]
 name = "rstest"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7600,9 +7794,9 @@ dependencies = [
 
 [[package]]
 name = "rusqlite"
-version = "0.32.1"
+version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7753b721174eb8ff87a9a0e799e2d7bc3749323e773db92e0984debb00019d6e"
+checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
 dependencies = [
  "bitflags 2.10.0",
  "fallible-iterator",
@@ -7610,6 +7804,7 @@ dependencies = [
  "hashlink",
  "libsqlite3-sys",
  "smallvec",
+ "sqlite-wasm-rs",
 ]
 
 [[package]]
@@ -7756,7 +7951,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.11.0",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7815,7 +8010,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8018,9 +8213,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -8269,12 +8464,12 @@ checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
 name = "socket2"
-version = "0.6.1"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17129e116933cf371d018bb80ae557e889637989d8638274fb25622827b03881"
+checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8304,6 +8499,18 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+
+[[package]]
+name = "sqlite-wasm-rs"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc3efc0da82635d7e1ced0053bbbfa8c7ab9645d0bf36ceb4f7127bb85315d75"
+dependencies = [
+ "cc",
+ "js-sys",
+ "rsqlite-vfs",
+ "wasm-bindgen",
+]
 
 [[package]]
 name = "ssh-cipher"
@@ -8418,6 +8625,15 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
+version = "0.26.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fec0f0aef304996cf250b31b5a10dee7980c85da9d759361292b8bca5a18f06"
+dependencies = [
+ "strum_macros 0.26.4",
+]
+
+[[package]]
+name = "strum"
 version = "0.27.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf"
@@ -8432,6 +8648,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
 dependencies = [
  "strum_macros 0.28.0",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c6bee85a5a24955dc440386795aa378cd9cf82acd5f764469152d2270e581be"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "rustversion",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -8593,7 +8822,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8888,7 +9117,7 @@ checksum = "a620b996116a59e184c2fa2dfd8251ea34a36d0a514758c6f966386bd2e03476"
 dependencies = [
  "ahash",
  "aho-corasick",
- "compact_str",
+ "compact_str 0.9.0",
  "dary_heap",
  "derive_builder",
  "esaxx-rs",
@@ -8915,9 +9144,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.49.0"
+version = "1.51.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72a2903cd7736441aac9df9d7688bd0ce48edccaadf181c3b90be801e81d3d86"
+checksum = "a13e32eacd0222f9658be2ccbd83b718bfd9bfb0d54b5921913c184cb86124a5"
 dependencies = [
  "bytes",
  "libc",
@@ -8931,13 +9160,13 @@ dependencies = [
 
 [[package]]
 name = "tokio-macros"
-version = "2.6.0"
+version = "2.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af407857209536a95c8e56f8231ef2c2e2aff839b22e07a1ffcbc617e9db9fa5"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -9383,6 +9612,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "two-face"
+version = "0.5.2+bat-0.26.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "915be7adc2ff6f4338acbf71f3eda0a146f46003b992a1669c674308610efdac"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "syntect",
+]
+
+[[package]]
 name = "type1-encoding-parser"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9545,13 +9785,24 @@ checksum = "f6ccf251212114b54433ec949fd6a7841275f9ada20dddd2f29e9ceea4501493"
 
 [[package]]
 name = "unicode-truncate"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3644627a5af5fa321c95b9b235a72fd24cd29c648c2c379431e6628655627bf"
+dependencies = [
+ "itertools 0.13.0",
+ "unicode-segmentation",
+ "unicode-width 0.1.14",
+]
+
+[[package]]
+name = "unicode-truncate"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16b380a1238663e5f8a691f9039c73e1cdae598a30e9855f541d29b08b53e9a5"
 dependencies = [
  "itertools 0.14.0",
  "unicode-segmentation",
- "unicode-width",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -9562,9 +9813,15 @@ checksum = "b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94"
 
 [[package]]
 name = "unicode-width"
-version = "0.2.2"
+version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
+checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fc81956842c57dac11422a97c3b8195a1ff727f06e85c84ed2e8aa277c9a0fd"
 
 [[package]]
 name = "unicode-xid"
@@ -9634,9 +9891,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -10095,7 +10352,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -10347,15 +10604,6 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
-version = "0.60.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2f500e4d28234f72040990ec9d39e3a6b950f9f22d3dba18416c35882612bcb"
-dependencies = [
- "windows-targets 0.53.5",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -10402,28 +10650,11 @@ dependencies = [
  "windows_aarch64_gnullvm 0.52.6",
  "windows_aarch64_msvc 0.52.6",
  "windows_i686_gnu 0.52.6",
- "windows_i686_gnullvm 0.52.6",
+ "windows_i686_gnullvm",
  "windows_i686_msvc 0.52.6",
  "windows_x86_64_gnu 0.52.6",
  "windows_x86_64_gnullvm 0.52.6",
  "windows_x86_64_msvc 0.52.6",
-]
-
-[[package]]
-name = "windows-targets"
-version = "0.53.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4945f9f551b88e0d65f3db0bc25c33b8acea4d9e41163edf90dcd0b19f9069f3"
-dependencies = [
- "windows-link",
- "windows_aarch64_gnullvm 0.53.1",
- "windows_aarch64_msvc 0.53.1",
- "windows_i686_gnu 0.53.1",
- "windows_i686_gnullvm 0.53.1",
- "windows_i686_msvc 0.53.1",
- "windows_x86_64_gnu 0.53.1",
- "windows_x86_64_gnullvm 0.53.1",
- "windows_x86_64_msvc 0.53.1",
 ]
 
 [[package]]
@@ -10454,12 +10685,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a4622180e7a0ec044bb555404c800bc9fd9ec262ec147edd5989ccd0c02cd3"
 
 [[package]]
-name = "windows_aarch64_gnullvm"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9d8416fa8b42f5c947f8482c43e7d89e73a173cead56d044f6a56104a6d1b53"
-
-[[package]]
 name = "windows_aarch64_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10476,12 +10701,6 @@ name = "windows_aarch64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09ec2a7bb152e2252b53fa7803150007879548bc709c039df7627cabbd05d469"
-
-[[package]]
-name = "windows_aarch64_msvc"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9d782e804c2f632e395708e99a94275910eb9100b2114651e04744e9b125006"
 
 [[package]]
 name = "windows_i686_gnu"
@@ -10502,22 +10721,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8e9b5ad5ab802e97eb8e295ac6720e509ee4c243f69d781394014ebfe8bbfa0b"
 
 [[package]]
-name = "windows_i686_gnu"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "960e6da069d81e09becb0ca57a65220ddff016ff2d6af6a223cf372a506593a3"
-
-[[package]]
 name = "windows_i686_gnullvm"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0eee52d38c090b3caa76c563b86c3a4bd71ef1a819287c19d586d7334ae8ed66"
-
-[[package]]
-name = "windows_i686_gnullvm"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa7359d10048f68ab8b09fa71c3daccfb0e9b559aed648a8f95469c27057180c"
 
 [[package]]
 name = "windows_i686_msvc"
@@ -10538,12 +10745,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "240948bc05c5e7c6dabba28bf89d89ffce3e303022809e73deaefe4f6ec56c66"
 
 [[package]]
-name = "windows_i686_msvc"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e7ac75179f18232fe9c285163565a57ef8d3c89254a30685b57d83a38d326c2"
-
-[[package]]
 name = "windows_x86_64_gnu"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10560,12 +10761,6 @@ name = "windows_x86_64_gnu"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78"
-
-[[package]]
-name = "windows_x86_64_gnu"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c3842cdd74a865a8066ab39c8a7a473c0778a3f29370b5fd6b4b9aa7df4a499"
 
 [[package]]
 name = "windows_x86_64_gnullvm"
@@ -10586,12 +10781,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d"
 
 [[package]]
-name = "windows_x86_64_gnullvm"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ffa179e2d07eee8ad8f57493436566c7cc30ac536a3379fdf008f47f6bb7ae1"
-
-[[package]]
 name = "windows_x86_64_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10608,12 +10797,6 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
-
-[[package]]
-name = "windows_x86_64_msvc"
-version = "0.53.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 
 [[package]]
 name = "winnow"

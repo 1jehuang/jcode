@@ -1,0 +1,91 @@
+//! Isolated allocator: never install this in the shared base unit-test binary.
+//! Run optimized on Linux: justrust test -p jcode-base --no-default-features
+//! --release --test image_preflight_probe isolated_probe -- --ignored --nocapture
+#![cfg(target_os = "linux")]
+use base64::Engine as _;
+use std::hint::black_box;
+
+pub use jcode_base::image_normalize;
+#[path = "../src/provider/image_clamp.rs"]
+#[allow(dead_code)]
+mod image_clamp;
+
+#[global_allocator]
+static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
+fn cpu_ns() -> u64 {
+    jcode_sys::thread_cpu_time().expect("cpu clock").as_nanos() as u64
+}
+fn fixture(width: u32, height: u32, noise: bool) -> String {
+    let mut state = 42u32;
+    let img = image::RgbImage::from_fn(width, height, |_, _| {
+        let mut pixel = [0; 3];
+        for byte in &mut pixel {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = if noise { (state >> 24) as u8 } else { 42 };
+        }
+        image::Rgb(pixel)
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+}
+#[test]
+#[ignore = "explicit optimized isolated CPU/allocation measurement"]
+fn isolated_probe() {
+    assert!(
+        !cfg!(debug_assertions),
+        "use --release for optimized measurements"
+    );
+    let ordinary = fixture(100, 100, false);
+    let large = fixture(1400, 1400, true);
+    for (name, data, iterations, expected) in [
+        ("no-image", None, 100_000, false),
+        ("ordinary", Some(ordinary.as_str()), 100_000, false),
+        ("large", Some(large.as_str()), 40, false),
+        ("malformed", Some("@@not base64@@"), 100_000, true),
+    ] {
+        let check = |baseline| image_clamp::preflight_probe("image/png", black_box(data), baseline);
+        for baseline in [true, false] {
+            assert_eq!(check(baseline), expected, "{name}: frozen oracle");
+            let ((), c) = jcode_alloc_counter::count_thread(|| {
+                for _ in 0..10 {
+                    black_box(check(baseline));
+                }
+            });
+            let counts = (c.calls, c.bytes);
+            let expected_calls = if data.is_none() {
+                0
+            } else if baseline {
+                20
+            } else {
+                10
+            };
+            assert_eq!(counts.0, expected_calls, "{name}: allocator calls");
+            if data.is_none() {
+                assert_eq!(counts.1, 0);
+            }
+            eprintln!(
+                "alloc {name} baseline={baseline} calls/10={} requested_bytes/10={}",
+                counts.0, counts.1
+            );
+        }
+        // Counter disabled during CPU samples. Reverse order each round to
+        // reduce systematic cache/frequency/order bias. Fixtures are outside.
+        for round in 0..6 {
+            for baseline in if round % 2 == 0 {
+                [true, false]
+            } else {
+                [false, true]
+            } {
+                let start = cpu_ns();
+                for _ in 0..iterations {
+                    black_box(check(black_box(baseline)));
+                }
+                let elapsed = cpu_ns() - start;
+                eprintln!(
+                    "cpu {name} round={round} baseline={baseline} iterations={iterations} ns={elapsed}"
+                );
+            }
+        }
+    }
+}

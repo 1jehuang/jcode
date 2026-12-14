@@ -19,6 +19,56 @@
 use crate::plan::PlanItem;
 use crate::todo::TodoItem;
 
+/// Bounded handoff snapshot from the worker's canonical, lane-synced todos.
+/// Include incomplete tasks even when the worker's runtime status is ready.
+pub(super) fn completion_lane_plan(todos: &[TodoItem]) -> Option<String> {
+    if todos.is_empty() {
+        return None;
+    }
+    let refs: Vec<_> = todos.iter().collect();
+    let mut lines = Vec::new();
+    for stage in crate::todo::stages::stage_layout(&refs) {
+        for lane in stage.lanes {
+            if lines.len() >= 48 {
+                lines.push("… additional lanes omitted (see plan_status)".to_string());
+                return Some(lines.join("\n"));
+            }
+            let completed = lane
+                .items
+                .iter()
+                .filter(|&&i| todos[i].status == "completed")
+                .count();
+            let phase = stage
+                .number
+                .map(|n| format!("Phase {n} · "))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{phase}{}: {completed}/{} completed",
+                jcode_swarm_core::truncate_detail(lane.group.as_deref().unwrap_or("Tasks"), 80),
+                lane.items.len()
+            ));
+            for &index in lane.items.iter().take(12) {
+                let todo = &todos[index];
+                lines.push(format!(
+                    "- [{}] {}",
+                    todo.status,
+                    jcode_swarm_core::truncate_detail(
+                        &todo.content.replace(['\n', '\r'], " "),
+                        180
+                    )
+                ));
+            }
+            if lane.items.len() > 12 {
+                lines.push(format!(
+                    "- … {} more tasks (see plan_status)",
+                    lane.items.len() - 12
+                ));
+            }
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 fn is_open(todo: &TodoItem) -> bool {
     !matches!(todo.status.as_str(), "completed" | "cancelled")
 }
@@ -222,7 +272,15 @@ pub(crate) fn assignment_brief(
     task_id: &str,
     content: &str,
 ) -> Option<String> {
-    let mut todos = crate::todo::load_todos(coordinator_session).ok()?;
+    let mut todos = match crate::todo::load_todos(coordinator_session) {
+        Ok(todos) => todos,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Failed to load assignment todos for {coordinator_session}: {error}"
+            ));
+            return None;
+        }
+    };
     if !is_lane_task(task_id) {
         return details_for(&mut todos, task_id, content);
     }
@@ -461,6 +519,34 @@ mod tests {
         item
     }
 
+    #[test]
+    fn completion_lane_snapshot_preserves_incomplete_and_cancelled_tasks() {
+        let mut completed = laned("offline", 1, "security");
+        completed.status = "completed".into();
+        let mut cancelled = laned("obsolete", 1, "security");
+        cancelled.status = "cancelled".into();
+        let snapshot = completion_lane_plan(&[
+            completed,
+            laned("live acceptance", 1, "security"),
+            cancelled,
+        ])
+        .unwrap();
+        assert!(snapshot.contains("Phase 1 · security: 1/3 completed"));
+        assert!(snapshot.contains("- [completed] task offline"));
+        assert!(snapshot.contains("- [pending] task live acceptance"));
+        assert!(snapshot.contains("- [cancelled] task obsolete"));
+        assert_eq!(completion_lane_plan(&[]), None);
+    }
+
+    #[test]
+    fn completion_lane_snapshot_bounds_tasks_and_preserves_total() {
+        let todos: Vec<_> = (0..30).map(|i| laned(&i.to_string(), 2, "tests")).collect();
+        let snapshot = completion_lane_plan(&todos).unwrap();
+        assert!(snapshot.contains("0/30 completed"));
+        assert!(snapshot.contains("18 more tasks"));
+        assert_eq!(snapshot.lines().count(), 14);
+    }
+
     fn deps(items: &[PlanItem]) -> Vec<(String, Vec<String>)> {
         items
             .iter()
@@ -537,7 +623,7 @@ mod tests {
     fn worker_item_save_unblocks_consumer_while_worker_lane_is_unfinished() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         let mut consumer = laned("consumer", 2, "consumer");
         consumer.lane_after = Some(vec!["contract".into()]);
@@ -807,7 +893,7 @@ mod tests {
     fn spawn_lane_seeding_persists_only_the_explicit_phase_lane() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::todo::save_todos(
             "spawn-coordinator",

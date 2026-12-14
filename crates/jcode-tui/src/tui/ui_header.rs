@@ -9,6 +9,8 @@ use crate::tui::connection_type_icon;
 use ratatui::prelude::*;
 #[path = "ui_header/account_router.rs"]
 mod account_router;
+#[cfg(test)]
+pub(crate) use account_router::set_test_logins;
 
 /// UI chrome is single-line. Budget the same trailing cell as the transcript
 /// preparer so even an exactly-full header cannot acquire a continuation row.
@@ -27,6 +29,7 @@ fn fit_header_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>>
                         .into();
                 }
             }
+            line = account_router::fit_account_row(line, budget);
             let mut fitted = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, budget);
             fitted.style = line.style;
             fitted.alignment = line.alignment;
@@ -123,6 +126,7 @@ fn standalone_version_line() -> Line<'static> {
 
 /// The persisted subset of the real header. Credentials, transport and binary
 /// versions are deliberately omitted when the selected session does not own them.
+#[cfg(test)]
 pub(crate) fn build_preview_header(
     session: &crate::tui::session_picker::SessionInfo,
     width: u16,
@@ -176,16 +180,23 @@ fn unseen_changelog_entries_override() -> &'static std::sync::Mutex<Option<Vec<S
     OVERRIDE.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-fn unseen_changelog_entries() -> Vec<String> {
+fn with_unseen_changelog_entries<R>(render: impl FnOnce(&[String]) -> R) -> R {
     #[cfg(test)]
     {
         if let Ok(guard) = unseen_changelog_entries_override().lock()
-            && let Some(entries) = guard.clone()
+            && let Some(entries) = guard.as_ref()
         {
-            return entries;
+            return render(entries);
         }
     }
-    get_unseen_changelog_entries().clone()
+    render(get_unseen_changelog_entries())
+}
+
+// Existing override lifecycle tests request an owned snapshot. Production
+// rendering uses the borrowed callback and never takes this test-only copy.
+#[cfg(test)]
+fn unseen_changelog_entries() -> Vec<String> {
+    with_unseen_changelog_entries(<[String]>::to_vec)
 }
 
 #[cfg(test)]
@@ -507,7 +518,7 @@ fn header_provider_auth_tag(
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
 ) -> &'static str {
-    let runtime_provider = std::env::var("JCODE_RUNTIME_PROVIDER").ok();
+    let runtime_provider = jcode_env::var("JCODE_RUNTIME_PROVIDER").ok();
 
     // Anthropic and OpenAI share one credential-resolution source of truth so
     // the header tag never drifts from the info widget / model-switch line. We
@@ -586,7 +597,7 @@ fn header_provider_label(
 }
 
 fn abbreviate_home(path: &str) -> String {
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         let home_str = home.display().to_string();
         if path == home_str {
             return "~".to_string();
@@ -830,7 +841,17 @@ fn build_persistent_header_with_auth(
     let provider_label = if model_is_placeholder {
         String::new()
     } else {
-        header_provider_label(&app.provider_name(), auth, active)
+        let name = app.provider_name();
+        if name.eq_ignore_ascii_case("serverless") {
+            let family = crate::provider::provider_for_model(&model).unwrap_or("serverless");
+            match jcode_provider_core::parse_provider_hint(family).and_then(|p| active.get(p)) {
+                Some(crate::auth::ActiveCredential::OAuth) => format!("oauth:{family}"),
+                Some(crate::auth::ActiveCredential::ApiKey) => format!("api-key:{family}"),
+                None => family.to_owned(),
+            }
+        } else {
+            header_provider_label(&name, auth, active)
+        }
     };
     let upstream = if model_is_placeholder {
         None
@@ -866,16 +887,50 @@ pub(crate) fn build_header_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'st
     )
 }
 
-fn build_header_lines_with_auth(
+/// Provider used to mark the active account row. Wrapper runtimes such as
+/// serverless report their own name, so fall back to the model's provider.
+fn router_provider_name(app: &dyn TuiState) -> String {
+    let name = app.provider_name();
+    if jcode_provider_core::parse_provider_hint(&name).is_some() {
+        return name;
+    }
+    if name.eq_ignore_ascii_case("serverless") {
+        let family = crate::provider::provider_for_model(&app.provider_model());
+        let credential = family
+            .and_then(jcode_provider_core::parse_provider_hint)
+            .and_then(|p| app.active_dual_credential(p));
+        if credential.is_none()
+            || (credential == Some(crate::auth::ActiveCredential::OAuth)
+                && app.startup_oauth_account_label().is_none())
+        {
+            // Keep inventory visible, but never guess the gateway's active row
+            // from a local default login or from the model name alone.
+            return name;
+        }
+    }
+    crate::provider::provider_for_model(&app.provider_model())
+        .map(str::to_string)
+        .unwrap_or(name)
+}
+
+pub(super) fn inline_account_router_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
+    fit_header_lines(
+        account_router_lines(
+            app,
+            &app.auth_status(),
+            ActiveCredentialOverrides::from_app(app),
+        ),
+        width,
+    )
+}
+
+fn account_router_lines(
     app: &dyn TuiState,
-    width: u16,
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
 ) -> Vec<Line<'static>> {
-    let mut lines: Vec<Line> = Vec::new();
-    let align = ratatui::layout::Alignment::Left;
-    let w = width as usize;
-
+    let mut lines = Vec::new();
+    let align = Alignment::Left;
     // Local startup inventory uses saved metadata only. SSH must never present
     // this machine's credentials as the remote server's inventory.
     let (login_heading, auth_lines) = if let Some(host) = crate::tui::ssh_remote_host() {
@@ -884,7 +939,7 @@ fn build_header_lines_with_auth(
         // inventory as if it described providers configured on the server.
         // Only the daemon's credential-free OAuth account report is shown.
         match account_router::remote_lines(
-            &app.provider_name(),
+            &router_provider_name(app),
             app.startup_oauth_account_label().as_deref(),
         ) {
             Some(lines) if !lines.is_empty() => (
@@ -899,7 +954,7 @@ fn build_header_lines_with_auth(
             account_router::lines(
                 auth,
                 active,
-                &app.provider_name(),
+                &router_provider_name(app),
                 app.startup_oauth_account_label().as_deref(),
             ),
         )
@@ -914,6 +969,21 @@ fn build_header_lines_with_auth(
     for line in auth_lines {
         lines.push(line.alignment(align));
     }
+
+    lines
+}
+
+fn build_header_lines_with_auth(
+    app: &dyn TuiState,
+    width: u16,
+    auth: &AuthStatus,
+    active: ActiveCredentialOverrides,
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = Vec::new();
+    let align = ratatui::layout::Alignment::Left;
+    let w = width as usize;
+
+    lines.extend(account_router_lines(app, auth, active));
 
     let mcps = app.mcp_servers();
     if !mcps.is_empty() {
@@ -990,7 +1060,16 @@ pub(super) fn build_updates_box_lines(width: u16, max_lines: usize) -> Vec<Line<
     if w <= 20 || max_lines < 3 {
         return Vec::new();
     }
-    let new_entries = unseen_changelog_entries();
+    with_unseen_changelog_entries(|entries| updates_box_lines_from_entries(w, max_lines, entries))
+}
+
+// Borrow the cached entries only while building owned output. Do not introduce a
+// header-side cache: the changelog getter remains responsible for invalidation.
+fn updates_box_lines_from_entries(
+    w: usize,
+    max_lines: usize,
+    new_entries: &[String],
+) -> Vec<Line<'static>> {
     if new_entries.is_empty() {
         return Vec::new();
     }
@@ -1042,6 +1121,11 @@ pub(in crate::tui) fn build_header_sections(
     app: &dyn TuiState,
     width: u16,
 ) -> (Vec<Line<'static>>, Vec<Line<'static>>) {
+    // No historical startup/account-router snapshot was recorded. Do not
+    // manufacture one using today's version, authentication and update state.
+    if app.is_replay() {
+        return (Vec::new(), Vec::new());
+    }
     let start = std::time::Instant::now();
     let auth = app.auth_status();
     let auth_ms = start.elapsed().as_millis();
@@ -1069,3 +1153,72 @@ pub(in crate::tui) fn build_header_sections(
 #[cfg(test)]
 #[path = "ui_header/header_tests.rs"]
 mod header_tests;
+
+#[cfg(test)]
+mod changelog_borrow_tests {
+    use super::*;
+
+    #[test]
+    fn changelog_borrow_matches_owned_snapshot_and_refreshes_override() {
+        let _lock = crate::tui::ui::render_state_test_lock();
+        for count in [0, 1, 2, 7, 8, 9, 100] {
+            let entries: Vec<String> = (0..count)
+                .map(|i| format!("Update {i}: 界 👩‍💻 {}", "long subject ".repeat(12)))
+                .collect();
+            let snapshot = entries.clone();
+            let _override = scoped_unseen_changelog_entries_override_for_tests(entries);
+            for width in [0, 20, 21, 40, 80, 240] {
+                for height in [0, 2, 3, 4, 9, 10, 20] {
+                    let expected = if width <= 20 || height < 3 {
+                        Vec::new()
+                    } else {
+                        updates_box_lines_from_entries(width as usize, height, &snapshot)
+                    };
+                    assert_eq!(build_updates_box_lines(width, height), expected);
+                }
+            }
+        }
+        // A previously rendered result owns its text and survives replacement.
+        let _override = scoped_unseen_changelog_entries_override_for_tests(vec!["first".into()]);
+        let first = build_updates_box_lines(80, 10);
+        set_unseen_changelog_entries_override_for_tests(Some(vec!["second".into()]));
+        let second = build_updates_box_lines(80, 10);
+        assert_ne!(first, second);
+        assert!(first.iter().any(|line| line.to_string().contains("first")));
+        assert!(
+            second
+                .iter()
+                .any(|line| line.to_string().contains("second"))
+        );
+    }
+
+    #[test]
+    fn changelog_borrow_eliminates_snapshot_allocations() {
+        let _lock = crate::tui::ui::render_state_test_lock();
+        let entries: Vec<String> = (0..100).map(|i| format!("entry {i}")).collect();
+        let vector_pointer = entries.as_ptr();
+        let string_pointers: Vec<_> = entries.iter().map(|entry| entry.as_ptr()).collect();
+        let _override = scoped_unseen_changelog_entries_override_for_tests(entries);
+        with_unseen_changelog_entries(|borrowed| {
+            assert_eq!(borrowed.as_ptr(), vector_pointer);
+            for (entry, pointer) in borrowed.iter().zip(&string_pointers) {
+                assert_eq!(entry.as_ptr(), *pointer);
+            }
+            // Count the allocations specifically removed, not the unchanged
+            // output allocations: Vec::clone allocates one buffer plus one for
+            // each nonempty String. Pointer identity proves none is copied now.
+            let old_snapshot = borrowed.to_vec();
+            let old_allocations = usize::from(!old_snapshot.is_empty())
+                + old_snapshot
+                    .iter()
+                    .filter(|entry| !entry.is_empty())
+                    .count();
+            assert_ne!(old_snapshot.as_ptr(), vector_pointer);
+            assert_eq!(old_allocations, 101);
+            assert_eq!(old_snapshot, borrowed);
+            eprintln!(
+                "changelog snapshot allocations: old={old_allocations}, borrowed=0 (100 entries)"
+            );
+        });
+    }
+}

@@ -38,31 +38,25 @@ fn pad_left_display(text: &str, width: usize) -> String {
 }
 
 fn api_method_display(raw: &str) -> String {
-    let method = crate::provider::ModelRouteApiMethod::parse(raw).display_label();
-    match jcode_provider_core::oauth_account_label(raw) {
-        Some(label) => format!("{method} · {label}"),
-        None => method,
-    }
+    crate::provider::ModelRouteApiMethod::parse(raw).display_label()
 }
 
 fn route_method_display(route: &crate::tui::PickerOption) -> String {
-    let Some(label) = jcode_provider_core::oauth_account_label(&route.api_method) else {
-        return api_method_display(&route.api_method);
-    };
-    // Only the catalog identity prefix is authoritative, not later diagnostics.
-    let identity = format!("account {label} · ");
-    let detail = route
+    let method = api_method_display(&route.api_method);
+    if jcode_provider_core::oauth_account_label(&route.api_method).is_none() {
+        return method;
+    }
+    // Only the catalog identity prefix is authoritative, never later diagnostics.
+    let email = route
         .detail
         .trim_start_matches("[global] ")
-        .trim_start_matches("[session] ");
-    let email = detail
-        .strip_prefix(&identity)
-        .and_then(|rest| rest.split(" · ").next())
-        .filter(|email| email.contains('@') && !email.chars().any(char::is_whitespace));
-    match email {
-        Some(email) => format!("oauth · {email}"),
-        None => api_method_display(&route.api_method),
-    }
+        .trim_start_matches("[session] ")
+        .strip_prefix("account ")
+        .and_then(|rest| rest.split(" · ").next());
+    format!(
+        "{method} · {}",
+        crate::auth::account_store::masked_account_name(email)
+    )
 }
 
 fn route_provider_display(provider: &str, api_method: &str) -> String {
@@ -345,6 +339,14 @@ fn account_inline_interactive_state_label(entry: &crate::tui::PickerEntry) -> &'
     entry.account_state_label().unwrap_or("-")
 }
 
+fn picker_header_count_str(filtered_count: usize, total: usize) -> String {
+    if filtered_count == total {
+        format!(" ({})", total)
+    } else {
+        format!(" ({}/{})", filtered_count, total)
+    }
+}
+
 fn picker_render_width(picker: &crate::tui::InlineInteractiveState, max_width: usize) -> usize {
     let marker_width = 3usize;
     let is_preview = picker.preview;
@@ -380,9 +382,11 @@ fn picker_render_width(picker: &crate::tui::InlineInteractiveState, max_width: u
         return (marker_width + title_width + state_width).min(max_width);
     }
 
+    let count_str = picker_header_count_str(picker.filtered.len(), picker.entries.len());
     let mut max_model_len = display_width(picker.primary_label());
     let mut max_provider_len = display_width(picker.secondary_label(is_preview));
-    let mut max_via_len = display_width(picker.tertiary_label());
+    let mut max_via_len =
+        display_width(picker.tertiary_label()) + display_width(count_str.as_str());
 
     for &fi in picker.filtered.iter().take(WIDTH_SCAN_LIMIT) {
         let entry = &picker.entries[fi];
@@ -619,8 +623,10 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
 
     let show_account_provider_badge =
         is_account_picker && account_picker_shows_provider_badge(picker);
+    let count_str = picker_header_count_str(filtered_count, total);
     let mut max_provider_len = display_width(picker.secondary_label(is_preview));
-    let mut max_via_len = display_width(picker.tertiary_label());
+    let mut max_via_len =
+        display_width(picker.tertiary_label()) + display_width(count_str.as_str());
     let mut max_model_len = display_width(picker.primary_label());
     let mut max_account_title_len = display_width("ACCOUNT");
     let mut max_account_state_len = display_width("STATE");
@@ -774,11 +780,6 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
     if !picker.filter.is_empty() {
         meta_parts.push_str(&format!("  \"{}\"", picker.filter));
     }
-    let count_str = if filtered_count == total {
-        format!(" ({})", total)
-    } else {
-        format!(" ({}/{})", filtered_count, total)
-    };
     meta_parts.push_str(&count_str);
     header_spans.push(Span::styled(meta_parts, Style::default().fg(dim_color())));
 

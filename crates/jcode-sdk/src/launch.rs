@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -220,7 +220,7 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
         .binary
         .clone()
         .unwrap_or_else(|| PathBuf::from("jcode"));
-    let mut command = Command::new(&binary);
+    let mut command = jcode_env::command(&binary);
     crate::process::no_console_window(&mut command);
     command
         // `--no-update` turns off the bridge's own background update check, which
@@ -363,155 +363,14 @@ pub fn launch_instance(options: &LaunchOptions) -> Result<LaunchedInstance> {
 
 /// Resolve the user's normal jcode home before a private instance overrides it.
 pub fn user_jcode_home() -> PathBuf {
-    std::env::var_os("JCODE_HOME")
+    jcode_env::var_os("JCODE_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".jcode"))
 }
 
-/// Share rotating login records with an instance and copy mutable config.
-/// Returns the instance-relative paths which were inherited.
-pub fn inherit_credentials(from_home: &Path, to_home: &Path) -> Result<Vec<PathBuf>> {
-    fs::create_dir_all(to_home).map_err(launch_io)?;
-    let metadata = fs::symlink_metadata(to_home).map_err(launch_io)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err(Error::new(
-            ErrorKind::InvalidInstanceHome,
-            format!(
-                "instance home must be a real directory, not a link or file: {}",
-                to_home.display()
-            ),
-        ));
-    }
-    if from_home.exists() && fs::canonicalize(from_home).ok() == fs::canonicalize(to_home).ok() {
-        return Err(Error::new(
-            ErrorKind::InvalidInstanceHome,
-            "instance home must be different from the user's jcode home",
-        ));
-    }
-
-    let mut inherited = Vec::new();
-    for name in CREDENTIAL_FILES {
-        let source = from_home.join(name);
-        if !source.is_file() {
-            continue;
-        }
-        let destination = to_home.join(name);
-        if *name == "config.toml" {
-            fs::copy(&source, &destination).map_err(launch_io)?;
-            set_owner_only_file(&destination)?;
-        } else {
-            link_credential_file(&source, to_home, Path::new(name))?;
-        }
-        inherited.push(PathBuf::from(name));
-    }
-
-    // Provider env files live in the platform config directory. Link exact
-    // files, never the directory, so cleanup cannot traverse into user data.
-    if let Ok(entries) = fs::read_dir(user_app_config_dir()) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if !name.to_string_lossy().ends_with(".env") || !entry.path().is_file() {
-                continue;
-            }
-            let relative = PathBuf::from("config").join("jcode").join(&name);
-            link_credential_file(&entry.path(), to_home, &relative)?;
-            inherited.push(relative);
-        }
-    }
-
-    let home = home_dir();
-    for relative in EXTERNAL_CREDENTIAL_FILES {
-        let source = home.join(relative);
-        if !source.is_file() {
-            continue;
-        }
-        let instance_relative = PathBuf::from("external").join(relative);
-        link_credential_file(&source, to_home, &instance_relative)?;
-        inherited.push(instance_relative);
-    }
-
-    // OpenClaw's current credential store is per-agent. Enumerate only one
-    // agent-id level and only the two filenames its loader recognizes.
-    if let Ok(agents) = fs::read_dir(home.join(".openclaw/agents")) {
-        for agent in agents.flatten().filter(|entry| entry.path().is_dir()) {
-            for name in ["auth-profiles.json", "auth.json"] {
-                let relative = PathBuf::from(".openclaw")
-                    .join("agents")
-                    .join(agent.file_name())
-                    .join("agent")
-                    .join(name);
-                let source = home.join(&relative);
-                if source.is_file() {
-                    let instance_relative = PathBuf::from("external").join(&relative);
-                    link_credential_file(&source, to_home, &instance_relative)?;
-                    inherited.push(instance_relative);
-                }
-            }
-        }
-    }
-    Ok(inherited)
-}
-
-fn link_credential_file(source: &Path, root: &Path, relative: &Path) -> Result<()> {
-    let parent_relative = relative.parent().unwrap_or_else(|| Path::new(""));
-    let parent = ensure_instance_directory(root, parent_relative)?;
-    let destination = parent.join(relative.file_name().unwrap_or_default());
-    let _ = fs::remove_file(&destination);
-    link_file(source, &destination)
-}
-
-#[cfg(unix)]
-fn link_file(source: &Path, destination: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(source, destination).map_err(launch_io)
-}
-
-#[cfg(windows)]
-fn link_file(source: &Path, destination: &Path) -> Result<()> {
-    // Preserve rotating credentials rather than silently creating a stale copy.
-    // Windows may require Developer Mode or symlink privileges; report that OS
-    // error to the caller when links are unavailable.
-    std::os::windows::fs::symlink_file(source, destination).map_err(launch_io)
-}
-
-fn ensure_instance_directory(root: &Path, relative: &Path) -> Result<PathBuf> {
-    if relative.is_absolute()
-        || relative
-            .components()
-            .any(|part| matches!(part, std::path::Component::ParentDir))
-    {
-        return Err(Error::new(
-            ErrorKind::InvalidInstanceHome,
-            format!("unsafe instance path: {}", relative.display()),
-        ));
-    }
-    let mut current = root.to_path_buf();
-    for part in relative.components() {
-        current.push(part);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                fs::remove_file(&current).map_err(launch_io)?;
-                fs::create_dir(&current).map_err(launch_io)?;
-            }
-            Ok(meta) if !meta.is_dir() => {
-                return Err(Error::new(
-                    ErrorKind::InvalidInstanceHome,
-                    format!(
-                        "instance credential path is not a directory: {}",
-                        current.display()
-                    ),
-                ));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&current).map_err(launch_io)?;
-            }
-            Err(error) => return Err(launch_io(error)),
-        }
-        set_owner_only_dir(&current)?;
-    }
-    Ok(current)
-}
-
+#[path = "launch_credential_links.rs"]
+mod credential_links;
+pub use credential_links::inherit_credentials;
 /// Progress while a shared runtime comes up.
 pub type Progress<'a> = dyn Fn(&str) + 'a;
 
@@ -566,14 +425,12 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
     }
     progress("starting harness API bridge...");
     let standalone_bridge = sibling_exe("jcode-harness-api-bridge");
-    let (bridge, bridge_args): (&Path, &[&str]) = if standalone_bridge.is_file() {
-        (&standalone_bridge, &[])
-    } else {
-        // Current Jcode distributions host the bridge as a CLI subcommand so a
-        // desktop bundle only needs to ship one companion executable. Keep the
-        // standalone lookup above for compatibility with older installations.
-        (&jcode, &["api-bridge"])
-    };
+    let (bridge, bridge_args) = shared_bridge_launch(
+        &jcode,
+        &standalone_bridge,
+        options.binary.is_some(),
+        CLI_SERVES_API_BRIDGE,
+    );
     spawn_detached(bridge, bridge_args).map_err(|error| {
         Error::new(
             ErrorKind::LaunchFailed,
@@ -583,8 +440,36 @@ pub fn ensure_runtime(options: &LaunchOptions, progress: &Progress<'_>) -> Resul
     wait_for_socket(&api, "harness API bridge", options.start_timeout)
 }
 
+/// Whether the `jcode` CLI on this platform has the `api-bridge` subcommand.
+/// It is compiled for Unix only, so elsewhere `jcode api-bridge` exits on an
+/// unknown subcommand and no API socket ever appears.
+const CLI_SERVES_API_BRIDGE: bool = cfg!(unix);
+
+/// Keep the bridge aligned with the selected runtime. An old standalone left
+/// beside Desktop must not silently disable newer routing and identity support.
+/// Standalone-only bundles remain supported when no CLI companion was selected.
+///
+/// Where the CLI cannot serve the bridge (Windows), the packaged standalone is
+/// the only bridge there is, so it wins whenever it exists. Preferring the CLI
+/// there left Desktop waiting for a socket that nothing was going to create.
+fn shared_bridge_launch<'a>(
+    jcode: &'a Path,
+    standalone: &'a Path,
+    explicit_runtime: bool,
+    cli_serves_bridge: bool,
+) -> (&'a Path, &'static [&'static str]) {
+    if !cli_serves_bridge && standalone.is_file() {
+        return (standalone, &[]);
+    }
+    if explicit_runtime || jcode.is_file() || !standalone.is_file() {
+        (jcode, &["api-bridge"])
+    } else {
+        (standalone, &[])
+    }
+}
+
 fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<()> {
-    let mut command = Command::new(program);
+    let mut command = jcode_env::command(program);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -705,18 +590,18 @@ fn stop_instance_daemon(_home: &Path, _runtime_dir: &Path) {}
 
 #[cfg(unix)]
 fn signal_process_group(pid: i32, signal: i32) {
-    // SAFETY: `kill` does not retain pointers; both calls use validated pids.
-    unsafe {
-        if libc::kill(-pid, signal) != 0 {
-            libc::kill(pid, signal);
-        }
+    if jcode_sys::kill_group(pid, signal).is_err()
+        && let Err(error) = jcode_sys::kill(pid, signal)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not signal the daemon: {error}");
     }
 }
 
 #[cfg(unix)]
 fn process_exists(pid: i32) -> bool {
-    // SAFETY: signal 0 only probes whether the numeric pid exists.
-    unsafe { libc::kill(pid, 0) == 0 }
+    // Signal 0 only probes whether the numeric pid exists.
+    jcode_sys::kill(pid, 0).is_ok()
 }
 
 #[cfg(unix)]
@@ -724,9 +609,11 @@ fn terminate_child(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    // SAFETY: the child id came from `std::process::Child` and is live here.
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
+    // The child id came from `std::process::Child` and is live here.
+    if let Err(error) = jcode_sys::kill(child.id() as i32, libc::SIGTERM)
+        && error.raw_os_error() != Some(libc::ESRCH)
+    {
+        eprintln!("jcode SDK could not terminate the bridge gracefully: {error}");
     }
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
@@ -779,7 +666,7 @@ fn stderr_suffix(stderr: &str) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    jcode_env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -792,14 +679,14 @@ pub fn user_app_config_dir() -> PathBuf {
     }
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA")
+        jcode_env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData/Roaming"))
             .join("jcode")
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("XDG_CONFIG_HOME")
+        jcode_env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".config"))
             .join("jcode")
@@ -837,6 +724,64 @@ fn launch_io(error: std::io::Error) -> Error {
 #[cfg(test)]
 mod executable_tests {
     use super::*;
+
+    #[test]
+    fn selected_runtime_bridge_wins_over_stale_standalone() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("jcode");
+        let standalone = root.path().join("jcode-harness-api-bridge");
+        fs::write(&standalone, b"obsolete bridge").unwrap();
+        // An explicit command can also be a bare name resolved through PATH.
+        assert_eq!(
+            shared_bridge_launch(&runtime, &standalone, true, true),
+            (runtime.as_path(), &["api-bridge"][..])
+        );
+        fs::write(&runtime, b"current runtime").unwrap();
+        assert_eq!(
+            shared_bridge_launch(&runtime, &standalone, false, true),
+            (runtime.as_path(), &["api-bridge"][..])
+        );
+    }
+
+    /// Regression: Desktop 0.6.6-beta.12 on Windows launched `jcode.exe
+    /// api-bridge`, a subcommand that build does not have, and timed out
+    /// waiting for the API pipe with the working standalone bridge beside it.
+    #[test]
+    fn standalone_bridge_is_used_where_the_cli_cannot_serve_one() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("jcode");
+        let standalone = root.path().join("jcode-harness-api-bridge");
+        fs::write(&runtime, b"runtime without api-bridge").unwrap();
+        fs::write(&standalone, b"packaged bridge").unwrap();
+        for explicit_runtime in [true, false] {
+            assert_eq!(
+                shared_bridge_launch(&runtime, &standalone, explicit_runtime, false),
+                (standalone.as_path(), &[][..])
+            );
+        }
+        // With no standalone packaged there is nothing better to try.
+        fs::remove_file(&standalone).unwrap();
+        assert_eq!(
+            shared_bridge_launch(&runtime, &standalone, true, false),
+            (runtime.as_path(), &["api-bridge"][..])
+        );
+    }
+
+    #[test]
+    fn standalone_only_bundle_and_path_runtime_remain_supported() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("jcode");
+        let standalone = root.path().join("jcode-harness-api-bridge");
+        assert_eq!(
+            shared_bridge_launch(&runtime, &standalone, false, true),
+            (runtime.as_path(), &["api-bridge"][..])
+        );
+        fs::write(&standalone, b"standalone-only bundle").unwrap();
+        assert_eq!(
+            shared_bridge_launch(&runtime, &standalone, false, true),
+            (standalone.as_path(), &[][..])
+        );
+    }
 
     #[test]
     fn sibling_executable_uses_platform_suffix_in_bundle_with_spaces() {
@@ -994,7 +939,7 @@ mod tests {
             .keep();
         let runtime_dir = home.join("run");
         fs::create_dir(&runtime_dir).expect("runtime dir");
-        let child = Command::new("sleep")
+        let child = jcode_env::command("sleep")
             .arg("30")
             .spawn()
             .expect("sleep child");
@@ -1026,7 +971,7 @@ mod tests {
 
     impl StandInDaemon {
         fn spawn() -> Self {
-            let mut child = Command::new("sleep")
+            let mut child = jcode_env::command("sleep")
                 .arg("30")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -1071,10 +1016,8 @@ mod tests {
     impl Drop for StandInDaemon {
         fn drop(&mut self) {
             if self.is_running() {
-                // SAFETY: the reaper has not reaped the child yet, so this pid still names it.
-                unsafe {
-                    libc::kill(self.pid, libc::SIGKILL);
-                }
+                // The reaper has not reaped the child yet, so this pid still names it.
+                let _ = jcode_sys::kill(self.pid, libc::SIGKILL);
             }
         }
     }

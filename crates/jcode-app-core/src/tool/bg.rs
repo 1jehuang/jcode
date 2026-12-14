@@ -153,7 +153,7 @@ fn resolve_action(params: &BgInput) -> Result<String> {
     }
 
     Err(anyhow::anyhow!(
-        "Missing required bg action. Use one of: list, status, output, tail, cancel, cleanup, delivery, subscribe, wait. For example: bg action=\"wait\"."
+        "Missing required bg action. Use one of: list, status, output, tail, cancel, cleanup, delivery, wait. For example: bg action=\"wait\"."
     ))
 }
 
@@ -343,6 +343,27 @@ fn output_preview(output: &str, tail: Option<usize>) -> (String, bool) {
     }
 }
 
+const USER_INPUT_WAIT_NOTE: &str = "Wait ended early because the user sent a message. The task is still running in the background. Respond to the user first, then wait again if still needed.";
+
+async fn user_input_wait_output(
+    manager: &background::BackgroundTaskManager,
+    task_id: &str,
+) -> ToolOutput {
+    let task = manager.status(task_id).await;
+    let mut output = format!("{USER_INPUT_WAIT_NOTE}\n\n");
+    if let Some(task) = &task {
+        output.push_str(&format_task_details(task));
+    }
+    ToolOutput::new(output)
+        .with_title(format!("bg wait {}", task_id))
+        .with_metadata(json!({
+            "task_id": task_id,
+            "wait_reason": "user_message",
+            "timed_out": false,
+            "status": task.as_ref().map(|task| status_label(&task.status)),
+        }))
+}
+
 fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static str {
     match reason {
         background::BackgroundTaskWaitReason::AlreadyFinished => "already_finished",
@@ -354,68 +375,9 @@ fn wait_reason_label(reason: background::BackgroundTaskWaitReason) -> &'static s
     }
 }
 
-async fn filtered_tasks(
-    manager: &background::BackgroundTaskManager,
-    ctx: &ToolContext,
-    params: &BgInput,
-    default_session_only: bool,
-) -> Vec<background::TaskStatusFile> {
-    let mut tasks = manager.list().await;
-    let session_only = params.session_only.unwrap_or(default_session_only);
-    let filter = parse_status_filter(params.status_filter.as_ref());
-    tasks.retain(|task| {
-        (!session_only || task.session_id == ctx.session_id) && task_matches_filter(task, &filter)
-    });
-    tasks
-}
-
-async fn resolve_task_ids(
-    manager: &background::BackgroundTaskManager,
-    ctx: &ToolContext,
-    params: &BgInput,
-    action: &str,
-    allow_multiple: bool,
-) -> Result<Vec<String>> {
-    let task_ids = params.task_ids.as_deref().unwrap_or(&[]);
-    if !task_ids.is_empty() {
-        if !allow_multiple && task_ids.len() > 1 {
-            return Err(anyhow::anyhow!(
-                "action '{}' accepts only one task_id; got {} task_ids",
-                action,
-                task_ids.len()
-            ));
-        }
-        return Ok(task_ids.to_vec());
-    }
-    if let Some(task_id) = params.task_id.clone() {
-        return Ok(vec![task_id]);
-    }
-
-    let mut tasks = filtered_tasks(manager, ctx, params, true).await;
-    if params.latest.unwrap_or(false) {
-        return tasks
-            .first()
-            .map(|task| vec![task.task_id.clone()])
-            .ok_or_else(|| anyhow::anyhow!("No matching background tasks found for latest=true"));
-    }
-
-    tasks.retain(|task| task.status == BackgroundTaskStatus::Running);
-    match tasks.as_slice() {
-        [task] => Ok(vec![task.task_id.clone()]),
-        [] => Err(anyhow::anyhow!(
-            "task_id is required for {} action unless exactly one matching running task exists in this session. Try `bg action=\"list\" status_filter=\"running\" session_only=true` or pass latest=true.",
-            action
-        )),
-        _ => Err(anyhow::anyhow!(
-            "Multiple matching running tasks found; pass task_id, task_ids, or latest=true. Matching task IDs: {}",
-            tasks
-                .iter()
-                .map(|task| task.task_id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
-    }
-}
+#[path = "bg_selection.rs"]
+mod selection;
+use selection::{filtered_tasks, resolve_task_ids};
 
 fn task_label(task: &background::TaskStatusFile) -> String {
     crate::message::background_task_display_label(&task.tool_name, task.display_name.as_deref())
@@ -516,6 +478,11 @@ impl Tool for BgTool {
     }
 
     fn parameters_schema(&self) -> Value {
+        // Advertise one spelling per capability. `execute` still accepts the
+        // unadvertised aliases (watch, subscribe, lines), an array
+        // status_filter, and the rarely needed dry_run and graceful_timeout_ms,
+        // so older transcripts and prompts keep working without every request
+        // paying for them.
         let mut intent_schema = super::intent_schema_property();
         intent_schema["minLength"] = json!(1);
         intent_schema["pattern"] = json!("\\S");
@@ -526,40 +493,43 @@ impl Tool for BgTool {
                 "intent": intent_schema,
                 "action": {
                     "type": "string",
-                    "enum": ["list", "status", "output", "tail", "cancel", "cleanup", "watch", "delivery", "subscribe", "wait"],
-                    "description": "Action. Prefer wait over polling; watch is an alias for delivery."
+                    "enum": ["list", "status", "output", "tail", "cancel", "cleanup", "delivery", "wait"],
+                    "description": "delivery sets notify/wake on a running task."
                 },
-                "task_id": { "type": "string", "description": "Task ID." },
-                "task_ids": { "type": "array", "items": {"type":"string"}, "description": "Task IDs for multi-task wait/status." },
-                "latest": { "type": "boolean", "description": "Use latest matching task when task_id is omitted." },
-                "session_only": { "type": "boolean", "description": "Restrict list/implicit selection to current session." },
+                "task_id": { "type": "string", "description": "Omit with latest." },
+                "task_ids": { "type": "array", "items": {"type":"string"}, "description": "Multi-task wait/status." },
+                "latest": { "type": "boolean", "description": "Use the latest matching task." },
+                "session_only": { "type": "boolean", "description": "Only this session's tasks." },
                 "status_filter": {
-                    "anyOf": [
-                        { "type": "string" },
-                        { "type": "array", "items": { "type": "string" } }
-                    ],
-                    "description": "Status filter string or array: running, completed, failed, superseded, terminal, all."
+                    "type": "string",
+                    "enum": ["running", "completed", "failed", "superseded", "terminal"]
                 },
-                "max_age_hours": { "type": "integer", "description": "Cleanup age in hours." },
-                "dry_run": { "type": "boolean", "description": "For cleanup, report what would be removed without deleting." },
-                "notify": { "type": "boolean", "description": "When using delivery/watch/subscribe, whether to notify on completion. Defaults to true." },
-                "wake": { "type": "boolean", "description": "When using delivery/watch/subscribe, whether to wake on completion. Defaults to true." },
-                "stall_wake_seconds": { "type": "integer", "description": "For delivery/watch: also wake after N seconds without output/progress (min 30). For jobs that may hang." },
-                "max_wait_seconds": { "type": "integer", "description": "For wait: max seconds to block. Default 60, cap 3600, 0 = immediate check." },
-                "return_on_progress": { "type": "boolean", "description": "For wait: return on the first progress/checkpoint event too. Defaults to true." },
-                "wait_mode": { "type": "string", "enum": ["any", "all", "first_failure"], "description": "For multi-task wait, return on any completion, all completions, or first failure. Defaults to any." },
-                "tail_lines": { "type": "integer", "description": "Return only the last N output lines for output/tail/wait preview." },
-                "lines": { "type": "integer", "description": "Alias for tail_lines." },
-                "include_output_preview": { "type": "boolean", "description": "When wait returns, include a recent output preview. Failed tasks include a preview by default." },
-                "graceful_timeout_ms": { "type": "integer", "description": "For cancel, grace period for detached process termination before force kill." }
+                "max_age_hours": { "type": "integer", "description": "cleanup: default 24." },
+                "notify": { "type": "boolean", "description": "delivery: default true." },
+                "wake": { "type": "boolean", "description": "delivery: default true." },
+                "stall_wake_seconds": { "type": "integer", "description": "delivery: also wake after N seconds without output (min 30)." },
+                "max_wait_seconds": { "type": "integer", "description": "wait: default 60, cap 3600, 0 checks without blocking." },
+                "return_on_progress": { "type": "boolean", "description": "wait: also return on first progress event. Default true." },
+                "wait_mode": { "type": "string", "enum": ["any", "all", "first_failure"], "description": "Multi-task wait. Default any." },
+                "tail_lines": { "type": "integer", "description": "Last N lines for output/tail/wait preview." },
+                "include_output_preview": { "type": "boolean", "description": "wait: include recent output. Failed tasks always do." }
             }
         })
     }
 
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+        Self::execute_with_manager(background::global(), input, ctx).await
+    }
+}
+
+impl BgTool {
+    async fn execute_with_manager(
+        manager: &background::BackgroundTaskManager,
+        input: Value,
+        ctx: ToolContext,
+    ) -> Result<ToolOutput> {
         let params: BgInput = serde_json::from_value(input)?;
         let action = resolve_action(&params)?;
-        let manager = background::global();
 
         match action.as_str() {
             "list" => {
@@ -662,6 +632,29 @@ impl Tool for BgTool {
                 })?;
                 let (rendered, truncated) = output_preview(&output, tail);
                 let status = manager.status(&task_id).await;
+                let rendered = if let Some(ref info) = status
+                    && info.status != crate::bus::BackgroundTaskStatus::Running
+                {
+                    let mut header = format!(
+                        "[task {} · status: {}",
+                        task_id,
+                        format!("{:?}", info.status).to_lowercase()
+                    );
+                    if let Some(code) = info.exit_code {
+                        header.push_str(&format!(" · exit: {}", code));
+                    }
+                    if let Some(ref err) = info.error {
+                        header.push_str(&format!(" · error: {}", err));
+                    }
+                    header.push(']');
+                    if rendered.is_empty() {
+                        header
+                    } else {
+                        format!("{header}\n\n{rendered}")
+                    }
+                } else {
+                    rendered
+                };
                 Ok(ToolOutput::new(rendered)
                     .with_title(format!("bg {} {}", action, task_id))
                     .with_metadata(json!({
@@ -690,6 +683,10 @@ impl Tool for BgTool {
             }
 
             "cleanup" => {
+                anyhow::ensure!(
+                    !super::remote_exec::reserved_worker_scope(&ctx.session_id),
+                    "Global background cleanup is unavailable in hosted sessions"
+                );
                 let max_age = params.max_age_hours.unwrap_or(24);
                 let filter = parse_status_filter(params.status_filter.as_ref());
                 let dry_run = params.dry_run.unwrap_or(false);
@@ -767,7 +764,8 @@ impl Tool for BgTool {
                     } else {
                         "any"
                     };
-                    let (reason, tasks) = wait_many_polling(
+                    let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                    let polled = wait_many_polling(
                         manager,
                         &ctx.session_id,
                         &task_ids,
@@ -776,10 +774,25 @@ impl Tool for BgTool {
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
                         mode,
-                    )
-                    .await?;
+                    );
+                    let (reason, tasks) = tokio::select! {
+                        result = polled => result?,
+                        _ = user_input, if capped_wait > 0 => {
+                            let mut tasks = Vec::new();
+                            for task_id in &task_ids {
+                                if let Some(task) = manager.status(task_id).await {
+                                    tasks.push(task);
+                                }
+                            }
+                            ("user_message".to_string(), tasks)
+                        }
+                    };
                     let mut output =
                         format!("Multi-task wait returned: {}\nMode: {}\n\n", reason, mode);
+                    if reason == "user_message" {
+                        output.push_str(USER_INPUT_WAIT_NOTE);
+                        output.push_str("\n\n");
+                    }
                     for task in &tasks {
                         output.push_str(&format!(
                             "- {} · {} · {}\n",
@@ -816,15 +829,20 @@ impl Tool for BgTool {
                     .unwrap_or_else(|| "Waiting for background task".to_string());
                 let wait_guard =
                     blocking.then(|| crate::wait_registry::register(&ctx.session_id, &wait_reason));
-                let wait_result = manager
-                    .wait(
+                let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
+                let wait_result = tokio::select! {
+                    result = manager.wait(
                         &task_id,
                         wait_duration,
                         params
                             .return_on_progress
                             .unwrap_or_else(default_wait_return_on_progress),
-                    )
-                    .await;
+                    ) => result,
+                    _ = user_input, if blocking => {
+                        drop(wait_guard);
+                        return Ok(user_input_wait_output(manager, &task_id).await);
+                    }
+                };
                 drop(wait_guard);
                 match wait_result {
                     Some(wait_result) => {
@@ -913,12 +931,16 @@ impl Tool for BgTool {
             }
 
             _ => Err(anyhow::anyhow!(
-                "Unknown action: {}. Valid actions: list, status, output, tail, cancel, cleanup, watch, delivery, subscribe, wait",
+                "Unknown action: {}. Valid actions: list, status, output, tail, cancel, cleanup, delivery, wait",
                 action
             )),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bg_ownership_tests.rs"]
+mod ownership_tests;
 
 #[cfg(test)]
 mod tests {
@@ -972,15 +994,73 @@ mod tests {
     }
 
     #[test]
-    fn status_filter_schema_any_of_branches_have_types() -> Result<()> {
+    fn status_filter_schema_is_a_typed_enum_and_arrays_still_parse() -> Result<()> {
         let schema = BgTool::new().parameters_schema();
-        let branches = schema["properties"]["status_filter"]["anyOf"]
+        let filter = &schema["properties"]["status_filter"];
+        assert_eq!(filter["type"], json!("string"));
+        let advertised = filter["enum"]
             .as_array()
-            .ok_or_else(|| anyhow!("status_filter should define anyOf branches"))?;
+            .ok_or_else(|| anyhow!("status_filter should define an enum"))?;
+        for value in advertised {
+            assert!(
+                !parse_status_filter(Some(value)).is_empty(),
+                "advertised status_filter {value} selects nothing"
+            );
+        }
 
-        assert_eq!(branches[0]["type"], json!("string"));
-        assert_eq!(branches[1]["type"], json!("array"));
-        assert_eq!(branches[1]["items"]["type"], json!("string"));
+        // Unadvertised forms stay accepted at runtime.
+        let both = parse_status_filter(Some(&json!(["running", "failed"])));
+        assert_eq!(both, HashSet::from(["running", "failed"]));
+        assert!(parse_status_filter(Some(&json!("all"))).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn schema_advertises_only_parameters_the_input_accepts() -> Result<()> {
+        let schema = BgTool::new().parameters_schema();
+        let properties = schema["properties"]
+            .as_object()
+            .ok_or_else(|| anyhow!("bg schema should define properties"))?;
+
+        // Every advertised parameter must deserialize into BgInput.
+        for (name, property) in properties {
+            let sample = match property["type"].as_str() {
+                Some("boolean") => json!(true),
+                Some("integer") => json!(1),
+                Some("array") => json!(["a"]),
+                _ => property["enum"][0]
+                    .as_str()
+                    .map_or(json!("x"), |value| json!(value)),
+            };
+            let mut input = json!({"action": "list", "intent": "Check schema"});
+            input[name.as_str()] = sample;
+            assert!(
+                serde_json::from_value::<BgInput>(input).is_ok(),
+                "advertised parameter {name} is rejected"
+            );
+        }
+
+        // Aliases and rarely used knobs are accepted but not paid for per request.
+        for hidden in ["lines", "dry_run", "graceful_timeout_ms"] {
+            assert!(!properties.contains_key(hidden), "{hidden} is advertised");
+        }
+        let actions = schema["properties"]["action"]["enum"]
+            .as_array()
+            .ok_or_else(|| anyhow!("action should define an enum"))?;
+        assert!(!actions.contains(&json!("watch")));
+        assert!(!actions.contains(&json!("subscribe")));
+        let hidden: BgInput = serde_json::from_value(json!({
+            "action": "subscribe",
+            "intent": "Check hidden aliases",
+            "lines": 5,
+            "dry_run": true,
+            "graceful_timeout_ms": 1000,
+            "status_filter": ["running"]
+        }))?;
+        assert_eq!(resolve_action(&hidden)?, "subscribe");
+        assert_eq!(hidden.lines, Some(5));
+        assert_eq!(hidden.dry_run, Some(true));
+        assert_eq!(hidden.graceful_timeout_ms, Some(1000));
         Ok(())
     }
 

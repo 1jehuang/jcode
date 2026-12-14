@@ -4,7 +4,7 @@ use super::*;
 fn append_take_and_clear_round_trip() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let session_id = "ses_soft_interrupt_store";
@@ -25,7 +25,7 @@ fn append_take_and_clear_round_trip() {
             content: "world".to_string(),
             images: Vec::new(),
             urgent: false,
-            source: SoftInterruptSource::BackgroundTask,
+            source: SoftInterruptSource::FileActivity,
             client_id: None,
         },
     )
@@ -36,6 +36,7 @@ fn append_take_and_clear_round_trip() {
     assert_eq!(loaded[0].content, "hello");
     assert!(loaded[0].urgent);
     assert_eq!(loaded[1].content, "world");
+    assert_eq!(loaded[1].source, SoftInterruptSource::FileActivity);
 
     let taken = take(session_id).expect("take interrupts");
     assert_eq!(taken.len(), 2);

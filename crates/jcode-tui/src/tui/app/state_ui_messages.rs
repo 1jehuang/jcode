@@ -1,4 +1,12 @@
+use crate::tui::reload_notice::reload_notice_rank;
+#[path = "state_ui_messages_tool_durations.rs"]
+mod tool_durations;
+use tool_durations::carry_over_tool_durations;
+
 use super::state_ui_history_marker::parse_compacted_history_marker;
+#[path = "state_ui_messages_compacted_history.rs"]
+mod compacted_history;
+
 use super::state_ui_storage::{
     compact_display_message_tool_data, compact_display_messages_for_storage,
 };
@@ -21,8 +29,8 @@ fn display_message_from_stored_message(
     if text.trim().is_empty() {
         return None;
     }
-    if is_background_task_lifecycle_message(&text) {
-        return None;
+    if matches!(message.role, Role::User) && is_background_task_lifecycle_message(&text) {
+        return Some(DisplayMessage::background_task(text));
     }
     if !matches!(message.role, Role::Assistant)
         && let Some(swarm) = super::remote_notifications::swarm_delivery_display_message(&text)
@@ -30,8 +38,22 @@ fn display_message_from_stored_message(
         return Some(swarm);
     }
     match message.display_role {
-        Some(crate::session::StoredDisplayRole::System) => Some(DisplayMessage::system(text)),
-        Some(crate::session::StoredDisplayRole::BackgroundTask) => None,
+        Some(crate::session::StoredDisplayRole::JarvisUser) => {
+            Some(DisplayMessage::jarvis_user(text))
+        }
+        Some(crate::session::StoredDisplayRole::FileActivity) => {
+            super::remote_notifications::typed_file_activity_display_message(&text)
+                .or_else(|| Some(DisplayMessage::system(text)))
+        }
+        Some(crate::session::StoredDisplayRole::System) => {
+            let shown = crate::todo::auto_poke_display_summary(&text)
+                .map(str::to_owned)
+                .unwrap_or(text);
+            Some(DisplayMessage::system(shown))
+        }
+        Some(crate::session::StoredDisplayRole::BackgroundTask) => {
+            Some(DisplayMessage::background_task(text))
+        }
         None => match message.role {
             Role::User => {
                 if crate::session::is_scheduled_task_message(message) {
@@ -104,20 +126,19 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
 }
 
 impl App {
-    /// Keep explicit provider overload notices in chat, while transport details
+    /// Keep overload and effort downgrade notices in chat, while transport details
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        const OVERLOAD_PREFIX: &str = "OpenAI reported server overload";
-        if detail.starts_with(OVERLOAD_PREFIX)
+        let mut notices =
+            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages
                 .iter()
                 .rev()
                 .take_while(|message| message.role != "user")
-                .any(|message| {
-                    message.role == "system" && message.content.starts_with(OVERLOAD_PREFIX)
-                })
+                .any(|message| message.role == "system" && message.content.starts_with(prefix))
         {
             self.push_display_message(DisplayMessage::system(detail.clone()));
         }
@@ -125,8 +146,13 @@ impl App {
     }
 
     pub fn push_display_message(&mut self, mut message: DisplayMessage) {
+        message.normalize_jarvis_role();
         if is_background_task_lifecycle_message(&message.content) {
-            return;
+            if matches!(message.role.as_str(), "user" | "system") {
+                message.role = "background_task".to_string();
+            } else if message.role != "background_task" && message.role != "assistant" {
+                return;
+            }
         }
         if message.role == "tool" && message.duration_secs.is_none() {
             message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
@@ -135,6 +161,9 @@ impl App {
         // Keep Ctrl+L's spacer as a clear boundary when new content arrives.
         // The renderer packs only the content after it while following the tail,
         // so sending a prompt does not restore the pre-clear conversation.
+        if self.try_collapse_reload_notice(&message) {
+            return;
+        }
         if self.try_coalesce_repeated_display_message(&message) {
             return;
         }
@@ -145,6 +174,9 @@ impl App {
         // proves earlier assistant messages belong to completed work.
         // Provider-native tool rows (hosted web search) are emitted mid-stream
         // by the same attempt, so they count as attempt output, not a fence.
+        if message.role == "assistant" {
+            self.last_response_at = Some(std::time::SystemTime::now());
+        }
         if message.role == "assistant" || is_attempt_provider_native_row(&message) {
             self.attempt_committed_assistant_messages += 1;
         } else {
@@ -163,7 +195,16 @@ impl App {
     }
 
     pub(super) fn replace_display_messages(&mut self, mut messages: Vec<DisplayMessage>) {
-        messages.retain(|message| !is_background_task_lifecycle_message(&message.content));
+        messages.retain_mut(|message| {
+            message.normalize_jarvis_role();
+            if !is_background_task_lifecycle_message(&message.content) {
+                return true;
+            }
+            if matches!(message.role.as_str(), "user" | "system") {
+                message.role = "background_task".to_string();
+            }
+            matches!(message.role.as_str(), "background_task" | "assistant")
+        });
         for message in &mut messages {
             if message.role == "tool" && message.duration_secs.is_none() {
                 message.duration_secs = DisplayMessage::tool_duration_from_output(&message.content);
@@ -248,11 +289,26 @@ impl App {
         &self.background_task_rows
     }
 
-    /// User-only blockers and live waits suppress all automatic continuations.
+    /// Todos awaiting user authorization and live waits suppress automatic
+    /// continuations, as does a goal declared impossible to complete.
     /// Disk state survives a TUI reload and overrides stale retained UI rows.
     pub(super) fn todo_is_paused_for_auto_followup(&self, todo: &crate::todo::TodoItem) -> bool {
-        crate::todo::todo_completely_blocked(todo)
-            || crate::todo::todo_has_external_blocker(todo)
+        let session_id = self
+            .remote_session_id
+            .as_deref()
+            .unwrap_or(&self.session.id);
+        crate::todo::todo_requires_user_auth(todo)
+            || todo.assigned_to.as_deref().is_some_and(|assigned| {
+                assigned != session_id
+                    && self.remote_swarm_members.iter().any(|member| {
+                        member.session_id == assigned
+                            && jcode_tui_render::swarm_gallery::is_active_status(&member.status)
+                    })
+            })
+            || crate::todo::todo_goal_cannot_complete(
+                todo,
+                &crate::todo::load_goals(session_id).unwrap_or_default(),
+            )
             || crate::todo::todo_waits_on_running_task(todo, |task_id| {
                 self.running_todo_await_dependency(task_id)
                     || self.running_todo_background_dependency(task_id).is_some()
@@ -585,6 +641,32 @@ impl App {
                 .is_some_and(|title| title == "Reload" || title.starts_with("Reload: "))
     }
 
+    /// Reconnect/reload produces several back-to-back status notices
+    /// ("Reconnected successfully", "Reload complete - continuing",
+    /// "Server reloaded; resuming interrupted work"). Keep only one line:
+    /// drop a redundant later notice, or replace a plain UI notice with the
+    /// more informative resume directive. Returns true if `message` was handled.
+    fn try_collapse_reload_notice(&mut self, message: &DisplayMessage) -> bool {
+        let Some(new_rank) = reload_notice_rank(message) else {
+            return false;
+        };
+        let Some(last) = self.display_messages.last() else {
+            return false;
+        };
+        let Some(last_rank) = reload_notice_rank(last) else {
+            return false;
+        };
+        if new_rank <= last_rank {
+            return true;
+        }
+        if last_rank == 1 {
+            // Plain UI-only notice: swap it for the resume directive.
+            self.display_messages.pop();
+            self.bump_display_messages_version();
+        }
+        false
+    }
+
     fn try_coalesce_repeated_display_message(&mut self, message: &DisplayMessage) -> bool {
         if !Self::is_repeat_compactable_display_message(message) {
             return false;
@@ -657,6 +739,7 @@ impl App {
         // block started so a stale offset can't slice the new stream.
         self.reasoning_block_start = None;
         self.turn_reasoning_traces.clear();
+        self.last_response_at = None;
         if !self.display_messages.is_empty() {
             self.display_messages.clear();
             self.bump_display_messages_version();
@@ -716,57 +799,6 @@ impl App {
         self.scroll_offset = 0;
         self.auto_scroll_paused = false;
         self.set_status_notice("View cleared (context kept)");
-    }
-
-    pub(super) fn apply_compacted_history_window(
-        &mut self,
-        mut messages: Vec<DisplayMessage>,
-        images: Vec<crate::session::RenderedImage>,
-        total_messages: usize,
-        visible_messages: usize,
-        remaining_messages: usize,
-        hidden_user_prompts: usize,
-    ) {
-        let recent_history = self.recent_history_window_active();
-        compact_display_messages_for_storage(&mut messages);
-        carry_over_tool_durations(&self.display_messages, &mut messages);
-        self.display_messages = messages;
-        self.remote_side_pane_images = images;
-        self.invalidate_side_pane_images_signature();
-        self.compacted_history_lazy = CompactedHistoryLazyState {
-            total_messages,
-            visible_messages,
-            remaining_messages,
-            hidden_user_prompts,
-            pending_request_visible: None,
-        };
-        if recent_history {
-            // Once the current transcript is fully visible, its original
-            // compaction marker (if any) becomes the next lazy history source.
-            self.sync_compacted_history_lazy_from_display_messages();
-        }
-        self.auto_scroll_paused = true;
-        // Older messages are prepended above the current view. If the reader had
-        // an anchor captured (they scrolled up to trigger this load), leave the
-        // scroll position for the next render to resolve so the content under
-        // them stays put instead of teleporting to the new absolute top. Only
-        // fall back to the top when there is no anchor to honor.
-        if self.pending_history_anchor.is_none() {
-            self.scroll_offset = 0;
-        }
-        self.bump_display_messages_version();
-        self.note_runtime_memory_event_force(
-            "compacted_history_loaded",
-            "display_history_lazy_window",
-        );
-        if remaining_messages > 0 {
-            self.set_status_notice(format!(
-                "Loaded {} compacted messages · {} older hidden",
-                visible_messages, remaining_messages
-            ));
-        } else if total_messages > 0 {
-            self.set_status_notice(format!("Loaded all {} compacted messages", total_messages));
-        }
     }
 
     /// Number of wrapped lines from the top of the chat viewport that should be
@@ -952,6 +984,58 @@ impl App {
         }
     }
 
+    /// The expanded prompt history (Alt+E) lists the last few prompts above
+    /// the viewport. A lazily loaded transcript may hold only one or two of
+    /// them, which makes the toggle look dead, so pull older history in until
+    /// the list is full. Returns true when a load was started.
+    pub(super) fn maybe_backfill_expanded_prompt_history(&mut self) -> bool {
+        const MAX_LOADS_PER_TOGGLE: u8 = 8;
+        if !crate::tui::ui::viewport::prompt_history_expanded()
+            || self.compacted_history_lazy.remaining_messages == 0
+            || self
+                .compacted_history_lazy
+                .pending_request_visible
+                .is_some()
+            || self.recent_history_paging.request.is_some()
+            || self.pending_history_anchor.is_some()
+            || self.prompt_history_backfill.1 >= MAX_LOADS_PER_TOGGLE
+        {
+            return false;
+        }
+        // Wait for a frame that includes the previous load before asking again.
+        let total = crate::tui::ui::last_total_wrapped_lines();
+        if self.prompt_history_backfill.0 == Some(total) {
+            return false;
+        }
+        let scroll = crate::tui::ui::last_resolved_chat_scroll();
+        let offscreen_prompts = crate::tui::ui::last_chat_frame().map_or(0, |frame| {
+            frame
+                .wrapped_user_prompt_starts
+                .partition_point(|line| *line < scroll)
+        });
+        if offscreen_prompts >= crate::tui::ui::viewport::EXPANDED_PROMPT_PREVIEW_COUNT {
+            return false;
+        }
+        let next_visible = self
+            .compacted_history_lazy
+            .visible_messages
+            .saturating_add(COMPACTED_HISTORY_CHUNK_MESSAGES)
+            .min(self.compacted_history_lazy.total_messages);
+        if next_visible <= self.compacted_history_lazy.visible_messages {
+            return false;
+        }
+        self.prompt_history_backfill = (Some(total), self.prompt_history_backfill.1 + 1);
+        if self.auto_scroll_paused {
+            self.capture_history_anchor(0);
+        }
+        if self.is_remote {
+            self.compacted_history_lazy.pending_request_visible = Some(next_visible);
+        } else {
+            self.apply_local_compacted_history_window(next_visible);
+        }
+        true
+    }
+
     pub(super) fn take_pending_compacted_history_load(&mut self) -> Option<usize> {
         if self
             .recent_history_paging
@@ -1058,7 +1142,15 @@ impl App {
                     .content
                     .rsplit_once(" Hidden user prompts: ")
                     .and_then(|(_, count)| count.strip_suffix('.'))
-                    .and_then(|count| count.parse::<usize>().ok())
+                    .and_then(|count| match count.parse::<usize>() {
+                        Ok(count) => Some(count),
+                        Err(error) => {
+                            crate::logging::warn(&format!(
+                                "Invalid compacted-history hidden prompt count: {error}"
+                            ));
+                            None
+                        }
+                    })
             });
         // New servers include the authoritative offset. A remote startup stub
         // has no transcript, and a retained local snapshot may be stale.
@@ -1111,38 +1203,5 @@ impl App {
             compacted_info.remaining_messages,
             compacted_info.hidden_user_prompts,
         );
-    }
-}
-
-/// History pages do not carry tool durations, but the already-loaded tail
-/// often learned them from live tool-finish events. Tool durations are part of
-/// the message cache hash, so dropping them made every reloaded tool row look
-/// changed: the prepend could not reuse the prepared tail and re-rendered the
-/// whole transcript on the scroll frame (hundreds of ms on long sessions), and
-/// the visible duration badges vanished. Restore them by tool call id.
-fn carry_over_tool_durations(previous: &[DisplayMessage], incoming: &mut [DisplayMessage]) {
-    let known: std::collections::HashMap<&str, f32> = previous
-        .iter()
-        .filter(|message| message.role == "tool")
-        .filter_map(|message| {
-            let tool = message.tool_data.as_ref()?;
-            let seconds = message.duration_secs?;
-            (!tool.id.is_empty()).then_some((tool.id.as_str(), seconds))
-        })
-        .collect();
-    if known.is_empty() {
-        return;
-    }
-    for message in incoming.iter_mut() {
-        if message.role != "tool" || message.duration_secs.is_some() {
-            continue;
-        }
-        if let Some(seconds) = message
-            .tool_data
-            .as_ref()
-            .and_then(|tool| known.get(tool.id.as_str()))
-        {
-            message.duration_secs = Some(*seconds);
-        }
     }
 }

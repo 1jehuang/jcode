@@ -4,7 +4,7 @@ use std::io::Read;
 #[test]
 fn failed_catalog_refresh_returns_error_and_preserves_models() {
     let _guard = jcode_base::storage::lock_test_env();
-    let previous = std::env::var_os("CURSOR_API_KEY");
+    let previous = jcode_env::var_os("CURSOR_API_KEY");
     jcode_base::env::set_var("CURSOR_API_KEY", "synthetic-test-key");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -135,7 +135,7 @@ fn merge_cursor_models_deduplicates_dynamic_entries() {
 fn available_models_display_seeds_from_persisted_catalog() {
     let _guard = jcode_base::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
 
     let path = CursorCliProvider::persisted_catalog_path().expect("catalog path");
@@ -175,7 +175,7 @@ fn set_model_accepts_composer_models() {
 
 #[test]
 fn runtime_cursor_api_key_reads_env() {
-    let previous = std::env::var_os("CURSOR_API_KEY");
+    let previous = jcode_env::var_os("CURSOR_API_KEY");
     jcode_base::env::set_var("CURSOR_API_KEY", "cursor-env-test");
 
     assert_eq!(runtime_cursor_api_key().as_deref(), Some("cursor-env-test"));

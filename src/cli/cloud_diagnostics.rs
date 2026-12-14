@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const MAX_PROBLEMS: usize = 100;
@@ -239,7 +239,7 @@ fn version_probe(host: &str, binary: &str) -> (&'static str, Option<String>) {
     if host.starts_with('-') || host.trim().is_empty() {
         return ("invalid target", None);
     }
-    let mut command = Command::new("ssh");
+    let mut command = jcode_env::command("ssh");
     command.args([
         "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
         "-o", "ConnectionAttempts=1", "-o", "ProxyCommand=none",
@@ -358,9 +358,9 @@ pub(super) fn doctor(target: &super::Target, json: bool) -> Result<()> {
             (report.ssh, report.remote_version) = version_probe(&host, &target.remote_binary());
             report.notes.push("SSH probes disable proxies, forwarding, multiplexing, and host-key updates. Proxy-only aliases require a separate connectivity check.");
         }
-        Err(_) => report
-            .notes
-            .push("No target configured. Pass --host or sign in to a Jcode account."),
+        Err(_) => report.notes.push(
+            "No target configured. Run `jcode account login` to use Jcode Cloud, or pass --host.",
+        ),
     }
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);

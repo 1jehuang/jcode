@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Native Nari streaming and subscription-backed WAV transcription.
 //!
 //! Capability checks never open a microphone. Call `MicrophoneRecording::start` only
@@ -17,10 +18,13 @@ use serde::Deserialize;
 use std::{fmt, time::Duration};
 
 #[cfg(feature = "desktop-config")]
+pub mod continuous;
+#[cfg(feature = "desktop-config")]
 pub mod dictation;
 #[cfg(feature = "desktop-config")]
 pub mod global;
 mod nari;
+pub mod speech;
 pub mod timing;
 pub use nari::{
     NARI_PCM_CHUNK_SAMPLES, NARI_USD_PER_AUDIO_HOUR, NariEvent, NariSession, correct_transcript,
@@ -763,7 +767,7 @@ mod tests {
         let _restore = Restore(
             ["JCODE_API_KEY", "JCODE_API_BASE"]
                 .into_iter()
-                .map(|key| (key, std::env::var(key).ok()))
+                .map(|key| (key, jcode_env::var(key).ok()))
                 .collect(),
         );
         jcode_base::env::remove_var("JCODE_API_KEY");

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! `jcode companion`: the per-login helper for desktop-only effects.
 //!
 //! The harness server and agent runtime stay free of screens, keyboards,
@@ -14,7 +15,12 @@
 //!
 //! Test with `justrust test -p jcode-companion`.
 
+#[cfg(target_os = "linux")]
+mod jarvis_launch;
+#[cfg(target_os = "linux")]
+mod jarvis_target;
 pub mod lid_override;
+pub mod screen;
 mod server;
 #[cfg(target_os = "linux")]
 mod voice;

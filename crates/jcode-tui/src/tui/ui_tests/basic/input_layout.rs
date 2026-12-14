@@ -67,7 +67,8 @@ fn first_prompt_stays_visible_with_widgets_during_processing_at_47x51() {
                 chat_native_scrollbar: scrollbar,
                 info_widget_data: info_widget::InfoWidgetData {
                     model: Some("gpt-5.6-sol".into()),
-                    session_name: Some(WIDGET.into()),
+                    // Use a detail fact: session identity is not a widget row.
+                    upstream_provider: Some(WIDGET.into()),
                     reasoning_effort: Some("high".into()),
                     context_limit: Some(256_000),
                     observed_context_tokens: Some(1_000),
@@ -415,6 +416,36 @@ fn test_expand_badge_reserves_right_margin_for_info_widgets() {
         40 - collapsed,
         "reservation should shrink the row's free width by exactly the badge width"
     );
+}
+
+#[test]
+fn streaming_code_blocks_have_visible_copy_shortcuts_before_turn_finishes() {
+    let _env = crate::storage::lock_test_env();
+    let _lock = viewport_snapshot_test_lock();
+    for centered in [false, true] {
+        for width in [40, 100] {
+            crate::tui::ui::clear_test_render_state_for_tests();
+            let mut state = TestState {
+                status: ProcessingStatus::Streaming,
+                streaming_text: "Here is the command:\n\n```sh\nprintf 'hello'\n```\n\nThe explanation is still streaming".into(),
+                centered_mode: centered,
+                suppress_info_widgets: true,
+                ..Default::default()
+            };
+            for suffix in ["", " and continues with more words"] {
+                state.streaming_text.push_str(suffix);
+                let frame = buffer_to_text(&render_full(&state, width, 40));
+                let target = visible_copy_target_for_key('s')
+                    .unwrap_or_else(|| panic!("missing streaming copy shortcut: {frame}"));
+                assert_eq!(target.content, "printf 'hello'");
+                assert!(frame.contains(&format!("[{}⇧S]", viewport::copy_badge_alt_label())), "{frame}");
+                assert!(state.is_processing());
+            }
+            let preview = super::prepare::prepare_body(&state, width, true);
+            assert_eq!(preview.copy_targets.len(), 1);
+            assert_eq!(preview.copy_targets[0].content, "printf 'hello'");
+        }
+    }
 }
 
 #[test]

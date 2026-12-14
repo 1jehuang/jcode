@@ -56,14 +56,10 @@ fn counts_for_presence(sessions: &[SessionPresence]) -> SessionCounts {
 ///
 /// Always shows both the streaming and total counts directly in the menu bar
 /// (e.g. "0/3" idle, "2/7" while streaming) so the live state is visible at a
-/// glance without opening the dropdown. Icon-only when no sessions are running.
+/// glance without opening the dropdown. Keep a visible title even when the symbol is unavailable.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn format_menubar_title(counts: SessionCounts) -> String {
-    if counts.total == 0 {
-        String::new()
-    } else {
-        format!("{}/{}", counts.streaming, counts.total)
-    }
+    format!("{}/{}", counts.streaming, counts.total)
 }
 
 /// Human-readable one-line summary used for `--once` and the menu header.
@@ -150,10 +146,10 @@ pub fn run_menubar_command(once: bool, json: bool) -> Result<()> {
 #[cfg(target_os = "macos")]
 pub fn ensure_menubar_helper_running() {
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     // Allow users to opt out entirely.
-    if std::env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
+    if jcode_env::var_os("JCODE_NO_MENUBAR").is_some() || !menubar_enabled_in_config() {
         return;
     }
 
@@ -192,7 +188,7 @@ pub fn ensure_menubar_helper_running() {
         return;
     };
 
-    let mut command = Command::new(exe);
+    let mut command = jcode_env::command(exe);
     command
         .arg("menubar")
         .env("JCODE_NO_MENUBAR", "1")
@@ -200,11 +196,9 @@ pub fn ensure_menubar_helper_running() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // Detach from the parent's process group so the helper outlives this session.
+    // SAFETY: the hook only calls the async-signal-safe setsid wrapper.
     unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
+        command.pre_exec(jcode_sys::setsid);
     }
 
     if let Ok(child) = command.spawn() {
@@ -227,8 +221,8 @@ fn menubar_enabled_in_config() -> bool {
 /// (see [`menubar_helper_pids`]).
 #[cfg(target_os = "macos")]
 fn other_menubar_helper_alive() -> bool {
-    let uid = unsafe { libc::getuid() };
-    let Ok(output) = std::process::Command::new("/bin/ps")
+    let uid = jcode_sys::getuid();
+    let Ok(output) = jcode_env::command("/bin/ps")
         .args(["-U", &uid.to_string(), "-o", "pid=,args="])
         .stderr(std::process::Stdio::null())
         .output()
@@ -288,14 +282,14 @@ fn running_in_menubar_sandbox() -> bool {
     is_menubar_sandbox(
         env_truthy("JCODE_TEST_SESSION"),
         env_truthy("JCODE_TEMP_SERVER"),
-        std::env::var_os("JCODE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
+        jcode_env::var_os("JCODE_HOME").as_deref(),
+        jcode_env::var_os("HOME").as_deref(),
         real_user_home().as_deref(),
     )
 }
 
 /// Home directory of the current OS user from the passwd database. Unlike
-/// `dirs::home_dir()` this ignores `$HOME`, so test harnesses that override
+/// `jcode_env::home_dir()` this ignores `$HOME`, so test harnesses that override
 /// `HOME` cannot relocate the global menu bar lock. There is deliberately no
 /// `$HOME` fallback: if passwd fails we cannot tell a real HOME from an
 /// override, so the helper is skipped entirely (fail closed).
@@ -306,33 +300,17 @@ fn real_user_home() -> Option<std::path::PathBuf> {
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 fn passwd_home_dir() -> Option<std::path::PathBuf> {
-    passwd_home_dir_for_uid(unsafe { libc::getuid() })
+    passwd_home_dir_for_uid(jcode_sys::getuid())
 }
 
 #[cfg(any(target_os = "macos", all(unix, test)))]
 fn passwd_home_dir_for_uid(uid: libc::uid_t) -> Option<std::path::PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-
-    let mut buf = vec![0 as libc::c_char; 16 * 1024];
-    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut result: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: all pointers reference live, correctly sized buffers owned here.
-    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
-    if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir is a NUL-terminated string inside `buf`, which is alive.
-    let dir = unsafe { CStr::from_ptr(pwd.pw_dir) }.to_bytes();
-    if dir.is_empty() {
-        return None;
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir)))
+    jcode_sys::passwd_home_dir(uid)
 }
 
 #[cfg(target_os = "macos")]
 fn env_truthy(key: &str) -> bool {
-    std::env::var(key)
+    jcode_env::var(key)
         .ok()
         .map(|value| {
             let trimmed = value.trim();
@@ -406,14 +384,11 @@ mod macos {
     use objc2::runtime::AnyObject;
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-        NSApplicationActivationPolicy, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName,
-        NSFontWeightRegular, NSForegroundColorAttributeName, NSImage, NSImageSymbolConfiguration,
-        NSMenu, NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+        NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSColor, NSFont,
+        NSFontWeightRegular, NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSStatusBar,
+        NSStatusItem, NSVariableStatusItemLength,
     };
-    use objc2_foundation::{
-        NSArray, NSAttributedString, NSDictionary, NSObject, NSString, NSUserDefaults, ns_string,
-    };
+    use objc2_foundation::{NSArray, NSObject, NSString, NSUserDefaults, ns_string};
 
     /// Poll interval for refreshing the counts (milliseconds).
     const REFRESH_INTERVAL_MS: u64 = 1000;
@@ -440,8 +415,6 @@ mod macos {
     /// back to `Some` so a transient filesystem issue never permanently hides
     /// the indicator.
     fn acquire_singleton_lock() -> Option<SingletonLock> {
-        use std::os::unix::io::AsRawFd;
-
         let dir = super::global_menubar_dir()?;
         let lock_path = dir.join("menubar.lock");
         let file = match std::fs::OpenOptions::new()
@@ -459,18 +432,15 @@ mod macos {
             }
         };
 
-        // SAFETY: `flock` on a valid fd. LOCK_NB makes this non-blocking.
-        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if rc == 0 {
-            Some(SingletonLock { file })
-        } else {
-            let err = std::io::Error::last_os_error();
-            match err.raw_os_error() {
+        // LOCK_NB makes this non-blocking.
+        match jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB) {
+            Ok(()) => Some(SingletonLock { file }),
+            Err(err) => match err.raw_os_error() {
                 // Another helper holds the lock: we are the duplicate, bail out.
                 Some(libc::EWOULDBLOCK) => None,
                 // Unexpected error: don't permanently suppress the indicator.
                 _ => Some(SingletonLock { file }),
-            }
+            },
         }
     }
 
@@ -574,16 +544,6 @@ mod macos {
         // Accessory: no Dock icon, no main menu, just a menu bar item.
         app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
-        // Follow the system's Light/Dark setting explicitly. `jcode` runs as a
-        // bare Mach-O with no Info.plist app bundle, so AppKit defaults the
-        // process to the light Aqua appearance and never auto-adopts macOS Dark
-        // Mode. That made the status item's template icon and `labelColor` text
-        // resolve to *black*, which is invisible on a dark menu bar (the exact
-        // symptom: a black icon on an already-black bar). Pin the app's
-        // appearance to match `AppleInterfaceStyle` so the template image and
-        // dynamic colors render light on a dark bar (and dark on a light bar).
-        sync_app_appearance(&app);
-
         let status_bar = NSStatusBar::systemStatusBar();
         let status_item: Retained<NSStatusItem> =
             status_bar.statusItemWithLength(NSVariableStatusItemLength);
@@ -618,10 +578,9 @@ mod macos {
                 NSFontWeightRegular
             });
         if let Some(button) = status_item.button(mtm) {
+            button.setImagePosition(NSCellImagePosition::ImageTrailing);
             if let Some(icon) = status_icon(false) {
                 button.setImage(Some(&icon));
-                // Title on the left, icon on the right.
-                button.setImagePosition(NSCellImagePosition::ImageTrailing);
             }
             button.setFont(Some(&title_font));
         }
@@ -677,11 +636,6 @@ mod macos {
                 app_for_refresh.terminate(None);
                 return;
             }
-            // Re-sync the Light/Dark appearance each tick so toggling the
-            // system theme at runtime keeps the status item visible (the
-            // process won't auto-adopt the change on its own).
-            sync_app_appearance(&app_for_refresh);
-
             let mut sessions = session::user_session_presence();
             let active_ids: HashSet<String> = sessions
                 .iter()
@@ -708,8 +662,8 @@ mod macos {
             let counts = counts_for_presence(&sessions);
             if let Some(button) = status_item.button(mtm) {
                 let title = format_menubar_title(counts);
-                let attributed = attributed_title(&title, &title_font, counts.streaming > 0);
-                button.setAttributedTitle(&attributed);
+                // Let the status button choose contrast for its actual menu bar.
+                button.setTitle(&NSString::from_str(&title));
                 let streaming = counts.streaming > 0;
                 if streaming != icon_streaming.get() {
                     if let Some(icon) = status_icon(streaming) {
@@ -735,35 +689,6 @@ mod macos {
 
         // Run the Cocoa event loop. `terminate:` (the Quit item) exits the process.
         app.run();
-    }
-
-    /// Pin the application's appearance to the system Light/Dark setting.
-    ///
-    /// `jcode` runs as a bare executable without an `Info.plist` app bundle, so
-    /// AppKit defaults the process to the light `Aqua` appearance and does not
-    /// follow the user's macOS Dark Mode preference. With a light appearance the
-    /// status item's template SF Symbol and `labelColor` title both resolve to a
-    /// dark/black color, which is invisible against a dark menu bar. Reading
-    /// `AppleInterfaceStyle` (absent => Light, "Dark" => Dark) and applying the
-    /// matching named appearance makes those dynamic colors and template images
-    /// render with proper contrast on whatever menu bar the user has.
-    ///
-    /// Safe to call repeatedly; setting the same appearance is a no-op.
-    fn sync_app_appearance(app: &NSApplication) {
-        let is_dark = {
-            let defaults = NSUserDefaults::standardUserDefaults();
-            defaults
-                .stringForKey(ns_string!("AppleInterfaceStyle"))
-                .map(|style| style.to_string().eq_ignore_ascii_case("dark"))
-                .unwrap_or(false)
-        };
-        let name = if is_dark {
-            unsafe { NSAppearanceNameDarkAqua }
-        } else {
-            unsafe { NSAppearanceNameAqua }
-        };
-        let appearance = NSAppearance::appearanceNamed(name);
-        app.setAppearance(appearance.as_deref());
     }
 
     /// The status item icon. Idle uses a template SF Symbol so AppKit renders
@@ -801,35 +726,6 @@ mod macos {
     /// both light and dark menu bars.
     fn streaming_color() -> Retained<NSColor> {
         NSColor::systemGreenColor()
-    }
-
-    /// Build the colored menu bar title. While streaming, the count is drawn in
-    /// the streaming color; when idle it uses the primary dynamic label color so
-    /// it keeps full contrast against whatever the menu bar background is. (The
-    /// previous secondary/"quiet" gray was nearly invisible on a black/dark menu
-    /// bar.) `labelColor` is a dynamic system color, so AppKit resolves it at
-    /// draw time using the status item button's effective appearance - white-ish
-    /// on a dark menu bar, dark on a light one. The monospaced-digit font is
-    /// applied so the width stays stable.
-    fn attributed_title(
-        title: &str,
-        font: &NSFont,
-        streaming: bool,
-    ) -> Retained<NSAttributedString> {
-        let string = NSString::from_str(title);
-        let color = if streaming {
-            streaming_color()
-        } else {
-            NSColor::labelColor()
-        };
-        let keys: [&NSString; 2] = [unsafe { NSForegroundColorAttributeName }, unsafe {
-            NSFontAttributeName
-        }];
-        let color_obj: &AnyObject = &color;
-        let font_obj: &AnyObject = font;
-        let values: [&AnyObject; 2] = [color_obj, font_obj];
-        let attrs = NSDictionary::from_slices(&keys, &values);
-        unsafe { NSAttributedString::new_with_attributes(&string, &attrs) }
     }
 
     /// Replace the dynamic session rows between the summary header (index 0)

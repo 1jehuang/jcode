@@ -1,6 +1,12 @@
 use super::*;
 
 impl Agent {
+    pub(crate) async fn gateway_continuation_history(&mut self) -> Vec<Message> {
+        let compaction = self.registry.compaction();
+        let mut manager = compaction.write().await;
+        manager.messages_for_api_with(self.session.provider_messages())
+    }
+
     /// Flush an idle session before optional process replacement. Never abandon
     /// a pending compaction or lose a completed summary that has not been polled.
     pub(crate) fn checkpoint_idle_runtime_upgrade(&mut self) -> Result<()> {
@@ -10,7 +16,7 @@ impl Agent {
             .try_read()
             .map_err(|_| anyhow::anyhow!("compaction state is busy"))?;
         anyhow::ensure!(!manager.is_compacting(), "compaction is still running");
-        self.session.compaction = manager.persisted_state();
+        self.session.compaction = manager.persisted_state().map(Arc::new);
         // Prepared blank sessions also have externally visible IDs. Ordinary
         // save intentionally skips these until the first user message.
         self.session.save_prepared()?;
@@ -52,7 +58,58 @@ impl Agent {
         event
     }
 
+    // A relay summary request would execute another hosted agent turn. Use
+    // the same thresholds, but build a synchronous local checkpoint instead.
+    pub(super) fn preflight_relay_context(&mut self) {
+        let compaction = self.registry.compaction();
+        let due = {
+            let Ok(manager) = compaction.try_read() else {
+                return;
+            };
+            let history = self.session.provider_messages();
+            manager.should_compact_with(history)
+                || manager.hard_context_usage_with(history) >= crate::compaction::CRITICAL_THRESHOLD
+        };
+        if due {
+            self.checkpoint_relay("threshold");
+        }
+    }
+
+    // The gateway may have executed tools before rejecting the next inference.
+    // Prepare the next continuation, never replay the failed turn here.
+    pub(super) fn checkpoint_relay_error(&mut self, message: &str) {
+        if self.provider.name() == "serverless" && Self::is_context_limit_error(message) {
+            self.checkpoint_relay("context rejection");
+        }
+    }
+
+    fn checkpoint_relay(&mut self, reason: &str) {
+        let (notice, _) = self.request_manual_compaction();
+        logging::info(&format!("Serverless checkpoint ({reason}): {notice}"));
+    }
+
     pub fn request_manual_compaction(&mut self) -> (String, bool) {
+        if self.provider.name() == "serverless" {
+            // A summary request through this relay would start another real
+            // agent turn. Use a local checkpoint instead, including when the
+            // deployed gateway is too old to recover from overflow itself.
+            let compaction = self.registry.compaction();
+            let Ok(mut manager) = compaction.try_write() else {
+                return ("Compaction is busy. Try again shortly.".into(), false);
+            };
+            let dropped = match manager.hard_compact_with(self.session.provider_messages()) {
+                Ok(count) => count,
+                Err(reason) => return (format!("Cannot compact: {reason}"), false),
+            };
+            self.sync_session_compaction_state_from_manager(&manager);
+            drop(manager);
+            self.note_compaction_applied();
+            self.persist_session_best_effort("manual serverless compaction");
+            return (
+                format!("Compacted {dropped} earlier messages locally. Full transcript retained."),
+                true,
+            );
+        }
         if !self.provider.supports_compaction() {
             return (
                 "Manual compaction is not available for this provider.".to_string(),
@@ -110,19 +167,7 @@ impl Agent {
     }
 
     fn is_context_limit_error(error: &str) -> bool {
-        let lower = error.to_lowercase();
-        lower.contains("context length")
-            || lower.contains("context window")
-            || lower.contains("maximum context")
-            || lower.contains("max context")
-            || lower.contains("token limit")
-            || lower.contains("too many tokens")
-            || lower.contains("prompt is too long")
-            || lower.contains("input is too long")
-            || lower.contains("request too large")
-            || lower.contains("length limit")
-            || lower.contains("maximum tokens")
-            || (lower.contains("exceeded") && lower.contains("tokens"))
+        crate::compaction::is_context_limit_error(error)
     }
 
     /// Best-effort emergency recovery after a context-limit error.
@@ -153,17 +198,16 @@ impl Agent {
             return false;
         }
 
-        let context_limit = self.provider.context_window() as u64;
         let compaction = self.registry.compaction();
 
         let (dropped, usage_pct) = match compaction.try_write() {
             Ok(mut manager) => {
                 let (dropped, usage_pct) = {
                     let all_messages = self.session.provider_messages();
-                    manager.update_observed_input_tokens(context_limit);
                     let usage_pct = manager.context_usage_with(all_messages) * 100.0;
-                    // The provider rejected the request, so the context was at
-                    // least the limit even if the local estimate is lower.
+                    // Preserve the actual observed/estimated token count rather than
+                    // overwriting it with `provider.context_window()`: an upstream route
+                    // may reject at a smaller limit (e.g. 64k) than the catalog window (1M).
                     let pre_tokens = manager.effective_token_count_with(all_messages) as u64;
                     let dropped = match manager.hard_compact_with(all_messages) {
                         Ok(dropped) => dropped,
@@ -312,7 +356,7 @@ impl Agent {
             let provider_messages = self.session.messages_for_provider();
             manager.reset();
             manager.set_context_cap_override(self.session.context_cap);
-            manager.set_budget(self.provider.context_window());
+            manager.set_budget_for_provider(self.provider.context_window(), self.provider.name());
             if let Some(state) = self.session.compaction.as_ref() {
                 manager.restore_persisted_state_with(state, &provider_messages);
             } else {
@@ -394,7 +438,9 @@ impl Agent {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     ) {
-        if !self.provider.uses_jcode_compaction() || input_tokens == 0 {
+        if input_tokens == 0
+            || (!self.provider.uses_jcode_compaction() && self.provider.name() != "serverless")
+        {
             return;
         }
         let observed = self.effective_context_tokens_from_usage(

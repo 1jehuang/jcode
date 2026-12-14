@@ -368,7 +368,7 @@ mod tests {
         let base = std::env::temp_dir().join(format!("jcode-test-{}", nonce));
         let _ = std::fs::create_dir_all(base.join("sessions"));
 
-        let previous_home = std::env::var("JCODE_HOME").ok();
+        let previous_home = jcode_env::var("JCODE_HOME").ok();
         crate::env::set_var("JCODE_HOME", &base);
 
         let session_id = format!("test-session-{}", nonce);

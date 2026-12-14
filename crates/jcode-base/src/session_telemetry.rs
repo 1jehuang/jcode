@@ -12,7 +12,7 @@ pub struct SessionTelemetry {
     /// Normalized prompt size for one provider request, excluding output.
     pub context_tokens: u64,
     pub context_limit: Option<usize>,
-    pub compaction: Option<jcode_session_types::StoredCompactionState>,
+    pub compaction: Option<std::sync::Arc<jcode_session_types::StoredCompactionState>>,
     #[serde(default)]
     pub route_api_method: Option<String>,
     #[serde(default)]
@@ -66,6 +66,7 @@ pub fn save_context(
                 crate::usage::cached_account_usage_snapshot(provider, label)
                     .filter(|usage| usage.label == label)
                     .map(|usage| jcode_protocol::AccountUsageSnapshot {
+                        additional_windows: usage.additional_windows,
                         label: usage.label,
                         email: None,
                         exhausted: usage.exhausted,
@@ -149,7 +150,7 @@ mod tests {
                 }
             }
         }
-        let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+        let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
         let directory = tempfile::tempdir().unwrap();
         crate::env::set_var("JCODE_HOME", directory.path());
         let mut session = Session::create_with_id("telemetry-test".into(), None, None);

@@ -34,7 +34,15 @@ mod imp {
             if let Ok(text) = std::fs::read_to_string(path) {
                 out.extend(
                     text.split_whitespace()
-                        .filter_map(|p| p.parse::<i32>().ok()),
+                        .filter_map(|p| match p.parse::<i32>() {
+                            Ok(pid) => Some(pid),
+                            Err(error) => {
+                                crate::logging::info(&format!(
+                                    "Invalid inherited PID {p}: {error}"
+                                ));
+                                None
+                            }
+                        }),
                 );
             }
         }
@@ -54,10 +62,8 @@ mod imp {
     /// Reap whatever has exited. Returns the PIDs still alive.
     fn reap(pids: &mut HashSet<i32>) {
         pids.retain(|&pid| {
-            let mut status = 0;
-            // SAFETY: plain syscall on a PID we inherited and nobody else owns.
-            let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-            rc == 0
+            // A PID we inherited and nobody else owns. Errors mean it is gone.
+            matches!(jcode_sys::waitpid_nohang(pid), Ok(None))
         });
     }
 
@@ -72,11 +78,18 @@ mod imp {
                 // MCP children run in their own process group (see mcp client),
                 // so this also stops `npx` wrappers' node grandchildren.
                 // SAFETY: signalling a process group we created.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
+                let group = jcode_sys::kill(-pid, libc::SIGKILL);
+                let child = jcode_sys::kill(pid, libc::SIGKILL);
+                if group.is_ok() || child.is_ok() {
+                    killed += 1;
                 }
-                killed += 1;
+                for error in [group, child].into_iter().filter_map(Result::err) {
+                    if error.raw_os_error() != Some(libc::ESRCH) {
+                        crate::logging::warn(&format!(
+                            "Could not signal inherited MCP process: {error}"
+                        ));
+                    }
+                }
             }
         }
         let before = inherited.len();
@@ -88,21 +101,24 @@ mod imp {
         if inherited.is_empty() {
             return;
         }
-        let _ = std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("jcode-inherited-reaper".to_string())
             .spawn(move || {
                 while !inherited.is_empty() {
                     std::thread::sleep(REAP_INTERVAL);
                     reap(&mut inherited);
                 }
-            });
+            })
+        {
+            crate::logging::info(&format!("Unable to start inherited child reaper: {error}"));
+        }
     }
 
     #[cfg(test)]
     mod tests {
         #[test]
         fn reaps_exited_inherited_child() {
-            let child = std::process::Command::new("true").spawn().unwrap();
+            let child = jcode_env::command("true").spawn().unwrap();
             let pid = child.id() as i32;
             std::mem::forget(child);
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -114,16 +130,28 @@ mod imp {
 
         #[test]
         fn detects_mcp_marker() {
-            let mut child = std::process::Command::new("sleep")
+            let mut child = jcode_env::command("sleep")
                 .arg("5")
                 .env(super::super::MCP_CHILD_MARKER_ENV, "x")
                 .spawn()
                 .unwrap();
-            let mut plain = std::process::Command::new("sleep")
-                .arg("5")
-                .spawn()
-                .unwrap();
-            assert!(super::has_mcp_marker(child.id() as i32));
+            let mut plain = jcode_env::command("sleep").arg("5").spawn().unwrap();
+            // Some process launchers return before the final image's environ is
+            // visible through procfs. Wait for the observable marker, not a
+            // fixed startup delay, and retain diagnostics on a real failure.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !super::has_mcp_marker(child.id() as i32) {
+                if std::time::Instant::now() >= deadline {
+                    let environ = std::fs::read(format!("/proc/{}/environ", child.id()))
+                        .map(|bytes| format!("read {} bytes without marker", bytes.len()));
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    plain.kill().unwrap();
+                    plain.wait().unwrap();
+                    panic!("MCP marker did not become visible: {environ:?}");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             assert!(!super::has_mcp_marker(plain.id() as i32));
             assert!(super::children_of(std::process::id()).contains(&(child.id() as i32)));
             let _ = child.kill();

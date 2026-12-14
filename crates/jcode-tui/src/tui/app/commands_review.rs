@@ -68,7 +68,8 @@ fn judge_transcript_text_message(role: Role, text: String) -> StoredMessage {
         content: vec![ContentBlock::Text {
             text,
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: None,
         tool_duration_ms: None,
@@ -322,6 +323,7 @@ pub(super) fn reset_current_session(app: &mut App) {
     app.swarm_plan_version = None;
     app.swarm_plan_swarm_id = None;
     app.queued_messages.clear();
+    app.queued_images.clear();
     app.queued_commands.clear();
     app.pasted_contents.clear();
     app.pending_images.clear();
@@ -691,6 +693,7 @@ fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     child.replace_messages(app.session.messages.clone());
     child.compaction = app.session.compaction.clone();
     child.system_prompt = app.session.system_prompt.clone();
+    child.tool_allowlist = app.session.tool_allowlist.clone();
     child.working_dir = app.session.working_dir.clone();
     child.model = app.session.model.clone();
     child.provider_key = app.session.provider_key.clone();
@@ -761,7 +764,7 @@ pub(super) fn launch_forked_session_local(
         .filter(|path| path.is_dir())
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let socket = std::env::var("JCODE_SOCKET").ok();
+    let socket = jcode_env::var("JCODE_SOCKET").ok();
     let opened = super::spawn_in_new_terminal(&exe, &session_id, &cwd, socket.as_deref())?;
     match (opened, has_prompt) {
         (true, true) => {
@@ -826,7 +829,7 @@ fn launch_review_window_local(
         .filter(|path| path.is_dir())
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let socket = std::env::var("JCODE_SOCKET").ok();
+    let socket = jcode_env::var("JCODE_SOCKET").ok();
     let opened = super::spawn_in_new_terminal(&exe, &session_id, &cwd, socket.as_deref())?;
     if opened {
         app.push_display_message(DisplayMessage::system(format!(

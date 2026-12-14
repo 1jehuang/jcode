@@ -510,6 +510,60 @@ fn gpt_5_6_sol_defaults_to_low_reasoning_effort() {
     assert_eq!(request["reasoning"]["effort"], serde_json::json!("low"));
 }
 
+#[test]
+fn response_request_places_instructions_by_model() {
+    use serde_json::json;
+
+    let system = "Base instructions\n\nProject-specific overlay";
+    let history = [
+        json!({"role": "user", "content": "first turn"}),
+        json!({"role": "assistant", "content": "first reply"}),
+        json!({"role": "user", "content": "follow-up"}),
+    ];
+    for (model, developer_first) in [
+        ("gpt-6.3-astra", true),
+        ("gpt-6.3-astra-2026-12-01", true),
+        ("gpt-6.3-astral", false),
+        ("gpt-6.2-astra", true),
+        ("gpt-6.2-sol", true),
+        ("gpt-6.1-astra", false),
+        ("gpt-6.1-sol", false),
+        ("gpt-5.4", false),
+    ] {
+        for oauth in [false, true] {
+            let request = OpenAIProvider::build_response_request(
+                model,
+                system.into(),
+                &history,
+                &[],
+                oauth,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            );
+            let input = request["input"].as_array().unwrap();
+            if developer_first {
+                assert_eq!(request["instructions"], "", "{model}, oauth={oauth}");
+                let (first, rest) = input.split_first().unwrap();
+                assert_eq!(first["role"], "developer", "{model}, oauth={oauth}");
+                let content = &first["content"];
+                assert!(
+                    content == system
+                        || content == &json!([{"type": "input_text", "text": system}]),
+                    "unexpected developer content for {model}, oauth={oauth}: {content}"
+                );
+                assert_eq!(rest, &history, "{model}, oauth={oauth}");
+            } else {
+                assert_eq!(request["instructions"], system, "{model}, oauth={oauth}");
+                assert_eq!(input.as_slice(), &history, "{model}, oauth={oauth}");
+            }
+        }
+    }
+}
+
 /// Regression guard for issue #203: prompt overlays (`AGENTS.md`,
 /// `.jcode/prompt-overlay.md`) were silently dropped in ChatGPT/Codex OAuth
 /// mode because the provider replaced the caller's fully-built system prompt
@@ -615,8 +669,8 @@ async fn configured_swarm_root_effort_resolves_without_changing_stored_mode() {
 fn configured_swarm_root_effort_reads_real_config() {
     // Run this single test in a child process so changing config cannot race
     // other provider tests or reuse an already-initialized global config cache.
-    if std::env::var_os("JCODE_TEST_SWARM_ROOT_CHILD").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+    if jcode_env::var_os("JCODE_TEST_SWARM_ROOT_CHILD").is_none() {
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 std::thread::current().name().unwrap(),
@@ -666,4 +720,69 @@ fn configured_swarm_root_effort_reads_real_config() {
         assert_eq!(request["reasoning"]["effort"], expected);
         assert_eq!(provider.reasoning_effort().as_deref(), Some(mode));
     }
+}
+
+#[test]
+fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let provider = OpenAIProvider::new(CodexCredentials {
+        access_token: "test".into(),
+        refresh_token: String::new(),
+        id_token: None,
+        account_id: None,
+        expires_at: None,
+    });
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    for oauth in [false, true] {
+        let mut req = provider.response_request_for_model(model, &[], &[], "", oauth);
+        if oauth {
+            assert_eq!(req["reasoning"]["effort"], "disabled");
+            assert!(req["reasoning"].get("experimental").is_none());
+            assert!(
+                req["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["type"] != "clock")
+            );
+            let mut user = ChatMessage::user("start");
+            user.timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
+            let result = ChatMessage::tool_result("call_time", "noon", false);
+            OpenAIProvider::apply_codex_budget(&mut req, &[user, result]);
+            assert!(
+                req["input"][0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("2026-01-02T00:00:00")
+            );
+            continue;
+        }
+        for mode in [
+            OpenAITransportMode::Auto,
+            OpenAITransportMode::WebSocket,
+            OpenAITransportMode::HTTPS,
+        ] {
+            assert!(matches!(mode.for_request(&req), OpenAITransportMode::HTTPS));
+            assert_eq!(
+                mode.for_request(&serde_json::json!({"reasoning":{"effort":"max"}}))
+                    .as_str(),
+                mode.as_str()
+            );
+        }
+        assert_eq!(
+            req["reasoning"],
+            serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})
+        );
+        assert!(
+            req["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["type"] == "clock")
+        );
+    }
+    provider.set_model("gpt-6-astra").unwrap();
+    assert!(provider.set_reasoning_effort("persistent").is_err());
 }

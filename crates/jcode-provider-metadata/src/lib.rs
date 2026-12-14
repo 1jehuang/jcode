@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoginProviderAuthKind {
     OAuth,
@@ -142,9 +143,15 @@ pub struct ResolvedOpenAiCompatibleProfile {
     pub requires_api_key: bool,
 }
 
+mod api_key_detect;
 mod catalog;
 mod muse;
 
+pub use api_key_detect::{
+    AMBIGUOUS_SK_CANDIDATES, ApiKeyDetection, detect_api_key_provider, format_api_key_candidates,
+    is_api_key_login_provider, is_auto_api_key_login_alias, normalize_pasted_api_key,
+    resolve_api_key_provider_input,
+};
 pub use catalog::*;
 use catalog::{LOGIN_PROVIDERS, OPENAI_COMPAT_PROFILES};
 pub use muse::{
@@ -300,7 +307,14 @@ pub fn ip_addr_from_host(host: &str) -> Option<std::net::IpAddr> {
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
     // `IpAddr` rejects zone ids, so compare on the address part only.
-    host.split('%').next().and_then(|host| host.parse().ok())
+    #[expect(
+        clippy::manual_ok_err,
+        reason = "DNS hostnames are valid inputs but are explicitly not IP literals"
+    )]
+    match host.split('%').next()?.parse() {
+        Ok(address) => Some(address),
+        Err(_) => None, // DNS names and malformed literals are not IP addresses.
+    }
 }
 
 fn normalize_provider_input(input: &str) -> Option<String> {

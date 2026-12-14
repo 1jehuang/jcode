@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -108,15 +109,15 @@ pub(crate) fn test_jcode_home_lock() -> std::sync::MutexGuard<'static, ()> {
 ///
 /// Can be overridden with `$JCODE_RUNTIME_DIR`.
 pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(dir) = std::env::var("TMPDIR") {
+        if let Ok(dir) = jcode_env::var("TMPDIR") {
             return PathBuf::from(dir);
         }
     }
@@ -132,13 +133,13 @@ fn fallback_runtime_dir() -> PathBuf {
 
 #[cfg(unix)]
 fn runtime_user_discriminator() -> String {
-    unsafe { libc::geteuid() }.to_string()
+    jcode_sys::geteuid().to_string()
 }
 
 #[cfg(not(unix))]
 fn runtime_user_discriminator() -> String {
-    let raw = std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
+    let raw = jcode_env::var("USERNAME")
+        .or_else(|_| jcode_env::var("USER"))
         .unwrap_or_else(|_| "user".to_string());
     let sanitized: String = raw
         .chars()
@@ -161,11 +162,11 @@ fn ensure_private_runtime_dir(path: &Path) {
 }
 
 pub fn jcode_dir() -> Result<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return Ok(PathBuf::from(path));
     }
 
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
+    let home = jcode_env::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     Ok(home.join(".jcode"))
 }
 
@@ -175,10 +176,10 @@ pub fn jcode_dir() -> Result<PathBuf> {
 /// Sandboxed runs must not consult machine-global resources, such as the macOS
 /// Keychain, that cannot be redirected beneath `JCODE_HOME`.
 pub fn running_with_sandboxed_home() -> bool {
-    let Some(configured) = std::env::var_os("JCODE_HOME").map(PathBuf::from) else {
+    let Some(configured) = jcode_env::var_os("JCODE_HOME").map(PathBuf::from) else {
         return false;
     };
-    let Some(default) = dirs::home_dir().map(|home| home.join(".jcode")) else {
+    let Some(default) = jcode_env::home_dir().map(|home| home.join(".jcode")) else {
         return true;
     };
 
@@ -203,7 +204,7 @@ pub fn logs_dir() -> Result<PathBuf> {
 /// When `JCODE_RUNTIME_DIR` is set (tests and sandboxed temp servers), it
 /// takes precedence so isolated runs never touch the real jcode home.
 pub fn durable_state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir).join("durable-state");
     }
     match jcode_dir() {
@@ -219,12 +220,12 @@ pub fn durable_state_dir() -> PathBuf {
 /// `$JCODE_HOME/config/jcode` so self-dev/tests do not leak into the user's
 /// real config directory.
 pub fn app_config_dir() -> Result<PathBuf> {
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return Ok(PathBuf::from(path).join("config").join("jcode"));
     }
 
     let config_dir =
-        dirs::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
+        jcode_env::config_dir().ok_or_else(|| anyhow::anyhow!("No config directory found"))?;
     Ok(config_dir.join("jcode"))
 }
 
@@ -242,11 +243,11 @@ pub fn user_home_path(relative: impl AsRef<Path>) -> Result<PathBuf> {
         );
     }
 
-    if let Ok(path) = std::env::var("JCODE_HOME") {
+    if let Ok(path) = jcode_env::var("JCODE_HOME") {
         return Ok(PathBuf::from(path).join("external").join(relative));
     }
 
-    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
+    let home = jcode_env::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     Ok(home.join(relative))
 }
 
@@ -257,7 +258,7 @@ pub fn user_home_path(relative: impl AsRef<Path>) -> Result<PathBuf> {
 pub fn harden_user_config_permissions() {
     #[cfg(windows)]
     {
-        if let Some(config_dir) = dirs::config_dir() {
+        if let Some(config_dir) = jcode_env::config_dir() {
             let jcode_config_dir = config_dir.join("jcode");
             if jcode_config_dir.exists() {
                 schedule_windows_path_hardening(&jcode_config_dir, true);
@@ -274,7 +275,7 @@ pub fn harden_user_config_permissions() {
 
     #[cfg(not(windows))]
     {
-        if let Some(config_dir) = dirs::config_dir() {
+        if let Some(config_dir) = jcode_env::config_dir() {
             let jcode_config_dir = config_dir.join("jcode");
             if jcode_config_dir.exists() {
                 let _ = jcode_core::fs::set_directory_permissions_owner_only(&jcode_config_dir);
@@ -543,11 +544,28 @@ fn write_json_inner<T: Serialize + ?Sized>(
     durable: bool,
     secret: bool,
 ) -> Result<()> {
-    let bytes = serde_json::to_vec(value)?;
-    write_bytes_inner(path, &bytes, durable, secret)
+    // Serialize directly into the atomic temporary file. Materializing the
+    // entire JSON document first duplicates large transcripts and picker indexes
+    // on every save and leaves those transient allocations in allocator arenas.
+    write_atomic_inner(path, durable, secret, |writer| {
+        serde_json::to_writer(writer, value)?;
+        Ok(())
+    })
 }
 
 fn write_bytes_inner(path: &Path, bytes: &[u8], durable: bool, secret: bool) -> Result<()> {
+    write_atomic_inner(path, durable, secret, |writer| {
+        writer.write_all(bytes)?;
+        Ok(())
+    })
+}
+
+fn write_atomic_inner(
+    path: &Path,
+    durable: bool,
+    secret: bool,
+    write: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> Result<()>,
+) -> Result<()> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
         if secret {
@@ -569,7 +587,7 @@ fn write_bytes_inner(path: &Path, bytes: &[u8], durable: bool, secret: bool) -> 
             jcode_core::fs::set_permissions_owner_only(&tmp_path)?;
         }
         let mut writer = std::io::BufWriter::new(file);
-        writer.write_all(bytes)?;
+        write(&mut writer)?;
         let file = writer
             .into_inner()
             .map_err(|e| anyhow::anyhow!("flush failed: {}", e))?;
@@ -631,6 +649,9 @@ fn write_bytes_inner(path: &Path, bytes: &[u8], durable: bool, secret: bool) -> 
 
     result
 }
+
+#[cfg(test)]
+mod atomic_write_tests;
 
 pub enum StorageRecoveryEvent<'a> {
     CorruptPrimary {
@@ -777,6 +798,13 @@ mod windows_hardening_tests {
     }
 }
 
+/// Touch a throttle/activity stamp file with a non-empty payload so its mtime
+/// advances reliably on all filesystems (including Windows, where writing `b""`
+/// truncates without issuing a `WriteFile` call).
+pub fn touch_stamp(path: &Path) -> std::io::Result<()> {
+    std::fs::write(path, b"1")
+}
+
 #[cfg(test)]
 mod env_file_tests {
     use super::*;
@@ -797,6 +825,35 @@ mod env_file_tests {
         assert_eq!(
             std::fs::read_to_string(&path).expect("unchanged env"),
             "SAFE_KEY=safe-value\n"
+        );
+    }
+
+    #[test]
+    fn touch_stamp_writes_non_empty_payload_and_updates_mtime() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let marker = temp.path().join("throttle.stamp");
+
+        touch_stamp(&marker).expect("touch stamp");
+        let data = std::fs::read(&marker).expect("read stamp");
+        assert!(!data.is_empty(), "stamp payload must be non-empty");
+
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .and_then(|file| file.set_modified(past))
+            .expect("backdate stamp");
+        let old_mtime = std::fs::metadata(&marker)
+            .and_then(|meta| meta.modified())
+            .expect("old mtime");
+
+        touch_stamp(&marker).expect("re-touch stamp");
+        let new_mtime = std::fs::metadata(&marker)
+            .and_then(|meta| meta.modified())
+            .expect("new mtime");
+        assert!(
+            new_mtime > old_mtime,
+            "expected mtime to advance after touch_stamp (old={old_mtime:?}, new={new_mtime:?})"
         );
     }
 }

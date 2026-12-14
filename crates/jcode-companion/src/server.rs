@@ -28,6 +28,12 @@ pub struct CompanionOptions {
     pub voice_waveform: bool,
     /// Desktop notifications for push-to-talk state.
     pub voice_notifications: bool,
+    /// Bare Fn hold talks to the always-on Jarvis session.
+    pub jarvis_fn_key: bool,
+    /// `"fn"` or `"rightshift"`.
+    pub jarvis_key: String,
+    /// Fn opens an always-on Jarvis when none is running.
+    pub jarvis_fn_launch: bool,
     /// Handle `open` / `reveal` requests.
     pub open: bool,
     /// Handle `spawn_terminal` requests.
@@ -46,6 +52,9 @@ impl CompanionOptions {
             browser_updates: config.browser_updates,
             voice_waveform: config.voice_waveform,
             voice_notifications: config.voice_notifications,
+            jarvis_fn_key: config.jarvis_fn_key,
+            jarvis_key: config.jarvis_key.clone(),
+            jarvis_fn_launch: config.jarvis_fn_launch,
             open: config.open,
             spawn_terminal: config.spawn_terminal,
             lid: config.lid,
@@ -80,6 +89,9 @@ impl Default for CompanionOptions {
             browser_updates: true,
             voice_waveform: true,
             voice_notifications: true,
+            jarvis_fn_key: false,
+            jarvis_key: "fn".to_string(),
+            jarvis_fn_launch: true,
             open: true,
             spawn_terminal: true,
             lid: true,
@@ -239,22 +251,12 @@ async fn open(target: &str) -> Result<String> {
 }
 
 fn terminal_command_from_parts(
-    program: PathBuf,
-    args: Vec<String>,
+    mut command: jcode_base::terminal_launch::TerminalCommand,
     title: Option<String>,
     kind: Option<String>,
     session_id: Option<String>,
     env: Vec<(String, String)>,
-    client_terminal_env: Vec<(String, String)>,
-    runtime_env: Vec<(String, String)>,
-    fresh_spawn: bool,
 ) -> jcode_base::terminal_launch::TerminalCommand {
-    let mut command = jcode_base::terminal_launch::TerminalCommand::new(program, args)
-        .client_terminal_env(client_terminal_env)
-        .runtime_env(runtime_env);
-    if fresh_spawn {
-        command = command.fresh_spawn();
-    }
     if let Some(title) = title {
         command = command.title(title);
     }
@@ -285,15 +287,12 @@ fn terminal_command_from_request(
             client_terminal_env,
         } => Some((
             terminal_command_from_parts(
-                program,
-                args,
+                jcode_base::terminal_launch::TerminalCommand::new(program, args)
+                    .client_terminal_env(client_terminal_env),
                 title,
                 kind,
                 session_id,
                 env,
-                client_terminal_env,
-                Vec::new(),
-                false,
             ),
             cwd,
         )),
@@ -310,15 +309,20 @@ fn terminal_command_from_request(
             fresh_spawn,
         } => Some((
             terminal_command_from_parts(
-                program,
-                args,
+                {
+                    let command = jcode_base::terminal_launch::TerminalCommand::new(program, args)
+                        .client_terminal_env(client_terminal_env)
+                        .runtime_env(runtime_env);
+                    if fresh_spawn {
+                        command.fresh_spawn()
+                    } else {
+                        command
+                    }
+                },
                 title,
                 kind,
                 session_id,
                 env,
-                client_terminal_env,
-                runtime_env,
-                fresh_spawn,
             ),
             cwd,
         )),
@@ -350,6 +354,9 @@ pub async fn run(options: CompanionOptions) -> Result<()> {
         crate::voice::spawn(crate::voice::VoiceIndicators {
             notifications: options.voice_notifications,
             waveform: options.voice_waveform,
+            jarvis_fn_key: options.jarvis_fn_key,
+            jarvis_key: crate::voice::jarvis_key_code(&options.jarvis_key),
+            jarvis_fn_launch: options.jarvis_fn_launch,
         });
     }
     if options.browser_updates {

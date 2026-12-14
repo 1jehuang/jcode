@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 //! OpenAI provider runtime (Codex OAuth + API key, Responses API over SSE and
 //! persistent WebSocket), moved out of `jcode-base` so provider edits compile
 //! only this crate plus a binary relink instead of rebuilding the
@@ -41,6 +42,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 mod model_selection;
 mod openai_ws_connect;
+mod response_endpoints;
+mod response_request;
 use openai_ws_connect::connect_ws;
 mod native_compaction;
 mod openai_retry_diagnostics;
@@ -104,7 +107,7 @@ const WEBSOCKET_PERSISTENT_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 /// `Some(secs)` means reconnect after that idle duration; `None` means never
 /// force a reconnect on idle alone (healthcheck + max-age still apply).
 static WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS: LazyLock<Option<u64>> = LazyLock::new(|| {
-    match std::env::var("JCODE_OPENAI_WS_IDLE_RECONNECT_SECS") {
+    match jcode_env::var("JCODE_OPENAI_WS_IDLE_RECONNECT_SECS") {
         Ok(raw) => match raw.trim().parse::<u64>() {
             Ok(0) => {
                 jcode_base::logging::info(
@@ -150,6 +153,19 @@ enum OpenAITransportMode {
 }
 
 impl OpenAITransportMode {
+    fn for_request(self, request: &Value) -> Self {
+        // Only the HTTP path can recover a rejected hosted clock before
+        // streaming. Apply this before both socket reuse and fresh connects.
+        if request
+            .pointer("/reasoning/experimental/persistent")
+            .is_some()
+        {
+            Self::HTTPS
+        } else {
+            self
+        }
+    }
+
     fn from_config(raw: Option<&str>) -> Self {
         let Some(raw) = raw else {
             return Self::Auto;
@@ -388,20 +404,10 @@ impl PersistentWsState {
 mod ws_input;
 use ws_input::*;
 
-fn persistent_ws_idle_needs_healthcheck(idle_for: Duration) -> bool {
-    idle_for >= Duration::from_secs(WEBSOCKET_PERSISTENT_HEALTHCHECK_IDLE_SECS)
-}
-
-fn idle_requires_reconnect_with(threshold_secs: Option<u64>, idle_for: Duration) -> bool {
-    match threshold_secs {
-        Some(secs) => idle_for >= Duration::from_secs(secs),
-        None => false,
-    }
-}
-
-fn persistent_ws_idle_requires_reconnect(idle_for: Duration) -> bool {
-    idle_requires_reconnect_with(*WEBSOCKET_PERSISTENT_IDLE_RECONNECT_SECS, idle_for)
-}
+mod ws_idle_policy;
+#[cfg(test)]
+use ws_idle_policy::idle_requires_reconnect_with;
+use ws_idle_policy::{persistent_ws_idle_needs_healthcheck, persistent_ws_idle_requires_reconnect};
 
 async fn emit_connection_phase(
     tx: &mpsc::Sender<Result<StreamEvent>>,
@@ -783,8 +789,11 @@ impl OpenAIProvider {
         let mut model = if browser_only {
             CHATGPT_WEB_MODEL.to_string()
         } else {
-            std::env::var("JCODE_OPENAI_MODEL")
-                .unwrap_or_else(|_| DEFAULT_MODEL.to_string())
+            jcode_env::var("JCODE_OPENAI_MODEL")
+                .unwrap_or_else(|_| {
+                    jcode_base::provider::get_best_available_openai_model_for_scope(&catalog_scope)
+                        .unwrap_or_else(|| DEFAULT_MODEL.to_string())
+                })
                 .trim()
                 .to_string()
         };
@@ -800,14 +809,14 @@ impl OpenAIProvider {
             model = DEFAULT_MODEL.to_string();
         }
 
-        let prompt_cache_key = std::env::var("JCODE_OPENAI_PROMPT_CACHE_KEY")
+        let prompt_cache_key = jcode_env::var("JCODE_OPENAI_PROMPT_CACHE_KEY")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
         let prompt_cache_retention =
             jcode_base::provider::openai::prompt_cache_retention_from_env();
         if prompt_cache_retention.is_none()
-            && let Ok(raw) = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION")
+            && let Ok(raw) = jcode_env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION")
             && !raw.trim().is_empty()
         {
             jcode_base::logging::warn(&format!(
@@ -1124,12 +1133,11 @@ impl OpenAIProvider {
             // We keep it stored so the UI/session reflect it and the agent appends
             // the swarm reminder to user messages; it is translated to a real
             // effort at request time by `api_reasoning_effort`.
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "swarm" => {
-                Some(value)
-            }
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "persistent"
+            | "swarm" => Some(value),
             other => {
                 jcode_base::logging::info(&format!(
-                    "Warning: Ignoring unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max.",
+                    "Warning: Ignoring unsupported OpenAI reasoning effort '{}'; expected none|minimal|low|medium|high|xhigh|max|persistent|swarm.",
                     other
                 ));
                 None
@@ -1280,7 +1288,7 @@ impl OpenAIProvider {
     }
 
     fn load_max_output_tokens() -> Option<u32> {
-        let raw = std::env::var("JCODE_OPENAI_MAX_OUTPUT_TOKENS").ok();
+        let raw = jcode_env::var("JCODE_OPENAI_MAX_OUTPUT_TOKENS").ok();
         let parsed = Self::parse_max_output_tokens(raw.as_deref());
         if raw.is_some() {
             match parsed {
@@ -1294,171 +1302,6 @@ impl OpenAIProvider {
             }
         }
         parsed
-    }
-
-    fn responses_url(credentials: &CodexCredentials) -> String {
-        let base = if Self::is_chatgpt_mode(credentials) {
-            // ChatGPT/Codex OAuth backend is fixed; a custom base only applies
-            // to API-key usage of the native Responses API.
-            CHATGPT_API_BASE.to_string()
-        } else {
-            Self::resolve_api_base()
-        };
-        format!("{}/{}", base.trim_end_matches('/'), RESPONSES_PATH)
-    }
-
-    /// Resolve the OpenAI Responses API base URL for **API-key** mode.
-    ///
-    /// Defaults to `https://api.openai.com/v1`, but honors a user override so
-    /// the native `openai-api` provider can target a local/proxied Responses
-    /// API endpoint (issue #343). Checked in order:
-    /// `JCODE_OPENAI_API_BASE`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`.
-    ///
-    /// The override must be an absolute `http(s)://` URL; anything else is
-    /// logged and ignored so a malformed value never silently breaks requests.
-    /// A `/responses` suffix is not expected here (it is appended by callers),
-    /// so a trailing `/responses` is trimmed to avoid `.../responses/responses`.
-    pub(crate) fn resolve_api_base() -> String {
-        jcode_base::provider::openai::resolve_api_base()
-    }
-
-    fn responses_ws_url(credentials: &CodexCredentials) -> String {
-        let base = Self::responses_url(credentials);
-        base.replace("https://", "wss://")
-            .replace("http://", "ws://")
-    }
-
-    fn responses_compact_url(credentials: &CodexCredentials) -> String {
-        format!("{}/compact", Self::responses_url(credentials))
-    }
-
-    /// Shared request settings keep speculative warmup and foreground generation
-    /// identical even when reasoning, tools, cache policy, or service tier change.
-    async fn response_request(
-        &self,
-        input: &[Value],
-        tools: &[ToolDefinition],
-        system: &str,
-    ) -> Value {
-        let model_id = self.model_id().await;
-        let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
-        self.response_request_for_model(&model_id, input, tools, system, is_chatgpt_mode)
-    }
-
-    fn response_request_for_model(
-        &self,
-        model_id: &str,
-        input: &[Value],
-        tools: &[ToolDefinition],
-        system: &str,
-        is_chatgpt_mode: bool,
-    ) -> Value {
-        let hosted_tools =
-            native_web_search::hosted_tools_for_request(model_id, is_chatgpt_mode, tools);
-        let tools = native_web_search::without_local_websearch(tools, &hosted_tools);
-        let mut api_tools = build_tools(&tools);
-        api_tools.extend(hosted_tools);
-        let reasoning_effort = self
-            .reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // No explicit user effort: fall back to the model's jcode-side
-            // default (e.g. `low` for GPT-5.6 Sol).
-            .or_else(|| Self::default_reasoning_effort_for_model(model_id));
-        // Map the `swarm` sentinel (and any future aliases) to the real effort
-        // value the API understands.
-        let api_reasoning_effort = self.api_reasoning_effort(reasoning_effort.as_deref());
-        let service_tier = self.effective_service_tier(model_id);
-        let native_compaction_threshold =
-            self.native_compaction_threshold_for_context_window(self.context_window());
-        Self::build_response_request(
-            model_id,
-            system.to_string(),
-            input,
-            &api_tools,
-            is_chatgpt_mode,
-            self.max_output_tokens,
-            api_reasoning_effort.as_deref(),
-            service_tier.as_deref(),
-            Some(&self.cache_routing_key()),
-            self.prompt_cache_retention.as_deref(),
-            native_compaction_threshold,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "request construction threads explicit per-request OpenAI settings without hidden state"
-    )]
-    fn build_response_request(
-        model_id: &str,
-        instructions: String,
-        input: &[Value],
-        api_tools: &[Value],
-        is_chatgpt_mode: bool,
-        max_output_tokens: Option<u32>,
-        reasoning_effort: Option<&str>,
-        service_tier: Option<&str>,
-        prompt_cache_key: Option<&str>,
-        prompt_cache_retention: Option<&str>,
-        native_compaction_threshold: Option<usize>,
-    ) -> Value {
-        let mut tools = api_tools.to_vec();
-        // The hosted `image_generation` tool is only available to general
-        // ChatGPT/GPT models on the Responses backend. Codex models
-        // (`*-codex*`) reject unknown hosted tools, so don't attach it for them.
-        if is_chatgpt_mode && model_supports_image_generation(model_id) {
-            tools.push(serde_json::json!({ "type": "image_generation" }));
-        }
-
-        let mut request = serde_json::json!({
-            "model": model_id,
-            "instructions": instructions,
-            "input": input,
-            "tools": tools,
-            "tool_choice": "auto",
-            "parallel_tool_calls": false,
-            "stream": true,
-            "store": false,
-            "include": ["reasoning.encrypted_content"],
-        });
-
-        if !is_chatgpt_mode && let Some(max_output_tokens) = max_output_tokens {
-            request["max_output_tokens"] = serde_json::json!(max_output_tokens);
-        }
-
-        if let Some(effort) = reasoning_effort {
-            request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
-        }
-
-        // The provider filters against the actual request model before building.
-        if let Some(service_tier) = service_tier {
-            request["service_tier"] = serde_json::json!(service_tier);
-        }
-
-        if let Some(compact_threshold) = native_compaction_threshold {
-            request["context_management"] = serde_json::json!([
-                {
-                    "type": "compaction",
-                    "compact_threshold": compact_threshold,
-                }
-            ]);
-        }
-
-        // Codex sends this for OAuth too. ChatGPT additionally derives cache
-        // affinity from the matching session-id transport header.
-        if let Some(key) = prompt_cache_key {
-            request["prompt_cache_key"] = serde_json::json!(key);
-        }
-        if !is_chatgpt_mode
-            && let Some(retention) =
-                Self::effective_prompt_cache_retention(model_id, prompt_cache_retention)
-        {
-            request["prompt_cache_retention"] = serde_json::json!(retention);
-        }
-
-        request
     }
 
     async fn model_id(&self) -> String {
@@ -1577,18 +1420,21 @@ mod websocket_health;
 
 use self::websocket_health::{
     WEBSOCKET_FALLBACK_NOTICE, WEBSOCKET_FIRST_EVENT_TIMEOUT_SECS,
-    classify_websocket_fallback_reason, is_stream_activity_event, is_websocket_activity_payload,
-    is_websocket_fallback_notice, is_websocket_first_activity_payload, record_websocket_fallback,
+    classify_websocket_fallback_reason, is_stream_activity_event, record_websocket_fallback,
     record_websocket_success, summarize_websocket_fallback_reason, websocket_activity_timeout_kind,
     websocket_cooldown_remaining, websocket_next_activity_timeout_secs_with_completion,
 };
 #[cfg(test)]
 use self::websocket_health::{
     WEBSOCKET_MODEL_COOLDOWN_BASE_SECS, WEBSOCKET_MODEL_COOLDOWN_MAX_SECS, WebsocketFallbackReason,
-    clear_websocket_cooldown, normalize_transport_model, set_websocket_cooldown,
-    websocket_cooldown_for_streak, websocket_next_activity_timeout_secs,
-    websocket_remaining_timeout_secs,
+    clear_websocket_cooldown, is_websocket_activity_payload, is_websocket_first_activity_payload,
+    normalize_transport_model, set_websocket_cooldown, websocket_cooldown_for_streak,
+    websocket_next_activity_timeout_secs, websocket_remaining_timeout_secs,
 };
+
+#[cfg(test)]
+#[path = "openai_owned_request_tests.rs"]
+mod owned_request_tests;
 
 #[cfg(test)]
 #[path = "openai_tests.rs"]
@@ -1596,3 +1442,9 @@ mod tests;
 
 #[cfg(test)]
 mod account_binding_tests;
+
+mod tenant;
+pub use tenant::TenantOpenAIProvider;
+
+#[cfg(test)]
+mod tenant_native_tests;

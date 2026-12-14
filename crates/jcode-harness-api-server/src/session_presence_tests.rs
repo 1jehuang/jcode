@@ -25,7 +25,7 @@ impl Drop for SocketDir {
     }
 }
 
-async fn snapshot(reply: Value) -> std::collections::HashSet<String> {
+async fn snapshot(reply: Value) -> DaemonUserConnections {
     let dir = SocketDir::new();
     let path = dir.path().join("presence.sock");
     let listener = UnixListener::bind(&path).unwrap();
@@ -47,37 +47,61 @@ async fn snapshot(reply: Value) -> std::collections::HashSet<String> {
 
 #[tokio::test]
 async fn presence_probe_is_read_only_correlated_and_deduplicated() {
+    let presence = snapshot(json!({
+        "type": "pong",
+        "id": 0,
+        "user_connected_session_ids": ["ram", "idle", "ram", ""],
+        "user_connected_session_dirs": {
+            "ram": "/workspace/jcode-desktop",
+            "unrelated": "/workspace/ignored",
+            "idle": "   "
+        }
+    }))
+    .await;
     assert_eq!(
-        snapshot(
-            json!({"type":"pong","id":0,"user_connected_session_ids":["ram","idle","ram",""]})
-        )
-        .await,
+        presence.session_ids,
         ["ram".into(), "idle".into()].into_iter().collect()
+    );
+    assert_eq!(
+        presence.session_dirs,
+        std::collections::BTreeMap::from([(
+            "ram".to_string(),
+            "/workspace/jcode-desktop".to_string()
+        )])
     );
     assert!(
         snapshot(json!({"type":"pong","id":1,"user_connected_session_ids":["wrong"]}))
             .await
+            .session_ids
             .is_empty()
     );
     assert!(
         snapshot(json!({"type":"state","id":0,"user_connected_session_ids":["wrong"]}))
             .await
+            .session_ids
             .is_empty()
     );
 }
 
 #[tokio::test]
 async fn old_malformed_and_disconnected_sources_never_claim_connected_users() {
-    assert!(snapshot(json!({"type":"pong","id":0})).await.is_empty());
+    assert!(
+        snapshot(json!({"type":"pong","id":0}))
+            .await
+            .session_ids
+            .is_empty()
+    );
     assert!(
         snapshot(json!({"type":"pong","id":0,"user_connected_session_ids":[7]}))
             .await
+            .session_ids
             .is_empty()
     );
     let dir = SocketDir::new();
     assert!(
         daemon_user_connections(&dir.path().join("missing.sock"))
             .await
+            .session_ids
             .is_empty()
     );
 }
@@ -88,7 +112,7 @@ async fn stalled_presence_probe_is_bounded() {
     let path = dir.path().join("stalled.sock");
     let listener = UnixListener::bind(&path).unwrap();
     let start = std::time::Instant::now();
-    assert!(daemon_user_connections(&path).await.is_empty());
+    assert!(daemon_user_connections(&path).await.session_ids.is_empty());
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
     drop(listener);
 }

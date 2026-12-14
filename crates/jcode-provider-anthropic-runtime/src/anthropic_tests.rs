@@ -7,13 +7,13 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn set_if_missing(key: &'static str, value: &str) -> Option<Self> {
-        if std::env::var_os(key).is_some() {
+        if jcode_env::var_os(key).is_some() {
             return None;
         }
         Some(Self::set(key, value))
@@ -28,94 +28,6 @@ impl Drop for EnvVarGuard {
             jcode_base::env::remove_var(self.key);
         }
     }
-}
-
-#[test]
-fn direct_api_url_supports_standard_and_profile_overrides() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let _standard = EnvVarGuard::set("ANTHROPIC_BASE_URL", "https://proxy.example/v1/");
-    assert_eq!(direct_api_url(), "https://proxy.example/v1/messages");
-
-    let _profile = EnvVarGuard::set(
-        "JCODE_ANTHROPIC_API_BASE",
-        "https://gateway.example/anthropic/v1/messages",
-    );
-    assert_eq!(
-        direct_api_url(),
-        "https://gateway.example/anthropic/v1/messages"
-    );
-}
-
-#[test]
-fn configured_direct_headers_parse_and_reject_invalid_values() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let _headers = EnvVarGuard::set(
-        "JCODE_ANTHROPIC_HEADERS",
-        r#"{"x-tenant":"alpha","x-route":"claude"}"#,
-    );
-    let parsed = configured_direct_headers().expect("valid custom headers");
-    assert_eq!(parsed.get("x-tenant").unwrap(), "alpha");
-    assert_eq!(parsed.get("x-route").unwrap(), "claude");
-
-    let _invalid = EnvVarGuard::set("JCODE_ANTHROPIC_HEADERS", r#"{"bad header":"x"}"#);
-    assert!(configured_direct_headers().is_err());
-}
-
-#[test]
-fn anthropic_auth_token_selects_bearer_without_affecting_explicit_profile_auth() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let _token = EnvVarGuard::set("ANTHROPIC_AUTH_TOKEN", "gateway-token");
-    assert_eq!(direct_auth_mode(), "bearer");
-
-    let _explicit = EnvVarGuard::set("JCODE_ANTHROPIC_AUTH", "header");
-    assert_eq!(direct_auth_mode(), "header");
-}
-
-#[test]
-fn named_profile_runtime_captures_transport_and_credential_immutably() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let _base = EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://one.example/v1");
-    let _auth = EnvVarGuard::set("JCODE_ANTHROPIC_AUTH", "bearer");
-    let _key_name = EnvVarGuard::set("JCODE_ANTHROPIC_API_KEY_NAME", "PROFILE_ONE_KEY");
-    let _key = EnvVarGuard::set("PROFILE_ONE_KEY", "one-secret");
-    let provider = AnthropicProvider::new();
-
-    let _changed_base = EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://two.example/v1");
-    let _changed_key = EnvVarGuard::set("PROFILE_ONE_KEY", "two-secret");
-    assert_eq!(
-        provider.direct_transport.api_url,
-        "https://one.example/v1/messages"
-    );
-    assert_eq!(provider.direct_transport.auth_mode, "bearer");
-    assert_eq!(
-        provider.profile_api_key.as_ref().unwrap().as_ref().unwrap(),
-        "one-secret"
-    );
-}
-
-#[test]
-fn named_anthropic_profile_accepts_its_configured_custom_model() {
-    let _lock = jcode_base::storage::lock_test_env();
-    let _home = tempfile::TempDir::new().expect("temp home");
-    let _home_guard = EnvVarGuard::set("JCODE_HOME", _home.path());
-    std::fs::write(
-        _home.path().join("config.toml"),
-        r#"
-        [providers.custom]
-        type = "anthropic-compatible"
-        base_url = "http://localhost:12345/v1"
-        default_model = "claude-private"
-        "#,
-    )
-    .expect("write config");
-    jcode_base::config::Config::invalidate_cache();
-    let _profile = EnvVarGuard::set("JCODE_NAMED_PROVIDER_PROFILE", "custom");
-    let models = active_anthropic_profile_models().expect("active profile models");
-    assert!(models.iter().any(|model| model == "claude-private"));
-    assert!(!models.iter().any(|model| model == "not-configured"));
-    drop(_profile);
-    drop(_home_guard);
-    jcode_base::config::Config::invalidate_cache();
 }
 
 async fn collect_live_smoke_stream(
@@ -243,6 +155,45 @@ fn message_start_warns_when_server_substitutes_a_different_model() {
 }
 
 #[test]
+fn resolved_model_uses_upstream_alias_target_and_deduplicates_metadata() {
+    let mut state = SseStreamState {
+        requested_model_base: "claude-alias".into(),
+        ..Default::default()
+    };
+    let event = SseEvent {
+        event_type: "message_start".into(),
+        data: serde_json::json!({"message": {"model": "claude-actual-20260101"}}).to_string(),
+    };
+    let events = process_sse_event(&event, &mut state, false);
+    assert!(events.iter().any(|event| matches!(event,
+        StreamEvent::ResolvedModel { model } if model == "claude-actual-20260101")));
+    assert!(
+        !process_sse_event(&event, &mut state, false)
+            .iter()
+            .any(|event| matches!(event, StreamEvent::ResolvedModel { .. }))
+    );
+}
+
+#[test]
+fn resolved_model_does_not_infer_missing_or_empty_metadata() {
+    for message in [serde_json::json!({}), serde_json::json!({"model": " "})] {
+        let mut state = SseStreamState {
+            requested_model_base: "claude-alias".into(),
+            ..Default::default()
+        };
+        let event = SseEvent {
+            event_type: "message_start".into(),
+            data: serde_json::json!({"message": message}).to_string(),
+        };
+        assert!(
+            !process_sse_event(&event, &mut state, false)
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ResolvedModel { .. }))
+        );
+    }
+}
+
+#[test]
 fn test_anthropic_thinking_sse_events() {
     let mut state = SseStreamState::default();
     let start = SseEvent {
@@ -323,8 +274,8 @@ fn test_anthropic_signed_thinking_replayed_in_request_blocks() {
 #[ignore = "live smoke: requires ANTHROPIC_API_KEY, or set JCODE_LIVE_ANTHROPIC_ALLOW_OAUTH=1 to use Claude OAuth credentials"]
 async fn live_anthropic_reasoning_smoke() -> Result<()> {
     let _env_lock = jcode_base::storage::lock_test_env();
-    let using_api_key = std::env::var_os("ANTHROPIC_API_KEY").is_some();
-    let allow_oauth = std::env::var_os("JCODE_LIVE_ANTHROPIC_ALLOW_OAUTH").is_some();
+    let using_api_key = jcode_env::var_os("ANTHROPIC_API_KEY").is_some();
+    let allow_oauth = jcode_env::var_os("JCODE_LIVE_ANTHROPIC_ALLOW_OAUTH").is_some();
     if !using_api_key && !allow_oauth {
         eprintln!(
             "skipping live Anthropic smoke: set ANTHROPIC_API_KEY or JCODE_LIVE_ANTHROPIC_ALLOW_OAUTH=1"
@@ -333,17 +284,17 @@ async fn live_anthropic_reasoning_smoke() -> Result<()> {
     }
 
     let _max_tokens = EnvVarGuard::set_if_missing("JCODE_ANTHROPIC_MAX_TOKENS", "2048");
-    let model = std::env::var("JCODE_LIVE_ANTHROPIC_MODEL")
-        .or_else(|_| std::env::var("JCODE_ANTHROPIC_MODEL"))
+    let model = jcode_env::var("JCODE_LIVE_ANTHROPIC_MODEL")
+        .or_else(|_| jcode_env::var("JCODE_ANTHROPIC_MODEL"))
         .unwrap_or_else(|_| "claude-sonnet-4-6".to_string());
-    let effort = std::env::var("JCODE_LIVE_ANTHROPIC_REASONING_EFFORT")
+    let effort = jcode_env::var("JCODE_LIVE_ANTHROPIC_REASONING_EFFORT")
         .unwrap_or_else(|_| "low".to_string());
-    let prompt = std::env::var("JCODE_LIVE_ANTHROPIC_PROMPT")
+    let prompt = jcode_env::var("JCODE_LIVE_ANTHROPIC_PROMPT")
         .unwrap_or_else(|_| "Live smoke test: answer exactly OK.".to_string());
-    let system = std::env::var("JCODE_LIVE_ANTHROPIC_SYSTEM").unwrap_or_else(|_| {
+    let system = jcode_env::var("JCODE_LIVE_ANTHROPIC_SYSTEM").unwrap_or_else(|_| {
         "You are a live provider smoke test. Keep the answer tiny.".to_string()
     });
-    let require_thinking = std::env::var_os("JCODE_LIVE_ANTHROPIC_REQUIRE_THINKING").is_some();
+    let require_thinking = jcode_env::var_os("JCODE_LIVE_ANTHROPIC_REQUIRE_THINKING").is_some();
 
     let provider = AnthropicProvider::new();
     provider.set_model(&model)?;
@@ -361,7 +312,8 @@ async fn live_anthropic_reasoning_smoke() -> Result<()> {
         content: vec![ContentBlock::Text {
             text: prompt,
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -397,7 +349,8 @@ async fn test_dangling_tool_use_repair() {
             content: vec![ContentBlock::Text {
                 text: "Hello".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -420,7 +373,8 @@ async fn test_dangling_tool_use_repair() {
                     input: serde_json::json!({"file_path": "/tmp/test"}),
                     thought_signature: None,
                 },
-            ],
+            ]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -469,9 +423,9 @@ async fn test_orphaned_tool_result_is_rewritten_as_text() {
     // repair answered it, then a late result for a tool_use that is not in the
     // transcript was persisted right after. Anthropic 400s on that orphan.
     let provider = AnthropicProvider::new();
-    let msg = |role, content| Message {
+    let msg = |role, content: Vec<ContentBlock>| Message {
         role,
-        content,
+        content: content.into(),
         timestamp: None,
         tool_duration_ms: None,
     };
@@ -565,9 +519,9 @@ async fn test_displaced_tool_result_still_answers_tool_use_in_place() {
     // rewrite turns the late result into text, so tool_x would otherwise be
     // left without a tool_result right after it (HTTP 400).
     let provider = AnthropicProvider::new();
-    let msg = |role, content| Message {
+    let msg = |role, content: Vec<ContentBlock>| Message {
         role,
-        content,
+        content: content.into(),
         timestamp: None,
         tool_duration_ms: None,
     };
@@ -634,7 +588,8 @@ async fn test_no_repair_when_tool_results_present() {
             content: vec![ContentBlock::Text {
                 text: "Hello".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -645,7 +600,8 @@ async fn test_no_repair_when_tool_results_present() {
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "ls"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -655,7 +611,8 @@ async fn test_no_repair_when_tool_results_present() {
                 tool_use_id: "tool_123".to_string(),
                 content: "file1.txt\nfile2.txt".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -707,7 +664,8 @@ async fn test_parallel_image_tool_results_stay_contiguous() {
                 ),
                 cache_control: None,
             },
-        ],
+        ]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     };
@@ -734,7 +692,8 @@ async fn test_parallel_image_tool_results_stay_contiguous() {
                     input: serde_json::json!({"file_path": "c.png"}),
                     thought_signature: None,
                 },
-            ],
+            ]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -1264,7 +1223,8 @@ async fn test_sanitize_tool_ids_with_dots() {
             content: vec![ContentBlock::Text {
                 text: "Hello".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -1275,7 +1235,8 @@ async fn test_sanitize_tool_ids_with_dots() {
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "ls"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -1285,7 +1246,8 @@ async fn test_sanitize_tool_ids_with_dots() {
                 tool_use_id: "chatcmpl-BF2xX.tool_call.0".to_string(),
                 content: "file1.txt".to_string(),
                 is_error: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -1319,7 +1281,8 @@ async fn test_sanitize_dangling_tool_ids_with_dots() {
             content: vec![ContentBlock::Text {
                 text: "Hello".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -1330,7 +1293,8 @@ async fn test_sanitize_dangling_tool_ids_with_dots() {
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "crash"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -1362,7 +1326,7 @@ async fn test_sanitize_dangling_tool_ids_with_dots() {
 #[test]
 fn credential_mode_runtime_provider_identity_round_trips() {
     let _guard = jcode_base::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+    let previous = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
 
     jcode_base::env::set_var("JCODE_RUNTIME_PROVIDER", "claude");
     assert_eq!(
@@ -1952,8 +1916,8 @@ fn configured_swarm_root_effort_controls_adaptive_and_manual_thinking() {
 fn configured_swarm_root_effort_reads_real_config() {
     // Run this single test in a child process so changing config cannot race
     // other provider tests or reuse an already-initialized global config cache.
-    if std::env::var_os("JCODE_TEST_SWARM_ROOT_CHILD").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+    if jcode_env::var_os("JCODE_TEST_SWARM_ROOT_CHILD").is_none() {
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 std::thread::current().name().unwrap(),
@@ -2070,3 +2034,6 @@ fn opus_55_empty_signed_thinking_is_replayed_unchanged() {
         );
     }
 }
+
+#[path = "anthropic_tests_additional_tests.rs"]
+mod additional_direct_api_url_supports_standard_and_profile_overrides;

@@ -11,6 +11,8 @@ fn create_session_system_prompt_roundtrip_and_legacy_default() {
         let request = ApiRequest::CreateSession {
             working_dir: None,
             system_prompt: Some(prompt.into()),
+            tool_allowlist: None,
+            read_only: false,
         };
         let wire = serde_json::to_value(&request).unwrap();
         assert_eq!(wire["system_prompt"], prompt);
@@ -209,6 +211,8 @@ fn soft_interrupt_ids_requests_and_events_wire_shape() {
     // A turn with nothing left queued keeps the legacy `turn_done` shape.
     let done = ServerFrame::event(ApiEvent::TurnDone {
         session_id: "s1".into(),
+        success: None,
+        stop_reason: None,
         pending_soft_interrupts: None,
     });
     assert_eq!(
@@ -249,6 +253,8 @@ fn unknown_fields_are_ignored() {
         frame.event,
         ApiEvent::TurnDone {
             session_id: "s1".into(),
+            success: None,
+            stop_reason: None,
             pending_soft_interrupts: None,
         }
     );
@@ -261,6 +267,7 @@ fn request_roundtrip() {
             min_version: 1,
             max_version: 1,
             client: "test/0".into(),
+            supports_tool_output_delta: false,
             supports_user_response: false,
         },
         ApiRequest::ListSessions {
@@ -279,6 +286,8 @@ fn request_roundtrip() {
         ApiRequest::CreateSession {
             working_dir: None,
             system_prompt: None,
+            tool_allowlist: None,
+            read_only: false,
         },
         ApiRequest::AttachSession {
             session_id: "s1".into(),

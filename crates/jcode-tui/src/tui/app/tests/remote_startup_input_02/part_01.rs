@@ -1,49 +1,4 @@
 #[test]
-fn test_model_picker_copilot_selection_prefixes_model() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_copilot(&mut app);
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-
-    // Find grok-code-fast-1 (which should only be a copilot route)
-    let grok_idx = picker
-        .entries
-        .iter()
-        .position(|m| m.name == "grok-code-fast-1")
-        .expect("grok-code-fast-1 should be in picker");
-
-    // Navigate to it and select
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == grok_idx)
-        .expect("grok-code-fast-1 should be in filtered list");
-
-    // Set the selected position to grok's position
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-
-    // Press Enter to select
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-
-    // In remote mode, selection should produce a pending_model_switch with copilot: prefix
-    if let Some(ref spec) = app.pending_model_switch {
-        assert!(
-            spec.starts_with("copilot:"),
-            "copilot model should be prefixed with 'copilot:', got: {}",
-            spec
-        );
-    }
-    // Picker should be closed
-    assert!(app.inline_interactive_state.is_none());
-}
-
-#[test]
 fn test_model_picker_cursor_models_have_cursor_route() {
     let mut app = create_test_app();
     configure_test_remote_models_with_cursor(&mut app);
@@ -258,7 +213,7 @@ fn test_remote_placeholder_only_openai_routes_are_replaced_with_real_routes() {
 #[test]
 fn test_remote_hydrated_catalog_restores_missing_direct_bedrock_route() {
     with_temp_jcode_home(|| {
-        let previous_enable = std::env::var_os("JCODE_BEDROCK_ENABLE");
+        let previous_enable = jcode_env::var_os("JCODE_BEDROCK_ENABLE");
         crate::env::set_var("JCODE_BEDROCK_ENABLE", "1");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -383,7 +338,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
     // the picker must add the claude-api route instead of trusting the stale
     // single-route cache forever.
     with_temp_jcode_home(|| {
-        let _api_key_guard = AnthropicApiKeyGuard(std::env::var("ANTHROPIC_API_KEY").ok());
+        let _api_key_guard = AnthropicApiKeyGuard(jcode_env::var("ANTHROPIC_API_KEY").ok());
         crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -428,7 +383,7 @@ fn test_remote_cached_oauth_only_claude_route_gains_api_key_route_in_picker() {
 #[test]
 fn test_remote_jcode_subscription_catalog_is_not_augmented_with_local_auth_routes() {
     with_temp_jcode_home(|| {
-        let previous_anthropic_key = std::env::var_os("ANTHROPIC_API_KEY");
+        let previous_anthropic_key = jcode_env::var_os("ANTHROPIC_API_KEY");
         crate::env::set_var("ANTHROPIC_API_KEY", "sk-ant-test-key");
         crate::auth::AuthStatus::invalidate_cache();
 
@@ -604,8 +559,8 @@ fn test_remote_mixed_catalog_keeps_jcode_subscription_separate_from_other_provid
 #[test]
 fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
     with_temp_jcode_home(|| {
-        let previous_key = std::env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
-        let previous_tier = std::env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
+        let previous_key = jcode_env::var_os(crate::subscription_catalog::JCODE_API_KEY_ENV);
+        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
         crate::env::set_var(
             crate::subscription_catalog::JCODE_API_KEY_ENV,
             "jcode_test_subscription_key",
@@ -717,7 +672,7 @@ fn test_remote_hydrated_catalog_adds_entitled_jcode_subscription_routes() {
 #[test]
 fn test_remote_non_jcode_catalog_repairs_poisoned_all_jcode_routes() {
     with_temp_jcode_home(|| {
-        let previous_tier = std::env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
+        let previous_tier = jcode_env::var_os(crate::subscription_catalog::JCODE_TIER_ENV);
         crate::env::set_var(crate::subscription_catalog::JCODE_TIER_ENV, "plus");
 
         let mut app = create_test_app();
@@ -878,6 +833,25 @@ fn test_handle_key_ctrl_word_movement_and_delete() {
         .unwrap();
     assert_eq!(app.input(), "hello again");
     assert_eq!(app.cursor_pos(), "hello ".len());
+}
+
+#[test]
+fn test_handle_key_ctrl_alt_hl_word_movement() {
+    let mut app = create_test_app();
+    app.set_input_for_test("hello world again");
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+
+    app.handle_key(KeyCode::Char('h'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world ".len());
+
+    app.handle_key(KeyCode::Char('h'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello ".len());
+
+    app.handle_key(KeyCode::Char('l'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world ".len());
+
+    app.handle_key(KeyCode::Char('l'), ctrl_alt).unwrap();
+    assert_eq!(app.cursor_pos(), "hello world again".len());
 }
 
 #[test]
@@ -1392,7 +1366,8 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
             content: vec![ContentBlock::Text {
                 text: "full transcript should not be copied".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             display_role: None,
             timestamp: None,
             tool_duration_ms: None,
@@ -1422,8 +1397,8 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
-                external_blocker: None,
-                completely_blocked: None,
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: vec!["parent-build-task".to_string()],
             }],
         )
@@ -1440,7 +1415,7 @@ fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_cont
 
         assert_eq!(child.parent_id.as_deref(), Some(app.session.id.as_str()));
         assert!(child.messages.is_empty());
-        assert_eq!(child.compaction, Some(transfer_compaction));
+        assert_eq!(child.compaction.as_deref(), Some(&transfer_compaction));
         assert_eq!(child.model.as_deref(), Some("test-model"));
         assert_eq!(child.provider_key.as_deref(), Some("test-provider"));
         assert_eq!(child.system_prompt, app.session.system_prompt);
@@ -1611,8 +1586,8 @@ fn test_escape_interrupt_disables_auto_poke_while_processing() {
                 confidence: None,
                 completion_confidence: None,
                 confidence_history: Vec::new(),
-                external_blocker: None,
-                completely_blocked: None,
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
             },
         ]));
@@ -2212,125 +2187,11 @@ fn test_model_picker_effort_variants_follow_each_route_vocabulary() {
 /// Plain model rows (no effort suffix) must not stage a reasoning effort.
 /// Routes whose runtime cannot apply a reasoning effort (e.g. Copilot) get
 /// plain rows even for models that have an effort ladder elsewhere.
-#[test]
-fn test_model_picker_plain_selection_stages_no_effort_in_remote_mode() {
-    let mut app = create_test_app();
-    configure_test_remote_models_with_openai_recommendations(&mut app);
-    // A Copilot-backed route cannot apply per-request reasoning effort, so it
-    // must render as a plain row (issue #458 route gating).
-    app.remote_model_options.push(crate::provider::ModelRoute {
-        model: "claude-opus-4-8".to_string(),
-        provider: "Copilot".to_string(),
-        api_method: "copilot".to_string(),
-        available: true,
-        detail: String::new(),
-        usage: None,
-        cheapness: None,
-    });
-
-    app.open_model_picker();
-
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("model picker should be open");
-
-    let entry_idx = picker
-        .entries
-        .iter()
-        .position(|m| m.name == "claude-opus-4-8" && m.effort.is_none())
-        .expect("claude-opus-4-8 should be in picker without an effort variant");
-
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == entry_idx)
-        .expect("claude-opus-4-8 should be in filtered list");
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .unwrap();
-
-    assert!(
-        app.inline_interactive_state.is_none(),
-        "picker should close"
-    );
-    assert!(
-        app.pending_reasoning_effort.is_none(),
-        "plain rows must not override the server's effort"
-    );
-}
-
-#[test]
-fn test_model_switch_notice_omits_placeholder_route_details() {
-    // Selecting a model whose chosen row is a placeholder ("remote-catalog")
-    // must not advertise a bogus provider/method or the "refreshing route
-    // details…" text; those describe a catalog still being refreshed.
-    with_temp_jcode_home(|| {
-        let model = "placeholder-only-model";
-        let mut app = create_test_app();
-        app.is_remote = true;
-        app.remote_provider_name = Some("Some Server".to_string());
-        app.remote_provider_model = Some("other-model".to_string());
-        app.remote_available_entries = vec![model.to_string()];
-        app.remote_model_options = vec![crate::provider::ModelRoute {
-            model: model.to_string(),
-            provider: "Some Server".to_string(),
-            api_method: "remote-catalog".to_string(),
-            available: true,
-            detail: "refreshing route details…".to_string(),
-            usage: None,
-            cheapness: None,
-        }];
-
-        app.open_model_picker();
-        // Placeholder-only entries also get real routes synthesized, so locate
-        // the entry/option pair that is still the placeholder and pick it.
-        let (entry_idx, option_idx) = {
-            let picker = app
-                .inline_interactive_state
-                .as_ref()
-                .expect("model picker should be open");
-            picker
-                .entries
-                .iter()
-                .enumerate()
-                .find_map(|(entry_idx, entry)| {
-                    entry
-                        .options
-                        .iter()
-                        .position(|route| route.api_method == "remote-catalog")
-                        .map(|option_idx| (entry_idx, option_idx))
-                })
-                .expect("a placeholder route option should be present")
-        };
-        let filtered_pos = app
-            .inline_interactive_state
-            .as_ref()
-            .unwrap()
-            .filtered
-            .iter()
-            .position(|&i| i == entry_idx)
-            .expect("placeholder entry should be in the filtered list");
-        {
-            let picker = app.inline_interactive_state.as_mut().unwrap();
-            picker.selected = filtered_pos;
-            picker.entries[entry_idx].selected_option = option_idx;
-        }
-
-        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-            .unwrap();
-
-        let notice = app
-            .status_notice
-            .as_ref()
-            .map(|(text, _)| text.clone())
-            .expect("a model switch notice should be set");
-        assert!(!notice.contains("remote-catalog"), "got {notice}");
-        assert!(!notice.contains("refreshing route details"), "got {notice}");
-        assert!(notice.starts_with("Model → "), "got {notice}");
-        assert!(!notice.contains(" via "), "got {notice}");
-    });
-}
 
 include!("catalog_refresh.rs");
+
+#[path = "part_01_additional_tests.rs"]
+mod additional_test_model_picker_copilot_selection_prefixes_model;
+
+#[path = "part_01_model_switch_notices.rs"]
+mod model_switch_notices;

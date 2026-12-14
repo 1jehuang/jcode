@@ -2,61 +2,21 @@ use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
 #[test]
-fn cloud_lifecycle_commands_parse_their_contracts() {
-    for command in ["send", "status", "wait", "logs", "inspect", "run-detached"] {
-        let mut argv = vec!["jcode", "cloud", command, "--session", "session_test"];
-        if matches!(command, "send" | "run-detached") {
-            argv.push("continue the task");
-        }
-        assert!(Args::try_parse_from(argv).is_ok(), "{command}");
-        assert!(
-            Args::try_parse_from(["jcode", "cloud", command]).is_err(),
-            "{command} requires a session"
-        );
-    }
-    let args = Args::try_parse_from([
-        "jcode",
-        "cloud",
-        "wait",
-        "--session",
-        "s",
-        "--timeout",
-        "0",
-        "--messages",
-        "3",
-        "--json",
-    ])
-    .unwrap();
-    assert!(
-        matches!(args.command, Some(Command::Cloud(CloudCommand::Wait { session, timeout: 0, messages: 3, json: true })) if session == "s")
-    );
-    let args = Args::try_parse_from([
-        "jcode",
-        "cloud",
-        "fork",
-        "--session",
-        "parent",
-        "--prompt",
-        "child task",
-        "--host",
-        "my-box",
-        "--json",
-    ])
-    .unwrap();
-    assert!(
-        matches!(args.command, Some(Command::Cloud(CloudCommand::Fork { session: Some(parent), prompt: Some(prompt), target, json: true })) if parent == "parent" && prompt == "child task" && target.host.as_deref() == Some("my-box"))
-    );
-    assert!(Args::try_parse_from(["jcode", "cloud", "fork"]).is_ok());
-    assert!(Args::try_parse_from(["jcode", "cloud", "doctor", "--json"]).is_ok());
-    let args =
-        Args::try_parse_from(["jcode", "cloud", "problems", "--limit", "0", "--json"]).unwrap();
-    assert!(matches!(
-        args.command,
-        Some(Command::Cloud(CloudCommand::Problems {
-            limit: 0,
-            json: true
-        }))
-    ));
+fn jarvis_is_explicitly_opt_in_and_supports_resume() {
+    assert!(!Args::try_parse_from(["jcode"]).unwrap().jarvis);
+    let args = Args::try_parse_from(["jcode", "--jarvis", "--resume", "voice-session"]).unwrap();
+    assert!(args.jarvis);
+    assert_eq!(args.resume.as_deref(), Some("voice-session"));
+}
+
+#[test]
+fn continuous_jarvis_and_screen_feed_are_separate_opt_ins() {
+    let ordinary = Args::try_parse_from(["jcode"]).unwrap();
+    assert!(!ordinary.jarvis_always_on && !ordinary.jarvis_screen);
+    let voice = Args::try_parse_from(["jcode", "--jarvis-always-on"]).unwrap();
+    assert!(voice.jarvis_always_on && !voice.jarvis_screen);
+    let both = Args::try_parse_from(["jcode", "--jarvis-always-on", "--jarvis-screen"]).unwrap();
+    assert!(both.jarvis_always_on && both.jarvis_screen);
 }
 
 #[test]
@@ -106,21 +66,68 @@ fn cloud_move_selection_defaults_to_swarm_and_independent_sessions_are_explicit(
     );
 }
 
+#[inline(never)]
+fn parse_update_command(argv: &[&str]) -> Result<(Option<String>, bool, bool, bool), clap::Error> {
+    let owned: Vec<String> = argv.iter().map(|s| (*s).to_string()).collect();
+    std::thread::Builder::new()
+        .name("parse-update-cli".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let args = Args::try_parse_from(owned)?;
+            match args.command {
+                Some(Command::Update {
+                    channel,
+                    prerelease,
+                    stable,
+                    set_channel_only,
+                }) => Ok((channel, prerelease, stable, set_channel_only)),
+                other => panic!("expected Command::Update, got {other:?}"),
+            }
+        })
+        .expect("spawn parse-update-cli thread")
+        .join()
+        .expect("parse-update-cli thread panicked")
+}
+
 #[test]
 fn update_channel_cli_is_explicit_and_limited_to_preview_and_stable() {
-    for channel in ["preview", "stable"] {
-        let args = Args::try_parse_from(["jcode", "update", "--channel", channel]).unwrap();
-        assert!(
-            matches!(args.command, Some(Command::Update { channel: Some(value) }) if value == channel)
+    for channel in ["preview", "prerelease", "stable"] {
+        assert_eq!(
+            parse_update_command(&["jcode", "update", "--channel", channel]).unwrap(),
+            (Some(channel.to_string()), false, false, false)
         );
     }
-    let args = Args::try_parse_from(["jcode", "update"]).unwrap();
-    assert!(matches!(
-        args.command,
-        Some(Command::Update { channel: None })
-    ));
+    for flag in ["--prerelease", "--preview"] {
+        assert_eq!(
+            parse_update_command(&["jcode", "update", flag]).unwrap(),
+            (None, true, false, false)
+        );
+    }
+    assert_eq!(
+        parse_update_command(&["jcode", "update", "--stable"]).unwrap(),
+        (None, false, true, false)
+    );
+    assert_eq!(
+        parse_update_command(&["jcode", "update"]).unwrap(),
+        (None, false, false, false)
+    );
+    assert_eq!(
+        parse_update_command(&[
+            "jcode",
+            "update",
+            "--channel",
+            "preview",
+            "--set-channel-only",
+        ])
+        .unwrap(),
+        (Some("preview".to_string()), false, false, true)
+    );
+    assert!(parse_update_command(&["jcode", "update", "--prerelease", "--stable"]).is_err());
+    assert!(
+        parse_update_command(&["jcode", "update", "--prerelease", "--channel", "stable"]).is_err()
+    );
     for channel in ["main", "nightly", "unknown"] {
-        assert!(Args::try_parse_from(["jcode", "update", "--channel", channel]).is_err());
+        assert!(parse_update_command(&["jcode", "update", "--channel", channel]).is_err());
     }
 }
 
@@ -336,9 +343,24 @@ fn remote_working_dir_option_parses() {
 
 #[test]
 fn model_list_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose"]).unwrap();
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check_model_list_subcommand)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_model_list_subcommand() {
+    let args = Args::try_parse_from(["jcode", "model", "list", "--json", "--verbose", "--efforts"])
+        .unwrap();
     match args.command {
-        Some(Command::Model(ModelCommand::List { json, verbose })) => {
+        Some(Command::Model(ModelCommand::List {
+            json,
+            verbose,
+            efforts,
+        })) => {
+            assert!(efforts);
             assert!(json);
             assert!(verbose);
         }
@@ -634,10 +656,14 @@ fn login_no_browser_flag_parses() {
             no_validate,
             flow_id,
             cancel,
+            device_code,
+            region,
         }) => {
+            assert!(region.is_none());
             assert!(provider.is_none());
             assert!(account.is_none());
             assert!(no_browser);
+            assert!(!device_code);
             assert!(!print_auth_url);
             assert!(callback_url.is_none());
             assert!(auth_code.is_none());
@@ -938,13 +964,29 @@ fn acp_subcommand_parses() {
 
 #[test]
 fn run_json_subcommand_parses() {
-    let args = Args::try_parse_from(["jcode", "run", "--json", "hello"]).unwrap();
+    on_cli_parser_stack(check_run_json_subcommand);
+}
+
+fn on_cli_parser_stack(check: fn()) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_run_json_subcommand() {
+    let args =
+        Args::try_parse_from(["jcode", "run", "--json", "--effort", "high", "hello"]).unwrap();
     match args.command {
         Some(Command::Run {
             json,
             ndjson,
             message,
+            effort,
         }) => {
+            assert_eq!(effort.as_deref(), Some("high"));
             assert!(json);
             assert!(!ndjson);
             assert_eq!(message, "hello");
@@ -955,13 +997,19 @@ fn run_json_subcommand_parses() {
 
 #[test]
 fn run_ndjson_subcommand_parses() {
+    on_cli_parser_stack(check_run_ndjson_subcommand);
+}
+
+fn check_run_ndjson_subcommand() {
     let args = Args::try_parse_from(["jcode", "run", "--ndjson", "hello"]).unwrap();
     match args.command {
         Some(Command::Run {
             json,
             ndjson,
             message,
+            effort,
         }) => {
+            assert_eq!(effort, None);
             assert!(!json);
             assert!(ndjson);
             assert_eq!(message, "hello");
@@ -1143,83 +1191,8 @@ fn onboarding_repair_brief_commands_are_valid_cli() {
 /// and the bridge listened on, and dialled, the same path: it came up looking
 /// healthy and every SDK client got ECONNREFUSED. Keep the names distinct.
 #[cfg(unix)]
-#[test]
-fn api_bridge_socket_flags_do_not_collide() {
-    let args = Args::try_parse_from([
-        "jcode",
-        "--socket",
-        "/tmp/daemon.sock",
-        "api-bridge",
-        "--api-socket",
-        "/tmp/api.sock",
-    ])
-    .expect("api-bridge should accept both socket flags");
-    assert_eq!(args.socket.as_deref(), Some("/tmp/daemon.sock"));
-    assert!(matches!(
-        args.command,
-        Some(Command::ApiBridge { api_socket: Some(ref path), stdio: false }) if path == "/tmp/api.sock"
-    ));
+#[path = "api_socket_tests.rs"]
+mod api_socket_tests;
 
-    // The bare form must resolve both paths from the environment.
-    let bare = Args::try_parse_from(["jcode", "api-bridge"]).expect("bare api-bridge should parse");
-    assert!(matches!(
-        bare.command,
-        Some(Command::ApiBridge {
-            api_socket: None,
-            stdio: false
-        })
-    ));
-
-    // `--socket` after the subcommand must not be silently accepted as the
-    // API socket, which is the exact confusion this test exists to prevent.
-    let ambiguous = Args::try_parse_from(["jcode", "api-bridge", "--socket", "/tmp/x.sock"]).ok();
-    assert!(
-        matches!(
-            ambiguous.map(|args| (args.socket, args.command)),
-            None | Some((
-                Some(_),
-                Some(Command::ApiBridge {
-                    api_socket: None,
-                    stdio: false
-                })
-            ))
-        ),
-        "`--socket` after api-bridge must bind the daemon socket, never the API socket"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn api_stdio_accepts_alias_and_daemon_socket_but_not_api_socket() {
-    for command in ["api", "api-bridge"] {
-        let args = Args::try_parse_from([
-            "jcode",
-            "--no-update",
-            "--socket",
-            "/isolated/daemon.sock",
-            command,
-            "--stdio",
-        ])
-        .expect("stdio bridge must accept the API alias and daemon override");
-        assert_eq!(args.socket.as_deref(), Some("/isolated/daemon.sock"));
-        assert!(args.no_update);
-        assert!(matches!(
-            args.command,
-            Some(Command::ApiBridge {
-                api_socket: None,
-                stdio: true
-            })
-        ));
-        assert!(
-            Args::try_parse_from([
-                "jcode",
-                command,
-                "--stdio",
-                "--api-socket",
-                "/isolated/api.sock",
-            ])
-            .is_err(),
-            "stdio must not silently ignore an API socket override"
-        );
-    }
-}
+#[path = "tests_additional_tests.rs"]
+mod additional_cloud_lifecycle_commands_parse_their_contracts;

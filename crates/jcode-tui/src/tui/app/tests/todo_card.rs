@@ -75,34 +75,6 @@ fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
 }
 
 #[test]
-fn resumed_local_snapshot_keeps_polling_so_card_does_not_go_stale() {
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_session_id = Some("resumed-local-snapshot".into());
-    let payload = |status: &str| {
-        serde_json::json!({
-            "todos": [{"id":"lane", "content":"Integrate lane", "priority":"high", "status":status}],
-            "plan": {}, "goals": []
-        })
-        .to_string()
-    };
-    // Resume seeds an authoritative snapshot, after which disk is ignored.
-    app.receive_remote_todos("resumed-local-snapshot".into(), payload("in_progress"));
-    app.toggle_todo_card();
-    assert!(
-        app.remote_todos_refresh_due(),
-        "a snapshot-backed card must request fresh todos, not freeze"
-    );
-    app.receive_remote_todos("resumed-local-snapshot".into(), payload("completed"));
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(card.content.contains("completed"), "{}", card.content);
-}
-
-#[test]
 fn ssh_todos_command_renders_remote_card() {
     if super::commands_dispatch::ssh_test_runs_in_child("ssh_todos_command_renders_remote_card") {
         return;
@@ -272,11 +244,11 @@ fn refresh_todo_card_updates_content_when_todos_change() {
         status: status.to_string(),
         priority: "high".to_string(),
         group: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(70)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
-        external_blocker: None,
-        completely_blocked: None,
+        waiting_reason: None,
+        requires_user_auth: None,
         waiting_on: Vec::new(),
         blocked_by: Vec::new(),
         assigned_to: None,
@@ -323,33 +295,33 @@ fn refresh_todo_card_updates_content_when_goal_scores_change() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
-        external_blocker: None,
-        completely_blocked: None,
+        waiting_reason: None,
+        requires_user_auth: None,
         waiting_on: Vec::new(),
         blocked_by: Vec::new(),
         assigned_to: None,
         stage: None,
         details: None,
     }];
-    let goal = |score| crate::todo::TodoGoal {
+    let goal = |state| crate::todo::TodoGoal {
         group: None,
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(score)),
+        closed_feedback_loop: Some(state),
         feedback_loop: Some("inspect the frame".to_string()),
-        delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(90)),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     };
 
     let plan = crate::todo::TodoPlan {
         user_intention: Some("keep the plan state visible".to_string()),
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(95)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Partial),
         ..Default::default()
     };
 
     crate::todo::save_todos(&session_id, &todos).unwrap();
-    crate::todo::save_goals(&session_id, &[goal(70)]).unwrap();
+    crate::todo::save_goals(&session_id, &[goal(crate::todo::FeedbackLoopState::Usable)]).unwrap();
     crate::todo::save_plan(&session_id, &plan).unwrap();
     app.toggle_todo_card();
     let card = app
@@ -363,7 +335,7 @@ fn refresh_todo_card_updates_content_when_goal_scores_change() {
             .contains("\"understands_user_intent\":\"partial\"")
     );
 
-    crate::todo::save_goals(&session_id, &[goal(95)]).unwrap();
+    crate::todo::save_goals(&session_id, &[goal(crate::todo::FeedbackLoopState::Strong)]).unwrap();
     assert!(app.refresh_todo_card_if_needed());
     let card = app
         .display_messages
@@ -387,11 +359,11 @@ fn pinned_band_todo(id: &str, content: &str, status: &str) -> crate::todo::TodoI
         status: status.to_string(),
         priority: "high".to_string(),
         group: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
-        external_blocker: None,
-        completely_blocked: None,
+        waiting_reason: None,
+        requires_user_auth: None,
         waiting_on: Vec::new(),
         blocked_by: Vec::new(),
         assigned_to: None,
@@ -1086,6 +1058,7 @@ fn pinned_band_shows_stage_grid_and_live_swarm_agents_end_to_end() {
 }
 
 #[test]
+#[ignore = "obsolete since 92fc0d019 retired inline swarm controls; needs rewrite for dedicated swarm page"]
 fn pinned_todo_live_status_is_full_width_without_passive_gallery() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
@@ -1143,7 +1116,7 @@ fn debug_inject_todos_preserves_role_and_renders_fixture() {
     let _env_lock = crate::storage::lock_test_env();
     let _render_lock = crate::tui::ui::render_state_test_lock();
     let mut app = create_test_app();
-    let payload = serde_json::json!({"todos":[{"id":"debug", "content":"Authorize", "status":"pending", "priority":"high", "completely_blocked":{"reason":"Only the owner can approve"}}]});
+    let payload = serde_json::json!({"todos":[{"id":"debug", "content":"Authorize", "status":"pending", "priority":"high", "requires_user_auth":{"reason":"Only the owner can approve"}}]});
     let response = app.handle_debug_command(&format!("inject:todos:{payload}"));
     assert!(
         response.starts_with("OK: injected todos message"),
@@ -1160,7 +1133,7 @@ fn debug_inject_todos_preserves_role_and_renders_fixture() {
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     let text = render_and_snap(&app, &mut terminal);
     assert!(
-        text.contains("✋") && text.contains("Completely blocked"),
+        text.contains("✋") && text.contains("Needs your login"),
         "{text}"
     );
 }
@@ -1179,7 +1152,11 @@ fn expanded_pinned_todo_band_scrolls_when_taller_than_budget() {
     crate::tui::ui::viewport::reset_pinned_todo_scroll();
 
     let (lines, _) = crate::tui::ui::viewport::pinned_todo_band_lines(&app, 80, 30);
-    assert!(lines.len() <= 21, "expanded band is bounded: {}", lines.len());
+    assert!(
+        lines.len() <= 21,
+        "expanded band is bounded: {}",
+        lines.len()
+    );
     assert!(lines[0].to_string().contains("scroll"));
     crate::tui::ui::viewport::publish_pinned_todo_scroll_for_test();
     assert!(crate::tui::ui::viewport::scroll_pinned_todos(3));
@@ -1187,3 +1164,6 @@ fn expanded_pinned_todo_band_scrolls_when_taller_than_budget() {
     assert_ne!(lines[1].to_string(), scrolled[1].to_string());
     crate::tui::ui::viewport::reset_pinned_todo_scroll();
 }
+
+#[path = "todo_card_additional_tests.rs"]
+mod additional_resumed_local_snapshot_keeps_polling_so_card_does_not_go_stale;

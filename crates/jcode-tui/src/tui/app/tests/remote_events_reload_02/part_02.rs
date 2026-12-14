@@ -152,20 +152,20 @@ fn test_push_display_message_coalesces_repeated_single_line_system_messages() {
     let mut app = create_test_app();
 
     app.push_display_message(DisplayMessage::system(
-        "✓ Reconnected successfully.".to_string(),
+        "✓ Model catalog refreshed.".to_string(),
     ));
     let before = app.display_messages_version;
     app.push_display_message(DisplayMessage::system(
-        "✓ Reconnected successfully.".to_string(),
+        "✓ Model catalog refreshed.".to_string(),
     ));
     app.push_display_message(DisplayMessage::system(
-        "✓ Reconnected successfully.".to_string(),
+        "✓ Model catalog refreshed.".to_string(),
     ));
 
     assert_eq!(app.display_messages().len(), 1);
     assert_eq!(
         app.display_messages()[0].content,
-        "✓ Reconnected successfully. [×3]"
+        "✓ Model catalog refreshed. [×3]"
     );
     assert_ne!(app.display_messages_version, before);
 }
@@ -267,6 +267,7 @@ fn test_handle_remote_disconnect_retryable_pending_schedules_retry() {
     app.status = ProcessingStatus::Streaming;
     app.current_message_id = Some(7);
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "retry me".to_string(),
         images: vec![],
         is_system: true,

@@ -262,7 +262,7 @@ pub fn lane_todos_for_worker(coordinator_todos: &[TodoItem], lane: &str) -> Vec<
         .map(|todo| TodoItem {
             assigned_to: None,
             blocked_by: Vec::new(),
-            external_blocker: None,
+            waiting_reason: None,
             waiting_on: Vec::new(),
             ..todo.clone()
         })
@@ -331,13 +331,14 @@ pub fn merge_worker_lane(
             }
             // Background task IDs belong to the destination session, not the
             // worker. New items get no references from the source session.
-            item.waiting_on = match coordinator_todos
+            // The reason describes those IDs, so it travels with them.
+            (item.waiting_on, item.waiting_reason) = match coordinator_todos
                 .iter()
                 .find(|old| lane_id(old) == link.lane && old.id == item.id)
             {
-                Some(old) => old.waiting_on.clone(),
+                Some(old) => (old.waiting_on.clone(), old.waiting_reason.clone()),
                 // A newly introduced worker item cannot inherit another session's waits.
-                None => Vec::new(),
+                None => (Vec::new(), None),
             };
             item
         })
@@ -530,8 +531,10 @@ pub fn default_phase(todos: &[TodoItem]) -> Option<u32> {
 /// Ensure the coordinator's todo list has a lane named `lane` in `phase` for a
 /// spawned worker, returning the updated list and the lane id. An existing
 /// lane with that group in that phase is adopted as is; otherwise one item is
-/// appended from `title` / `details`. Every spawned worker therefore owns
-/// exactly one lane, and that lane is all it syncs.
+/// appended, named `title` with `details` as its body. Todo names must be
+/// unique within a plan, so a `title` already in use gets a numeric suffix.
+/// Every spawned worker therefore owns exactly one lane, and that lane is all
+/// it syncs.
 pub fn ensure_spawn_lane(
     todos: &[TodoItem],
     lane: &str,
@@ -540,6 +543,30 @@ pub fn ensure_spawn_lane(
     details: Option<&str>,
     id_hint: &str,
 ) -> (Vec<TodoItem>, String) {
+    ensure_spawn_lane_with_tasks(todos, lane, phase, title, details, id_hint, &[])
+}
+
+/// Like [`ensure_spawn_lane`], but seeds the lane with one ordered todo per
+/// entry in `tasks`, so a single spawn can hand a worker a multi-item lane.
+/// Tasks already present in the lane (same name) are not duplicated. With no
+/// tasks this behaves exactly like [`ensure_spawn_lane`].
+pub fn ensure_spawn_lane_with_tasks(
+    todos: &[TodoItem],
+    lane: &str,
+    phase: Option<u32>,
+    title: &str,
+    details: Option<&str>,
+    id_hint: &str,
+    tasks: &[String],
+) -> (Vec<TodoItem>, String) {
+    let tasks: Vec<&str> = tasks
+        .iter()
+        .map(|task| task.trim())
+        .filter(|task| !task.is_empty())
+        .collect();
+    if !tasks.is_empty() {
+        return seed_lane_tasks(todos, lane, phase, details, id_hint, &tasks);
+    }
     let lane = lane.trim();
     let phase = phase.or_else(|| default_phase(todos));
     let probe = TodoItem {
@@ -554,13 +581,16 @@ pub fn ensure_spawn_lane(
     }
     let mut todos = todos.to_vec();
     let title = title.trim();
+    let base = if title.is_empty() { lane } else { title };
+    let mut content = base.to_string();
+    let mut suffix = 2;
+    while todos.iter().any(|todo| todo.content == content) {
+        content = format!("{base} ({suffix})");
+        suffix += 1;
+    }
     todos.push(TodoItem {
         id: id_hint.to_string(),
-        content: if title.is_empty() {
-            lane.to_string()
-        } else {
-            title.to_string()
-        },
+        content,
         status: "pending".to_string(),
         priority: "high".to_string(),
         group: Some(lane.to_string()),
@@ -574,8 +604,100 @@ pub fn ensure_spawn_lane(
     (todos, id)
 }
 
+fn seed_lane_tasks(
+    todos: &[TodoItem],
+    lane: &str,
+    phase: Option<u32>,
+    details: Option<&str>,
+    id_hint: &str,
+    tasks: &[&str],
+) -> (Vec<TodoItem>, String) {
+    let lane = lane.trim();
+    let phase = phase.or_else(|| default_phase(todos));
+    let probe = TodoItem {
+        id: id_hint.to_string(),
+        group: Some(lane.to_string()),
+        stage: phase,
+        ..Default::default()
+    };
+    let id = lane_id(&probe);
+    let mut todos = todos.to_vec();
+    let lane_is_new = !todos.iter().any(|todo| lane_id(todo) == id);
+    let details = details
+        .map(str::trim)
+        .filter(|details| !details.is_empty())
+        .map(str::to_string);
+    let mut added = 0usize;
+    for task in tasks {
+        let in_lane = todos
+            .iter()
+            .any(|todo| lane_id(todo) == id && todo.content == *task);
+        if in_lane {
+            continue;
+        }
+        let mut content = task.to_string();
+        let mut suffix = 2;
+        while todos.iter().any(|todo| todo.content == content) {
+            content = format!("{task} ({suffix})");
+            suffix += 1;
+        }
+        let mut item_id = if added == 0 {
+            id_hint.to_string()
+        } else {
+            format!("{id_hint}-{}", added + 1)
+        };
+        while todos.iter().any(|todo| todo.id == item_id) {
+            item_id.push('x');
+        }
+        todos.push(TodoItem {
+            id: item_id,
+            content,
+            status: "pending".to_string(),
+            priority: "high".to_string(),
+            group: Some(lane.to_string()),
+            stage: phase,
+            // The shared context rides on the lane's first new item only.
+            details: if lane_is_new && added == 0 {
+                details.clone()
+            } else {
+                None
+            },
+            ..Default::default()
+        });
+        added += 1;
+    }
+    (todos, id)
+}
+
 #[cfg(test)]
 mod spawn_lane_tests {
+    #[test]
+    fn spawn_with_tasks_seeds_ordered_multi_item_lane() {
+        let todos = vec![item("a", "pending", Some(1), Some("core"))];
+        let tasks = vec![
+            "Write parser".to_string(),
+            " ".to_string(),
+            "Test parser".to_string(),
+        ];
+        let (out, id) =
+            ensure_spawn_lane_with_tasks(&todos, "parser", None, "x", Some("ctx"), "s1", &tasks);
+        assert_eq!(id, "lane:1:parser");
+        let lane: Vec<_> = out
+            .iter()
+            .filter(|t| t.group.as_deref() == Some("parser"))
+            .collect();
+        assert_eq!(lane.len(), 2);
+        assert_eq!(lane[0].content, "Write parser");
+        assert_eq!(lane[0].details.as_deref(), Some("ctx"));
+        assert_eq!(lane[1].content, "Test parser");
+        assert_eq!(lane[1].id, "s1-2");
+        // Re-spawning the same lane adds only new tasks.
+        let more = vec!["Test parser".to_string(), "Docs".to_string()];
+        let (out2, _) = ensure_spawn_lane_with_tasks(&out, "parser", None, "x", None, "s9", &more);
+        assert_eq!(out2.len(), out.len() + 1);
+        assert_eq!(out2.last().unwrap().content, "Docs");
+    }
+
     use super::*;
 
     fn item(id: &str, status: &str, stage: Option<u32>, group: Option<&str>) -> TodoItem {
@@ -625,5 +747,38 @@ mod spawn_lane_tests {
         let (out, id) = ensure_spawn_lane(&todos, "fix", None, "Fix it", None, "s1");
         assert_eq!(id, "lane::fix");
         assert_eq!(out.last().unwrap().stage, None);
+    }
+
+    /// Regression test (#2151): the spawn call site passes the derived
+    /// label as the title. Verify that the title becomes the todo's
+    /// `content` and the prompt becomes `details`.
+    #[test]
+    fn spawn_lane_title_becomes_content_prompt_becomes_details() {
+        let todos: Vec<TodoItem> = vec![];
+        let title = "fix parser error";
+        let prompt = "Review the diff\nand fix the bug";
+        let (out, id) = ensure_spawn_lane(&todos, "fix parser", None, title, Some(prompt), "s1");
+        assert_eq!(id, "lane::fix parser");
+        let added = out.last().unwrap();
+        // content must be the derived label, NOT the prompt's first line.
+        assert_eq!(added.content, "fix parser error");
+        assert_ne!(added.content, "Review the diff");
+        // details carries the full prompt.
+        assert_eq!(
+            added.details.as_deref(),
+            Some("Review the diff\nand fix the bug")
+        );
+    }
+
+    /// A label reused in another phase, or equal to an existing todo's name,
+    /// must not create a duplicate name: the todo tool rejects those plans.
+    #[test]
+    fn spawn_lane_name_stays_unique_within_the_plan() {
+        let todos = vec![item("docs", "completed", Some(1), Some("docs"))];
+        let (out, id) = ensure_spawn_lane(&todos, "docs", Some(2), "docs", None, "s1");
+        assert_eq!(id, "lane:2:docs");
+        assert_eq!(out.last().unwrap().content, "docs (2)");
+        let (out, _) = ensure_spawn_lane(&out, "docs", Some(3), "docs", None, "s2");
+        assert_eq!(out.last().unwrap().content, "docs (3)");
     }
 }

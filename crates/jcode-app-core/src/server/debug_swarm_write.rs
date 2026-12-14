@@ -234,7 +234,7 @@ pub(super) async fn maybe_handle_swarm_write_command(
                     return Ok(Some(
                         serde_json::json!({
                             "sent_to": target_session,
-                            "sent_to_name": target.friendly_name.clone(),
+                            "sent_to_name": target.friendly_name,
                             "message": message,
                         })
                         .to_string(),
@@ -549,7 +549,7 @@ mod tests {
 
     fn isolated_runtime(dir: &tempfile::TempDir) -> EnvGuard {
         let lock = crate::storage::lock_test_env();
-        let runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_RUNTIME_DIR", dir.path());
         EnvGuard {
             _lock: lock,

@@ -10,6 +10,14 @@ fn slash_resume_opens_session_picker_overlay_locally() {
     app.submit_input();
 
     assert!(app.session_picker_overlay.is_some());
+    assert!(
+        app.session_picker_overlay
+            .as_ref()
+            .expect("session picker overlay")
+            .borrow()
+            .search_active,
+        "/resume should open the session picker directly in search mode"
+    );
     assert_eq!(app.session_picker_mode, SessionPickerMode::Resume);
     assert!(app.pending_session_picker_load.is_some());
     assert!(app.input.is_empty());
@@ -413,6 +421,7 @@ fn session_picker_preview_wheel_uses_shared_scroll_momentum() {
             session_id: "session_scroll".to_string(),
         },
         external_path: None,
+        user_intention: None,
         todo_statuses: Vec::new(),
     };
 
@@ -849,7 +858,7 @@ fn test_help_topic_shows_refactor_command_details() {
 fn test_save_command_bookmarks_session_with_memory_enabled() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -886,7 +895,7 @@ fn test_goals_command_opens_overview_in_side_panel() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     crate::goal::create_goal(
@@ -922,7 +931,7 @@ fn test_goals_command_opens_overview_in_side_panel() {
 fn test_mission_and_goal_commands_are_disabled() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -975,7 +984,7 @@ fn test_goals_legacy_alias_is_not_captured_by_goal_mission_alias() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -1029,7 +1038,7 @@ fn test_btw_command_requires_question() {
 fn test_btw_command_forks_session_with_question() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -1068,7 +1077,7 @@ fn test_btw_command_forks_session_with_question() {
 fn test_fork_command_with_prompt_forks_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -1101,7 +1110,7 @@ fn test_fork_command_with_prompt_forks_session() {
 fn test_fork_command_without_prompt_forks_idle_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -1134,7 +1143,7 @@ fn test_fork_command_without_prompt_forks_idle_session() {
 fn test_split_command_local_is_alias_for_fork() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
@@ -1466,7 +1475,7 @@ fn test_goals_show_command_focuses_goal_page() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let goal = crate::goal::create_goal(
@@ -1548,42 +1557,5 @@ fn test_compact_mode_command_updates_local_session_mode() {
     assert_eq!(last.content, "✓ Compaction mode → semantic");
 }
 
-#[test]
-fn test_compact_mode_status_shows_local_mode() {
-    let mut app = create_test_app();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        let compaction = app.registry.compaction();
-        let mut manager = compaction.write().await;
-        manager.set_mode(crate::config::CompactionMode::Proactive);
-    });
-
-    app.input = "/compact mode".to_string();
-    app.submit_input();
-
-    let last = app.display_messages().last().expect("missing response");
-    assert!(last.content.contains("Compaction mode: proactive"));
-}
-
-#[test]
-fn test_fast_on_while_processing_mentions_next_request_locally() {
-    let mut app = create_fast_test_app();
-    app.is_processing = true;
-    app.input = "/fast on".to_string();
-
-    app.submit_input();
-
-    let last = app
-        .display_messages()
-        .last()
-        .expect("missing fast mode response");
-    assert_eq!(last.role, "system");
-    assert_eq!(
-        last.content,
-        "✓ Fast mode configured on (Fast)\nRequested for the next provider request, including later in this turn. The current in-flight request is unchanged. Provider acceptance is not yet confirmed."
-    );
-    assert_eq!(
-        app.status_notice(),
-        Some("Fast: on (next request)".to_string())
-    );
-}
+#[path = "part_01_runtime_mode_status.rs"]
+mod runtime_mode_status;

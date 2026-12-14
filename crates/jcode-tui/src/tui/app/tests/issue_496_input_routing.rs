@@ -68,6 +68,7 @@ fn test_cancel_and_stop_clear_pending_rate_limit_retry() {
         let retry_at = Instant::now() + Duration::from_secs(30);
         app.rate_limit_reset = Some(retry_at);
         app.rate_limit_pending_message = Some(PendingRemoteMessage {
+            jarvis_voice: false,
             content: "retry me".to_string(),
             images: vec![],
             is_system: false,
@@ -168,7 +169,7 @@ fn test_menu_number_rejected_as_api_key() {
         "API key prompt must remain pending after rejecting menu-number input"
     );
     // Nothing was persisted.
-    assert!(std::env::var("OPENROUTER_API_KEY").map_or(true, |v| v != "1"));
+    assert!(jcode_env::var("OPENROUTER_API_KEY").map_or(true, |v| v != "1"));
 }
 
 #[test]

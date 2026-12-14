@@ -70,13 +70,17 @@ impl MultiProvider {
 
     pub(super) fn new_with_auth_status(auth_status: auth::AuthStatus) -> Self {
         let provider_init_start = std::time::Instant::now();
+        // A restarted/reexec'd daemon has no usage RAM yet. Restore dated,
+        // account-scoped last-good limits before choosing or binding a route.
+        // Render-time quota accessors remain strictly memory-only.
+        crate::usage::hydrate_persisted_account_usage();
         let cfg = crate::config::config();
         let provider_state = ProviderState::from_parts(cfg, &auth_status);
         let initial_provider = Self::initial_provider_from_env();
         let mut default_named_provider_profile: Option<String> = None;
         if initial_provider.is_none()
-            && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
-            && std::env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
+            && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_none()
+            && jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE").is_none()
             && let Some(pref) = provider_state.default_provider_key()
         {
             if let Some(profile) =
@@ -105,7 +109,7 @@ impl MultiProvider {
             auth::claude::load_credentials().is_ok() || anthropic::has_anthropic_api_key();
         let has_openai_creds = auth::codex::load_credentials().is_ok();
         let has_copilot_api = provider_state.auth_status().copilot_has_api_token;
-        let has_antigravity_creds = auth::antigravity::load_tokens().is_ok();
+        let has_antigravity_creds = auth::antigravity::official_cli_available();
         let has_gemini_creds = auth::gemini::load_tokens().is_ok() || auth::gemini::has_api_key();
         let has_cursor_creds = provider_state
             .auth_status()
@@ -116,7 +120,7 @@ impl MultiProvider {
         let creds_ms = creds_start.elapsed().as_millis();
         let runtimes_start = std::time::Instant::now();
 
-        if std::env::var_os("JCODE_USE_CLAUDE_CLI").is_some() {
+        if jcode_env::var_os("JCODE_USE_CLAUDE_CLI").is_some() {
             crate::logging::warn(
                 "JCODE_USE_CLAUDE_CLI has been removed and is ignored. Claude uses the direct Anthropic transport.",
             );
@@ -125,7 +129,7 @@ impl MultiProvider {
         let anthropic = if has_claude_creds {
             let provider =
                 external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME);
-            let active_profile_is_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            let active_profile_is_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .and_then(|name| cfg.providers.get(&name))
                 .is_some_and(|profile| {
@@ -191,7 +195,7 @@ impl MultiProvider {
             None
         };
 
-        let active_named_profile_is_anthropic = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+        let active_named_profile_is_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
             .ok()
             .or_else(|| default_named_provider_profile.clone())
             .and_then(|name| cfg.providers.get(&name))
@@ -202,7 +206,7 @@ impl MultiProvider {
                 )
             });
         let openrouter = if has_openrouter_creds && !active_named_profile_is_anthropic {
-            let named_profile = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+            let named_profile = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
                 .ok()
                 .or_else(|| default_named_provider_profile.clone());
             let spec = named_profile
@@ -228,7 +232,7 @@ impl MultiProvider {
         };
 
         let copilot_premium_zero = matches!(
-            std::env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
+            jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref(),
             Some("0")
         );
         let availability = ProviderAvailability {
@@ -597,9 +601,19 @@ impl MultiProvider {
                     .iter()
                     .filter(|route| route.0 == key && route.3 == ready)
                     .collect();
+                let candidate_models: Vec<&str> = candidates
+                    .iter()
+                    .map(|(_, model, _, _)| model.as_str())
+                    .collect();
+                let provider_key = key.split(':').next().unwrap_or(key);
+                let provider_preferred = crate::auth::lifecycle::preferred_model_for_provider(
+                    provider_key,
+                    &candidate_models,
+                );
                 candidates.sort_by_key(|(_, model, _, _)| {
                     (
                         configured_model != Some(model.as_str()),
+                        provider_preferred.as_deref() != Some(model.as_str()),
                         jcode_provider_core::model_generation_rank(model),
                     )
                 });
@@ -781,7 +795,12 @@ impl MultiProvider {
 
             let notice = format!(
                 "⚡ Auto-switched {} account: **{}** -> **{}** (previous account exhausted)",
-                provider_name, probe.current_label, alternative.label
+                provider_name,
+                crate::auth::account_store::provider_account_name(
+                    Self::provider_key(provider),
+                    &probe.current_label
+                ),
+                crate::auth::account_store::masked_account_name(alternative.email.as_deref())
             );
             self.startup_notices
                 .write()

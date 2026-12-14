@@ -15,7 +15,6 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Reserved host alias for the account's managed machine.
@@ -62,7 +61,7 @@ pub(crate) fn ssh_args() -> Result<Vec<String>> {
     create_private_dir(&dir)?;
     let key = key_path()?;
     if !key.exists() {
-        let output = Command::new("ssh-keygen")
+        let output = jcode_env::command("ssh-keygen")
             .args([
                 "-q",
                 "-t",
@@ -110,7 +109,7 @@ pub(super) fn proxy_executable(exe: PathBuf) -> PathBuf {
     if trimmed.is_file() {
         return trimmed;
     }
-    let launcher = dirs::home_dir().map(|h| h.join(".local/bin/jcode"));
+    let launcher = jcode_env::home_dir().map(|h| h.join(".local/bin/jcode"));
     match launcher {
         Some(launcher) if launcher.is_file() => launcher,
         _ => trimmed,
@@ -241,7 +240,7 @@ struct Account {
 fn account() -> Result<Account> {
     let key = crate::subscription_catalog::configured_api_key()
         .filter(|k| !k.trim().is_empty())
-        .context("Sign in to your Jcode account (`jcode login`) to use Jcode Cloud")?;
+        .with_context(crate::subscription_catalog::cloud_account_required_message)?;
     let base = crate::subscription_catalog::configured_api_base()
         .filter(|b| b.starts_with("https://"))
         .unwrap_or_else(|| DEFAULT_API_BASE.into());
@@ -260,6 +259,25 @@ fn request(method: &str, path: &str, body: Option<serde_json::Value>) -> Result<
     request_json(method, path, body)
 }
 
+/// One HTTP client for the life of the process.
+///
+/// Building a client loads the system certificate store, which is a few
+/// hundred file opens. `connect` polls every [`POLL_INTERVAL`] for up to
+/// [`PROVISION_DEADLINE`], so a client per request made every waiting
+/// `jcode cloud proxy` re-read the whole store on each poll. Must be called
+/// off the async runtime, like every use of the blocking client.
+fn api_client() -> Result<&'static reqwest::blocking::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(40))
+        .user_agent(format!("jcode/{}", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
 pub(super) fn request_json<T: serde::de::DeserializeOwned + Send>(
     method: &str,
     path: &str,
@@ -268,10 +286,7 @@ pub(super) fn request_json<T: serde::de::DeserializeOwned + Send>(
     let account = account()?;
     let url = format!("{}/{}", account.base, path);
     off_runtime(move || {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(40))
-            .user_agent(format!("jcode/{}", env!("CARGO_PKG_VERSION")))
-            .build()?;
+        let client = api_client()?;
         let mut req = match method {
             "POST" => client.post(&url),
             "GET" => client.get(&url),
@@ -300,10 +315,8 @@ pub(super) fn request_json<T: serde::de::DeserializeOwned + Send>(
 
 fn describe_error(status: u16, code: &str, message: &str) -> String {
     match (status, code) {
-        (401, _) => "Your Jcode sign-in expired. Run `jcode login` again.".into(),
-        (402, "cloud_not_entitled") => {
-            "Jcode Cloud requires an active paid Jcode subscription.".into()
-        }
+        (401, _) => crate::subscription_catalog::cloud_sign_in_expired_message(),
+        (402, "cloud_not_entitled") => crate::subscription_catalog::cloud_not_entitled_message(),
         _ => message.to_string(),
     }
 }
@@ -341,6 +354,12 @@ fn timed_managed_stage<T>(stage: &str, operation: impl FnOnce() -> Result<T>) ->
 /// Create or wake the machine and wait until it accepts this client's key.
 /// `progress` receives each distinct status message.
 pub(crate) fn connect(progress: &mut dyn FnMut(&str)) -> Result<Reply> {
+    connect_unless(progress, &|| false)
+}
+
+/// [`connect`], giving up as soon as `abandoned` reports that nobody is
+/// waiting for the result any more.
+fn connect_unless(progress: &mut dyn FnMut(&str), abandoned: &dyn Fn() -> bool) -> Result<Reply> {
     let key = timed_managed_stage("cloud client key preparation", public_key)?;
     let deadline = Instant::now() + PROVISION_DEADLINE;
     let mut last = String::new();
@@ -365,6 +384,9 @@ pub(crate) fn connect(progress: &mut dyn FnMut(&str)) -> Result<Reply> {
         }
         if Instant::now() >= deadline {
             bail!("Jcode Cloud machine did not become ready in time. Retry to keep waiting.");
+        }
+        if abandoned() {
+            bail!("the SSH client that asked for this connection is gone");
         }
         timed_managed_stage("cloud wake poll wait", || {
             std::thread::sleep(POLL_INTERVAL);
@@ -397,8 +419,38 @@ fn validated_host_keys(reply: &Reply) -> Result<Vec<String>> {
 /// host keys, then relays stdin/stdout to the machine's SSH port. Diagnostics
 /// go to stderr only, since stdout is the SSH wire.
 pub(crate) fn run_proxy() -> Result<()> {
-    let reply = connect(&mut |message| eprintln!("[jcode cloud] {message}"))?;
+    let abandoned = ssh_parent_watch();
+    let reply = connect_unless(
+        &mut |message| eprintln!("[jcode cloud] {message}"),
+        &abandoned,
+    )?;
     relay_proxy(&reply, HOST, &known_hosts_path()?)
+}
+
+/// Reports whether the `ssh` that started this proxy has gone away.
+///
+/// When a caller times out and kills its `ssh`, the proxy is reparented and,
+/// without this, keeps polling the API for the rest of the provision deadline
+/// on behalf of nobody. On Linux the kernel also delivers SIGTERM the moment
+/// the parent dies, which covers the relay phase where nothing polls.
+fn ssh_parent_watch() -> impl Fn() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: getppid has no preconditions and cannot fail.
+        let parent = jcode_sys::getppid();
+        #[cfg(target_os = "linux")]
+        if let Err(error) = jcode_sys::set_parent_death_signal(libc::SIGTERM) {
+            crate::logging::warn(&format!(
+                "Cannot watch for SSH parent termination during relay: {error}"
+            ));
+        }
+        // Also catches a parent that died before the prctl.
+        move || jcode_sys::getppid() != parent
+    }
+    #[cfg(not(unix))]
+    {
+        || false
+    }
 }
 
 pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Path) -> Result<()> {
@@ -434,7 +486,7 @@ pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Pa
         }
         let _ = upstream_write.shutdown(std::net::Shutdown::Write);
     });
-    let mut stdout = raw_stdout();
+    let mut stdout = raw_stdout()?;
     let mut buf = [0u8; 32 * 1024];
     loop {
         match std::io::Read::read(&mut upstream_read, &mut buf) {
@@ -450,16 +502,13 @@ pub(super) fn relay_proxy(reply: &Reply, host: &str, known_hosts: &std::path::Pa
 }
 
 #[cfg(unix)]
-fn raw_stdout() -> std::fs::File {
-    use std::os::fd::FromRawFd;
-    // SAFETY: fd 1 stays open for the life of the process; ManuallyDrop-like
-    // ownership is fine because the process exits right after relaying.
-    unsafe { std::fs::File::from_raw_fd(libc::dup(1)) }
+fn raw_stdout() -> std::io::Result<std::fs::File> {
+    jcode_sys::dup_stdout()
 }
 
 #[cfg(not(unix))]
-fn raw_stdout() -> std::io::Stdout {
-    std::io::stdout()
+fn raw_stdout() -> std::io::Result<std::io::Stdout> {
+    Ok(std::io::stdout())
 }
 
 /// Select an exact published tag, never a guessed fallback for a development build.
@@ -502,7 +551,7 @@ pub(crate) fn prepare_script(home: &str) -> Result<String> {
 }
 
 pub(crate) fn prepare_script_with_candidate(home: &str, candidate: Option<&str>) -> Result<String> {
-    let override_tag = std::env::var("JCODE_CLOUD_RELEASE").ok();
+    let override_tag = jcode_env::var("JCODE_CLOUD_RELEASE").ok();
     let target = release_target(
         jcode_build_meta::is_release_build(),
         jcode_build_meta::semver(),
@@ -880,6 +929,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn account_errors_name_the_next_step() {
+        use crate::subscription_catalog as catalog;
+        let expired = describe_error(401, "unauthorized", "revoked");
+        assert!(expired.starts_with(catalog::CLOUD_SIGN_IN_EXPIRED));
+        assert!(expired.contains("`jcode account login`"));
+        let unpaid = describe_error(402, "cloud_not_entitled", "");
+        assert!(unpaid.starts_with(catalog::CLOUD_NOT_ENTITLED));
+        assert!(unpaid.contains(catalog::JCODE_PRICING_URL));
+        let signed_out = catalog::cloud_account_required_message();
+        assert!(signed_out.starts_with(catalog::CLOUD_ACCOUNT_REQUIRED));
+        assert!(signed_out.contains("`jcode account login`"));
+        assert_eq!(describe_error(409, "busy", "try later"), "try later");
+    }
+
+    #[test]
+    fn api_client_is_built_once_per_process() {
+        // A client per poll re-read the system certificate store every
+        // POLL_INTERVAL for as long as a proxy waited.
+        let first = api_client().unwrap();
+        let second = api_client().unwrap();
+        assert!(std::ptr::eq(first, second));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_parent_watch_is_quiet_while_the_parent_lives() {
+        let abandoned = ssh_parent_watch();
+        assert!(!abandoned());
+    }
+
+    #[test]
     fn prepare_ssh_cli_is_hidden_and_only_prepares_local_files() {
         use super::super::args::{Args, CloudCommand, CloudMachineAction};
         use clap::{Parser, ValueEnum};
@@ -903,7 +983,7 @@ mod tests {
         let _restore = RestoreEnv(
             ["JCODE_HOME", "JCODE_API_KEY", "JCODE_API_BASE"]
                 .into_iter()
-                .map(|name| (name, std::env::var_os(name)))
+                .map(|name| (name, jcode_env::var_os(name)))
                 .collect(),
         );
         crate::env::set_var("JCODE_HOME", home.path());

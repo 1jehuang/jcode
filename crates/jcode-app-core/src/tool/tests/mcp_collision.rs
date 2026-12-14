@@ -170,8 +170,8 @@ for line in sys.stdin:
 #[test]
 fn mcp_collision_manual_lifecycle_real_stdio() {
     const MARKER: &str = "JCODE_MCP_MANAGEMENT_TEST_CHILD";
-    if std::env::var_os(MARKER).is_none() {
-        if !std::process::Command::new("python3")
+    if jcode_env::var_os(MARKER).is_none() {
+        if !jcode_env::command("python3")
             .arg("--version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -182,10 +182,10 @@ fn mcp_collision_manual_lifecycle_real_stdio() {
             return;
         }
         let home = tempfile::tempdir().unwrap();
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut child = jcode_env::command(std::env::current_exe().unwrap());
         child.env_clear();
         for key in ["PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "SYSTEMROOT"] {
-            if let Some(value) = std::env::var_os(key) {
+            if let Some(value) = jcode_env::var_os(key) {
                 child.env(key, value);
             }
         }
@@ -346,6 +346,7 @@ async fn sdk_custom_collision_alias_cannot_bypass_legacy_deny() {
         crate::protocol::SessionToolConfig {
             enabled: Some(vec!["batch".into()]),
             disabled: vec![legacy],
+            system_prompt_append: None,
             custom: vec![crate::protocol::SessionToolDefinition {
                 name: aliases[0].clone(),
                 description: "SDK collision override".into(),

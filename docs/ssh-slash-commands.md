@@ -23,6 +23,16 @@ work. Command failures do not trigger provider fallback or clear an active chat.
 Local daemon mode is distinct from SSH mode and retains its existing behavior.
 Command sequences are not an atomic remote-command API.
 
+## Fork hotkey (Super/Alt+Space)
+
+The next-prompt-to-new-session hotkey works over SSH. Enter sends a daemon
+`Split`, so the fork exists only on the host. The prompt is staged in the
+laptop's client-input file for the new session ID, and a second `jcode --ssh`
+client is opened in a new terminal with the same host, binary, server socket and
+remote working directory. That client attaches and submits the prompt. The
+original terminal stays on the parent session. If no terminal can be opened, the
+exact command is printed instead. No laptop session storage is read or written.
+
 ## Cloud auto-poke ownership
 
 SSH/cloud subscriptions enable the daemon's persisted automatic follow-up policy
@@ -31,7 +41,8 @@ host-side todos and runs continuation turns itself. It does not need a local TUI
 to remain attached. Disconnecting the laptop does not stop an already-running
 cloud turn or its automatic follow-ups.
 
-- `/poke` explicitly resumes actionable work now, when the session is idle.
+- `/poke` explicitly resumes actionable work immediately when idle. During a turn,
+  it acts like `/poke on` without starting a second turn.
 - `/poke on` arms automatic continuation at the next turn boundary, including
   while a turn is busy. It does not start an overlapping turn.
 - `/poke off` stops future automatic continuation without cancelling the current
@@ -90,8 +101,10 @@ A blocked command must not silently execute against the laptop.
 | `/memory`, `/swarm` | Wire | Session feature toggles go to the daemon. |
 | `/test` | Prompt | Verification instruction is staged for the remote tick loop, not a laptop test process. |
 | `/initiatives`, `/goals` | Runtime | Explicit retired-feature notice, preserving old records. Does not resurrect obsolete tracking. |
+| `/loop` | UI + Wire | The client schedules follow-up turns for the attached session. Keep the TUI open and use `/loop status` or `/loop stop` to manage the timer. |
 | `/overnight` | Runtime | Daemon-owned coordinator, status, log, review and cancellation scoped to the attached session. |
 | `/context`, `/skills`, `/info` | Runtime | Server-owned context, skills and session data. Remote skill invocation also remains available. |
+| `/id` | Client UI | Show and copy the attached session ID plus cached server/client identity and version metadata. Uses the displaying client's clipboard, with no host filesystem access. |
 | `/version`, `/changelog` | UI | Client build/changelog information. Version display labels cached server version separately. |
 | `/reset`, `/usage` | Runtime | Fetch host provider usage and review host-account-pinned quota resets. Reset consumption requires an explicit reviewed confirmation and never uses laptop credentials. |
 | `/subscribe`, `/hosted` | UI | Hosted-model information only. Login continues through the dedicated remote login bridge. |

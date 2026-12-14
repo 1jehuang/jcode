@@ -6,6 +6,8 @@ publish = false
 description = "Harness API endpoint: bridges versioned API clients onto the internal jcode protocol"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
+jcode-sys = { path = "../jcode-sys" }
 anyhow = "1"
 jcode-harness-api = { path = "../jcode-harness-api" }
 jcode-todo-policy = { path = "../jcode-todo-policy" }
@@ -13,7 +15,7 @@ jcode-session-types = { path = "../jcode-session-types" }
 jcode-transport = { path = "../jcode-transport" }
 serde = "1"
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 tokio = { version = "1", features = ["net", "io-util", "io-std", "rt-multi-thread", "macros", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -31,3 +33,6 @@ jcode-background-types = { path = "../jcode-background-types" }
 [[bin]]
 name = "jcode-harness-api-bridge"
 path = "src/bin/bridge.rs"
+
+[lints]
+workspace = true

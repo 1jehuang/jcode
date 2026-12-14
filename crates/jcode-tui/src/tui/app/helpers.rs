@@ -7,6 +7,12 @@ mod git_watch;
 pub(crate) mod model_names;
 
 use crate::todo::TodoItem;
+#[path = "helpers_environment.rs"]
+mod environment;
+pub(super) use environment::clipboard_image;
+use environment::gather_ambient_info_inner;
+pub(crate) use environment::gather_git_info_in;
+
 use crate::tui::info_widget::{AmbientWidgetData, GitInfo};
 use crate::tui::session_picker::ResumeTarget;
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -62,9 +68,19 @@ fn git_stamp(repo_root: &std::path::Path) -> Option<GitStamp> {
         paths
             .into_iter()
             .map(|path| {
-                let meta = std::fs::metadata(&path)
-                    .ok()
-                    .and_then(|m| Some((m.modified().ok()?, m.len())));
+                let meta = match std::fs::metadata(&path).and_then(|m| Ok((m.modified()?, m.len())))
+                {
+                    Ok(meta) => Some(meta),
+                    Err(error) => {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            crate::logging::debug(&format!(
+                                "Git metadata probe failed for {}: {error}",
+                                path.display()
+                            ));
+                        }
+                        None
+                    }
+                };
                 (path, meta)
             })
             .collect(),
@@ -286,7 +302,7 @@ pub(super) fn ctrl_bracket_fallback_to_esc(_code: &mut KeyCode, _modifiers: &mut
 
 /// Debug command file path
 pub(super) fn debug_cmd_path() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_DEBUG_CMD_PATH") {
+    if let Ok(path) = jcode_env::var("JCODE_DEBUG_CMD_PATH") {
         return PathBuf::from(path);
     }
     std::env::temp_dir().join("jcode_debug_cmd")
@@ -294,7 +310,7 @@ pub(super) fn debug_cmd_path() -> PathBuf {
 
 /// Debug response file path
 pub(super) fn debug_response_path() -> PathBuf {
-    if let Ok(path) = std::env::var("JCODE_DEBUG_RESPONSE_PATH") {
+    if let Ok(path) = jcode_env::var("JCODE_DEBUG_RESPONSE_PATH") {
         return PathBuf::from(path);
     }
     std::env::temp_dir().join("jcode_debug_response")
@@ -308,19 +324,7 @@ pub(super) fn is_context_limit_error(error: &str) -> bool {
     if crate::provider::openai_request::is_openai_encrypted_content_too_large_error(error) {
         return true;
     }
-    let lower = error.to_lowercase();
-    lower.contains("context length")
-        || lower.contains("context window")
-        || lower.contains("maximum context")
-        || lower.contains("max context")
-        || lower.contains("token limit")
-        || lower.contains("too many tokens")
-        || lower.contains("prompt is too long")
-        || lower.contains("input is too long")
-        || lower.contains("request too large")
-        || lower.contains("length limit")
-        || lower.contains("maximum tokens")
-        || (lower.contains("exceeded") && lower.contains("tokens"))
+    crate::compaction::is_context_limit_error(error)
 }
 
 /// Whether `error` is a provider HTTP 413 "request too large" / payload-size
@@ -439,7 +443,7 @@ pub(crate) fn stop_capturing_clipboard_for_tests() {
 /// client to the client-side terminal emulator).
 #[cfg_attr(test, allow(dead_code))]
 fn is_remote_ssh_session() -> bool {
-    std::env::var("SSH_CONNECTION").is_ok() || std::env::var("SSH_TTY").is_ok()
+    jcode_env::var("SSH_CONNECTION").is_ok() || jcode_env::var("SSH_TTY").is_ok()
 }
 
 /// Runs the session-appropriate copy chain and reports its outcome.
@@ -481,107 +485,9 @@ fn run_copy_chain(
 }
 
 #[cfg(test)]
-mod copy_chain_tests {
-    use super::run_copy_chain;
-    use std::cell::RefCell;
+#[path = "copy_chain_tests.rs"]
+mod copy_chain_tests;
 
-    /// Records the order in which the clipboard writers are invoked, so the
-    /// ordering contract of [`run_copy_chain`] is pinned by tests: a
-    /// regression that writes the server-side clipboard before OSC 52 in an
-    /// SSH session (the original bug) fails here.
-    struct OrderLog(RefCell<Vec<&'static str>>);
-
-    impl OrderLog {
-        fn writer(&self, label: &'static str, succeeds: bool) -> impl FnMut() -> bool + '_ {
-            let log = &self.0;
-            move || {
-                log.borrow_mut().push(label);
-                succeeds
-            }
-        }
-
-        fn events(&self) -> Vec<&'static str> {
-            self.0.borrow().clone()
-        }
-    }
-
-    #[test]
-    fn ssh_session_writes_osc52_first_then_local() {
-        let log = OrderLog(RefCell::new(Vec::new()));
-        assert!(run_copy_chain(
-            true,
-            log.writer("osc52", true),
-            log.writer("local", true),
-        ));
-        assert_eq!(log.events(), ["osc52", "local"]);
-    }
-
-    #[test]
-    fn ssh_session_still_writes_local_when_osc52_fails() {
-        let log = OrderLog(RefCell::new(Vec::new()));
-        assert!(run_copy_chain(
-            true,
-            log.writer("osc52", false),
-            log.writer("local", true),
-        ));
-        assert_eq!(log.events(), ["osc52", "local"]);
-    }
-
-    #[test]
-    fn ssh_session_reports_failure_when_both_writers_fail() {
-        let log = OrderLog(RefCell::new(Vec::new()));
-        assert!(!run_copy_chain(
-            true,
-            log.writer("osc52", false),
-            log.writer("local", false),
-        ));
-        assert_eq!(log.events(), ["osc52", "local"]);
-    }
-
-    #[test]
-    fn local_session_prefers_native_clipboard_and_skips_osc52() {
-        let log = OrderLog(RefCell::new(Vec::new()));
-        assert!(run_copy_chain(
-            false,
-            log.writer("osc52", true),
-            log.writer("local", true),
-        ));
-        // A working native clipboard must not emit terminal escape sequences.
-        assert_eq!(log.events(), ["local"]);
-    }
-
-    #[test]
-    fn local_session_falls_back_to_osc52_when_native_fails() {
-        let log = OrderLog(RefCell::new(Vec::new()));
-        assert!(run_copy_chain(
-            false,
-            log.writer("osc52", true),
-            log.writer("local", false),
-        ));
-        assert_eq!(log.events(), ["local", "osc52"]);
-    }
-
-    #[test]
-    fn local_session_reports_failure_when_both_writers_fail() {
-        let log = OrderLog(RefCell::new(Vec::new()));
-        assert!(!run_copy_chain(
-            false,
-            log.writer("osc52", false),
-            log.writer("local", false),
-        ));
-        assert_eq!(log.events(), ["local", "osc52"]);
-    }
-}
-
-/// Fill the *local* (server-side) clipboard using the platform-native chain.
-///
-/// - Windows: Win32 via arboard, which is authoritative there (issue #497).
-/// - macOS: NSPasteboard via arboard, with pbcopy as a belt-and-braces
-///   fallback (Terminal.app ignores OSC 52, so the native path must win
-///   locally).
-/// - Linux: wl-copy (Wayland), then xclip/xsel (X11, which fork and keep
-///   owning the selection unlike arboard, whose X11 backend reverts the
-///   selection on drop - issue #684), then arboard.
 #[cfg(not(test))]
 fn copy_to_local_clipboard(text: &str) -> bool {
     #[cfg(windows)]
@@ -622,7 +528,7 @@ fn copy_to_local_macos_clipboard(text: &str) -> bool {
     {
         return true;
     }
-    if let Ok(mut child) = std::process::Command::new("pbcopy")
+    if let Ok(mut child) = jcode_env::command("pbcopy")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -723,6 +629,7 @@ fn effort_display_label_with_root<'a>(effort: &'a str, root: Option<&str>) -> &'
     match effort {
         "swarm" => swarm_label!("Swarm", "parallel agents"),
         "max" => "Max",
+        "persistent" => "Persistent (up to 24h) [Beta]",
         "xhigh" => "xHigh",
         "high" => "High",
         "medium" => "Medium",
@@ -877,28 +784,7 @@ pub(super) fn account_switch_notice(provider: &str, label: &str) -> String {
     )
 }
 
-pub(super) fn mask_email(email: &str) -> String {
-    let trimmed = email.trim();
-    let Some((local, domain)) = trimmed.split_once('@') else {
-        return trimmed.to_string();
-    };
-
-    if local.is_empty() {
-        return format!("***@{}", domain);
-    }
-
-    let mut chars = local.chars();
-    let first = chars.next().unwrap_or('*');
-    let last = chars.last().unwrap_or(first);
-
-    let masked_local = if local.chars().count() <= 2 {
-        format!("{}*", first)
-    } else {
-        format!("{}***{}", first, last)
-    };
-
-    format!("{}@{}", masked_local, domain)
-}
+pub(super) use crate::auth::account_store::mask_email;
 
 /// Spawn a new terminal window that resumes a jcode session.
 /// Returns Ok(true) if a terminal was successfully launched, Ok(false) if no terminal found.
@@ -908,12 +794,35 @@ fn resume_invocation_args(session_id: &str, socket: Option<&str>) -> Vec<String>
     {
         return remote_resume_invocation_args(session_id, &host, lease.repo_root.as_deref());
     }
+    local_resume_invocation_args(session_id, socket, current_process_is_serverless())
+}
+
+/// Whether this client runs against the serverless runtime. `--serverless`
+/// sets `JCODE_SERVERLESS_RUNTIME` and `--no-serverless` clears it.
+fn current_process_is_serverless() -> bool {
+    jcode_env::var("JCODE_SERVERLESS_RUNTIME").is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// Spawned windows (fork, review, transfer, ...) keep the parent's runtime.
+/// Without an explicit flag the child falls back to the configured default,
+/// so forking a local session could silently land on serverless.
+fn local_resume_invocation_args(
+    session_id: &str,
+    socket: Option<&str>,
+    serverless: bool,
+) -> Vec<String> {
     let mut args = vec![
         "--fresh-spawn".to_string(),
         "--resume".to_string(),
         session_id.to_string(),
     ];
-    if let Some(socket) = socket.filter(|s| !s.trim().is_empty()) {
+    let socket = socket.filter(|s| !s.trim().is_empty());
+    if !serverless {
+        args.push("--no-serverless".to_string());
+    } else if socket.is_none() {
+        args.push("--serverless".to_string());
+    }
+    if let Some(socket) = socket {
         args.push("--socket".to_string());
         args.push(socket.to_string());
     }
@@ -926,7 +835,7 @@ fn remote_resume_invocation_args(
     working_dir: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec!["--fresh-spawn".into(), "--ssh".into(), host.into()];
-    if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+    if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
         args.extend(["--ssh-binary".into(), binary]);
     }
     if let Some(dir) = working_dir {
@@ -934,6 +843,65 @@ fn remote_resume_invocation_args(
     }
     args.extend(["--resume".into(), session_id.into()]);
     args
+}
+
+/// Arguments that attach a second client to a session on the SSH host this
+/// client is already displaying. Everything is passed explicitly because the
+/// window may be opened by the companion, which does not share our env.
+pub(super) fn ssh_child_invocation_args(session_id: &str) -> Vec<String> {
+    let host = crate::tui::ssh_remote_host().unwrap_or_default();
+    let mut args = vec!["--fresh-spawn".to_string(), "--ssh".to_string(), host];
+    for (flag, variable) in [
+        ("--ssh-binary", "JCODE_SSH_BINARY"),
+        ("--ssh-server-socket", "JCODE_SSH_SERVER_SOCKET"),
+        ("--remote-working-dir", "JCODE_SSH_WORKING_DIR"),
+    ] {
+        if let Ok(value) = jcode_env::var(variable)
+            && !value.trim().is_empty()
+        {
+            args.extend([flag.to_string(), value]);
+        }
+    }
+    args.extend(["--resume".to_string(), session_id.to_string()]);
+    if jcode_selfdev_types::client_selfdev_requested() {
+        args.push("self-dev".to_string());
+    }
+    args
+}
+
+pub(super) fn ssh_child_manual_command(session_id: &str) -> String {
+    command_display(
+        Path::new("jcode"),
+        &ssh_child_invocation_args(session_id)[1..],
+    )
+}
+
+/// Open another SSH client on `session_id` in a new terminal window.
+pub(super) fn spawn_ssh_child_in_new_terminal(session_id: &str) -> anyhow::Result<bool> {
+    if cfg!(test) {
+        // Never launch real terminal windows from unit tests.
+        return Ok(false);
+    }
+    let cwd = jcode_env::var_os("JCODE_SSH_LOCAL_WORKING_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let host = crate::tui::ssh_remote_host().unwrap_or_default();
+    let mut command = crate::terminal_launch::TerminalCommand::new(
+        launch_client_executable(),
+        ssh_child_invocation_args(session_id),
+    )
+    .title(format!("jcode SSH {host}"))
+    // Attaching must not replay a cloud handoff from this client's env.
+    .spawn_env("JCODE_CLOUD_CONTINUE_MESSAGE", "")
+    .spawn_env("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION", "");
+    if jcode_env::var("JCODE_SSH_LOCAL_IS_SOURCE").as_deref() != Ok("1") {
+        // Our cached client cwd is inherited by the child. It was never
+        // authorized as a migration source, so it must not become one there.
+        command = command.spawn_env("JCODE_SSH_LOCAL_INHERITED", "1");
+    }
+    crate::terminal_launch::spawn_command_in_new_terminal(&command, &cwd)
 }
 
 fn command_display(program: &Path, args: &[String]) -> String {
@@ -1065,7 +1033,7 @@ pub(super) fn spawn_fresh_session_in_new_terminal(cwd: &Path) -> anyhow::Result<
         // Never launch real terminal windows from unit tests.
         return Ok(false);
     }
-    let socket = std::env::var("JCODE_SOCKET").ok();
+    let socket = jcode_env::var("JCODE_SOCKET").ok();
     let command = build_fresh_session_command(socket.as_deref());
     crate::terminal_launch::spawn_command_in_new_terminal(&command, cwd)
 }
@@ -1112,122 +1080,6 @@ pub(super) fn spawn_in_new_terminal(
 #[path = "helpers_tests.rs"]
 mod helpers_tests;
 
-/// Try to get an image from the system clipboard.
-///
-/// Returns `Some((media_type, base64_data))` if an image is available.
-/// Uses `wl-paste` on Wayland, `osascript` on macOS, falls back to `arboard::get_image()`.
-pub(super) fn clipboard_image() -> Option<(String, String)> {
-    use base64::Engine;
-
-    // Try wl-paste first (native Wayland - better image format support)
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Ok(output) = std::process::Command::new("wl-paste")
-            .arg("--list-types")
-            .output()
-    {
-        let types = String::from_utf8_lossy(&output.stdout);
-        crate::logging::info(&format!(
-            "clipboard_image: wl-paste types: {:?}",
-            types.trim()
-        ));
-        let (mime, wl_type) = if types.lines().any(|t| t.trim() == "image/png") {
-            ("image/png", "image/png")
-        } else if types.lines().any(|t| t.trim() == "image/jpeg") {
-            ("image/jpeg", "image/jpeg")
-        } else if types.lines().any(|t| t.trim() == "image/webp") {
-            ("image/webp", "image/webp")
-        } else if types.lines().any(|t| t.trim() == "image/gif") {
-            ("image/gif", "image/gif")
-        } else {
-            ("", "")
-        };
-
-        if !mime.is_empty()
-            && let Ok(img_output) = std::process::Command::new("wl-paste")
-                .args(["--type", wl_type, "--no-newline"])
-                .output()
-            && img_output.status.success()
-            && !img_output.stdout.is_empty()
-        {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&img_output.stdout);
-            return Some((mime.to_string(), b64));
-        }
-
-        // Fallback: check text/html for <img> tags (Discord copies HTML with image URLs)
-        if types.lines().any(|t| t.trim() == "text/html")
-            && let Ok(html_output) = std::process::Command::new("wl-paste")
-                .args(["--type", "text/html"])
-                .output()
-            && html_output.status.success()
-            && !html_output.stdout.is_empty()
-        {
-            let html = String::from_utf8_lossy(&html_output.stdout);
-            crate::logging::info(&format!(
-                "clipboard_image: checking HTML for img tags ({} bytes)",
-                html.len()
-            ));
-            if let Some(url) = extract_image_url(&html) {
-                crate::logging::info(&format!(
-                    "clipboard_image: found image URL in HTML: {}",
-                    jcode_core::util::truncate_str(&url, 80)
-                ));
-                if let Some(result) = download_image_url(&url) {
-                    return Some(result);
-                }
-            }
-        }
-    }
-
-    // macOS: use osascript to check clipboard for images and save as PNG via temp file
-    #[cfg(target_os = "macos")]
-    {
-        let temp_path = std::env::temp_dir().join("jcode_clipboard.png");
-        let script = format!(
-            r#"use framework \"AppKit\"
-            set pb to current application's NSPasteboard's generalPasteboard()
-            set imgClasses to current application's NSArray's arrayWithObject:(current application's NSImage)
-            if (pb's canReadObjectForClasses:imgClasses options:(missing value)) then
-                set imgList to pb's readObjectsForClasses:imgClasses options:(missing value)
-                set img to item 1 of imgList
-                set tiffData to img's TIFFRepresentation()
-                set bitmapRep to current application's NSBitmapImageRep's imageRepWithData:tiffData
-                set pngData to bitmapRep's representationUsingType:(current application's NSBitmapImageFileTypePNG) properties:(missing value)
-                pngData's writeToFile:\"{}\" atomically:true
-                return \"ok\"
-            else
-                return \"none\"
-            end if"#,
-            temp_path.to_string_lossy()
-        );
-        if let Ok(output) = std::process::Command::new("osascript")
-            .args(["-l", "AppleScript", "-e", &script])
-            .output()
-        {
-            let result = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if result == "ok"
-                && let Ok(data) = std::fs::read(&temp_path)
-            {
-                let _ = std::fs::remove_file(&temp_path);
-                if !data.is_empty() {
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(&data);
-                    return Some(("image/png".to_string(), b64));
-                }
-            }
-        }
-    }
-
-    // Fallback: arboard (works on X11/XWayland and macOS via NSPasteboard)
-    if let Ok(mut clipboard) = arboard::Clipboard::new()
-        && let Ok(img) = clipboard.get_image()
-        && let Some(png_data) = encode_rgba_as_png(img.width, img.height, &img.bytes)
-    {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&png_data);
-        return Some(("image/png".to_string(), b64));
-    }
-
-    None
-}
-
 pub(super) fn copy_image_to_clipboard(media_type: &str, base64_data: &str) -> bool {
     use base64::Engine;
     use std::borrow::Cow;
@@ -1239,8 +1091,8 @@ pub(super) fn copy_image_to_clipboard(media_type: &str, base64_data: &str) -> bo
     };
     // `wl-copy` keeps serving the selection after this function returns. A
     // short-lived arboard owner can disappear as soon as Clipboard is dropped.
-    if std::env::var("WAYLAND_DISPLAY").is_ok()
-        && let Ok(mut child) = std::process::Command::new("wl-copy")
+    if jcode_env::var("WAYLAND_DISPLAY").is_ok()
+        && let Ok(mut child) = jcode_env::command("wl-copy")
             .args(["--type", media_type])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -1326,7 +1178,7 @@ pub(super) fn extract_image_url(text: &str) -> Option<String> {
 pub(super) fn download_image_url(url: &str) -> Option<(String, String)> {
     use base64::Engine;
 
-    let output = std::process::Command::new("curl")
+    let output = jcode_env::command("curl")
         .args(["-sL", "--max-time", "10", "--max-filesize", "10000000", url])
         .output()
         .ok()?;
@@ -1511,10 +1363,13 @@ pub(crate) fn prime_git_info(budget: Duration) {
         let _ = gather_git_info();
         let deadline = std::time::Instant::now() + budget;
         loop {
-            let pending = GIT_INFO_CACHE
-                .lock()
-                .ok()
-                .is_some_and(|guard| guard.as_ref().is_some_and(|(_, _, refreshing)| *refreshing));
+            let pending = match GIT_INFO_CACHE.lock() {
+                Ok(guard) => guard.as_ref().is_some_and(|(_, _, refreshing)| *refreshing),
+                Err(error) => {
+                    crate::logging::warn(&format!("Git warmup cache lock poisoned: {error}"));
+                    false
+                }
+            };
             if !pending || std::time::Instant::now() >= deadline {
                 return;
             }
@@ -1664,73 +1519,6 @@ fn spawn_ambient_info_refresh(ambient_enabled: bool) {
     }
 }
 
-fn gather_ambient_info_inner(ambient_enabled: bool) -> Option<AmbientWidgetData> {
-    let state = crate::ambient::AmbientState::load().unwrap_or_default();
-    let manager = crate::ambient::AmbientManager::new().ok();
-    let queue_items: Vec<_> = manager
-        .as_ref()
-        .map(|m| m.queue().items().to_vec())
-        .unwrap_or_default();
-    let queue_count = queue_items.len();
-    let next_queue_item = queue_items.iter().min_by_key(|item| item.scheduled_for);
-    let reminder_items: Vec<_> = queue_items
-        .iter()
-        .filter(|item| item.target.is_direct_delivery())
-        .collect();
-    let reminder_count = reminder_items.len();
-    let next_reminder_item = reminder_items
-        .iter()
-        .min_by_key(|item| item.scheduled_for)
-        .copied();
-
-    if !ambient_enabled && reminder_count == 0 {
-        return None;
-    }
-
-    let last_run_ago = state.last_run.map(|t| {
-        let ago = chrono::Utc::now() - t;
-        if ago.num_hours() > 0 {
-            format!("{}h ago", ago.num_hours())
-        } else {
-            format!("{}m ago", ago.num_minutes().max(0))
-        }
-    });
-    let next_wake = match &state.status {
-        crate::ambient::AmbientStatus::Scheduled { next_wake } => {
-            Some(format_countdown_until(*next_wake))
-        }
-        _ => None,
-    };
-
-    let next_queue_preview = next_queue_item.map(|item| {
-        item.task_description
-            .as_deref()
-            .unwrap_or(&item.context)
-            .to_string()
-    });
-    let next_reminder_preview = next_reminder_item.map(|item| {
-        item.task_description
-            .as_deref()
-            .unwrap_or(&item.context)
-            .to_string()
-    });
-
-    Some(AmbientWidgetData {
-        show_widget: ambient_enabled || reminder_count > 1,
-        status: state.status,
-        queue_count,
-        next_queue_preview,
-        reminder_count,
-        next_reminder_preview,
-        last_run_ago,
-        last_summary: state.last_summary,
-        next_wake,
-        next_reminder_wake: next_reminder_item
-            .map(|item| format_countdown_until(item.scheduled_for)),
-        budget_percent: None,
-    })
-}
-
 #[cfg(test)]
 pub(crate) fn clear_ambient_info_cache_for_tests() {
     if let Ok(mut guard) = AMBIENT_INFO_CACHE.lock() {
@@ -1768,175 +1556,6 @@ pub(crate) fn gather_git_info_inner() -> Option<GitInfo> {
     gather_git_info_in(None)
 }
 
-/// Git status for `dir` (or the process working directory when `None`).
-///
-/// The probe gates the branch, dirty counts, and commit widgets on startup,
-/// so it is latency-bound: one `rev-parse` answers "is this a work tree" and
-/// "where is its root" together, then every remaining query is spawned at
-/// once and collected afterwards. Sequentially these took the sum of seven
-/// git processes; concurrently they take roughly the slowest one.
-pub(crate) fn gather_git_info_in(dir: Option<&std::path::Path>) -> Option<GitInfo> {
-    let git = || {
-        let mut cmd = std::process::Command::new("git");
-        if let Some(dir) = dir {
-            cmd.current_dir(dir);
-        }
-        // A background probe must never contend with the user's own git
-        // commands for `index.lock` (status would otherwise opportunistically
-        // refresh and rewrite the index).
-        cmd.env("GIT_OPTIONAL_LOCKS", "0");
-        cmd.stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null());
-        cmd
-    };
-    let spawn = |args: &[&str]| git().args(args).spawn().ok();
-    let collect = |child: Option<std::process::Child>| {
-        child
-            .and_then(|child| child.wait_with_output().ok())
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-
-    let probe = collect(spawn(&[
-        "rev-parse",
-        "--is-inside-work-tree",
-        "--show-toplevel",
-    ]))?;
-    let mut probe_lines = probe.lines();
-    if probe_lines.next().map(str::trim) != Some("true") {
-        return None;
-    }
-    let repo_root = probe_lines
-        .next()
-        .map(str::trim)
-        .filter(|root| !root.is_empty())
-        .map(std::path::PathBuf::from);
-
-    let branch_child = spawn(&["branch", "--show-current"]);
-    let status_child = spawn(&["status", "--porcelain", "--untracked-files=all"]);
-    let numstat_child = spawn(&["diff", "--numstat", "HEAD"]);
-    let ahead_behind_child = spawn(&["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]);
-    let log_child = spawn(&[
-        "log",
-        "-n",
-        "8",
-        "--shortstat",
-        "--format=%x1e%h%x1f%ct%x1f%s",
-    ]);
-
-    let branch = collect(branch_child)
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| "HEAD".to_string());
-
-    let mut modified = 0;
-    let mut staged = 0;
-    let mut untracked = 0;
-    let mut all_files: Vec<crate::tui::info_widget::DirtyFile> = Vec::new();
-
-    if let Some(status) = collect(status_child) {
-        for line in status.lines() {
-            if line.len() < 3 {
-                continue;
-            }
-            let index_status = line.as_bytes()[0];
-            let worktree_status = line.as_bytes()[1];
-            let file_path = line[3..].to_string();
-
-            if index_status == b'?' {
-                untracked += 1;
-            } else {
-                if index_status != b' ' && index_status != b'?' {
-                    staged += 1;
-                }
-                if worktree_status != b' ' && worktree_status != b'?' {
-                    modified += 1;
-                }
-            }
-
-            all_files.push(crate::tui::info_widget::DirtyFile::new(
-                porcelain_status_letter(index_status, worktree_status),
-                file_path,
-            ));
-        }
-    }
-
-    // Line counts: tracked files from one numstat against HEAD (staged plus
-    // unstaged), untracked files by counting their lines.
-    let numstat = collect(numstat_child)
-        .map(|text| parse_numstat(&text))
-        .unwrap_or_default();
-    let mut added_total = 0usize;
-    let mut removed_total = 0usize;
-    let mut line_cache = GIT_LINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    line_cache.begin_scan();
-    for file in &mut all_files {
-        let key = file
-            .path
-            .rsplit(" -> ")
-            .next()
-            .unwrap_or(&file.path)
-            .trim_matches('"');
-        let abs = repo_root.as_ref().map(|root| root.join(key));
-        let metadata = abs
-            .as_deref()
-            .and_then(|p| std::fs::symlink_metadata(p).ok());
-        if file.status == '?' {
-            file.added = abs
-                .as_deref()
-                .zip(metadata.as_ref())
-                .and_then(|(path, meta)| line_cache.count(path, meta));
-            file.removed = file.added.map(|_| 0);
-        } else if let Some(&(a, r)) = numstat.get(key) {
-            file.added = a;
-            file.removed = r;
-        }
-        added_total += file.added.unwrap_or(0);
-        removed_total += file.removed.unwrap_or(0);
-        file.modified_at = metadata.and_then(|m| m.modified().ok());
-    }
-    line_cache.finish_scan();
-    drop(line_cache);
-    // Newest first, so the file being worked on stays visible under the cap.
-    // Deleted files have no mtime and sort last.
-    all_files.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
-    let dirty_total = all_files.len();
-    all_files.truncate(10);
-    let dirty_files = all_files;
-
-    let (ahead, behind) = collect(ahead_behind_child)
-        .and_then(|text| {
-            let parts: Vec<&str> = text.trim().split('\t').collect();
-            (parts.len() == 2).then(|| {
-                (
-                    parts[0].parse::<usize>().unwrap_or(0),
-                    parts[1].parse::<usize>().unwrap_or(0),
-                )
-            })
-        })
-        .unwrap_or((0, 0));
-
-    let recent_commits = collect(log_child)
-        .map(|text| parse_recent_commits(&text, ahead))
-        .unwrap_or_default();
-
-    Some(GitInfo {
-        branch,
-        modified,
-        staged,
-        untracked,
-        ahead,
-        behind,
-        dirty_files,
-        dirty_total,
-        added_total,
-        removed_total,
-        repo_root,
-        recent_commits,
-    })
-}
-
 /// Parse `git log --shortstat --format=%x1e%h%x1f%ct%x1f%s`. The first
 /// `ahead` commits are the ones not yet on the upstream.
 pub(crate) fn parse_recent_commits(
@@ -1950,7 +1569,13 @@ pub(crate) fn parse_recent_commits(
             let mut lines = record.lines();
             let mut fields = lines.next()?.splitn(3, '\x1f');
             let hash = fields.next()?.trim().to_string();
-            let timestamp = fields.next()?.trim().parse().ok()?;
+            let timestamp = match fields.next()?.trim().parse() {
+                Ok(timestamp) => timestamp,
+                Err(error) => {
+                    crate::logging::debug(&format!("Cannot parse git commit timestamp: {error}"));
+                    return None;
+                }
+            };
             let subject = fields.next().unwrap_or("").trim().to_string();
             let (mut added, mut removed) = (None, None);
             // " 3 files changed, 12 insertions(+), 4 deletions(-)"

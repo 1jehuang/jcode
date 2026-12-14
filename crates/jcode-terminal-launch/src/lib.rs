@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -162,7 +163,7 @@ pub fn snapshot_client_terminal_env() -> Vec<(String, String)> {
     CLIENT_TERMINAL_ENV_VARS
         .iter()
         .filter_map(|&key| {
-            std::env::var(key)
+            jcode_env::var(key)
                 .ok()
                 .map(|value| (key.to_string(), value))
         })
@@ -227,7 +228,7 @@ fn push_unique_terminal(candidates: &mut Vec<String>, term: impl Into<String>) {
 #[cfg(unix)]
 fn terminal_env_value(client_terminal_env: &[(String, String)], key: &str) -> Option<String> {
     if client_terminal_env.is_empty() {
-        return std::env::var(key).ok().filter(|value| !value.is_empty());
+        return jcode_env::var(key).ok().filter(|value| !value.is_empty());
     }
 
     client_terminal_env
@@ -308,7 +309,7 @@ fn macos_app_installed(app_name: &str) -> bool {
     if system_app.is_dir() {
         return true;
     }
-    if let Some(home) = dirs::home_dir()
+    if let Some(home) = jcode_env::home_dir()
         && home.join("Applications").join(app_name).is_dir()
     {
         return true;
@@ -373,13 +374,13 @@ pub fn detected_resume_terminal() -> Option<String> {
 
 #[cfg(not(unix))]
 pub fn detected_resume_terminal() -> Option<String> {
-    if std::env::var("WT_SESSION").is_ok() {
+    if jcode_env::var("WT_SESSION").is_ok() {
         return Some("wt".to_string());
     }
-    if std::env::var("WEZTERM_EXECUTABLE").is_ok() || std::env::var("WEZTERM_PANE").is_ok() {
+    if jcode_env::var("WEZTERM_EXECUTABLE").is_ok() || jcode_env::var("WEZTERM_PANE").is_ok() {
         return Some("wezterm".to_string());
     }
-    if std::env::var("ALACRITTY_WINDOW_ID").is_ok() {
+    if jcode_env::var("ALACRITTY_WINDOW_ID").is_ok() {
         return Some("alacritty".to_string());
     }
     None
@@ -462,7 +463,7 @@ fn windows_resume_terminal_candidates_with(
 
 #[cfg(unix)]
 pub fn resume_terminal_candidates() -> Vec<String> {
-    let configured_terminal = std::env::var("JCODE_TERMINAL").ok();
+    let configured_terminal = jcode_env::var("JCODE_TERMINAL").ok();
     resume_terminal_candidates_with_client_env(&[], configured_terminal.as_deref())
 }
 
@@ -471,7 +472,7 @@ pub fn resume_terminal_candidates() -> Vec<String> {
     // Read the configured terminal explicitly (rather than `.ok()`) to keep
     // this file's swallowed-error budget at its recorded level.
     let mut configured_terminal = None;
-    if let Ok(term) = std::env::var("JCODE_TERMINAL") {
+    if let Ok(term) = jcode_env::var("JCODE_TERMINAL") {
         configured_terminal = Some(term);
     }
     windows_resume_terminal_candidates_with(configured_terminal, detected_resume_terminal())
@@ -484,7 +485,7 @@ pub fn spawn_command_in_new_terminal_with(
 ) -> Result<bool> {
     #[cfg(unix)]
     let candidates = {
-        let configured_terminal = std::env::var("JCODE_TERMINAL").ok();
+        let configured_terminal = jcode_env::var("JCODE_TERMINAL").ok();
         resume_terminal_candidates_with_client_env(
             &command.client_terminal_env,
             configured_terminal.as_deref(),
@@ -522,88 +523,10 @@ fn spawn_command_with_candidates(
     }
 }
 
-/// Parse an external spawn-hook command line into argv parts.
-///
-/// Supports basic POSIX-style word splitting: whitespace separates arguments,
-/// single and double quotes group words, and backslash escapes the next
-/// character (outside single quotes). Errors on empty input, unterminated
-/// quotes, and trailing escapes.
-pub fn parse_hook_command(raw: &str) -> Result<Vec<String>> {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    let mut token_started = false;
-
-    for ch in raw.chars() {
-        if escaped {
-            current.push(ch);
-            token_started = true;
-            escaped = false;
-            continue;
-        }
-
-        if let Some(quote_ch) = quote {
-            if ch == quote_ch {
-                quote = None;
-            } else if ch == '\\' && quote_ch == '"' {
-                escaped = true;
-            } else {
-                current.push(ch);
-                token_started = true;
-            }
-            continue;
-        }
-
-        match ch {
-            '\\' => {
-                escaped = true;
-                token_started = true;
-            }
-            '\'' | '"' => {
-                quote = Some(ch);
-                token_started = true;
-            }
-            ch if ch.is_whitespace() => {
-                if token_started {
-                    parts.push(std::mem::take(&mut current));
-                    token_started = false;
-                }
-            }
-            ch => {
-                current.push(ch);
-                token_started = true;
-            }
-        }
-    }
-
-    if escaped {
-        anyhow::bail!("spawn hook command ends with an escape character");
-    }
-    if quote.is_some() {
-        anyhow::bail!("spawn hook command has an unterminated quote");
-    }
-    if token_started {
-        parts.push(current);
-    }
-    if parts.is_empty() {
-        anyhow::bail!("spawn hook command is empty");
-    }
-
-    Ok(parts)
-}
-
-/// Expand a leading `~/` in a hook program path to the user's home directory,
-/// since the hook is executed directly (no shell) and would otherwise fail.
-pub fn expand_home(program: &str) -> PathBuf {
-    if let Some(rest) = program.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(program)
-}
-
+#[path = "lib_hook_commands.rs"]
+mod hook_commands;
+pub use hook_commands::expand_home;
+pub use hook_commands::parse_hook_command;
 /// The `JCODE_SPAWN_*` metadata env exported to spawn hooks and to terminals
 /// launched by the built-in fallback:
 ///
@@ -699,7 +622,7 @@ pub fn build_hook_spawn_command(
         .split_first()
         .expect("parse_hook_command guarantees at least one part");
 
-    let mut cmd = Command::new(expand_home(program));
+    let mut cmd = jcode_env::command(expand_home(program));
     cmd.args(prefix_args);
     if command.runtime_env.is_empty() {
         // Preserve argv byte-for-byte for the historical no-context contract.
@@ -721,185 +644,9 @@ pub fn build_hook_spawn_command(
     Ok(cmd)
 }
 
-fn build_spawn_command(term: &str, command: &TerminalCommand, cwd: &Path) -> Option<Command> {
-    let title = command.title.as_deref().unwrap_or("jcode");
-    let mut cmd = Command::new(term);
-    cmd.current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if command.fresh_spawn {
-        cmd.env("JCODE_FRESH_SPAWN", "1");
-    }
-
-    match term {
-        #[cfg(unix)]
-        "herdr" => {
-            // `pane split` deliberately creates a shell and returns its pane id;
-            // `pane run` is the atomic, bracketed-paste-aware way to start a
-            // command in that shell. Keep the small composition here rather
-            // than requiring every user to configure an equivalent spawn hook.
-            let herdr = terminal_env_value(&command.client_terminal_env, "HERDR_BIN_PATH")
-                .unwrap_or_else(|| "herdr".to_string());
-            // Unlike tmux/zellij, herdr runs the command inside an interactive
-            // shell, which would outlive jcode and leave an empty pane behind
-            // (e.g. after `swarm stop`). Exit that shell when jcode exits
-            // cleanly so the pane closes, but keep it open after a failure so
-            // the error stays readable.
-            // The server may start a clean shell that does not inherit this
-            // process's env, so serialize runtime allowlist values only when a
-            // runtime context was explicitly supplied.
-            let command_line = format!("{} && exit", shell_command(&command_parts(command)));
-            let script = concat!(
-                "set -eu; ",
-                "response=\"$(\"$1\" pane split --current --direction right --cwd \"$2\" --focus)\"; ",
-                "pane_id=\"$(printf '%s\\n' \"$response\" | sed -n '",
-                "s/.*\\\"pane_id\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p' | head -n 1)\"; ",
-                "test -n \"$pane_id\"; ",
-                "exec \"$1\" pane run \"$pane_id\" \"$3\""
-            );
-            cmd = Command::new("sh");
-            cmd.current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .args(["-c", script, "jcode-herdr-spawn", &herdr])
-                .arg(cwd)
-                .arg(command_line);
-            if command.fresh_spawn {
-                cmd.env("JCODE_FRESH_SPAWN", "1");
-            }
-        }
-        #[cfg(unix)]
-        "tmux" => {
-            cmd.args(["split-window", "-h"]);
-            if let Some(pane) = terminal_env_value(&command.client_terminal_env, "TMUX_PANE") {
-                cmd.args(["-t", &pane]);
-            }
-            cmd.arg("-c").arg(cwd).args(command_parts(command));
-        }
-        #[cfg(unix)]
-        "zellij" => {
-            cmd.args(["action", "new-pane", "--direction", "right", "--cwd"])
-                .arg(cwd)
-                .arg("--")
-                .args(command_parts(command));
-        }
-        #[cfg(unix)]
-        "screen" => {
-            let inner = format!(
-                "cd {} && exec {}",
-                sh_escape(&cwd.to_string_lossy()),
-                shell_command(&command_parts(command))
-            );
-            if let Some(sty) = terminal_env_value(&command.client_terminal_env, "STY") {
-                cmd.args(["-S", &sty]);
-            }
-            cmd.args(["-X", "screen", "sh", "-lc"]).arg(inner);
-        }
-        #[cfg(unix)]
-        "handterm" => {
-            let shell = shell_command(&command_parts(command));
-            cmd.args(["--backend", "gpu", "--exec", &shell]);
-        }
-        #[cfg(target_os = "macos")]
-        "ghostty" => {
-            // Ghostty 1.3+ exposes a native AppleScript API. Use it instead of
-            // `open -na`, which always creates a separate app instance/window
-            // and therefore made `/fork` ignore Ghostty's tabbed workflow.
-            // Run AppleScript synchronously inside a detached helper so errors
-            // (Ghostty <1.3, disabled AppleScript, denied Automation access)
-            // can fall back to the older, universally supported new-window
-            // launch. Spawning `osascript` directly reports success before the
-            // script runs and would silently lose the fork on those versions.
-            cmd = Command::new("sh");
-            cmd.current_dir(cwd)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .args([
-                    "-c",
-                    macos_ghostty_spawn_wrapper(),
-                    "jcode-ghostty-spawn",
-                    &macos_ghostty_applescript(command, cwd),
-                    &macos_terminal_inner_script(command, cwd),
-                ]);
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        "ghostty" => {
-            cmd.arg(format!("--working-directory={}", cwd.to_string_lossy()))
-                .arg("-e")
-                .args(command_parts(command));
-        }
-        "kitty" => {
-            cmd.args(["--title", title, "-e"])
-                .args(command_parts(command));
-        }
-        "wezterm" => {
-            cmd.args(["start", "--always-new-process", "--"])
-                .args(command_parts(command));
-        }
-        "alacritty" => {
-            cmd.args(["--title", title, "-e"])
-                .args(command_parts(command));
-        }
-        "gnome-terminal" => {
-            cmd.arg("--title").arg(title);
-            cmd.arg("--").args(command_parts(command));
-        }
-        "konsole" | "xterm" | "foot" => {
-            cmd.args(["-e"]).args(command_parts(command));
-        }
-        #[cfg(target_os = "macos")]
-        "iterm2" => {
-            let shell = shell_command(&command_parts(command));
-            cmd = Command::new("osascript");
-            cmd.args([
-                "-e",
-                &format!(
-                    r#"tell application "iTerm2"
-                        create window with default profile command "{}"
-                    end tell"#,
-                    shell.replace('"', "\\\"")
-                ),
-            ]);
-        }
-        #[cfg(target_os = "macos")]
-        "terminal" => {
-            // `open -a Terminal <binary> --args ...` does NOT execute the binary with
-            // arguments; it asks Terminal to open the file as a document. On a default
-            // macOS install (where Apple Terminal is the only available terminal), that
-            // means split/resume spawns silently fail to launch jcode. Use AppleScript's
-            // `do script` so the command actually runs in a new Terminal window.
-            cmd = Command::new("osascript");
-            cmd.args(["-e", &macos_terminal_applescript(command, cwd)]);
-        }
-        #[cfg(any(not(unix), test))]
-        "wt" => {
-            cmd.args(["new-tab", "--title", title]);
-            cmd.arg(&command.program).args(&command.args);
-            apply_runtime_env(&mut cmd, &command.runtime_env);
-        }
-        #[cfg(any(not(unix), test))]
-        "cmd" => {
-            cmd.args(["/C", "start", title, "cmd.exe", "/K"]);
-            cmd.arg(windows_command_line(&command_parts(command)));
-        }
-        _ => return None,
-    }
-
-    // Export spawn metadata to the terminal process so programs running
-    // inside (shells, multiplexers) can also see why the window was opened.
-    // Note: terminals launched indirectly (macOS `open`/`osascript` paths) do
-    // not inherit this env, matching the existing JCODE_FRESH_SPAWN caveat.
-    for (key, value) in spawn_metadata_env(command, cwd) {
-        cmd.env(key, value);
-    }
-    apply_runtime_env(&mut cmd, &command.runtime_env);
-
-    Some(cmd)
-}
-
+#[path = "lib_spawn_command.rs"]
+mod spawn_command;
+use spawn_command::*;
 #[cfg(any(not(unix), test))]
 fn windows_arg_quote(arg: &str) -> String {
     if arg.is_empty()
@@ -1040,7 +787,7 @@ mod tests {
 
     #[test]
     fn client_terminal_env_replaces_inherited_identity_and_exports_aliases() {
-        let mut command = Command::new("hook");
+        let mut command = jcode_env::command("hook");
         command.env("HERDR_PANE_ID", "stale-pane");
         command.env("TMUX_PANE", "stale-tmux");
         apply_client_terminal_env(
@@ -1118,10 +865,8 @@ mod tests {
     #[cfg(unix)]
     fn snapshot_client_terminal_env_captures_set_vars_only() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::set_var("ZELLIJ_SESSION_NAME", "snapshot-test");
-            std::env::remove_var("TMUX");
-        }
+        jcode_env::set_var("ZELLIJ_SESSION_NAME", "snapshot-test");
+        jcode_env::remove_var("TMUX");
         let snapshot = snapshot_client_terminal_env();
         assert!(
             snapshot
@@ -1129,29 +874,23 @@ mod tests {
                 .any(|(k, v)| k == "ZELLIJ_SESSION_NAME" && v == "snapshot-test")
         );
         assert!(!snapshot.iter().any(|(k, _)| k == "TMUX"));
-        unsafe {
-            std::env::remove_var("ZELLIJ_SESSION_NAME");
-        }
+        jcode_env::remove_var("ZELLIJ_SESSION_NAME");
     }
 
     #[test]
     #[cfg(unix)]
     fn detected_resume_terminal_recognizes_ghostty_env() {
         let _guard = ENV_LOCK.lock().unwrap();
-        unsafe {
-            std::env::remove_var("HANDTERM_SESSION");
-            std::env::remove_var("HANDTERM_PID");
-            std::env::remove_var("KITTY_PID");
-            std::env::remove_var("WEZTERM_EXECUTABLE");
-            std::env::remove_var("WEZTERM_PANE");
-            std::env::remove_var("ALACRITTY_WINDOW_ID");
-            std::env::set_var("GHOSTTY_RESOURCES_DIR", "/tmp/ghostty");
-        }
+        jcode_env::remove_var("HANDTERM_SESSION");
+        jcode_env::remove_var("HANDTERM_PID");
+        jcode_env::remove_var("KITTY_PID");
+        jcode_env::remove_var("WEZTERM_EXECUTABLE");
+        jcode_env::remove_var("WEZTERM_PANE");
+        jcode_env::remove_var("ALACRITTY_WINDOW_ID");
+        jcode_env::set_var("GHOSTTY_RESOURCES_DIR", "/tmp/ghostty");
         #[cfg(target_os = "macos")]
         assert_eq!(detected_resume_terminal().as_deref(), Some("ghostty"));
-        unsafe {
-            std::env::remove_var("GHOSTTY_RESOURCES_DIR");
-        }
+        jcode_env::remove_var("GHOSTTY_RESOURCES_DIR");
     }
 
     #[test]
@@ -1268,10 +1007,8 @@ mod tests {
     #[cfg(unix)]
     fn missing_tmux_binary_falls_back_to_detected_emulator() {
         let _guard = ENV_LOCK.lock().unwrap();
-        let previous_terminal = std::env::var_os("JCODE_TERMINAL");
-        unsafe {
-            std::env::remove_var("JCODE_TERMINAL");
-        }
+        let previous_terminal = jcode_env::var_os("JCODE_TERMINAL");
+        jcode_env::remove_var("JCODE_TERMINAL");
         let command =
             TerminalCommand::new("/usr/local/bin/jcode", vec![]).client_terminal_env(vec![
                 (
@@ -1295,8 +1032,8 @@ mod tests {
             });
 
         match previous_terminal {
-            Some(value) => unsafe { std::env::set_var("JCODE_TERMINAL", value) },
-            None => unsafe { std::env::remove_var("JCODE_TERMINAL") },
+            Some(value) => jcode_env::set_var("JCODE_TERMINAL", value),
+            None => jcode_env::remove_var("JCODE_TERMINAL"),
         }
         assert!(matches!(result, Ok(true)));
         assert_eq!(attempts, vec!["tmux", "kitty"]);
@@ -1660,7 +1397,7 @@ mod tests {
             std::fs::set_permissions(path, permissions).unwrap();
         }
 
-        let status = Command::new("/bin/sh")
+        let status = jcode_env::command("/bin/sh")
             .args([
                 "-c",
                 macos_ghostty_spawn_wrapper(),

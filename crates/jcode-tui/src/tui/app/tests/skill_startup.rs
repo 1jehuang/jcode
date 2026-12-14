@@ -23,7 +23,7 @@ fn with_skill_startup_home(f: impl FnOnce(&std::path::Path)) {
             "JCODE_RELOAD_FAST_START",
         ]
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect(),
     );
     crate::env::set_var("HOME", home.path());
@@ -120,6 +120,11 @@ fn skill_startup_minimal_clients_keep_project_overlays_separate() {
 
 #[test]
 fn skill_startup_ssh_history_replaces_warmed_empty_candidates_without_local_skills() {
+    if super::commands_dispatch::ssh_test_runs_in_child(
+        "skill_startup_ssh_history_replaces_warmed_empty_candidates_without_local_skills",
+    ) {
+        return;
+    }
     with_skill_startup_home(|home| {
         write_startup_skill(home, "startup-local-secret");
         crate::env::set_var("JCODE_SSH_REMOTE", "fixture-host");
