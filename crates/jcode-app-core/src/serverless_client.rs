@@ -847,6 +847,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 /// agent loop (text, reasoning, tool calls, tool results) like a local turn.
 #[derive(Default)]
 struct LiveRelay {
+    workers: Option<crate::serverless_todos::WorkerSnapshot>,
     /// Text forwarded from the legacy `text` field, before any event arrived.
     legacy_text: String,
     /// Live events already handled.
@@ -919,9 +920,11 @@ impl LiveRelay {
                     is_error,
                 }),
                 L::Todos { payload } => {
-                    if let Err(error) = crate::serverless_todos::apply(local_session, &payload) {
-                        crate::logging::warn(&format!("Cannot mirror gateway todos: {error}"));
-                    }
+                    self.workers = crate::serverless_todos::apply(local_session, &payload)
+                        .unwrap_or_else(|error| {
+                            crate::logging::warn(&format!("Cannot mirror gateway todos: {error}"));
+                            None
+                        });
                 }
                 L::Interleaved {
                     content,

@@ -28,6 +28,7 @@ pub(super) fn side_panel_for_client(
 /// `pushes` tells the client this daemon sends the event on every change.
 pub(super) fn todos_snapshot_event(session_id: &str) -> ServerEvent {
     let payload = serde_json::json!({
+        "workers": crate::serverless_todos::workers(session_id),
         "todos": crate::todo::load_todos(session_id).unwrap_or_else(|error| {
             crate::logging::warn(&format!("Failed to load todos for {session_id}: {error}"));
             Vec::new()
@@ -64,6 +65,65 @@ mod tests {
     use crate::side_panel::{
         SidePanelPage, SidePanelPageFormat, SidePanelPageSource, SidePanelSnapshot,
     };
+
+    #[test]
+    fn gateway_lane_status_only_updates_push_until_relay_drops() {
+        use crate::{
+            bus::{Bus, BusEvent},
+            serverless_todos::{apply, snapshot_with_workers},
+        };
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let id = "gateway-worker-mirror";
+        let worker = "gateway-swarm:::test";
+        crate::todo::save_todos(
+            id,
+            &[crate::todo::TodoItem {
+                id: "lane".into(),
+                status: "in_progress".into(),
+                assigned_to: Some(worker.into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let wire = |id: &str| {
+            let ServerEvent::Todos { payload, .. } = todos_snapshot_event(id) else {
+                unreachable!()
+            };
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap()
+        };
+        let mut last = None;
+        let mut guard = None;
+        let mut bus = Bus::global().subscribe();
+        let mut pushed = || {
+            std::iter::from_fn(|| bus.try_recv().ok())
+                .any(|event| matches!(event, BusEvent::TodoStateStored(session) if session == id))
+        };
+        for status in [
+            "running",
+            "failed",
+            "running",
+            "stopped",
+            "completed",
+            "running",
+        ] {
+            let workers =
+                std::collections::BTreeMap::from([(worker.to_owned(), status.to_owned())]);
+            assert!(snapshot_with_workers(id, &mut last, workers.clone()).is_some());
+            assert!(snapshot_with_workers(id, &mut last, workers).is_none());
+            guard = apply(id, last.as_deref().unwrap()).unwrap();
+            assert!(pushed());
+            assert_eq!(wire(id)["workers"][worker], status);
+            assert!(wire("other-session")["workers"][worker].is_null());
+        }
+        drop(guard);
+        assert!(pushed());
+        assert!(wire(id)["workers"][worker].is_null());
+        let mut legacy = wire(id);
+        legacy.as_object_mut().unwrap().remove("workers");
+        assert!(apply(id, &legacy.to_string()).unwrap().is_none());
+    }
 
     #[test]
     fn pdf_panels_live_projection_preserves_fallback_and_opted_in_payload() {
