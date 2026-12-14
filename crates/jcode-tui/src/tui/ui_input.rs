@@ -382,7 +382,7 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
 
 #[cfg(test)]
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
-    draw_queued_aligned(frame, app, area, start_num, Alignment::Right);
+    draw_queued_aligned(frame, app, area, start_num, Alignment::Right, 0);
 }
 
 pub(super) fn draw_queued_aligned(
@@ -391,6 +391,7 @@ pub(super) fn draw_queued_aligned(
     area: Rect,
     start_num: usize,
     alignment: Alignment,
+    last_row_reserved: u16,
 ) {
     #[derive(Clone, Copy)]
     enum QueuedMsgType {
@@ -423,41 +424,43 @@ pub(super) fn draw_queued_aligned(
     }
 
     let pending_count = items.len();
-    let Some(&(msg_type, msg)) = items.first() else {
-        return;
-    };
-    let normalized_msg = normalize_repaint_sensitive_notice_text(msg)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let distance = pending_count;
-    let num_color = rainbow_prompt_color(distance);
-    let (indicator, indicator_color, msg_color, dim) = match msg_type {
-        QueuedMsgType::Pending => ("↻", pending_color(), pending_color(), false),
-        QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
-        QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
-    };
-    let mut msg_style = Style::default().fg(msg_color);
-    if dim {
-        msg_style = msg_style.dim();
+    let visible = pending_count.min(usize::from(area.height));
+    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(pending_count - visible) {
+        let row = (index - (pending_count - visible)) as u16;
+        let width = if index + 1 == pending_count {
+            area.width.saturating_sub(last_row_reserved)
+        } else {
+            area.width
+        };
+        let number = start_num + index;
+        let normalized_msg = normalize_repaint_sensitive_notice_text(msg)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let distance = pending_count - index;
+        let num_color = rainbow_prompt_color(distance);
+        let (indicator, indicator_color, msg_color, dim) = match msg_type {
+            QueuedMsgType::Pending => ("↻", pending_color(), pending_color(), false),
+            QueuedMsgType::Interleave => ("⚡", asap_color(), asap_color(), false),
+            QueuedMsgType::Queued => ("⏳", queued_color(), queued_color(), true),
+        };
+        let mut msg_style = Style::default().fg(msg_color);
+        if dim {
+            msg_style = msg_style.dim();
+        }
+        let preview = Line::from(vec![
+            Span::styled(format!("{number} "), Style::default().fg(num_color)),
+            Span::styled(indicator, Style::default().fg(indicator_color)),
+            Span::raw(" "),
+            Span::styled(normalized_msg, msg_style),
+        ]);
+        let line =
+            jcode_tui_render::truncate_line_with_ellipsis_to_width(&preview, usize::from(width));
+        frame.render_widget(
+            Paragraph::new(line).alignment(alignment),
+            Rect::new(area.x, area.y + row, width, 1),
+        );
     }
-    let extra = if pending_count > 1 {
-        format!(" +{}", pending_count - 1)
-    } else {
-        String::new()
-    };
-    let preview = Line::from(vec![
-        Span::styled(format!("{start_num} "), Style::default().fg(num_color)),
-        Span::styled(indicator, Style::default().fg(indicator_color)),
-        Span::raw(" "),
-        Span::styled(normalized_msg, msg_style),
-    ]);
-    let mut line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
-        &preview,
-        usize::from(area.width).saturating_sub(extra.len()),
-    );
-    line.spans.push(Span::styled(extra, msg_style));
-    frame.render_widget(Paragraph::new(line).alignment(alignment), area);
 }
 
 fn format_stream_tokens(tokens: u64) -> String {
