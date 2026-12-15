@@ -809,8 +809,10 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
             );
             let mut user = ChatMessage::user("start");
             user.timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
+            let call = assistant_tool_use("call_time", "clock", serde_json::json!({}));
             let result = ChatMessage::tool_result("call_time", "noon", false);
-            let req = provider.response_request_for_model(model, &[user, result], &[], "", oauth);
+            let req =
+                provider.response_request_for_model(model, &[user, call, result], &[], "", oauth);
             assert!(
                 req["input"][0]["content"]
                     .as_str()
