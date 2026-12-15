@@ -84,6 +84,9 @@ pub(super) fn push_future_directions(
     base_indent: &str,
     inner_width: usize,
 ) {
+    use crate::todo::IntentRelevance;
+    use jcode_tui_style::theme::{ai_text, info_color};
+
     if directions.is_empty() {
         return;
     }
@@ -95,47 +98,48 @@ pub(super) fn push_future_directions(
         base_indent,
         inner_width,
     ));
+    let column = directions
+        .iter()
+        .map(|d| d.relevance.as_str().width())
+        .max()
+        .unwrap_or_default();
+    let compact = inner_width < column + 12;
     for direction in directions {
-        let (mark, color) = if direction.promoted_in.is_some() {
-            ("↳", todo_score_color())
+        // Status and relevance are independent: a necessary item can be
+        // promoted or held, but its badge should look the same either way.
+        let (mark, status_color) = if direction.promoted_in.is_some() {
+            ("↳ ", todo_score_color())
         } else if direction.relevance.actionable() {
-            ("!", todo_warning_color())
+            ("! ", todo_warning_color())
         } else {
-            ("·", todo_meta_color())
+            ("· ", todo_meta_color())
         };
-        let label = format!("{mark} {:<9}  ", direction.relevance.as_str());
+        let color = match direction.relevance {
+            IntentRelevance::Requested => todo_score_color(),
+            IntentRelevance::Necessary => todo_warning_color(),
+            IntentRelevance::Related => info_color(),
+            IntentRelevance::Optional => todo_meta_color(),
+        };
+        let label = direction.relevance.as_str();
+        let badge = if compact {
+            format!("{label} ")
+        } else {
+            format!("[{label}]{}", " ".repeat(column - label.width() + 2))
+        };
         let name = direction
             .name
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let style = Style::default().fg(color);
-        if inner_width < label.width() + 12 {
-            lines.push(todo_card_line(
-                vec![Span::styled(
-                    format!("{mark} {}: {name}", direction.relevance.as_str()),
-                    style,
-                )],
-                base_indent,
-                inner_width,
-            ));
-            continue;
-        }
-        for (i, part) in wrap_todo_detail(&name, inner_width - label.width())
-            .into_iter()
-            .enumerate()
-        {
-            let prefix = if i == 0 {
-                label.clone()
-            } else {
-                " ".repeat(label.width())
-            };
-            lines.push(todo_card_line(
-                vec![Span::styled(prefix, style), Span::raw(part)],
-                base_indent,
-                inner_width,
-            ));
-        }
+        lines.push(todo_card_line(
+            vec![
+                Span::styled(mark, Style::default().fg(status_color)),
+                Span::styled(badge, Style::default().fg(color).bold()),
+                Span::styled(name, Style::default().fg(ai_text())),
+            ],
+            base_indent,
+            inner_width,
+        ));
     }
 }
 

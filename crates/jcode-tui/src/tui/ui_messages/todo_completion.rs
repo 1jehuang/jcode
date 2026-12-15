@@ -260,6 +260,8 @@ mod tests {
         for width in 1..=100 {
             let lines = render_with_gate_diagnostics(&snapshot, width, false).unwrap();
             let compact = render_todos_message(&card, width, mode);
+            assert_eq!(lines.len(), 7, "width {width}");
+            assert_eq!(compact.len(), 6, "width {width}");
             assert!(
                 lines
                     .iter()
@@ -270,14 +272,47 @@ mod tests {
                 assert!(lines[1].to_string().contains("finished"));
                 assert_eq!(lines[2].to_string(), "Future directions");
                 assert_eq!(compact[1].to_string().trim(), "Future directions");
-                assert_eq!(lines[3].to_string(), "↳ requested  Check readback");
-                assert!(lines[4].to_string().starts_with("! necessary"));
-                assert!(lines[5].to_string().starts_with("· related"));
-                assert!(lines[6].to_string().contains("Document 界 assumptions"));
+                for (i, (expected, color)) in [
+                    ("↳ [requested]  Check readback", todo_score_color()),
+                    ("! [necessary]  Inspect hardware", todo_warning_color()),
+                    (
+                        "· [related]    Compare alternatives",
+                        jcode_tui_style::theme::info_color(),
+                    ),
+                    (
+                        "· [optional]   Document 界 assumptions in the walkthrough",
+                        todo_meta_color(),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    for row in [&lines[i + 3], &compact[i + 2]] {
+                        assert_eq!(row.to_string().trim(), expected);
+                        let badge = row
+                            .spans
+                            .iter()
+                            .find(|s| s.content.starts_with('['))
+                            .unwrap();
+                        assert_eq!(badge.style.fg, Some(color));
+                        assert!(badge.style.add_modifier.contains(Modifier::BOLD));
+                        assert_eq!(
+                            row.spans.last().unwrap().style.fg,
+                            Some(jcode_tui_style::theme::ai_text())
+                        );
+                    }
+                }
             }
             if width == 32 {
-                assert!(lines.len() > 7);
-                assert!(lines.last().unwrap().to_string().ends_with("walkthrough"));
+                assert!(
+                    lines[6]
+                        .to_string()
+                        .starts_with("· [optional]   Document 界")
+                );
+                assert!(lines[6].to_string().ends_with('…'));
+            }
+            if width == 18 {
+                assert_eq!(lines[5].to_string(), "· related Compare…");
             }
         }
         assert!(
