@@ -16,6 +16,7 @@ use std::path::Path;
 pub use streaming::StreamingGuard;
 pub use window_closures::{clear_window_closed, recent_window_closures, record_window_closed};
 
+mod account_route;
 mod agent_models;
 mod crash;
 mod initial_context;
@@ -110,6 +111,10 @@ pub struct Session {
     /// "openai-compatible:nvidia-nim", "openai-api").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_api_method: Option<String>,
+    /// This relay route is an automatic pool source, not a manual account pin.
+    /// A label alone (including in older snapshots) never grants permission.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_account_failover: bool,
     /// Provider reasoning/thinking effort for this session (e.g., OpenAI low|medium|high|xhigh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -232,6 +237,8 @@ struct SessionStartupStub {
     #[serde(default)]
     route_api_method: Option<String>,
     #[serde(default)]
+    allow_account_failover: bool,
+    #[serde(default)]
     reasoning_effort: Option<String>,
     #[serde(default)]
     context_cap: Option<usize>,
@@ -334,6 +341,7 @@ impl Session {
         session.provider_key = stub.provider_key;
         session.model = stub.model;
         session.route_api_method = stub.route_api_method;
+        session.allow_account_failover = stub.allow_account_failover;
         session.reasoning_effort = stub.reasoning_effort;
         session.context_cap = stub.context_cap;
         session.subagent_model = stub.subagent_model;
@@ -377,6 +385,7 @@ impl Session {
         session.provider_key = snapshot.provider_key;
         session.model = snapshot.model;
         session.route_api_method = snapshot.route_api_method;
+        session.allow_account_failover = snapshot.allow_account_failover;
         session.reasoning_effort = snapshot.reasoning_effort;
         session.context_cap = snapshot.context_cap;
         session.subagent_model = snapshot.subagent_model;
@@ -585,6 +594,7 @@ impl Session {
             provider_key: self.provider_key.clone(),
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
+            allow_account_failover: self.allow_account_failover,
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             context_cap: self.context_cap,
@@ -794,6 +804,7 @@ impl Session {
         self.provider_key = meta.provider_key;
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
+            self.allow_account_failover = meta.allow_account_failover;
         }
         self.model = meta.model;
         self.reasoning_effort = meta.reasoning_effort;
@@ -851,6 +862,7 @@ impl Session {
             provider_key: None,
             model: None,
             route_api_method: None,
+            allow_account_failover: false,
             reasoning_effort: None,
             context_cap: None,
             subagent_model: None,

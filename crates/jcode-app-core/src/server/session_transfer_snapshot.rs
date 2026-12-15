@@ -59,8 +59,7 @@ fn clone_split_session_with_working_dir(
     // Keep the same provider account. Replayed provider-native blocks (Anthropic
     // web search `encrypted_content`) are bound to the account that produced
     // them, and another account rejects the whole request with a 400.
-    child.provider_key = parent.provider_key.clone();
-    child.route_api_method = parent.route_api_method.clone();
+    child.inherit_provider_route(&parent);
     if copy_runtime_state {
         child.reasoning_effort = parent.reasoning_effort.clone();
         child.context_cap = parent.context_cap;
@@ -104,8 +103,7 @@ pub(super) fn create_transfer_child_session(
     child.tool_allowlist = parent.tool_allowlist.clone();
     child.working_dir = parent.working_dir.clone();
     child.model = parent.model.clone();
-    child.provider_key = parent.provider_key.clone();
-    child.route_api_method = parent.route_api_method.clone();
+    child.inherit_provider_route(parent);
     child.subagent_model = parent.subagent_model.clone();
     child.improve_mode = parent.improve_mode;
     child.autoreview_enabled = parent.autoreview_enabled;

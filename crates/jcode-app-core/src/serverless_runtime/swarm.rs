@@ -978,7 +978,9 @@ impl Endpoint {
                 .await;
                 let mut session = Session::create_with_id(id.clone(), None, None);
                 session.use_external_store();
-                session.model = Some(provider.model());
+                // This is a fresh worker, not a saved model selection. The fork
+                // already owns the route and rotation policy. Let Agent read
+                // its model instead of re-selecting it from a bare display ID.
                 session.reasoning_effort = provider.reasoning_effort();
                 // Do not grant ambient gateway tools or access to host history.
                 let allowed = [
