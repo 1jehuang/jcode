@@ -68,19 +68,21 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     }
     assert_eq!(load_todos(SESSION).unwrap()[0].status, "pending");
     let mut input = completion;
+    let logs = "Review rollout logs";
+    let metrics = "Compare error rates";
     input["future_work"] = json!([
         {"name":"Check readback", "relevance":"requested"},
         {"name":"Verify handoff", "relevance":"necessary"},
-        {"name":"Compare alternatives", "relevance":"related"},
+        {"name":logs, "relevance":"related"},
+        {"name":metrics, "relevance":"related"},
         {"name":"Polish charts", "relevance":"optional"}
     ]);
     let output = tool.execute(input, context()).await.unwrap();
     assert!(output.output.contains("Continue now"));
-    assert!(
-        output
-            .output
-            .contains("- [requested] Check readback\n- [necessary] Verify handoff")
-    );
+    assert!(output.output.contains("[requested] Check readback"));
+    assert!(output.output.contains("[necessary] Verify handoff"));
+    let reminder = output.output.to_ascii_lowercase();
+    assert!(reminder.contains("balance") && reminder.contains("swarm workers"));
     let todos = load_todos(SESSION).unwrap();
     assert_eq!(todos.len(), 3);
     assert!(
@@ -109,15 +111,31 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     snapshot.todos = load_todos(SESSION).unwrap();
     snapshot.plan = load_plan(SESSION).unwrap();
     assert_eq!(snapshot.todos.len(), 3);
-    assert_eq!(snapshot.plan.future_work.len(), 4);
+    assert_eq!(snapshot.plan.future_work.len(), 5);
     let review = policy.decide_after_turn(&snapshot, true).follow_up.unwrap();
     assert_eq!(review.kind, crate::todo::FollowUpKind::RelatedDirections);
-    assert!(review.message.contains("Compare alternatives"));
+    let prompt = review.message.to_ascii_lowercase();
+    for instruction in [
+        "todo tool's add",
+        "every",
+        "complete",
+        "balance",
+        "swarm workers",
+    ] {
+        assert!(
+            prompt.contains(instruction),
+            "missing {instruction}: {prompt}"
+        );
+    }
+    assert!(review.message.contains(logs) && review.message.contains(metrics));
     assert!(!review.message.contains("Polish charts"));
-    // A model may accept the suggestion using the ordinary named add patch.
+    // The model finds both checks in scope and adds them by name in parallel lanes.
     tool.execute(
         json!({"add":[{
-            "name":"Compare alternatives", "phase":3, "lane":"release",
+            "name":logs, "phase":3, "lane":"logs",
+            "priority":"high", "status":"pending", "confidence":"plausible"
+        }, {
+            "name":metrics, "phase":3, "lane":"metrics",
             "priority":"high", "status":"pending", "confidence":"plausible"
         }]}),
         context(),
@@ -126,25 +144,49 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     .unwrap();
     snapshot.todos = load_todos(SESSION).unwrap();
     snapshot.plan = load_plan(SESSION).unwrap();
-    assert_eq!(snapshot.todos.len(), 4);
-    assert_eq!(snapshot.plan.future_work[2].promoted_in, Some(2));
-    assert_eq!(
-        snapshot.plan.future_work[2].relevance,
-        crate::todo::IntentRelevance::Related
-    );
-    assert_eq!(snapshot.plan.future_work[3].promoted_in, None);
-    assert_eq!(
-        policy.decide(&snapshot).follow_up.unwrap().kind,
-        crate::todo::FollowUpKind::IncompleteTodos
-    );
+    assert_eq!(snapshot.todos.len(), 5);
+    let poke = policy.decide(&snapshot).follow_up.unwrap();
+    assert_eq!(poke.kind, crate::todo::FollowUpKind::IncompleteTodos);
+    for name in [logs, metrics] {
+        assert!(poke.message.contains(name));
+        let direction = snapshot
+            .plan
+            .future_work
+            .iter()
+            .find(|d| d.name == name)
+            .unwrap();
+        assert_eq!(direction.relevance, crate::todo::IntentRelevance::Related);
+        assert_eq!(direction.promoted_in, Some(2));
+    }
+    assert!(!poke.message.contains("Polish charts"));
+    let directions = snapshot.plan.future_work;
     tool.execute(
-        json!({"update":[{"name":"Compare alternatives", "status":"completed"}], "future_work":[]}),
+        json!({"update":[
+            {"name":logs, "status":"completed"},
+            {"name":metrics, "status":"completed"}
+        ], "future_work":[]}),
         context(),
     )
     .await
     .unwrap();
     snapshot.todos = load_todos(SESSION).unwrap();
     snapshot.plan = load_plan(SESSION).unwrap();
+    assert_eq!(snapshot.todos.len(), 5);
+    assert!(
+        snapshot
+            .todos
+            .iter()
+            .all(|t| t.status == "completed" && t.content != "Polish charts")
+    );
+    assert_eq!(snapshot.plan.future_work, directions);
+    let note = snapshot
+        .plan
+        .future_work
+        .iter()
+        .find(|d| d.name == "Polish charts")
+        .unwrap();
+    assert_eq!(note.relevance, crate::todo::IntentRelevance::Optional);
+    assert_eq!(note.promoted_in, None);
     assert!(
         policy
             .decide_after_turn(&snapshot, true)
