@@ -761,9 +761,10 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
-        if sdk
-            .as_ref()
-            .is_some_and(|config| self.is_jarvis_root(config))
+        if (self.hosted_jarvis.is_some()
+            || sdk
+                .as_ref()
+                .is_some_and(|config| self.is_jarvis_root(config)))
             && let Some(swarm) = tools.iter_mut().find(|tool| tool.name == "swarm")
         {
             // Replace only the stock policy. Preserve a user's swarm-prompt.md

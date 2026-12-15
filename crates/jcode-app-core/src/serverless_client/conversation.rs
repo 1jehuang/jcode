@@ -34,6 +34,9 @@ fn check_context_support(
     if worker_inference {
         required.push(jcode_serverless::gateway::CAP_WORKER_INFERENCE_V1);
     }
+    if context.is_some_and(|c| c.jarvis.is_some()) {
+        required.push(jcode_serverless::gateway::CAP_JARVIS_V1);
+    }
     if context.is_some_and(|c| c.worker_handles_tools && !c.worker_owns_loop) {
         required.push(jcode_serverless::gateway::CAP_WORKER_CALLBACKS_V1);
     }
@@ -89,6 +92,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
     Ok((
         prompt,
         TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
@@ -134,6 +138,29 @@ mod tests {
         assert_eq!(
             context.current_message.unwrap(),
             serde_json::to_value(&messages[4]).unwrap()
+        );
+    }
+
+    #[test]
+    fn jarvis_requires_a_capable_gateway_only_for_voice_turns() {
+        use jcode_serverless::gateway::{
+            CAP_JARVIS_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, JarvisMode,
+        };
+        let health = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1]});
+        let (_, mut context) = prepare_turn(&[Message::user("hello")], "").unwrap();
+        assert!(
+            serde_json::to_value(&context)
+                .unwrap()
+                .get("jarvis")
+                .is_none()
+        );
+        check_context_support(&health, Some(&context), false).unwrap();
+        context.jarvis = Some(JarvisMode::SpokenReplies);
+        assert!(
+            check_context_support(&health, Some(&context), false)
+                .unwrap_err()
+                .to_string()
+                .contains(CAP_JARVIS_V1)
         );
     }
 
@@ -370,6 +397,7 @@ mod tests {
             if sdk { "worker" } else { "anthropic" },
             "prompt",
             Some(TurnContext {
+                jarvis: None,
                 worker_owns_loop: false,
                 worker_handles_tools: sdk,
                 inference_binding: None,

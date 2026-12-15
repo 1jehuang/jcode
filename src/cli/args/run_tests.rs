@@ -5,15 +5,6 @@ fn run_json_subcommand_parses() {
     on_cli_parser_stack(check_run_json_subcommand);
 }
 
-fn on_cli_parser_stack(check: fn()) {
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(check)
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
 fn check_run_json_subcommand() {
     let args =
         Args::try_parse_from(["jcode", "run", "--json", "--effort", "high", "hello"]).unwrap();

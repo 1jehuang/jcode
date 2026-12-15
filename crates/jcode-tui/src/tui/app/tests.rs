@@ -1,4 +1,6 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
+#[cfg(unix)]
+mod jarvis_command;
 mod tool_duration;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");

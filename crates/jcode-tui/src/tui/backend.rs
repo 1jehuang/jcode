@@ -164,7 +164,8 @@ pub struct RemoteConnection {
     cloud_authority: Option<std::sync::Weak<std::sync::atomic::AtomicBool>>,
     screen_feed: Option<screen::ScreenFeed>,
     pub(crate) jarvis_tools_configured: bool,
-    pub(crate) local_tools_request: Option<u64>,
+    // Remember the submitted mode, not the possibly changed preference at ack time.
+    pub(crate) local_tools_request: Option<(u64, bool)>,
     cloud_callbacks: Vec<tokio::task::AbortHandle>,
     client_instance_id: Option<String>,
     next_request_id: u64,
@@ -234,8 +235,8 @@ const ACCOUNT_USAGE_POLL: Duration = Duration::from_secs(30);
 const ACCOUNT_USAGE_POLL_UNFOCUSED: Duration = Duration::from_secs(300);
 
 pub(crate) trait RemoteEventState {
-    fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> bool {
-        false
+    fn finish_local_tools_request(&mut self, _id: u64, _accepted: bool) -> Option<bool> {
+        None
     }
     /// Replay has no outstanding control requests. Live connections track IDs.
     fn finish_runtime_command(&mut self, _id: u64) -> bool {

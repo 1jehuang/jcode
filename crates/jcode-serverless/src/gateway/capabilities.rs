@@ -9,6 +9,7 @@ pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
 pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
 /// Typed video blocks and submitter-bound media reads.
 pub const CAP_VIDEO_INPUT_V1: &str = "video_input.v1";
+pub const CAP_JARVIS_V1: &str = "jarvis.v1";
 pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
 pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
 pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
@@ -28,6 +29,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     "handoff.guarded.v1",
     CAP_TURN_CONTEXT_V1,
     CAP_VIDEO_INPUT_V1,
+    CAP_JARVIS_V1,
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
     CAP_WORKER_INFERENCE_V1,

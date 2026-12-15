@@ -132,6 +132,9 @@ impl App {
             "overnight" => {
                 "/overnight <hours>[h|m] [mission]\nStart one overnight coordinator with a target wake/report time. The coordinator prioritizes verifiable, low-risk work, maintains structured logs, updates review notes, and generates a review HTML page.\n\n/overnight status\nShow the latest overnight run status.\n\n/overnight log\nShow recent overnight events.\n\n/overnight review\nOpen the generated review page.\n\n/overnight cancel\nRequest cancellation after the current coordinator turn reaches a safe boundary."
             }
+            "jarvis" => {
+                "/jarvis or /jarvis on\nEnable spoken replies in this conversation. Type normally or use /voice to talk. This does not start continuous listening or screen observation.\n\n/jarvis status\nCheck whether voice replies are ready.\n\n/jarvis off\nStop playback and disable Jarvis, including any always-on microphone and window feed.\n\nConfigure [jarvis.speech] in ~/.jcode/config.toml or install espeak-ng."
+            }
             "voice" => {
                 "/voice\nBuilt-in voice input, like Jcode Desktop. Run /voice or press Ctrl+Space to start recording, press again to send. On terminals that report key releases, hold Ctrl+Space and let go to send. Esc cancels.\n\nThe live transcript and a level meter show in the status line. The final text is sent to the agent wrapped in <transcription> tags, and anything already typed in the composer stays there.\n\nSetup:\n  Nari API key  NARI_API_KEY or ~/.config/jcode/nari.env\n  microphone    auto-detects pw-record, parecord, arecord, rec, or ffmpeg\n\nConfigure in ~/.jcode/config.toml:\n  [keybindings] voice_input = \"ctrl+space\"\n  [dictation]   recorder = \"<command printing raw s16le mono 16 kHz>\"\n                vocabulary = [\"names\", \"terms\"]"
             }

@@ -365,6 +365,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.should_quit = true;
             return Ok(());
         }
+        // Jarvis belongs to this terminal, even when the agent runs elsewhere.
+        if app.handle_jarvis_command(trimmed, Some(remote.jarvis_tools_configured)) {
+            app.prepare_local_tools(remote).await?;
+            return Ok(());
+        }
         if app_mod::commands_dispatch::handle_ssh_presentation_command(app, trimmed) {
             if matches!(trimmed.split_whitespace().next(), Some("/todos" | "/todo")) {
                 remote.request_todos().await?;

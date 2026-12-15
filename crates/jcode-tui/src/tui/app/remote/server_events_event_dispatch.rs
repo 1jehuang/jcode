@@ -10,17 +10,21 @@ pub(in crate::tui::app) fn handle_server_event(
     // Local capability registration is control traffic, even when a turn is
     // active. Process its acknowledgment before the scoped-turn terminal fence.
     if let ServerEvent::Ack { id } = &event
-        && remote.finish_local_tools_request(*id, true)
+        && let Some(jarvis) = remote.finish_local_tools_request(*id, true)
     {
-        if crate::tui::jarvis::enabled() {
+        if jarvis && crate::tui::jarvis::enabled() {
             app.set_status_notice("Jarvis voice replies ready");
             return true;
         }
         return false;
     }
     if let ServerEvent::Error { id, message, .. } = &event
-        && remote.finish_local_tools_request(*id, false)
+        && let Some(jarvis) = remote.finish_local_tools_request(*id, false)
     {
+        // Do not spin on a rejected registration (e.g. another owner).
+        if jarvis && crate::tui::jarvis::enabled() {
+            app.disable_jarvis();
+        }
         app.push_display_message(DisplayMessage::error(format!(
             "Local tool registration failed: {message}. Voice replies are not ready."
         )));

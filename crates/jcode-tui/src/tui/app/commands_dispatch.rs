@@ -48,6 +48,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/observe"
             | "/splitview"
             | "/split-view"
+            | "/jarvis"
             | "/voice"
             | "/dictate"
             | "/dictation"
@@ -520,6 +521,7 @@ mod tests {
             "/observe status",
             "/splitview status",
             "/split-view status",
+            "/jarvis on",
             "/voice",
             "/dictate",
             "/dictation",

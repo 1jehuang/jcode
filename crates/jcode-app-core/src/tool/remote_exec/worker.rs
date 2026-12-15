@@ -193,7 +193,7 @@ where
                 tool_call_id,
                 working_dir,
             } => {
-                let video_bound = working_dir.is_none()
+                let session_bound = working_dir.is_none()
                     && binding
                         .as_ref()
                         .is_some_and(|(bound, _)| bound == &session_id);
@@ -203,7 +203,9 @@ where
                 let registry = registry.clone();
                 let task = tasks.spawn(async move {
                     let outcome = if name == video::METHOD {
-                        video::sample_on_worker(video_bound, input).await
+                        video::sample_on_worker(session_bound, input).await
+                    } else if name == speech::METHOD && session_bound {
+                        crate::tool::sdk::execute_jarvis_speech(&session_id, input).await
                     } else if ROUTED.contains(&name.as_str()) {
                         let ctx = ToolContext {
                             session_id,

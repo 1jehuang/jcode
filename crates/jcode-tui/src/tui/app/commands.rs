@@ -2629,6 +2629,9 @@ pub(super) fn active_working_dir(app: &App) -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn handle_dictation_command(app: &mut App, trimmed: &str) -> bool {
+    if app.handle_jarvis_command(trimmed, None) {
+        return true;
+    }
     if let Some(rest) = slash_command_rest(trimmed, "/voice history") {
         let notice = app.jarvis_listener.queue_history(rest);
         app.set_status_notice(notice);

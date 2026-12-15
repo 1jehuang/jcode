@@ -1,16 +1,45 @@
 use super::*;
 use crate::cli::provider_init::ProviderChoice;
 
+fn on_cli_parser_stack(check: fn()) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn jarvis_is_explicitly_opt_in_and_supports_resume() {
+    on_cli_parser_stack(check_jarvis_is_explicitly_opt_in_and_supports_resume);
+}
+
+fn check_jarvis_is_explicitly_opt_in_and_supports_resume() {
     assert!(!Args::try_parse_from(["jcode"]).unwrap().jarvis);
     let args = Args::try_parse_from(["jcode", "--jarvis", "--resume", "voice-session"]).unwrap();
     assert!(args.jarvis);
     assert_eq!(args.resume.as_deref(), Some("voice-session"));
+    assert!(!args.jarvis_session_only);
+    let restored = Args::try_parse_from([
+        "jcode",
+        "self-dev",
+        "--resume",
+        "voice-session",
+        "--jarvis",
+        "--jarvis-session-only",
+    ])
+    .unwrap();
+    assert!(restored.jarvis_session_only && restored.jarvis);
+    assert!(Args::try_parse_from(["jcode", "--jarvis-session-only"]).is_err());
 }
 
 #[test]
 fn continuous_jarvis_and_screen_feed_are_separate_opt_ins() {
+    on_cli_parser_stack(check_continuous_jarvis_and_screen_feed_are_separate_opt_ins);
+}
+
+fn check_continuous_jarvis_and_screen_feed_are_separate_opt_ins() {
     let ordinary = Args::try_parse_from(["jcode"]).unwrap();
     assert!(!ordinary.jarvis_always_on && !ordinary.jarvis_screen);
     let voice = Args::try_parse_from(["jcode", "--jarvis-always-on"]).unwrap();
