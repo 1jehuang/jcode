@@ -54,12 +54,12 @@ pub(super) fn load(cache: &RefCell<Option<RemoteTodoCache>>, raw: Option<&str>) 
         .filter_map(|(id, status)| {
             let status = status.as_str()?;
             let (status, activity) = if let Some(intent) = status.strip_prefix("running:") {
-                let note = intent.lines().next().unwrap_or_default().trim();
-                let activity = if note.is_empty() || note.chars().any(char::is_control) {
-                    "Running"
-                } else {
-                    note
-                };
+                let activity = intent
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty() && !note.chars().any(char::is_control))
+                    .unwrap_or("Running");
                 ("running", activity)
             } else {
                 let label = match status {
@@ -77,7 +77,16 @@ pub(super) fn load(cache: &RefCell<Option<RemoteTodoCache>>, raw: Option<&str>) 
                 .then(|| payload.get("worker_live")?.get(id))
                 .flatten()
                 .and_then(|value| {
-                    serde_json::from_value::<crate::protocol::SwarmLiveStatus>(value.clone()).ok()
+                    match serde_json::from_value::<crate::protocol::SwarmLiveStatus>(value.clone())
+                    {
+                        Ok(live) => Some(live),
+                        Err(error) => {
+                            crate::logging::debug(&format!(
+                                "Invalid remote worker status: {error}"
+                            ));
+                            None
+                        }
+                    }
                 })
                 .filter(|live| {
                     matches!(

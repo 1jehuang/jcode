@@ -2832,19 +2832,14 @@ pub(crate) fn render_background_task_message(
         return Vec::new();
     }
     if let Some(outcome) = hosted_swarm_wait_outcome(&msg.content) {
-        return render_compact_swarm_await("🐝 Swarm await", outcome, width).unwrap_or_default();
+        return render_compact_swarm_await(outcome, width);
     }
     if msg
         .content
         .trim_start()
         .starts_with("🐝 **Swarm await finished**")
     {
-        return render_compact_swarm_await(
-            "🐝 Swarm await",
-            &compact_swarm_await_summary(&msg.content),
-            width,
-        )
-        .unwrap_or_default();
+        return render_compact_swarm_await(&compact_swarm_await_summary(&msg.content), width);
     }
     if let Some(progress) = parse_background_task_progress_notification_markdown(&msg.content) {
         if progress.tool_name == "selfdev-build" {
@@ -3980,16 +3975,9 @@ fn style_swarm_await_token(token: &str) -> Style {
     }
 }
 
-fn render_compact_swarm_await(
-    title: &str,
-    content: &str,
-    width: u16,
-) -> Option<Vec<Line<'static>>> {
-    if title != "🐝 Swarm await" {
-        return None;
-    }
+fn render_compact_swarm_await(content: &str, width: u16) -> Vec<Line<'static>> {
     if width == 0 {
-        return Some(Vec::new());
+        return Vec::new();
     }
     // Older persisted notifications may contain only a checkmark and a count.
     let content = content.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -4023,7 +4011,7 @@ fn render_compact_swarm_await(
     if markdown::center_code_blocks() {
         left_pad_lines_for_centered_mode(&mut lines, width);
     }
-    Some(lines)
+    lines
 }
 
 fn render_compact_plan_graph(title: &str, content: &str, width: u16) -> Option<Vec<Line<'static>>> {
@@ -4104,8 +4092,8 @@ pub(crate) fn render_swarm_message(
     {
         return lines;
     }
-    if let Some(lines) = render_compact_swarm_await(title, &msg.content, width) {
-        return lines;
+    if title == "🐝 Swarm await" {
+        return render_compact_swarm_await(&msg.content, width);
     }
     if let Some(lines) = render_compact_plan_graph(title, &msg.content, width) {
         return lines;
