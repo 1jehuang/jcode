@@ -182,15 +182,28 @@ pub(in super::super) async fn process_remote_followups(
     }
 
     if app.submit_input_on_startup && !app.is_processing {
+        // A split child's History can precede the capability Pong. Keep
+        // auto-submit armed until we can distinguish an old daemon from a
+        // connection that is still starting up.
+        input::promote_dropped_images(app);
+        let video_error = remote.video_send_error(&app.pending_images);
+        if video_error.is_some() && remote.video_capability_pending() {
+            note_startup_submit_deferred(app, "waiting for video support");
+            return;
+        }
         app.submit_input_on_startup = false;
         app.startup_submit_deferred_reason = None;
+        if let Some(reason) = video_error {
+            app.push_display_message(DisplayMessage::error(reason));
+            return;
+        }
         if !app.input.is_empty() || !app.pending_images.is_empty() {
             crate::logging::info(&format!(
                 "Startup auto-submit firing: input_chars={} pending_images={}",
                 app.input.chars().count(),
                 app.pending_images.len(),
             ));
-            let prepared = input::take_prepared_input(app);
+            let prepared = input::take_promoted_input(app);
             if let Err(error) = submit_prepared_remote_input(app, remote, prepared).await {
                 crate::logging::warn(&format!("Startup auto-submit failed: {error}"));
                 app.push_display_message(DisplayMessage::error(format!(

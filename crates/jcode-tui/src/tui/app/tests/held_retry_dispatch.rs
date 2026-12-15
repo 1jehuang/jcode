@@ -94,6 +94,39 @@ fn held_retry_waits_for_bootstrap_active_turn_and_route_confirmation() {
 }
 
 #[test]
+fn held_retry_waits_for_video_support_without_spending_attempts() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    let mut pending = held_retry_message(2, false);
+    pending.content = "[video 1]".into();
+    pending.images = vec![("video/mp4".into(), "Y2xpcA==".into())];
+    let deadline = Instant::now();
+    app.rate_limit_reset = Some(deadline);
+    app.rate_limit_pending_message = Some(pending.clone());
+    let before = app.display_messages().len();
+    let request_id = connection.next_request_id_for_test();
+    for capabilities in [vec![], vec!["session_tools".into()]] {
+        connection.note_server_capabilities(&capabilities);
+        assert!(!rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+        assert_eq!(connection.next_request_id_for_test(), request_id);
+        assert_eq!(app.rate_limit_reset, Some(deadline));
+        assert_eq!(app.display_messages().len(), before);
+        let held = app.rate_limit_pending_message.as_ref().unwrap();
+        assert_eq!(held.retry_attempts, 2);
+        assert!(!held.auto_retry);
+        assert_eq!(held.images, pending.images);
+    }
+    connection.note_server_capabilities(&[crate::protocol::VIDEO_INPUT_CAPABILITY.into()]);
+    assert!(rt.block_on(remote::dispatch_due_remote_retry(&mut app, &mut connection)));
+    assert_eq!(connection.next_request_id_for_test(), request_id + 1);
+    assert!(app.rate_limit_reset.is_none());
+}
+
+#[test]
 fn held_retry_failed_write_rearms_bounded_retry_and_retains_payload() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

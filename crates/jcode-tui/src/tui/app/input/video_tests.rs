@@ -67,6 +67,34 @@ async fn video_does_not_reach_an_image_only_daemon() {
 }
 
 #[test]
+fn video_startup_on_old_daemon_restores_an_editable_draft_once() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.pending_images.push(clip());
+    app.set_input_for_test("[video 1]");
+    app.submit_input_on_startup = true;
+    let mut remote = RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    remote.note_server_capabilities(&["session_tools".into()]);
+    let before = app.display_messages().len();
+    for _ in 0..2 {
+        rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
+    }
+    assert!(!app.submit_input_on_startup);
+    assert_eq!(app.input, "[video 1]");
+    assert_eq!(app.pending_images, [clip()]);
+    assert!(app.rate_limit_pending_message.is_none());
+    assert_eq!(app.display_messages().len(), before + 1);
+    assert!(
+        app.display_messages()[before]
+            .content
+            .contains("/server-reload")
+    );
+}
+
+#[test]
 fn video_old_daemon_keeps_drafts_and_queued_clips_until_supported() {
     let mut app = create_test_app();
     app.is_remote = true;
@@ -295,6 +323,47 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
                 let split = app.pending_split_prompt.unwrap();
                 assert_eq!(split.content, "[video 1]");
                 assert_eq!(split.images, [clip()]);
+                // Restore the actual child submission, not just the parent-side queue.
+                let id = format!("video-split-{}-{busy}", std::process::id());
+                App::save_startup_submission_for_session(&id, split.content, split.images);
+                let mut child = App::new_for_remote(Some(id));
+                let mut connection = RemoteConnection::dummy();
+                let peer = connection.take_dummy_peer().unwrap();
+                let request_id = connection.next_request_id_for_test();
+                connection.mark_history_loaded();
+                rt.block_on(remote::process_remote_followups(
+                    &mut child,
+                    &mut connection,
+                ));
+                assert!(child.submit_input_on_startup);
+                assert_eq!(child.pending_images, [clip()]);
+                assert_eq!(connection.next_request_id_for_test(), request_id);
+                enable_video(&mut connection);
+                rt.block_on(remote::process_remote_followups(
+                    &mut child,
+                    &mut connection,
+                ));
+                assert!(!child.submit_input_on_startup);
+                assert_eq!(connection.next_request_id_for_test(), request_id + 1);
+                rt.block_on(async {
+                    use tokio::io::{AsyncBufReadExt, BufReader};
+                    let mut line = String::new();
+                    tokio::time::timeout(
+                        Duration::from_secs(2),
+                        BufReader::new(peer).read_line(&mut line),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                    let crate::protocol::Request::Message {
+                        content, images, ..
+                    } = serde_json::from_str(&line).unwrap()
+                    else {
+                        panic!("expected child prompt");
+                    };
+                    assert_eq!(content, "[video 1]");
+                    assert_eq!(images, [clip()]);
+                });
             } else if busy {
                 assert_eq!(app.queued_messages, ["[video 1]"]);
                 assert_eq!(app.queued_images, [clip()]);
