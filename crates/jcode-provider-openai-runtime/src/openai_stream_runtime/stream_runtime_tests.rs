@@ -223,6 +223,14 @@ fn rate_limit_is_retryable() {
     assert!(is_retryable_error("429 too many requests"));
     assert!(is_retryable_error("rate limit exceeded"));
     assert!(is_retryable_error("rate_limit_exceeded"));
+    assert!(!is_retryable_error("rate limited: usage_limit_reached"));
+    assert!(!is_retryable_error(
+        "openai api error 400: rate_limit is not a valid parameter"
+    ));
+    assert!(!is_retryable_error_with_hint(
+        "rate limited: wait",
+        Some(Duration::from_secs(60))
+    ));
 }
 
 #[test]

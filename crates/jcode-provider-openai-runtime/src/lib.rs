@@ -1409,9 +1409,11 @@ impl OpenAIProvider {
 #[path = "openai/stream.rs"]
 mod stream;
 
+use self::openai_stream_runtime::{
+    PersistentWsResult, is_retryable_error_with_hint, openai_access_token,
+};
 #[cfg(test)]
-use self::openai_stream_runtime::try_persistent_ws_continuation;
-use self::openai_stream_runtime::{PersistentWsResult, is_retryable_error, openai_access_token};
+use self::openai_stream_runtime::{is_retryable_error, try_persistent_ws_continuation};
 
 #[cfg(test)]
 use self::stream::handle_openai_output_item;

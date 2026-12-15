@@ -1,16 +1,7 @@
 use super::*;
 
 pub(super) fn should_refresh_token(status: StatusCode, body: &str) -> bool {
-    if status == StatusCode::UNAUTHORIZED {
-        return true;
-    }
-    if status == StatusCode::FORBIDDEN {
-        let lower = body.to_lowercase();
-        return lower.contains("token")
-            || lower.contains("expired")
-            || lower.contains("unauthorized");
-    }
-    false
+    jcode_provider_core::transport::should_refresh_oauth(status.as_u16(), body)
 }
 
 pub(super) fn maybe_record_runtime_model_unavailable_from_stream_error(
@@ -81,6 +72,30 @@ pub(crate) fn is_transient_model_access_message(lower: &str) -> bool {
 
 /// Check if an error is transient and should be retried
 pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
+    is_retryable_error_with_hint(error_str, None)
+}
+
+pub(crate) fn is_retryable_error_with_hint(
+    error_str: &str,
+    hint: Option<std::time::Duration>,
+) -> bool {
+    use jcode_provider_core::transport::{is_transient_provider_error, native_http_status};
+    if let Some(status) = native_http_status(error_str)
+        && status != 429
+    {
+        return is_transient_provider_error(error_str)
+            || (matches!(status, 400 | 403 | 404 | 422)
+                && is_transient_model_access_message(error_str));
+    }
+    if error_str.contains("429 too many requests")
+        || error_str.contains("rate limit")
+        || error_str.contains("rate_limit")
+        || native_http_status(error_str) == Some(429)
+    {
+        return jcode_provider_core::retry_after::should_retry_recoverable_rate_limit(
+            error_str, hint, true,
+        );
+    }
     // Shared transport-layer classifier used by every other provider. This
     // covers transient TLS/network faults (connection reset/closed/refused/
     // aborted, broken pipe, timeouts, unexpected EOF, error decoding/reading,
@@ -92,16 +107,9 @@ pub(in super::super) fn is_retryable_error(error_str: &str) -> bool {
         || error_str.contains("failed to send request to openai api")
         // Stream/decode errors specific to the OpenAI streaming runtime.
         || error_str.contains("incomplete message")
-        || error_str.contains("stream disconnected before completion")
-        || error_str.contains("ended before message completion marker")
         || error_str.contains("falling back from websockets to https transport")
         // Transient model-access verification failures: retry the same model.
         || is_transient_model_access_message(&error_str.to_ascii_lowercase())
-        // Rate limiting (429): transient, recovers on retry. Unified with the
-        // other providers (Anthropic/Copilot) which already retry these.
-        || error_str.contains("429 too many requests")
-        || error_str.contains("rate limit")
-        || error_str.contains("rate_limit")
         || error_str.contains("an error occurred while processing your request")
         || error_str.contains("please include the request id")
         // Auth: we just force-refreshed the OpenAI token in place and want the

@@ -712,7 +712,11 @@ impl Provider for OpenAIProvider {
                             // request to OpenAI API")` (e.g. TLS BadRecordMac) is
                             // visible to the retry classifier.
                             let error_str = format!("{error:#}").to_lowercase();
-                            if is_retryable_error(&error_str) && attempt + 1 < MAX_RETRIES {
+                            let hint =
+                                jcode_provider_core::retry_after::retry_after_from_error(&error);
+                            if is_retryable_error_with_hint(&error_str, hint)
+                                && attempt + 1 < MAX_RETRIES
+                            {
                                 if saw_output {
                                     // Partial output already reached the
                                     // consumer; roll it back so the retried
@@ -746,10 +750,7 @@ impl Provider for OpenAIProvider {
                                     "Transient error after {}ms, will retry: {}",
                                     elapsed_ms, error
                                 ));
-                                next_retry_delay =
-                                    jcode_provider_core::retry_after::retry_after_from_error(
-                                        &error,
-                                    );
+                                next_retry_delay = hint;
                                 last_error = Some(error);
                                 continue;
                             }

@@ -29,12 +29,41 @@ pub fn native_http_status(message: &str) -> Option<u16> {
         .ok()
 }
 
+/// Some providers signal expired OAuth credentials as a 403. Do not refresh
+/// for an ordinary model access denial, or a 4xx body quoting a different code.
+pub fn should_refresh_oauth(status: u16, body: &str) -> bool {
+    if status == 401 {
+        return true;
+    }
+    if status != 403 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    [
+        "token expired",
+        "expired token",
+        "token has expired",
+        "token is expired",
+        "invalid token",
+        "invalid_token",
+        "token_expired",
+        "unauthorized",
+        "authentication_error",
+        "invalid_grant",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
 pub fn is_transient_provider_error(message: &str) -> bool {
     if let Some(status) = native_http_status(message) {
         return matches!(status, 408 | 500 | 502 | 503 | 504 | 529);
     }
     let lower = message.to_ascii_lowercase();
     is_transient_transport_error(&lower)
+        || lower.contains("stream disconnected before completion")
+        || lower.contains("ended before message completion marker")
+        || lower.contains("upstream connect error or disconnect/reset before headers")
         || lower.contains("500 internal server error")
         || lower.contains("502 bad gateway")
         || lower.contains("503 service unavailable")
@@ -184,8 +213,31 @@ mod tests {
     }
 
     #[test]
+    fn oauth_refresh_is_not_a_model_permission_or_quota_retry() {
+        assert!(super::should_refresh_oauth(401, ""));
+        for body in [
+            "OAuth token has expired",
+            "invalid_token",
+            "authentication_error",
+        ] {
+            assert!(super::should_refresh_oauth(403, body));
+            assert!(!super::should_refresh_oauth(429, body));
+        }
+        for body in [
+            "not allowed for this model",
+            "token limit exceeded",
+            "plan expired",
+        ] {
+            assert!(!super::should_refresh_oauth(403, body));
+        }
+    }
+
+    #[test]
     fn native_status_beats_untrusted_response_text() {
         for message in [
+            "stream disconnected before completion",
+            "stream ended before message completion marker",
+            "upstream connect error or disconnect/reset before headers",
             "OpenAI API error 503 Service Unavailable: upstream connect error",
             "anthropic api error (529 <unknown status code>): overloaded",
             "OpenAI API error 502: quoted 401 unauthorized",

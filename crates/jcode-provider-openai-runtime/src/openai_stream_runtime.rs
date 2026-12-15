@@ -1929,8 +1929,8 @@ async fn stream_response_websocket_authenticated(
 
 #[path = "openai_stream_runtime_model_errors.rs"]
 mod model_errors;
-pub(super) use model_errors::is_retryable_error;
 use model_errors::*;
+pub(super) use model_errors::{is_retryable_error, is_retryable_error_with_hint};
 #[cfg(test)]
 #[path = "openai_stream_runtime/stream_runtime_tests.rs"]
 mod stream_runtime_tests;

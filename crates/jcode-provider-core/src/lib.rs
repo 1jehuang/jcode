@@ -291,8 +291,9 @@ pub trait Provider: Send + Sync {
         self.set_model(&selection.routed_model_spec())
     }
 
-    /// Allow consented account rotation for an automatically selected source route.
+    /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
+    fn set_retry_recoverable_rate_limits(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -1495,14 +1496,12 @@ impl ResolvedCredential {
     }
 }
 
-#[path = "route_pricing.rs"]
 mod route_pricing;
 pub use route_pricing::{
     RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
 };
 
 #[cfg(test)]
-#[path = "saved_account_route_tests.rs"]
 mod saved_account_route_tests;
 
 #[cfg(test)]

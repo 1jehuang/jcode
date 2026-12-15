@@ -1432,18 +1432,22 @@ async fn rejected_refresh_preserves_access_until_real_expiry() {
     let refresh = "test-permanently-rejected-refresh";
     jcode_base::auth::refresh_state::record_permanent_rejection("claude", refresh, "invalid_grant")
         .unwrap();
+    // The store assigns a numbered label on insertion. Reuse that label to
+    // expire the active account, not a new, inactive second account.
+    let mut label = String::new();
     for expired in [false, true] {
-        jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
-            label: "claude-otter".into(),
-            access: "test-live-access".into(),
-            refresh: refresh.into(),
-            expires: chrono::Utc::now().timestamp_millis()
-                + if expired { -60_000 } else { 120_000 },
-            email: None,
-            subscription_type: Some("max".into()),
-            scopes: vec!["user:inference".into()],
-        })
-        .unwrap();
+        label =
+            jcode_base::auth::claude::upsert_account(jcode_base::auth::claude::AnthropicAccount {
+                label,
+                access: "test-live-access".into(),
+                refresh: refresh.into(),
+                expires: chrono::Utc::now().timestamp_millis()
+                    + if expired { -60_000 } else { 120_000 },
+                email: None,
+                subscription_type: Some("max".into()),
+                scopes: vec!["user:inference".into()],
+            })
+            .unwrap();
         let provider = AnthropicProvider::new();
         let result = provider.get_oauth_access_token().await;
         if expired {

@@ -289,7 +289,16 @@ pub(crate) async fn stream_response_explicit(
 
         // For rate limits, format structured payloads into a readable message.
         let msg = if status == StatusCode::TOO_MANY_REQUESTS {
-            format_rate_limit_error(&body, retry_after.map(|hint| hint.remaining()))
+            let detail = format_rate_limit_error(&body, retry_after.map(|hint| hint.remaining()));
+            // Formatting a structured response can discard the only evidence
+            // of plan exhaustion (the error code, not the human message).
+            if jcode_provider_core::is_definitive_usage_exhaustion(&body)
+                && !jcode_provider_core::is_definitive_usage_exhaustion(&detail)
+            {
+                format!("Usage exhausted: {detail}")
+            } else {
+                detail
+            }
         } else {
             format!("OpenAI API error {}: {}", status, body)
         };
