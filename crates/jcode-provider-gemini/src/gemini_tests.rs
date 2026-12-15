@@ -49,6 +49,28 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn generate_content_preserves_video_bytes_on_replay_and_recovery() {
+    let messages = [Message::user_with_images(
+        "Compare these",
+        vec![
+            ("image/png".into(), "aW1n".into()),
+            ("video/webm".into(), "+/8=".into()),
+        ],
+    )];
+    let expected = json!([{"role":"user", "parts":[
+        {"inlineData":{"mimeType":"image/png", "data":"aW1n"}},
+        {"inlineData":{"mimeType":"video/webm", "data":"+/8="}},
+        {"text":"Compare these"}
+    ]}]);
+    for contents in [
+        build_contents(&messages),
+        build_contents_with_signature_policy(&messages, SignaturePolicy::DowngradeToolCallsToText),
+    ] {
+        assert_eq!(serde_json::to_value(contents).unwrap(), expected);
+    }
+}
+
+#[test]
 fn response_usage_counts_tool_use_prompts_without_inventing_input() {
     for (metadata, expected) in [
         (json!({}), None),
