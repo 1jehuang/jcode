@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const PRIMARY_SECRET: &str = "sk-primary-regression-secret";
-const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
+pub(super) const ALTERNATE_SECRET: &str = "sk-alternate-regression-secret";
 const TEST_GRANT: &str = "tenant-grant-regression-secret";
 
 #[tokio::test]
@@ -269,7 +269,7 @@ async fn byok_mock(
     )
 }
 
-fn credential(secret: &str) -> String {
+pub(super) fn credential(secret: &str) -> String {
     serde_json::json!({"secret": secret, "routing_revision": 1}).to_string()
 }
 
@@ -295,7 +295,7 @@ async fn byok_vault_snapshot_preserves_oauth_type_and_account_id() {
     server.await.unwrap();
 }
 
-async fn openai_mock(
+pub(super) async fn openai_mock(
     steps: Vec<(&'static str, u16, String)>,
 ) -> (ByokTenantProvider, tokio::task::JoinHandle<()>) {
     let (mut provider, server) = byok_mock(steps).await;
@@ -306,7 +306,7 @@ async fn openai_mock(
     (provider, server)
 }
 
-fn openai_routing_response() -> String {
+pub(super) fn openai_routing_response() -> String {
     let mut response: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
     for (index, route) in response["routing"]["routes"]
         .as_array_mut()
@@ -321,7 +321,7 @@ fn openai_routing_response() -> String {
     response.to_string()
 }
 
-fn responses_sse(text: &str) -> String {
+pub(super) fn responses_sse(text: &str) -> String {
     format!(
         "data: {}\n\ndata: {}\n\n",
         serde_json::json!({"type":"response.output_text.delta","delta":text}),

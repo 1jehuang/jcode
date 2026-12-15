@@ -206,20 +206,26 @@ fn apply_set_model(
     );
 
     let current = agent.provider_model();
-    let result = {
-        let result = agent.set_model(&model);
-        if result.is_ok() {
+    let result = if model.trim() == "auto-account" {
+        agent.enable_account_failover().map(|_| {
+            send_catalog_activity(
+                client_event_tx,
+                "Automatic account failover enabled for this session.",
+            );
+        })
+    } else {
+        agent.set_model(&model).map(|_| {
             agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
         })
     };
+    let result = result.map(|_| {
+        (
+            agent.provider_model(),
+            agent.provider_name(),
+            agent.active_resolved_credential(),
+            agent.provider_reasoning_effort(),
+        )
+    });
     send_model_changed_result(id, result, current, agent, client_event_tx);
 }
 
@@ -356,23 +362,10 @@ fn apply_set_route(
 
     let current = agent.provider_model();
     let result = {
-        let ineligible = if !automatic_failover {
-            None
-        } else {
-            jcode_provider_core::AutomaticFailoverEligibility {
-                automatic_consent: crate::config::Config::load()
-                    .provider
-                    .cross_provider_failover
-                    == crate::config::CrossProviderFailoverMode::Countdown,
-                source_pool_member: automatic_failover_source_is_pool_member(agent),
-                target_pool_approved:
-                    crate::provider::MultiProvider::is_failover_route_pool_approved(
-                        &selection.routed_model_spec(),
-                    ),
-            }
-            .denial_reason()
-        };
-        let result = if let Some(why) = ineligible {
+        let result = if automatic_failover
+            && let Some(why) =
+                super::turn_failover::automatic_switch_denial(agent, &selection.routed_model_spec())
+        {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
         } else {
             agent.set_route_selection(&selection)

@@ -287,6 +287,17 @@ model output. It makes up to three attempts per inference request, using the
 local providers' backoff and bounded `Retry-After` hints. Stop cancels the wait.
 Authentication renewal and quota failover remain separate routing decisions.
 
+An automatically selected account stays eligible for same-provider failover
+when you resume or split a session, or spawn a worker. Choosing a specific
+account with `/model` pins that account, even if it was already selected.
+Changing only the model keeps the current account policy.
+
+Older sessions saved the account name without recording how it was chosen.
+They stay pinned until you run `/model auto-account` in that session. This
+keeps the current model and named OAuth login, and lets the gateway try other
+eligible accounts if quota runs out. It does not enroll accounts or override
+`provider.same_provider_account_failover = false`.
+
 Only the failed inference is retried. Earlier tool rounds are not rerun, and
 the gateway does not replay a stream after exposing text or tool calls. If the
 runtime reports `hosted inference retries exhausted`, the client pauses rather

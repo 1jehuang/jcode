@@ -46,6 +46,46 @@ fn describe_route(route: &crate::provider::ModelRoute) -> String {
     format!("{} via {} ({})", route.model, method, route.provider)
 }
 
+/// A daemon countdown must not undo a same-provider pin enforced by the
+/// vault. Cross-provider offers still require their own separate consent.
+pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
+    let provider = agent.provider_handle();
+    if provider.name() != "serverless" {
+        return true;
+    }
+    let family = |method: &str| {
+        let prefix = method.split(['@', ':']).next()?;
+        jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
+    };
+    let Some(source) = agent.session_route_api_method().as_deref().and_then(family) else {
+        return false;
+    };
+    family(spec).is_some_and(|target| target != source)
+        || (provider.automatic_account_failover()
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover)
+}
+
+fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
+    relay_target_allowed(agent, spec)
+        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
+}
+
+pub(super) fn automatic_switch_denial(agent: &Agent, spec: &str) -> Option<&'static str> {
+    jcode_provider_core::AutomaticFailoverEligibility {
+        automatic_consent: crate::config::Config::load()
+            .provider
+            .cross_provider_failover
+            == crate::config::CrossProviderFailoverMode::Countdown,
+        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
+            agent,
+        ),
+        target_pool_approved: automatic_target_allowed(agent, spec),
+    }
+    .denial_reason()
+}
+
 /// Pick the next pool-approved route for `agent` after `error`, or `None`
 /// when automatic switching is disabled or nothing eligible remains.
 pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<FailoverTarget> {
@@ -73,7 +113,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     // The provider router already chose an exact target. Honor it.
     if let Some(prompt) = crate::provider::parse_failover_prompt_message(error)
         && let Some(spec) = prompt.target_route.as_deref()
-        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
+        && automatic_target_allowed(agent, spec)
     {
         let route = route_for_spec(spec);
         return Some(FailoverTarget {
@@ -107,7 +147,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         .map(|index| &routes[index])
         .find(|route| {
             let spec = RouteSelection::from_model_route(route).routed_model_spec();
-            crate::provider::MultiProvider::is_failover_route_pool_approved(&spec)
+            automatic_target_allowed(agent, &spec)
                 && jcode_provider_core::route_pool_key_for_provider(
                     &route.api_method,
                     &route.provider,
@@ -131,20 +171,7 @@ pub(super) fn apply_failover_target(
 ) -> anyhow::Result<()> {
     // Selection and application can be separated by other work. A user may
     // withdraw consent, exclude an account or remove its login in between.
-    if let Some(reason) = (jcode_provider_core::AutomaticFailoverEligibility {
-        automatic_consent: crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            == crate::config::CrossProviderFailoverMode::Countdown,
-        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
-            agent,
-        ),
-        target_pool_approved: crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &target.spec,
-        ),
-    })
-    .denial_reason()
-    {
+    if let Some(reason) = automatic_switch_denial(agent, &target.spec) {
         anyhow::bail!("Auto-switch canceled: {reason}.");
     }
     match target.selection.as_ref() {

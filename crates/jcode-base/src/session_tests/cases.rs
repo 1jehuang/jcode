@@ -2701,6 +2701,20 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
     session.save()?;
     let path = storage_paths::session_path(session_id)?;
     let before = std::fs::read(&path)?;
+    // Selecting the very same account manually changes only its policy. It
+    // must still write a journal entry, and old sessions must default to exact.
+    for automatic in [false, true, false] {
+        session.allow_account_failover = automatic;
+        session.save()?;
+        for loaded in [
+            Session::load(session_id)?,
+            Session::load_startup_stub(session_id)?,
+            Session::load_for_remote_startup(session_id)?,
+        ] {
+            assert_eq!(loaded.allow_account_failover, automatic);
+            assert_eq!(loaded.route_api_method, session.route_api_method);
+        }
+    }
     for route in [Some("account:second"), Some("account:third"), None] {
         session.route_api_method = route.map(str::to_string);
         session.save()?;

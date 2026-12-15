@@ -474,7 +474,7 @@ pub(crate) fn run_move(
             });
             if let Some(account) = &auth_account {
                 // Pin an implicit OAuth route to the exact account being transferred.
-                sess.route_api_method = Some(account.route());
+                sess.pin_route(account.route());
             }
             let auth_accounts = cloud_accounts()?;
             let epoch = storage::read_session_lease(&session_id)
