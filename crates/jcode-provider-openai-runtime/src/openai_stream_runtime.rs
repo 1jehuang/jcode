@@ -112,10 +112,7 @@ pub(super) async fn recover_opaque_ws_rejection(
             result = &mut recovery, if !finished => {
                 if let Err(error) = result {
                     failed = true;
-                    failure_detail = Some(match error {
-                        OpenAIStreamFailure::Other(error) | OpenAIStreamFailure::FallbackToHttps(error) => format!("{error:#}"),
-                        OpenAIStreamFailure::OpaqueWsRejection => "invalid_request_error: Invalid request".into(),
-                    });
+                    failure_detail = Some(format!("{:#}", error.into_error()));
                 }
                 finished = true;
             }

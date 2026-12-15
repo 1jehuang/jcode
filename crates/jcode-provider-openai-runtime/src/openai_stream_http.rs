@@ -293,9 +293,15 @@ pub(crate) async fn stream_response_explicit(
         } else {
             format!("OpenAI API error {}: {}", status, body)
         };
-        return Err(OpenAIStreamFailure::Other(
-            jcode_provider_core::retry_after::error_with_retry_after(msg, retry_after),
-        ));
+        let error = jcode_provider_core::retry_after::error_with_retry_after(msg, retry_after);
+        if tenant
+            && is_chatgpt_mode
+            && matches!(status.as_u16(), 400 | 404 | 422)
+            && crate::tenant::is_chatgpt_plan_model_rejection(&body)
+        {
+            return Err(OpenAIStreamFailure::TenantPlanRejected(error));
+        }
+        return Err(OpenAIStreamFailure::Other(error));
     }
 
     emit_connection_phase(&tx, ConnectionPhase::WaitingForResponse).await;

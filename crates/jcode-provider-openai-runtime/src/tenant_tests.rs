@@ -5,6 +5,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 fn spec(oauth: bool) -> TenantNativeProviderSpec {
     TenantNativeProviderSpec {
         model: "gpt-tenant-future-model".to_owned(),
+        allow_model_fallback: false,
         access_token: "injected-token".to_owned(),
         oauth,
         account_id: Some("injected-account".to_owned()),
@@ -58,42 +59,49 @@ async fn mock_response(
 ) -> (String, tokio::task::JoinHandle<(String, Value)>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/responses", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut bytes = Vec::new();
-        let (header, body_start, length) = loop {
-            let mut chunk = [0; 4096];
-            let n = socket.read(&mut chunk).await.unwrap();
-            assert!(n > 0);
-            bytes.extend_from_slice(&chunk[..n]);
-            if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                let header = String::from_utf8(bytes[..index].to_vec()).unwrap();
-                let length = header
-                    .lines()
-                    .find_map(|line| {
-                        let (name, value) = line.split_once(':')?;
-                        name.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap();
-                break (header, index + 4, length);
-            }
-        };
-        while bytes.len() < body_start + length {
-            let mut chunk = [0; 4096];
-            let n = socket.read(&mut chunk).await.unwrap();
-            assert!(n > 0);
-            bytes.extend_from_slice(&chunk[..n]);
-        }
-        let request = serde_json::from_slice(&bytes[body_start..body_start + length]).unwrap();
-        let response = format!(
-            "HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len() + missing_bytes
-        );
-        socket.write_all(response.as_bytes()).await.unwrap();
-        (header.to_ascii_lowercase(), request)
-    });
+    let task = tokio::spawn(async move { serve(&listener, status, &body, missing_bytes).await });
     (endpoint, task)
+}
+
+async fn serve(
+    listener: &tokio::net::TcpListener,
+    status: u16,
+    body: &str,
+    missing_bytes: usize,
+) -> (String, Value) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut bytes = Vec::new();
+    let (header, body_start, length) = loop {
+        let mut chunk = [0; 4096];
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0);
+        bytes.extend_from_slice(&chunk[..n]);
+        if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header = String::from_utf8(bytes[..index].to_vec()).unwrap();
+            let length = header
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().unwrap())
+                })
+                .unwrap();
+            break (header, index + 4, length);
+        }
+    };
+    while bytes.len() < body_start + length {
+        let mut chunk = [0; 4096];
+        let n = socket.read(&mut chunk).await.unwrap();
+        assert!(n > 0);
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    let request = serde_json::from_slice(&bytes[body_start..body_start + length]).unwrap();
+    let response = format!(
+        "HTTP/1.1 {status} Test\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len() + missing_bytes
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+    (header.to_ascii_lowercase(), request)
 }
 
 fn sse() -> String {
@@ -176,4 +184,128 @@ async fn truncated_sse_preserves_transport_cause() {
     server.await.unwrap();
     assert!(error.chain().any(|e| e.is::<reqwest::Error>()), "{error:#}");
     assert!(!format!("{error:#}").contains("Stream error: Stream error"));
+}
+
+const PLAN_REJECTION: &str = r#"{"error":{"code":"model_not_in_account"}}"#;
+
+#[tokio::test]
+async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming() {
+    for oauth in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut injected = spec(oauth);
+        injected.endpoint = Some(format!(
+            "http://{}/responses",
+            listener.local_addr().unwrap()
+        ));
+        injected.model = "gpt-6.3-astra".into();
+        injected.allow_model_fallback = oauth;
+        let provider = TenantOpenAIProvider::new(injected).unwrap();
+        provider.set_reasoning_effort("persistent").unwrap();
+        let server = tokio::spawn(async move {
+            let rejection = if oauth {
+                PLAN_REJECTION
+            } else {
+                r#"{"detail":"Unsupported tool type: clock"}"#
+            };
+            let first = serve(&listener, 400, rejection, 0).await;
+            let second = serve(&listener, 200, &sse(), 0).await;
+            (first, second)
+        });
+        let events: Vec<_> = provider
+            .complete(&[ChatMessage::user("hello")], &[], "system", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+        let ((first_headers, first), (second_headers, second)) = server.await.unwrap();
+        for headers in [first_headers, second_headers] {
+            assert!(headers.contains("authorization: bearer injected-token"));
+            assert_eq!(
+                headers.contains("chatgpt-account-id: injected-account"),
+                oauth
+            );
+        }
+        assert_eq!(first["model"], "gpt-6.3-astra");
+        assert_eq!(second["model"], provider.model());
+        if oauth {
+            assert_eq!(first["reasoning"]["effort"], "disabled");
+            assert_eq!(provider.model(), CHATGPT_PLAN_FALLBACK_MODELS[0]);
+            assert_eq!(second["instructions"], "system");
+            assert!(!second["input"].to_string().contains("persistent_mode"));
+            assert_ne!(second["reasoning"]["effort"], "disabled");
+        } else {
+            assert_eq!(second["model"], first["model"]);
+            assert!(
+                first["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool["type"] == "clock")
+            );
+            assert!(
+                second["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|tool| tool["type"] != "clock")
+            );
+            assert_eq!(second["reasoning"]["effort"], "max");
+        }
+    }
+}
+
+#[tokio::test]
+async fn tenant_plan_fallback_never_overrides_pins_auth_or_stream_output() {
+    let sse_error = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+        "data: {\"type\":\"error\",\"error\":{\"message\":\"server_error model_not_in_account\"}}\n\n"
+    );
+    for (oauth, allow, status, body) in [
+        (true, false, 400, PLAN_REJECTION),
+        (false, true, 400, PLAN_REJECTION),
+        (true, true, 401, PLAN_REJECTION),
+        (true, true, 429, PLAN_REJECTION),
+        (true, true, 503, PLAN_REJECTION),
+        (
+            true,
+            true,
+            400,
+            "model_not_in_account: unable to verify access right now",
+        ),
+        (true, true, 200, sse_error),
+    ] {
+        let (endpoint, server) = mock(status, body.into()).await;
+        let mut injected = spec(oauth);
+        injected.allow_model_fallback = allow;
+        injected.endpoint = Some(endpoint);
+        let provider = TenantOpenAIProvider::new(injected).unwrap();
+        let events: Vec<_> = provider
+            .complete(&[], &[], "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(provider.model(), "gpt-tenant-future-model");
+        assert_eq!(server.await.unwrap().1["model"], provider.model());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    Ok(StreamEvent::ConnectionPhase {
+                        phase: jcode_message_types::ConnectionPhase::SendingRequest
+                    })
+                ))
+                .count(),
+            1,
+            "{events:?}"
+        );
+        assert!(events.iter().any(Result::is_err), "{events:?}");
+        if status == 200 {
+            assert!(events.iter().any(
+                |event| matches!(event, Ok(StreamEvent::TextDelta(text)) if text == "partial")
+            ));
+        }
+    }
 }

@@ -701,7 +701,10 @@ impl Provider for OpenAIProvider {
                             last_error = Some(error);
                             continue;
                         }
-                        Err(OpenAIStreamFailure::Other(error)) => {
+                        Err(
+                            OpenAIStreamFailure::Other(error)
+                            | OpenAIStreamFailure::TenantPlanRejected(error),
+                        ) => {
                             let overload_notice = retry_diagnostics.record(&format!("{error:#}"));
                             let elapsed_ms = attempt_started.elapsed().as_millis();
                             // Full anyhow chain ({:#}) so a send-level transport
