@@ -339,7 +339,17 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
             .get("timeout_minutes")
             .is_none()
     );
-    child.execute("todo",json!({"intent":"finish lane", "update":[{"name":first,"status":"completed","completion_confidence":"verified"}]}),call(worker)).await?;
+    child
+        .execute(
+            "todo",
+            json!({
+                "intent":"finish lane",
+                "update":[{"name":first,"status":"completed","completion_confidence":"verified"}],
+                "future_work":[]
+            }),
+            call(worker),
+        )
+        .await?;
     wait(3).await?;
     let todos = crate::todo::load_todos(root)?;
     assert_eq!(todos[0].status, "completed");
