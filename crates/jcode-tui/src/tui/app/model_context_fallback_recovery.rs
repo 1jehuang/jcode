@@ -2,10 +2,28 @@
 
 use super::*;
 
+// Older daemons append transport details, including private session URLs.
+// Match only result transport failures, not uncertain tool receipts.
+fn hosted_result_unconfirmed(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    !lower.contains("tool outcome unknown")
+        && lower
+            .split_once(crate::network_retry::HostedTurnStop::Unknown.marker())
+            .is_some_and(|(_, detail)| {
+                let detail = detail.trim_start();
+                detail.starts_with("could not verify original turn result")
+                    || detail.starts_with("turn stream interrupted")
+                    || detail.starts_with("turn stream ended without a result")
+            })
+}
+
 impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if hosted_result_unconfirmed(reason) {
+            return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
+        }
         let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
         let compact = reason.find('{').and_then(|start| {
             let mut values = serde_json::Deserializer::from_str(&reason[start..])
@@ -31,6 +49,7 @@ impl App {
     pub(in super::super) fn stop_hosted_resend(
         &mut self,
         stop: Option<crate::network_retry::HostedTurnStop>,
+        cause: &str,
     ) {
         use crate::network_retry::HostedTurnStop::*;
         self.cancel_pending_provider_failover("Automatic resend stopped");
@@ -52,6 +71,8 @@ impl App {
             Some(RetryBudget) => {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }
+            // The compact error already includes the resend warning.
+            Some(Unknown) if hosted_result_unconfirmed(cause) => return,
             Some(Unknown) => {
                 "The action may still be running or may have completed. Check the session and verify its effects before resending. Nothing was retried automatically."
             }

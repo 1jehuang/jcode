@@ -1275,7 +1275,7 @@ impl App {
             self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
                 &error,
             )));
-            self.stop_hosted_resend(Some(stop));
+            self.stop_hosted_resend(Some(stop), &error);
             return;
         }
         self.refresh_openai_usage_after_quota_error(&error);

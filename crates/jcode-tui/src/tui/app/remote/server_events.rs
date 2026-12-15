@@ -1209,7 +1209,7 @@ fn handle_server_event_inner(
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
             if hosted_stop.is_some() || missing_login {
-                app.stop_hosted_resend(hosted_stop);
+                app.stop_hosted_resend(hosted_stop, &message);
                 return false;
             }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
