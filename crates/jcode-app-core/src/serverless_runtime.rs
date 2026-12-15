@@ -636,6 +636,10 @@ impl ByokTenantProvider {
 
 #[async_trait::async_trait]
 impl Provider for ByokTenantProvider {
+    fn supports_video_input(&self) -> bool {
+        self.provider_name == "openai" && crate::message::video::astra(&self.model())
+    }
+
     // The gateway owns the native tool loop and sees its full history. The
     // submitting relay only sees final answers and cannot compact these rounds.
     fn supports_compaction(&self) -> bool {

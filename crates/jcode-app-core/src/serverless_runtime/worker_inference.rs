@@ -54,6 +54,12 @@ impl WorkerInference {
 
 #[async_trait::async_trait]
 impl Provider for WorkerInference {
+    // A transparent relay. The submitting client checks the bound provider
+    // both before dispatch and when the reverse inference request arrives.
+    fn supports_video_input(&self) -> bool {
+        true
+    }
+
     async fn complete(
         &self,
         messages: &[crate::message::Message],

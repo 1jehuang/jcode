@@ -407,6 +407,15 @@ impl ServerlessGatewayProvider {
 
 #[async_trait::async_trait]
 impl crate::provider::Provider for ServerlessGatewayProvider {
+    fn supports_video_input(&self) -> bool {
+        if let Some(local) = &self.inference {
+            return local.supports_video_input();
+        }
+        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        selection.provider == "openai"
+            && selection.route.as_ref().is_none_or(|route| crate::message::video::astra(&route.model))
+    }
+
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
