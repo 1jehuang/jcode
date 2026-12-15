@@ -260,6 +260,8 @@ mod tests {
 
     #[tokio::test]
     async fn live_replay_keeps_current_turn_processing_after_history() {
+        let reminder = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
+        let summary = crate::todo::auto_poke_display_summary(reminder).unwrap();
         let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
             "live_test".into(),
             None,
@@ -268,9 +270,15 @@ mod tests {
         app.set_replay_facts(ReplayFacts {
             live_progress: Some(LiveTurnProgress {
                 text: "partial".into(),
-                events: vec![L::Text {
-                    text: "partial".into(),
-                }],
+                events: vec![
+                    L::Interleaved {
+                        content: reminder.into(),
+                        client_ids: vec![],
+                    },
+                    L::Text {
+                        text: "partial".into(),
+                    },
+                ],
                 ..Default::default()
             }),
             turn_started_at: Some(chrono::Utc::now().timestamp() as u64 - 30),
@@ -305,7 +313,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(
-            screen.contains("hello") && screen.contains("partial"),
+            screen.contains("hello") && screen.contains(summary) && screen.contains("partial"),
             "{screen}"
         );
         assert!(screen.chars().any(|c| ('⠁'..='⣿').contains(&c)), "{screen}");
@@ -317,13 +325,23 @@ mod tests {
             "created_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T10:01:00Z",
             "messages": [
                 {"id":"msg_00000","role":"user","content":[{"type":"text","text":"hello"}]},
-                {"id":"msg_00001","role":"assistant","content":[{"type":"text","text":"finished"}]}
+                {"id":"msg_00001","role":"user","content":[{"type":"text","text":reminder}]},
+                {"id":"msg_00002","role":"assistant","content":[{"type":"text","text":"finished"}]}
             ]
         });
         std::fs::write(&path, snapshot.to_string()).unwrap();
         assert!(refresh(&mut app, &path));
         assert!(!app.is_processing);
         assert!(matches!(app.status, ProcessingStatus::Idle));
+        let rows = app.display_messages();
+        assert_eq!(rows.iter().filter(|m| m.role == "user").count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|m| m.role == "system" && m.content == summary)
+                .count(),
+            1
+        );
+        assert!(!rows.iter().any(|m| m.content.contains(reminder)));
         assert_eq!(
             app.display_messages
                 .iter()

@@ -465,13 +465,11 @@ pub(super) fn apply_replay_event(
 ) {
     match replay_event {
         ReplayEvent::UserMessage { text } => {
-            app.push_display_message(DisplayMessage {
-                role: "user".to_string(),
-                content: text.clone(),
-                tool_calls: vec![],
-                duration_secs: None,
-                title: None,
-                tool_data: None,
+            // Timelines carry the provider role, not the stored display role.
+            // Keep synthetic reminders consistent with live chat and resume.
+            app.push_display_message(match crate::todo::auto_poke_display_summary(text) {
+                Some(summary) => DisplayMessage::system(summary),
+                None => DisplayMessage::user(text),
             });
         }
         ReplayEvent::StartProcessing => {
