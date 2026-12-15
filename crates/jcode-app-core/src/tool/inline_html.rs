@@ -4,8 +4,8 @@ use anyhow::{Result, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-pub(crate) const NAME: &str = "inline_html";
-const MAX_BYTES: usize = 256 * 1024;
+pub(crate) use jcode_harness_api::inline_html::NAME;
+use jcode_harness_api::inline_html::{Document, MAX_BYTES, RECEIPT};
 
 pub(crate) fn advertised(client: Option<&str>) -> bool {
     client.is_some_and(|name| name.split('/').any(|part| part == "inline_html_v1"))
@@ -53,17 +53,9 @@ impl Tool for InlineHtml {
             enabled(&ctx.session_id),
             "Client does not support inline previews"
         );
-        for key in ["title", "html"] {
-            ensure!(
-                input[key].as_str().is_some_and(|s| !s.trim().is_empty()),
-                "{key} must be a nonempty string"
-            );
-        }
-        ensure!(
-            input["html"].as_str().unwrap().len() <= MAX_BYTES,
-            "html exceeds 256 KiB"
-        );
-        Ok(ToolOutput::new("Interactive preview ready."))
+        let document: Document = serde_json::from_value(input)?;
+        document.validate().map_err(anyhow::Error::msg)?;
+        Ok(ToolOutput::new(RECEIPT))
     }
 }
 
