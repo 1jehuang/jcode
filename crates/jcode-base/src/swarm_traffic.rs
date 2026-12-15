@@ -7,8 +7,9 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-const LIMIT: usize = 256;
-const TTL: Duration = Duration::from_secs(5);
+const LIMIT: usize = 1024;
+const TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const LIVE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Flight {
@@ -77,17 +78,36 @@ pub fn record(from: &str, to: &str, report: bool, message: &str) {
     }
 }
 
-fn snapshot(path: &Path, now: SystemTime) -> io::Result<Vec<Flight>> {
+fn snapshot(path: &Path, now: SystemTime, age: Duration) -> io::Result<Vec<(SystemTime, Flight)>> {
     let file = File::open(path)?;
     file.try_lock_shared().map_err(io::Error::from)?;
-    Ok(load(&file, now)?.into_iter().map(|e| e.flight).collect())
+    Ok(load(&file, now)?
+        .into_iter()
+        .filter(|e| now.duration_since(e.at).is_ok_and(|elapsed| elapsed <= age))
+        .map(|e| (e.at, e.flight))
+        .collect())
+}
+
+/// Load a bounded history on panel open, then only the live tail on subsequent polls.
+pub fn deliveries(include_history: bool) -> Vec<(SystemTime, Flight)> {
+    crate::storage::jcode_dir()
+        .ok()
+        .and_then(|home| {
+            snapshot(
+                &home.join("swarm-traffic.json"),
+                SystemTime::now(),
+                if include_history { TTL } else { LIVE },
+            )
+            .ok()
+        })
+        .unwrap_or_default()
 }
 
 pub fn recent() -> Vec<Flight> {
-    crate::storage::jcode_dir()
-        .ok()
-        .and_then(|home| snapshot(&home.join("swarm-traffic.json"), SystemTime::now()).ok())
-        .unwrap_or_default()
+    deliveries(false)
+        .into_iter()
+        .map(|(_, flight)| flight)
+        .collect()
 }
 
 #[test]
@@ -99,16 +119,20 @@ fn swarm_traffic_round_trip() {
     append(&path, "a", "b", false, 12).unwrap();
     append(&path, "b", "a", true, 2048).unwrap();
     let now = SystemTime::now();
-    let all = snapshot(&path, now).unwrap();
-    assert_eq!(all, snapshot(&path, now).unwrap());
+    let all = snapshot(&path, now, TTL).unwrap();
+    assert_eq!(all, snapshot(&path, now, TTL).unwrap());
     assert_eq!(all.len(), 3);
+    let later = now + LIVE + Duration::from_secs(1);
+    assert!(snapshot(&path, later, LIVE).unwrap().is_empty());
+    assert_eq!(snapshot(&path, later, TTL).unwrap(), all);
+    let all: Vec<_> = all.into_iter().map(|(_, f)| f).collect();
     assert_eq!(all[0].estimated_tokens, Some(12));
     assert_eq!(all[2].estimated_tokens, Some(2048));
     assert_ne!(all[0].id, all[1].id);
     assert!(!all[0].report && all[2].report);
     assert_eq!((all[2].from.as_str(), all[2].to.as_str()), ("b", "a"));
     assert!(
-        snapshot(&path, now + TTL + Duration::from_secs(1))
+        snapshot(&path, now + TTL + Duration::from_secs(1), TTL)
             .unwrap()
             .is_empty()
     );
@@ -132,8 +156,8 @@ fn swarm_traffic_evicts_oldest() {
         .collect();
     std::fs::write(&path, serde_json::to_vec(&entries).unwrap()).unwrap();
     append(&path, "b", "a", true, 2048).unwrap();
-    let all = snapshot(&path, SystemTime::now()).unwrap();
+    let all = snapshot(&path, SystemTime::now(), TTL).unwrap();
     assert_eq!(all.len(), LIMIT);
-    assert_eq!(all[0].id, "1");
-    assert!(all.last().unwrap().report);
+    assert_eq!(all[0].1.id, "1");
+    assert!(all.last().unwrap().1.report);
 }
