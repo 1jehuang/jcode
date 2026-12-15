@@ -169,6 +169,18 @@ impl OpenAIProvider {
         } else {
             instructions
         };
+        // Persistent is a Jcode mode, never a wire effort, even during model switches.
+        let reasoning = if persistent && is_chatgpt_mode {
+            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
+            // "disabled". The ChatGPT gateway rejects a hosted clock.
+            Some(openai_stream_runtime::reasoning_payload("disabled"))
+        } else if persistent {
+            persistent_reasoning::configure(input.to_mut(), &mut tools)
+        } else {
+            reasoning_effort
+                .filter(|e| *e != "persistent")
+                .map(openai_stream_runtime::reasoning_payload)
+        };
         // Move the input and tool arrays directly into the envelope. json!
         // would serialize owned Values and clone the entire history.
         let mut request = Value::Object(
@@ -195,15 +207,8 @@ impl OpenAIProvider {
             request["max_output_tokens"] = serde_json::json!(max_output_tokens);
         }
 
-        // Persistent is a Jcode mode, never a wire effort, even during model switches.
-        if persistent && is_chatgpt_mode {
-            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
-            // "disabled". The ChatGPT gateway rejects a hosted clock.
-            request["reasoning"] = openai_stream_runtime::reasoning_payload("disabled");
-        } else if persistent {
-            persistent_reasoning::configure(&mut request);
-        } else if let Some(effort) = reasoning_effort.filter(|e| *e != "persistent") {
-            request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
+        if let Some(reasoning) = reasoning {
+            request["reasoning"] = reasoning;
         }
 
         // The provider filters against the actual request model before building.

@@ -12,12 +12,11 @@ pub(super) fn supported(model: &str, effort: Option<&str>) -> bool {
 /// must move together into one configuration_update after the new input.
 /// With store=false, reconstruct that update immediately before its recorded
 /// deadline on subsequent requests, never after each new tool result.
-pub(super) fn configure(request: &mut Value) {
+/// Return the envelope's reasoning field only for a fresh conversation.
+pub(super) fn configure(input: &mut Vec<Value>, tools: &mut Vec<Value>) -> Option<Value> {
     let reasoning = json!({"experimental":{"persistent":{"deadline":"24h"}}});
     let clock = json!({"type":"clock"});
-    let tools = request["tools"].as_array_mut().expect("Responses tools");
     tools.retain(|tool| tool["type"] != "function" || tool["name"] != "clock");
-    let input = request["input"].as_array_mut().expect("Responses input");
     let boundary = input
         .iter()
         .position(|item| item["type"] == "reasoning_deadline")
@@ -44,12 +43,10 @@ pub(super) fn configure(request: &mut Value) {
                 "tools":{"add":[{"definition":clock}]}
             }),
         );
+        None
     } else {
-        request["tools"]
-            .as_array_mut()
-            .expect("Responses tools")
-            .push(clock);
-        request["reasoning"] = reasoning;
+        tools.push(clock);
+        Some(reasoning)
     }
 }
 

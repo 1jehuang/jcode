@@ -31,7 +31,13 @@ struct Entry {
 fn load(file: &File, now: SystemTime) -> io::Result<Vec<Entry>> {
     let mut data = Vec::new();
     file.take(1024 * 1024).read_to_end(&mut data)?;
-    let mut entries: Vec<Entry> = serde_json::from_slice(&data).unwrap_or_default();
+    // A new feed starts empty. A corrupt feed is disposable, not a delivery failure.
+    let Ok(mut entries) = serde_json::from_slice::<Vec<Entry>>(&data) else {
+        if !data.is_empty() {
+            crate::logging::debug("Ignoring invalid swarm traffic metadata");
+        }
+        return Ok(Vec::new());
+    };
     entries.retain(|e| now.duration_since(e.at).is_ok_and(|age| age <= TTL));
     Ok(entries)
 }
@@ -73,7 +79,10 @@ pub fn record(from: &str, to: &str, report: bool, message: &str) {
     ) {
         let (from, to) = (from.to_owned(), to.to_owned());
         runtime.spawn_blocking(move || {
-            let _ = append(&home.join("swarm-traffic.json"), &from, &to, report, tokens);
+            if let Err(error) = append(&home.join("swarm-traffic.json"), &from, &to, report, tokens)
+            {
+                crate::logging::debug(&format!("Cannot append swarm traffic metadata: {error}"));
+            }
         });
     }
 }
@@ -90,17 +99,21 @@ fn snapshot(path: &Path, now: SystemTime, age: Duration) -> io::Result<Vec<(Syst
 
 /// Load a bounded history on panel open, then only the live tail on subsequent polls.
 pub fn deliveries(include_history: bool) -> Vec<(SystemTime, Flight)> {
-    crate::storage::jcode_dir()
-        .ok()
-        .and_then(|home| {
-            snapshot(
-                &home.join("swarm-traffic.json"),
-                SystemTime::now(),
-                if include_history { TTL } else { LIVE },
-            )
-            .ok()
-        })
-        .unwrap_or_default()
+    let Ok(home) = crate::storage::jcode_dir() else {
+        crate::logging::debug("Swarm traffic storage unavailable");
+        return Vec::new();
+    };
+    let age = if include_history { TTL } else { LIVE };
+    snapshot(&home.join("swarm-traffic.json"), SystemTime::now(), age).unwrap_or_else(|error| {
+        // The feed may not exist yet, or another server may be appending to it.
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::WouldBlock
+        ) {
+            crate::logging::debug(&format!("Cannot read swarm traffic metadata: {error}"));
+        }
+        Vec::new()
+    })
 }
 
 pub fn recent() -> Vec<Flight> {
@@ -111,36 +124,33 @@ pub fn recent() -> Vec<Flight> {
 }
 
 #[test]
-fn swarm_traffic_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
+fn swarm_traffic_round_trip() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
     let path = dir.path().join("feed");
-    std::fs::write(&path, "broken").unwrap();
-    append(&path, "a", "b", false, 12).unwrap();
-    append(&path, "a", "b", false, 12).unwrap();
-    append(&path, "b", "a", true, 2048).unwrap();
+    std::fs::write(&path, "broken")?;
+    append(&path, "a", "b", false, 12)?;
+    append(&path, "a", "b", false, 12)?;
+    append(&path, "b", "a", true, 2048)?;
     let now = SystemTime::now();
-    let all = snapshot(&path, now, TTL).unwrap();
-    assert_eq!(all, snapshot(&path, now, TTL).unwrap());
+    let all = snapshot(&path, now, TTL)?;
+    assert_eq!(all, snapshot(&path, now, TTL)?);
     assert_eq!(all.len(), 3);
     let later = now + LIVE + Duration::from_secs(1);
-    assert!(snapshot(&path, later, LIVE).unwrap().is_empty());
-    assert_eq!(snapshot(&path, later, TTL).unwrap(), all);
+    assert!(snapshot(&path, later, LIVE)?.is_empty());
+    assert_eq!(snapshot(&path, later, TTL)?, all);
     let all: Vec<_> = all.into_iter().map(|(_, f)| f).collect();
     assert_eq!(all[0].estimated_tokens, Some(12));
     assert_eq!(all[2].estimated_tokens, Some(2048));
     assert_ne!(all[0].id, all[1].id);
     assert!(!all[0].report && all[2].report);
     assert_eq!((all[2].from.as_str(), all[2].to.as_str()), ("b", "a"));
-    assert!(
-        snapshot(&path, now + TTL + Duration::from_secs(1), TTL)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(snapshot(&path, now + TTL + Duration::from_secs(1), TTL)?.is_empty());
+    Ok(())
 }
 
 #[test]
-fn swarm_traffic_evicts_oldest() {
-    let dir = tempfile::tempdir().unwrap();
+fn swarm_traffic_evicts_oldest() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
     let path = dir.path().join("feed");
     let entries: Vec<_> = (0..LIMIT)
         .map(|i| Entry {
@@ -154,10 +164,11 @@ fn swarm_traffic_evicts_oldest() {
             },
         })
         .collect();
-    std::fs::write(&path, serde_json::to_vec(&entries).unwrap()).unwrap();
-    append(&path, "b", "a", true, 2048).unwrap();
-    let all = snapshot(&path, SystemTime::now(), TTL).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&entries)?)?;
+    append(&path, "b", "a", true, 2048)?;
+    let all = snapshot(&path, SystemTime::now(), TTL)?;
     assert_eq!(all.len(), LIMIT);
     assert_eq!(all[0].1.id, "1");
-    assert!(all.last().unwrap().1.report);
+    assert!(all.last().is_some_and(|(_, flight)| flight.report));
+    Ok(())
 }
