@@ -31,6 +31,9 @@ const PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE: &str = "[automated todo asses
 /// plan. Some models (notably Claude) rarely reach for the todo tool unprompted.
 pub const TODO_ADOPTION_NUDGE_MESSAGE: &str = "[auto] This session has no todo plan yet. Use the todo tool now to record the user's intent and a plan, then keep it current as you continue the work. Do not reply or wait for the user.";
 
+/// A prompt to reassess the remaining work, not an instruction to spawn.
+pub const SWARM_PARALLELISM_NUDGE_MESSAGE: &str = "[auto] Can any remaining work run in parallel? If it would save time, balance independent tasks between yourself and swarm workers. Avoid duplicating work and keep dependent steps sequential.";
+
 /// Tool calls a session may make before the todo adoption nudge fires.
 pub const TODO_ADOPTION_NUDGE_AFTER_TOOL_CALLS: usize = 3;
 
@@ -979,6 +982,7 @@ pub fn is_auto_poke_message(message: &str) -> bool {
         || trimmed.starts_with(PRE_COMPACT_TODO_LONG_SESSION_REVIEW_MESSAGE)
         || trimmed.starts_with(PRE_BUDGET_TODO_LONG_SESSION_REVIEW_MESSAGE)
         || trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE)
+        || trimmed.starts_with(SWARM_PARALLELISM_NUDGE_MESSAGE)
 }
 
 /// Short, user-facing stand-in for a synthetic auto-poke/gate continuation.
@@ -1030,6 +1034,9 @@ pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
     }
     if trimmed.starts_with(TODO_ADOPTION_NUDGE_MESSAGE) {
         return Some("📝 Todo reminder: asked the agent to start a plan");
+    }
+    if trimmed.starts_with(SWARM_PARALLELISM_NUDGE_MESSAGE) {
+        return Some("Swarm reminder: can workers tackle some tasks in parallel?");
     }
     if trimmed.starts_with(TODO_OWNERSHIP_CONTINUATION_MESSAGE)
         || trimmed.starts_with(PRE_COMPACT_TODO_OWNERSHIP_CONTINUATION_MESSAGE)
