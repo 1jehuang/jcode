@@ -100,9 +100,12 @@ impl App {
         {
             self.pending_soft_interrupt_requests.remove(index);
         }
-        request_id
-            .map(|id| self.take_pending_soft_interrupt_images(id))
-            .unwrap_or_default()
+        match request_id {
+            Some(id) => self.take_pending_soft_interrupt_images(id),
+            // Reloaded text-only interrupts have no request ID. Never borrow
+            // attachments from a later request with the same prompt.
+            None => Vec::new(),
+        }
     }
 
     /// Server caller ids for every pending soft interrupt, or `None` when any

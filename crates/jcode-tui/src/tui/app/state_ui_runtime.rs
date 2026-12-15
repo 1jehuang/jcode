@@ -488,13 +488,12 @@ impl App {
 
     pub(super) fn toggle_input_stash(&mut self) {
         let stash = !self.input.is_empty();
-        let notice = match (self.stashed_input.is_some(), stash) {
-            (false, false) => return,
-            (true, false) => "📋 Input restored from stash",
-            (true, true) => "📋 Swapped input with stash",
-            (false, true) => "📋 Input stashed",
+        let (mut draft, notice) = match (self.stashed_input.take(), stash) {
+            (None, false) => return,
+            (Some(draft), false) => (draft, "📋 Input restored from stash"),
+            (Some(draft), true) => (draft, "📋 Swapped input with stash"),
+            (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
         };
-        let mut draft = self.stashed_input.take().unwrap_or_default();
         draft.swap(self);
         self.stashed_input = stash.then_some(draft);
         self.reset_tab_completion();
