@@ -78,6 +78,24 @@ pub(super) struct PreparedInput {
     pub images: Vec<(String, String)>,
 }
 
+impl PreparedInput {
+    /// The composer keeps sparse slots for undo, but a failed submission only
+    /// has the compact payload list. Restore the matching wire text if a slot
+    /// moved, otherwise preserve the original spelling and slash commands.
+    pub(super) fn recovery_text(&self) -> &str {
+        if self.raw_input != self.expanded
+            && self.images.iter().enumerate().any(|(i, (mime, _))| {
+                let marker = attachment::marker(mime, i + 1);
+                !self.raw_input.contains(&marker) && self.expanded.contains(&marker)
+            })
+        {
+            &self.expanded
+        } else {
+            &self.raw_input
+        }
+    }
+}
+
 // Roughly 500k English words at ~6 bytes/word including spaces. This is still
 // low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
@@ -1982,7 +2000,7 @@ pub(super) fn route_prompt_to_new_session_local(app: &mut App) -> bool {
 
     app.route_next_prompt_to_new_session = false;
     let prepared = take_prepared_input(app);
-    let restored_raw = prepared.raw_input.clone();
+    let restored_raw = prepared.recovery_text().to_owned();
     let restored_images = prepared.images.clone();
     match commands::launch_prompt_in_new_session_local(app, prepared.expanded, prepared.images) {
         Ok(_) => true,
@@ -3972,7 +3990,7 @@ impl App {
         // while editing, but sent turns should show the actual pasted content.
         // Remember the typed prompt so we can restore it to the input box if this
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
-        self.last_submitted_input = Some(raw_input.clone());
+        self.last_submitted_input = Some(self.compact_attachment_markers(raw_input));
         self.restored_failed_input = None;
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;

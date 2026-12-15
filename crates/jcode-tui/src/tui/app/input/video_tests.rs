@@ -284,6 +284,32 @@ fn video_interleave_recall_and_reload_keep_mixed_payloads() {
 }
 
 #[test]
+fn video_failed_remote_send_restores_compact_slots_without_duplicate_markers() {
+    with_local_env(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.pending_images = vec![("image/png".into(), "still".into()), clip()];
+        app.set_input_for_test("watch [video 2]");
+        app.sync_model_picker_preview_from_input();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = RemoteConnection::dummy();
+        remote.mark_history_loaded();
+        drop(remote.take_dummy_peer());
+        rt.block_on(remote::handle_remote_key(
+            &mut app,
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            &mut remote,
+        ))
+        .unwrap();
+        assert_eq!(app.input, "watch [video 1]");
+        app.sync_model_picker_preview_from_input();
+        assert_eq!(app.pending_images, [clip()]);
+    });
+}
+
+#[test]
 fn video_failover_remaps_markers_without_crossing_types() {
     let mut app = create_test_app();
     let image = ("image/png".to_string(), "still".to_string());
