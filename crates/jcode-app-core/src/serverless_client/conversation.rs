@@ -142,8 +142,7 @@ mod tests {
         use jcode_serverless::gateway::{
             CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_VIDEO_INPUT_V1,
         };
-        let mut health =
-            serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1]});
+        let health = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1]});
         let msg = Message::user_with_images("watch", vec![("video/mp4".into(), "clip".into())]);
         let (_, mut context) = prepare_turn(&[msg], "").unwrap();
         assert!(
@@ -157,9 +156,8 @@ mod tests {
             .push(context.current_message.take().unwrap());
         context.current_message = Some(serde_json::to_value(Message::user("next")).unwrap());
         assert!(check_context_support(&health, Some(&context), false).is_err());
-        health["capabilities"][2] = CAP_VIDEO_INPUT_V1.into();
-        check_context_support(&health, Some(&context), false).unwrap();
-        health["capabilities"][2] = "other".into();
+        let upgraded = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1, CAP_VIDEO_INPUT_V1]});
+        check_context_support(&upgraded, Some(&context), false).unwrap();
         context.history.clear();
         check_context_support(&health, Some(&context), false).unwrap();
     }
