@@ -1263,6 +1263,16 @@ impl App {
             &available_efforts,
         );
         if current_signature != pending.signature {
+            // A project filter edit can invalidate the build without scheduling
+            // a replacement. Don't leave an open picker on its loading row.
+            if self
+                .inline_interactive_state
+                .as_ref()
+                .is_some_and(picker_is_runtime_model_picker)
+            {
+                self.open_model_picker_preserving_input();
+                return true;
+            }
             return false;
         }
 

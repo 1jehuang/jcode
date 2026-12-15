@@ -155,7 +155,7 @@ fn project_model_picker_ssh_ignores_client_project_and_global_filter() {
 }
 
 #[test]
-fn project_model_picker_discards_inflight_build_after_filter_edit() {
+fn project_model_picker_reloads_inflight_build_after_filter_edit() {
     with_project_picker_home(|| {
         let dir = tempfile::tempdir().unwrap();
         write_project_picker_filter(dir.path(), "['openrouter']");
@@ -169,13 +169,6 @@ fn project_model_picker_discards_inflight_build_after_filter_edit() {
         app.open_model_picker();
         assert!(app.pending_model_picker_load.is_some());
         write_project_picker_filter(dir.path(), "['anthropic']");
-        wait_for_model_picker_load(&mut app);
-        assert!(
-            app.model_picker_cache.is_none(),
-            "stale background build must not seed cache"
-        );
-
-        app.open_model_picker();
         wait_for_model_picker_load(&mut app);
         assert!(project_picker_has(&app, "claude-test-project"));
         assert!(!project_picker_has(&app, "deepseek/project-0"));
