@@ -557,44 +557,6 @@ impl App {
             self.provider.active_oauth_account_email()
         }
     }
-
-    /// Masked email of the OAuth account this session's requests use. Comes
-    /// from the session's own credential, never the global active login.
-    fn widget_account_hint(&self, provider: WidgetProviderKind) -> Option<String> {
-        if crate::tui::is_ssh_remote() {
-            return None;
-        }
-        let email = if self.is_remote {
-            self.remote_provider_oauth_email
-                .as_ref()
-                .map(|email| email.as_str().to_string())
-        } else if provider == WidgetProviderKind::OpenAI {
-            // Same lookup the local OpenAI usage path already performs.
-            self.openai_widget_account_email()
-        } else {
-            None
-        };
-        email
-            .filter(|email| !email.trim().is_empty())
-            .map(|email| crate::tui::app::helpers::mask_email(&email))
-    }
-
-    fn widget_usage_info(
-        &self,
-        route: WidgetRouteInfo,
-        auth_method: crate::tui::info_widget::AuthMethod,
-    ) -> Option<crate::tui::info_widget::UsageInfo> {
-        let mut info = self.widget_usage_info_inner(route, auth_method)?;
-        if matches!(
-            info.provider,
-            crate::tui::info_widget::UsageProvider::OpenAI
-                | crate::tui::info_widget::UsageProvider::Anthropic
-        ) && let Some(hint) = self.widget_account_hint(route.provider)
-        {
-            info.account_hint = Some(hint);
-        }
-        Some(info)
-    }
 }
 
 impl crate::tui::TuiState for App {

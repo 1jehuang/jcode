@@ -2,12 +2,16 @@
 use super::*;
 #[path = "account_router_inventory.rs"]
 mod inventory;
+#[path = "account_router_limits.rs"]
+pub(in crate::tui) mod limits;
 pub(super) use inventory::fit_account_row;
 use inventory::inventory_lines;
 use inventory::load_inventory;
 #[cfg(test)]
 use inventory::remaining_bars;
 use inventory::remote_inventory_lines;
+#[cfg(test)]
+pub(crate) use inventory::set_test_logins;
 
 use crate::auth::account_pool::{AccountPool, OAuthLogin, account_key};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,16 +20,20 @@ use std::time::{Duration, Instant};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn generation() -> u64 {
+pub(in crate::tui::ui) fn generation() -> u64 {
+    if crate::tui::is_ssh_remote() {
+        return 0;
+    }
     let _ = cached_inventory();
     GENERATION.load(Ordering::Acquire)
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default, PartialEq)]
 struct Inventory {
     logins: Vec<OAuthLogin>,
     pool: AccountPool,
     expired: Vec<(&'static str, String)>,
+    startup_limits: Vec<(&'static str, crate::usage::AccountUsageSnapshot)>,
     /// Antigravity quota pools from the persisted model catalog, read on the
     /// inventory worker so rendering never touches disk.
     antigravity: Option<AntigravityQuota>,
@@ -61,39 +69,6 @@ impl InventoryCache {
 
 #[cfg(test)]
 static TEST_INVENTORY: Mutex<Option<Arc<Inventory>>> = Mutex::new(None);
-
-/// Test-only fixture: render the router from these `(provider, label, email)`
-/// logins, in priority order, instead of the saved auth files.
-#[cfg(test)]
-pub(crate) fn set_test_logins(logins: &[(&'static str, &str, &str)]) {
-    let inventory = Inventory {
-        logins: logins
-            .iter()
-            .map(|(provider, label, email)| OAuthLogin {
-                provider,
-                label: (*label).into(),
-                email: Some((*email).into()),
-                active: true,
-            })
-            .collect(),
-        pool: AccountPool {
-            members: logins
-                .iter()
-                .map(|(provider, label, _)| account_key(provider, Some(label)))
-                .collect(),
-            priorities: logins
-                .iter()
-                .zip(1..)
-                .map(|((provider, label, _), priority)| {
-                    (account_key(provider, Some(label)), priority)
-                })
-                .collect(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    *TEST_INVENTORY.lock().unwrap() = Some(Arc::new(inventory));
-}
 
 fn cached_inventory() -> Arc<Inventory> {
     #[cfg(test)]
@@ -614,6 +589,7 @@ mod tests {
                 ..Default::default()
             },
             expired: vec![("openai", "old".into())],
+            startup_limits: Vec::new(),
             antigravity: None,
         }
     }
@@ -657,6 +633,7 @@ mod tests {
                 logins: original.logins.clone(),
                 pool: original.pool.clone(),
                 expired: original.expired.clone(),
+                startup_limits: original.startup_limits.clone(),
                 antigravity: original.antigravity.clone(),
             };
             legacy_copies += usize::from(legacy.logins.as_ptr() != original.logins.as_ptr());
