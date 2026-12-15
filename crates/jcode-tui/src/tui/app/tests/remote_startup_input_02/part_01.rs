@@ -1353,6 +1353,33 @@ fn test_transfer_command_queues_pause_while_processing_locally() {
 }
 
 #[test]
+fn local_prompt_fork_inherits_active_plan() {
+    with_temp_jcode_home(|| {
+        let app = create_test_app();
+        let plan = crate::todo::TodoPlan {
+            title: Some("Local fork".into()),
+            ..Default::default()
+        };
+        crate::todo::save_plan(&app.session.id, &plan).unwrap();
+        crate::todo::save_todos(
+            &app.session.id,
+            &[crate::todo::TodoItem {
+                content: "Keep this work".into(),
+                status: "in_progress".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let (child, _) = super::commands_review::clone_session_for_prompt(&app).unwrap();
+        assert_eq!(crate::todo::load_plan(&child).unwrap(), plan);
+        assert_eq!(
+            crate::todo::load_todos(&child).unwrap()[0].content,
+            "Keep this work"
+        );
+    });
+}
+
+#[test]
 fn test_create_transfer_session_from_parent_copies_todos_and_uses_compacted_context_only() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();

@@ -1004,6 +1004,13 @@ impl Session {
             .unwrap_or(&self.id)
     }
 
+    /// Finish every user fork with both the inherited transcript and its independent plan.
+    pub fn save_fork(&mut self, parent_id: &str, parent_name: &str) -> anyhow::Result<()> {
+        self.append_fork_notice(parent_id, parent_name);
+        self.save()?;
+        crate::todo::copy_fork_todo_state(parent_id, &self.id)
+    }
+
     /// Append a model-visible notice telling the agent this session is a fork
     /// of `parent_session_id`'s conversation.
     ///
@@ -1013,7 +1020,7 @@ impl Session {
     /// it owns the in-flight request, duplicating the parent's work. The
     /// notice is wrapped in `<system-reminder>` so it stays out of the visible
     /// transcript while still reaching the model on the next turn.
-    pub fn append_fork_notice(&mut self, parent_session_id: &str, parent_display_name: &str) {
+    pub(crate) fn append_fork_notice(&mut self, parent_session_id: &str, parent_display_name: &str) {
         let text = format!(
             "<system-reminder>\nThis session was forked (split) from session {parent} ({parent_id}) by the user. \
 The full conversation above is inherited from that session, but the original agent in {parent} \

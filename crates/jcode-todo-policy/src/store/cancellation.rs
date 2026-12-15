@@ -28,7 +28,7 @@ fn directory(home: &Path) -> PathBuf {
     home.join("todos").join("cancellations")
 }
 
-fn path(home: &Path, session: &str) -> io::Result<PathBuf> {
+pub fn path(home: &Path, session: &str) -> io::Result<PathBuf> {
     if !super::is_safe_session_id(session) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -353,13 +353,6 @@ pub(super) fn create_transfer_session_from_parent(
     parent: &crate::session::Session,
     compaction: Option<crate::session::StoredCompactionState>,
 ) -> anyhow::Result<(String, String)> {
-    let mut todos = crate::todo::load_todos(parent_session_id).unwrap_or_default();
-    // Background task IDs belong to the parent session. Transfer the work,
-    // not foreign dependencies, and leave the parent's durable todos intact.
-    for todo in &mut todos {
-        todo.waiting_on.clear();
-        todo.waiting_reason = None;
-    }
     let mut child = crate::session::Session::create(Some(parent_session_id.to_string()), None);
     child.messages.clear();
     child.compaction = compaction.map(std::sync::Arc::new);
@@ -377,7 +370,7 @@ pub(super) fn create_transfer_session_from_parent(
     child.status = crate::session::SessionStatus::Closed;
     child.provider_session_id = None;
     child.save()?;
-    crate::todo::save_todos(&child.id, &todos)?;
+    crate::todo::copy_fork_todo_state(parent_session_id, &child.id)?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 

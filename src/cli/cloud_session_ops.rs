@@ -59,8 +59,7 @@ pub(super) fn fork(
     child.reasoning_effort = parent.reasoning_effort.clone();
     child.context_cap = parent.context_cap;
     child.status = session::SessionStatus::Closed;
-    child.append_fork_notice(&parent_id, parent.display_name());
-    child.save()?;
+    child.save_fork(&parent_id, parent.display_name())?;
     crate::session_env::inherit_session_env(&parent_id, &child.id);
     let id = child.id.clone();
     // A failure intentionally retains the new child so its transcript is recoverable.

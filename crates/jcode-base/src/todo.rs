@@ -17,6 +17,47 @@ fn todo_state_path(session_id: &str, file: TodoFile) -> Result<PathBuf> {
     Ok(todo_file_path(&storage::jcode_dir()?, session_id, file))
 }
 
+/// Move the todo view with the conversation, but not the parent's live links.
+/// Background waits and worker assignments point at process-owned tasks and
+/// session ids that the fork cannot resume.
+pub fn copy_fork_todo_state(parent_session_id: &str, child_session_id: &str) -> anyhow::Result<()> {
+    let mut todos = load_todos(parent_session_id)?;
+    for todo in &mut todos {
+        todo.waiting_on.clear();
+        todo.waiting_reason = None;
+        todo.assigned_to = None;
+    }
+    for ((_, source), (_, dest)) in fork_sidecars(parent_session_id)?
+        .into_iter()
+        .zip(fork_sidecars(child_session_id)?)
+    {
+        if source.is_file() {
+            if let Some(dir) = dest.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::copy(source, dest)?;
+        }
+    }
+    // Publish and refresh the indexed title only once all metadata is visible.
+    save_todos(child_session_id, &todos)
+}
+
+/// Durable todo metadata for forks and cloud transport. Never copy lane links.
+pub fn fork_sidecars(session_id: &str) -> Result<[(&'static str, PathBuf); 5]> {
+    let home = storage::jcode_dir()?;
+    let path = |file| todo_file_path(&home, session_id, file);
+    Ok([
+        ("todo-plan.json", path(TodoFile::Plan)),
+        ("todo-goals.json", path(TodoFile::Goals)),
+        ("todo-review.json", path(TodoFile::ReviewState)),
+        ("todo-observations.json", path(TodoFile::GateObservations)),
+        (
+            "todo-cancellations.json",
+            store::cancellation_path(&home, session_id)?,
+        ),
+    ])
+}
+
 pub fn load_todos(session_id: &str) -> Result<Vec<TodoItem>> {
     let path = todo_path(session_id)?;
     if !path.exists() {
