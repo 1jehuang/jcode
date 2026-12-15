@@ -1,23 +1,40 @@
 //! One import, one authoritative acknowledgment. A dropped or malformed reply
 //! may follow a committed upload. It is not permission to retry the request.
+use super::vault_routes::ImportGuard;
 use super::{AuthExchangeRequest, GRANT_HEADER, HOSTED_NO_REPLAY, SecretString};
+use jcode_provider_core::VaultRoutingManifest;
 use std::collections::HashSet;
 use std::time::Duration;
 
+#[cfg(test)]
+#[path = "legacy_proxy_tests.rs"]
+mod legacy_proxy_tests;
 #[cfg(test)]
 #[path = "vault_exchange_tests.rs"]
 mod tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ImportFailure {
+    CheckFailed,
+    ActiveMove,
     Unavailable,
     Rejected,
     Unconfirmed,
 }
 
 impl ImportFailure {
+    pub(super) fn status(&self) -> &'static str {
+        match self {
+            Self::CheckFailed => "503 Service Unavailable",
+            Self::ActiveMove => "409 Conflict",
+            Self::Unavailable | Self::Rejected | Self::Unconfirmed => "502 Bad Gateway",
+        }
+    }
+
     pub(super) fn message(&self) -> String {
         match self {
+            Self::CheckFailed => "Could not verify the active login order. No credentials changed.".into(),
+            Self::ActiveMove => "Sign-in would move a login in use by a hosted turn. Keep the same login order or wait for the turn to finish. No credentials changed.".into(),
             Self::Unavailable => "auth proxy unreachable".into(),
             Self::Rejected => "vault import failed".into(),
             Self::Unconfirmed => format!(
@@ -25,6 +42,60 @@ impl ImportFailure {
             ),
         }
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ProxyRouting {
+    routing: VaultRoutingManifest,
+    routing_revision: u64,
+    #[serde(default)]
+    oauth_reorder_v1: bool,
+}
+
+/// The same gateway binary can be paired with an older standalone proxy.
+/// Verify the current pair under the import gate, not from client metadata or
+/// a previous generation's cache. Never fetch a credential to check a move.
+async fn check_active_moves(
+    client: &reqwest::Client,
+    addr: &str,
+    grant: &SecretString,
+    guard: &ImportGuard<'_>,
+) -> Result<(), ImportFailure> {
+    use ImportFailure::{ActiveMove, CheckFailed};
+    if guard.live_oauth.is_empty() {
+        return Ok(());
+    }
+    let response = client
+        .get(format!("http://{addr}/v1/vault/routing"))
+        .header(GRANT_HEADER, grant.expose())
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|_| CheckFailed)?;
+    if response.status() != reqwest::StatusCode::OK
+        || !matches!(response.content_length(), Some(1..=1_048_576))
+    {
+        return Err(CheckFailed);
+    }
+    let old: ProxyRouting = response.json().await.map_err(|_| CheckFailed)?;
+    if old.routing_revision == 0 || crate::auth_proxy::validate_routes(&old.routing).is_err() {
+        return Err(CheckFailed);
+    }
+    for new in &guard.live_oauth {
+        let mut matches = old
+            .routing
+            .routes
+            .iter()
+            .filter(|r| r.provider == new.provider && r.account_key == new.account_key);
+        let previous = matches.next().ok_or(CheckFailed)?;
+        if matches.next().is_some() {
+            return Err(CheckFailed);
+        }
+        if new.slot != previous.slot && !old.oauth_reorder_v1 {
+            return Err(ActiveMove);
+        }
+    }
+    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -48,6 +119,7 @@ pub(super) async fn publish(
     addr: &str,
     grant: &SecretString,
     req: &AuthExchangeRequest,
+    guard: ImportGuard<'_>,
 ) -> Result<Vec<String>, ImportFailure> {
     use ImportFailure::*;
     // This is a private one-shot HTTP/1 exchange. Do not follow redirects,
@@ -61,6 +133,7 @@ pub(super) async fn publish(
         .timeout(Duration::from_secs(35))
         .build()
         .map_err(|_| Unavailable)?;
+    check_active_moves(&client, addr, grant, &guard).await?;
     let response = client
         .post(format!("http://{addr}/v1/vault/import"))
         .header(GRANT_HEADER, grant.expose())

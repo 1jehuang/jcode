@@ -161,6 +161,8 @@ async fn a_missing_or_inconsistent_receipt_is_not_success_or_permission_to_repos
 
     let request = serde_json::from_value(routed(1))?;
     let grant = SecretString::new("fixture-only");
+    let dir = tempfile::tempdir()?;
+    let store = crate::TenantStore::for_tenant(dir.path(), TenantId::remote("owner")?)?;
     for body in [
         "",
         "not-json",
@@ -193,8 +195,11 @@ async fn a_missing_or_inconsistent_receipt_is_not_success_or_permission_to_repos
             }
             Ok::<_, anyhow::Error>(())
         };
+        let guard = crate::gateway::vault_routes::begin_import(&store, &request)
+            .await?
+            .unwrap();
         let (sent, response) = tokio::time::timeout(Duration::from_secs(3), async {
-            tokio::join!(proxy, publish(&addr, &grant, &request))
+            tokio::join!(proxy, publish(&addr, &grant, &request, guard))
         })
         .await?;
         sent?;
