@@ -28,6 +28,7 @@ pub(super) struct Emitter {
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     sent_vault_sync: bool,
     sent_commit: bool,
+    sent_preview: bool,
     /// The client went away. The turn still runs to completion and persists.
     dead: bool,
 }
@@ -43,6 +44,7 @@ impl Emitter {
             worker_live: BTreeMap::new(),
             sent_vault_sync: false,
             sent_commit: false,
+            sent_preview: false,
             dead: false,
         }
     }
@@ -92,7 +94,7 @@ impl Emitter {
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
-        let (delta, events, tokens, workers_changed, sync, committed) = {
+        let (delta, events, tokens, workers_changed, sync, committed, preview) = {
             let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
@@ -118,6 +120,7 @@ impl Emitter {
                 changed,
                 sync,
                 p.committed && !self.sent_commit,
+                p.silent_video_preview && !self.sent_preview,
             )
         };
         let tokens_changed = tokens != self.tokens;
@@ -127,6 +130,7 @@ impl Emitter {
             && !workers_changed
             && !sync
             && !committed
+            && !preview
         {
             return false;
         }
@@ -141,6 +145,10 @@ impl Emitter {
         if committed {
             event["committed"] = true.into();
             self.sent_commit = true;
+        }
+        if preview {
+            event["silent_video_preview"] = true.into();
+            self.sent_preview = true;
         }
         if workers_changed {
             // Empty is an explicit clear. Missing means unchanged.

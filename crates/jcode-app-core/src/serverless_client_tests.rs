@@ -424,6 +424,8 @@ fn silent_video_preview_is_shown_once_without_changing_the_answer() {
         [crate::message::StreamEvent::StatusDetail { detail }] if detail.contains("without audio")));
     p.seq += 1;
     assert!(relay.advance(&p, "test").is_empty());
+    assert!(relay.progress(Progress::Handoff, "test").is_empty());
+    assert!(relay.advance(&p, "test").is_empty());
     assert!(!relay.shown_any);
     assert_eq!(relay.final_rest("answer".into()), "answer");
 }
