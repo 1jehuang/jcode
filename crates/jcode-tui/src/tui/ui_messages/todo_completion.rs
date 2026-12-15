@@ -286,15 +286,12 @@ mod tests {
                     }
                 }
                 for (i, (expected, color)) in [
-                    ("↳ [requested]  Check readback", todo_score_color()),
-                    ("! [necessary]  Inspect hardware", todo_warning_color()),
-                    (
-                        "· [related]    Compare alternatives",
-                        jcode_tui_style::theme::info_color(),
-                    ),
+                    ("↳ [requested]  Check readback", todo_failure_color()),
+                    ("! [necessary]  Inspect hardware", rgb(245, 150, 65)),
+                    ("· [related]    Compare alternatives", rgb(235, 210, 85)),
                     (
                         "· [optional]   Document 界 assumptions in the walkthrough",
-                        todo_meta_color(),
+                        rgb(105, 205, 120),
                     ),
                 ]
                 .into_iter()
@@ -327,6 +324,9 @@ mod tests {
             if width == 18 {
                 assert_eq!(lines[2].to_string(), "Future directions");
                 assert_eq!(lines[5].to_string(), "· related Compare…");
+                assert!(lines[5].spans.iter().any(|span| {
+                    span.content == "related " && span.style.fg == Some(rgb(235, 210, 85))
+                }));
             }
         }
         assert!(
