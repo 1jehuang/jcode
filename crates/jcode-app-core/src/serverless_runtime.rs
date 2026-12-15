@@ -193,6 +193,7 @@ struct ByokTenantProvider {
     native_endpoint: Option<String>,
     routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
     vault_sync: jcode_serverless::gateway::LiveVaultSync,
+    vault_routes: jcode_serverless::gateway::LiveVaultRoutes,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
@@ -338,92 +339,6 @@ impl ByokTenantProvider {
             .await
     }
 
-    async fn fetch_secret_slot_with(
-        &self,
-        slot: &str,
-        revision: Option<u64>,
-        oauth_hint: Option<bool>,
-        rejected_secret: Option<&str>,
-    ) -> Result<TenantCredential> {
-        let url = format!(
-            "{}/v1/vault/credential{}",
-            self.proxy_endpoint.trim_end_matches('/'),
-            if rejected_secret.is_some() {
-                "/refresh"
-            } else {
-                ""
-            },
-        );
-        let request = if let Some(rejected_secret) = rejected_secret {
-            self.client
-                .post(&url)
-                .json(&serde_json::json!({"rejected_secret": rejected_secret}))
-        } else {
-            self.client.get(&url)
-        };
-        let resp = request
-            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
-            .header(jcode_serverless::auth_proxy::PROVIDER_HEADER, slot)
-            .send()
-            .await
-            .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            // A concurrent snapshot can remove this slot entirely. Unlike a
-            // successful lookup the 404 carries no revision, so prove that
-            // the manifest advanced before treating this as a reorder.
-            if status == reqwest::StatusCode::NOT_FOUND
-                && let Some(old) = revision
-                && let Ok(Some(fresh)) = self.fetch_routing().await
-                && fresh.routing_revision > old
-                && fresh.routing.is_some_and(|m| {
-                    m.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
-                })
-            {
-                return Err(VaultRouteError::RevisionChanged.into());
-            }
-            anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
-        }
-        let val: serde_json::Value = resp
-            .json()
-            .await
-            .map_err(|_| anyhow::anyhow!("malformed AuthProxy credential response"))?;
-        if revision.is_some_and(|revision| val["routing_revision"].as_u64() != Some(revision)) {
-            return Err(VaultRouteError::RevisionChanged.into());
-        }
-        let secret = val["secret"]
-            .as_str()
-            .filter(|secret| !secret.trim().is_empty())
-            .ok_or_else(|| anyhow::anyhow!("malformed AuthProxy credential response"))?
-            .to_owned();
-        let jwt_account = (self.provider_name == "openai")
-            .then(|| crate::auth::codex::extract_account_id(&secret))
-            .flatten();
-        let oauth = oauth_hint.unwrap_or_else(|| {
-            secret.starts_with("sk-ant-oat")
-                || val["expires_at_unix_ms"].as_i64().is_some()
-                || val["id_token"].as_str().is_some()
-                || jwt_account.is_some()
-        });
-        anyhow::ensure!(
-            self.provider_name != "openai"
-                || oauth_hint.is_some()
-                || oauth
-                || secret.starts_with("sk-"),
-            "OpenAI credential authentication type requires vault routing metadata"
-        );
-        Ok(TenantCredential {
-            secret,
-            oauth,
-            account_id: val["account_id"]
-                .as_str()
-                .map(str::to_owned)
-                .or(jwt_account),
-            slot: slot.to_owned(),
-            routing_revision: revision,
-        })
-    }
-
     async fn complete_on_snapshot(
         &self,
         snapshot: Option<&RoutingSnapshot>,
@@ -522,11 +437,25 @@ impl ByokTenantProvider {
                     .await;
             }
             // Legacy snapshots have no stable identity for health or rotation.
-            let secret = self
-                .fetch_secret_slot_with(&self.provider_name, revision, None, None)
-                .await?;
+            let secret = {
+                let read = self.vault_routes.read().await?;
+                let secret = self
+                    .fetch_secret_slot_with(&self.provider_name, revision, None, None)
+                    .await?;
+                read.reserve(None)?;
+                secret
+            };
             return self.complete_with_secret(&secret, true, &request).await;
         };
+        // Pool consent depends on the named source or implicit primary,
+        // even when a higher-ranked alternate is tried first.
+        let source = automatic_source.as_ref().or_else(|| {
+            manifest.and_then(|m| {
+                m.routes
+                    .iter()
+                    .find(|route| route.slot == self.provider_name)
+            })
+        });
         let mut attempted = std::collections::BTreeSet::new();
         let mut last_error = None;
         // A concurrent upload may also reorder the preferred pool or add a
@@ -549,15 +478,7 @@ impl ByokTenantProvider {
                 continue;
             }
             *revision_pin = Some(route.account_key.clone());
-            let secret = match self
-                .fetch_secret_slot_with(
-                    &route.slot,
-                    revision,
-                    Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
-                    None,
-                )
-                .await
-            {
+            let secret = match self.fetch_route(&route, source, revision).await {
                 Ok(secret) => secret,
                 Err(error) if error.is::<VaultRouteError>() => return Err(error),
                 Err(error) => return Err(last_error.unwrap_or(error)),
@@ -825,6 +746,7 @@ impl Provider for ByokTenantProvider {
             native_endpoint: self.native_endpoint.clone(),
             routing_state: Arc::clone(&self.routing_state),
             vault_sync: self.vault_sync.clone(),
+            vault_routes: self.vault_routes.clone(),
             served_account: Arc::clone(&self.served_account),
             exact_route: std::sync::Mutex::new(
                 self.exact_route
@@ -881,6 +803,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             native_endpoint: None,
             routing_state,
             vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
+            vault_routes: ctx.vault_routes().clone(),
             exact_route: std::sync::Mutex::new(None),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
