@@ -965,6 +965,7 @@ impl OpenRouterProvider {
                         .provider
                         .openai_reasoning_effort
                         .clone()
+                        .or_else(|| Some("low".into()))
                 }
             })
             .and_then(|effort| self.normalize_reasoning_effort_for_self(&effort))
@@ -1007,6 +1008,7 @@ impl OpenRouterProvider {
             .provider
             .openai_reasoning_effort
             .as_deref()
+            .or(Some("low"))
             .and_then(|effort| {
                 if Self::profile_supports_openai_reasoning_effort(profile_id) {
                     Self::normalize_openai_reasoning_effort(effort)

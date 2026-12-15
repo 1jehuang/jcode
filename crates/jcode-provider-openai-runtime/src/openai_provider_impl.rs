@@ -934,14 +934,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
-        self.reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // Surface the *effective* effort so the UI/status reflects the
-            // model default (e.g. `low` for GPT-5.6 Sol) when the user has
-            // not picked one explicitly.
-            .or_else(|| Self::default_reasoning_effort_for_model(&self.model()))
+        self.effective_effort_for_model(&self.model())
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
@@ -987,24 +980,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
-        let model = jcode_provider_core::model_id::canonical(&self.model());
-        // Platform-API-only GPT Pro models never appear in the Codex catalog,
-        // so their ladders are pinned from live Responses API behavior:
-        // gpt-5-pro accepts only `high`; newer pro generations accept
-        // medium/high/xhigh.
-        if jcode_provider_core::is_openai_api_only_pro_model(&model) {
-            return if model.starts_with("gpt-5-pro") {
-                vec!["high", "swarm"]
-            } else {
-                vec!["medium", "high", "xhigh", "swarm"]
-            };
-        }
-        let advertised = self
-            .model_reasoning_efforts
-            .read()
-            .map(|efforts| efforts.get(&model).cloned())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
-        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.as_deref())
+        self.efforts_for_model(&self.model())
     }
 
     fn service_tier(&self) -> Option<String> {

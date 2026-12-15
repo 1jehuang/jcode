@@ -764,8 +764,12 @@ fn test_generated_default_config_has_expected_user_defaults() {
     let content = std::fs::read_to_string(path).expect("read default config file");
 
     assert!(
-        content.contains("openai_reasoning_effort = \"low\""),
-        "generated default config should use low OpenAI reasoning effort"
+        toml::from_str::<Config>(&content)
+            .unwrap()
+            .provider
+            .openai_reasoning_effort
+            .is_none(),
+        "generated config must not override per-model defaults"
     );
     assert!(
         content.contains("openai_service_tier = \"priority\""),

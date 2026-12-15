@@ -276,7 +276,14 @@ impl App {
                 || provider.contains("codex")
                 || model.starts_with("gpt-")
             {
-                cfg.openai_reasoning_effort.clone()
+                cfg.openai_reasoning_effort.clone().or_else(|| {
+                    let levels = jcode_provider_core::inferred_reasoning_efforts(
+                        Some(&provider),
+                        Some(&model),
+                    );
+                    jcode_provider_core::reasoning::preferred_openai_effort(&levels)
+                        .map(str::to_owned)
+                })
             } else {
                 None
             }

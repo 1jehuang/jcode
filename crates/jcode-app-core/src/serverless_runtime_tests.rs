@@ -390,7 +390,7 @@ async fn byok_astra_oauth_persistent_uses_codex_effort() {
     provider.set_model("openai-oauth@a:gpt-6.1-sol").unwrap();
     assert!(provider.set_reasoning_effort("persistent").is_err());
     provider.set_model("openai-oauth@a:gpt-6.3-astra").unwrap();
-    provider.set_reasoning_effort("persistent").unwrap();
+    // The tenant transport must select Persistent without a client override.
     let stream = provider.complete(&[], &[], "", None).await.unwrap();
     let events: Vec<_> = stream.collect().await;
     server.await.unwrap();
@@ -426,7 +426,6 @@ async fn byok_astra_api_persistent_retries_at_max_on_clock_rejection() {
     ])
     .await;
     provider.set_model("openai-api-key:gpt-6.3-astra").unwrap();
-    provider.set_reasoning_effort("persistent").unwrap();
     let events: Vec<_> = provider
         .complete(&[], &[], "", None)
         .await

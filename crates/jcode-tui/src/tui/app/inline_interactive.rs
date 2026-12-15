@@ -1415,7 +1415,11 @@ impl App {
                 selection.provider_key.as_deref(),
                 effort,
                 config_anthropic_effort.as_deref(),
-                config_openai_effort.as_deref(),
+                config_openai_effort.as_deref().or_else(|| {
+                    jcode_provider_core::reasoning::preferred_openai_effort(
+                        &jcode_provider_core::reasoning::openai_model_efforts(name, None),
+                    )
+                }),
             )
         };
 

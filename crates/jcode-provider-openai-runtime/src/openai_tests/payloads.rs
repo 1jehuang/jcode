@@ -734,7 +734,9 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
         expires_at: None,
     });
     provider.set_model(model).unwrap();
-    provider.set_reasoning_effort("persistent").unwrap();
+    // Clear any local test-runner override to simulate a fresh configuration.
+    provider.set_reasoning_effort("").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
     for oauth in [false, true] {
         let mut req = provider.response_request_for_model(model, &[], &[], "", oauth);
         if oauth {
@@ -783,6 +785,13 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
                 .any(|t| t["type"] == "clock")
         );
     }
+    provider.set_reasoning_effort("low").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    let req = provider.response_request_for_model(model, &[], &[], "", false);
+    assert_eq!(req["reasoning"]["effort"], "low");
+    provider.set_reasoning_effort("").unwrap();
     provider.set_model("gpt-6-astra").unwrap();
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
+    assert_eq!(provider.effective_effort_for_model("gpt-5-pro"), None);
     assert!(provider.set_reasoning_effort("persistent").is_err());
 }

@@ -43,6 +43,14 @@ impl Selection {
         )
     }
 
+    pub(super) fn effective_effort(&self) -> Option<String> {
+        self.reasoning_effort.clone().or_else(|| {
+            self.available_efforts()
+                .contains(&"persistent")
+                .then(|| "persistent".into())
+        })
+    }
+
     pub fn new(provider: String) -> Self {
         Self {
             provider,
@@ -248,6 +256,9 @@ mod tests {
         provider
             .set_model("openai-oauth@personal:gpt-6.3-astra")
             .unwrap();
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
+        provider.set_reasoning_effort("low").unwrap();
+        assert_eq!(provider.reasoning_effort().as_deref(), Some("low"));
         provider.set_reasoning_effort("persistent").unwrap();
         assert!(provider.set_reasoning_effort("minimal").is_err());
         assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));

@@ -756,8 +756,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         self.selection
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .reasoning_effort
-            .clone()
+            .effective_effort()
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {

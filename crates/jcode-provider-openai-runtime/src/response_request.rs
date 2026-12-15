@@ -77,14 +77,7 @@ impl OpenAIProvider {
         let tools = native_web_search::without_local_websearch(tools, &hosted_tools);
         let mut api_tools = build_tools(&tools);
         api_tools.extend(hosted_tools);
-        let reasoning_effort = self
-            .reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // No explicit user effort: fall back to the model's jcode-side
-            // default (e.g. `low` for GPT-5.6 Sol).
-            .or_else(|| Self::default_reasoning_effort_for_model(model_id));
+        let reasoning_effort = self.effective_effort_for_model(model_id);
         // Map the `swarm` sentinel (and any future aliases) to the real effort
         // value the API understands.
         let api_reasoning_effort = self.api_reasoning_effort(reasoning_effort.as_deref());
