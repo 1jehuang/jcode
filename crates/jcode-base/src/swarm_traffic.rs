@@ -16,6 +16,9 @@ pub struct Flight {
     pub from: String,
     pub to: String,
     pub report: bool,
+    /// Estimated message tokens, absent on older servers. No payload is retained.
+    #[serde(default)]
+    pub estimated_tokens: Option<usize>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,7 +35,7 @@ fn load(file: &File, now: SystemTime) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn append(path: &Path, from: &str, to: &str, report: bool) -> io::Result<()> {
+fn append(path: &Path, from: &str, to: &str, report: bool, tokens: usize) -> io::Result<()> {
     use std::io::Seek;
     let mut file = File::options()
         .read(true)
@@ -50,6 +53,7 @@ fn append(path: &Path, from: &str, to: &str, report: bool) -> io::Result<()> {
             from: from.into(),
             to: to.into(),
             report,
+            estimated_tokens: Some(tokens),
         },
     });
     entries.drain(..entries.len().saturating_sub(LIMIT));
@@ -59,7 +63,8 @@ fn append(path: &Path, from: &str, to: &str, report: bool) -> io::Result<()> {
     file.set_len(bytes.len() as u64)
 }
 
-pub fn record(from: &str, to: &str, report: bool) {
+pub fn record(from: &str, to: &str, report: bool, message: &str) {
+    let tokens = jcode_core::util::estimate_tokens(message).max(usize::from(!message.is_empty()));
     // File contention between local servers must not stall the delivery loop.
     if let (Ok(home), Ok(runtime)) = (
         crate::storage::jcode_dir(),
@@ -67,7 +72,7 @@ pub fn record(from: &str, to: &str, report: bool) {
     ) {
         let (from, to) = (from.to_owned(), to.to_owned());
         runtime.spawn_blocking(move || {
-            let _ = append(&home.join("swarm-traffic.json"), &from, &to, report);
+            let _ = append(&home.join("swarm-traffic.json"), &from, &to, report, tokens);
         });
     }
 }
@@ -90,13 +95,15 @@ fn swarm_traffic_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("feed");
     std::fs::write(&path, "broken").unwrap();
-    append(&path, "a", "b", false).unwrap();
-    append(&path, "a", "b", false).unwrap();
-    append(&path, "b", "a", true).unwrap();
+    append(&path, "a", "b", false, 12).unwrap();
+    append(&path, "a", "b", false, 12).unwrap();
+    append(&path, "b", "a", true, 2048).unwrap();
     let now = SystemTime::now();
     let all = snapshot(&path, now).unwrap();
     assert_eq!(all, snapshot(&path, now).unwrap());
     assert_eq!(all.len(), 3);
+    assert_eq!(all[0].estimated_tokens, Some(12));
+    assert_eq!(all[2].estimated_tokens, Some(2048));
     assert_ne!(all[0].id, all[1].id);
     assert!(!all[0].report && all[2].report);
     assert_eq!((all[2].from.as_str(), all[2].to.as_str()), ("b", "a"));
@@ -119,11 +126,12 @@ fn swarm_traffic_evicts_oldest() {
                 from: "a".into(),
                 to: "b".into(),
                 report: false,
+                estimated_tokens: None,
             },
         })
         .collect();
     std::fs::write(&path, serde_json::to_vec(&entries).unwrap()).unwrap();
-    append(&path, "b", "a", true).unwrap();
+    append(&path, "b", "a", true, 2048).unwrap();
     let all = snapshot(&path, SystemTime::now()).unwrap();
     assert_eq!(all.len(), LIMIT);
     assert_eq!(all[0].id, "1");

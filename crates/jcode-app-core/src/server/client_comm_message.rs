@@ -468,7 +468,12 @@ pub(super) async fn handle_comm_message(
                                 },
                             )
                             .await;
-                            jcode_base::swarm_traffic::record(&from_session, session_id, false);
+                            jcode_base::swarm_traffic::record(
+                                &from_session,
+                                session_id,
+                                false,
+                                &message,
+                            );
                             delivered_targets += 1;
                             continue;
                         }
@@ -500,7 +505,7 @@ pub(super) async fn handle_comm_message(
                         }
                     }
                 }
-                jcode_base::swarm_traffic::record(&from_session, session_id, false);
+                jcode_base::swarm_traffic::record(&from_session, session_id, false, &message);
                 delivered_targets += 1;
             }
         }
