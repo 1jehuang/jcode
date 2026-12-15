@@ -97,9 +97,14 @@ fn admin_transcript_view(
 ) -> Option<Vec<u8>> {
     let checkpoint: Option<serde_json::Value> =
         checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
+    let unfinished = checkpoint
+        .as_ref()
+        .and_then(|c| c.get("unfinished").or_else(|| c.get("in_flight")))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_default();
     let pending = checkpoint
         .as_ref()
-        .filter(|c| c["in_flight"].as_bool().unwrap_or(false) || transcript.is_none());
+        .filter(|_| unfinished || transcript.is_none());
     let Some(cp) = pending else {
         return transcript;
     };
@@ -135,7 +140,7 @@ fn admin_transcript_view(
     if let Some(obj) = saved.as_object_mut() {
         obj.remove("context");
         obj.insert("relay_history".into(), serde_json::Value::Array(history));
-        obj.insert("in_flight".into(), cp["in_flight"].clone());
+        obj.insert("in_flight".into(), unfinished.into());
         // An abandoned checkpoint still has a prompt, but no running agent.
         obj.insert("live_progress".into(), serde_json::json!(progress));
         obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
@@ -184,6 +189,8 @@ pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
 pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 pub const CAP_TURN_PROGRESS_V1: &str = "turns.progress.v1";
 pub const CAP_TURN_STREAM_V1: &str = "turns.stream.v1";
+pub const CAP_TURN_RECOVERY_V1: &str = "turns.recovery.v1";
+pub const HOSTED_NO_REPLAY: &str = "hosted turn not replayable:";
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
@@ -200,6 +207,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_RUN_HOOK_V1,
     CAP_TURN_PROGRESS_V1,
     CAP_TURN_STREAM_V1,
+    CAP_TURN_RECOVERY_V1,
 ];
 
 /// Verify that a client advertising `X-Jcode-Capabilities` supports all
@@ -420,11 +428,10 @@ impl ServerlessGateway {
             .take()
             .map(|executor| initial_metrics.hardware.wrap(executor));
         initial_metrics.idle = idle.clone();
-        initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
 
-        // Like local Jcode reload, automatically resume any in-flight turns left
-        // behind by the previous binary generation.
+        // Only unclaimed queue records can be recovered. An interrupted agent
+        // may already have sent a tool request before reporting any progress.
         if !recovered.is_empty()
             && let Some(executor) = handlers.turn_executor.clone()
         {
@@ -432,6 +439,7 @@ impl ServerlessGateway {
             let proxy_endpoint_bg = proxy_endpoint.clone();
             let signer_bg = signer.clone();
             let recovery_metrics = metrics.clone();
+            let admission = handlers.turn_admission.clone();
             tokio::spawn(async move {
                 for cp in recovered {
                     let tid = match TenantId::remote(&cp.tenant_id) {
@@ -460,7 +468,15 @@ impl ServerlessGateway {
                         }
                     };
                     let _turn = idle.track(ctx.tenant_id().as_key(), &cp.session_id, true);
-                    match turns::resume_checkpoint(ctx, cp, &executor).await {
+                    match turns::resume_checkpoint(
+                        ctx,
+                        cp,
+                        &executor,
+                        admission.as_ref(),
+                        &recovery_metrics,
+                    )
+                    .await
+                    {
                         Ok(turn) => recovery_metrics
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -1498,6 +1514,9 @@ async fn handle_request(
                 handlers.turn_executor,
                 supersede_stale_turn,
                 stream_turn,
+                capabilities_header.as_deref().is_some_and(|caps| {
+                    check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()
+                }),
                 migration,
                 metrics,
             )

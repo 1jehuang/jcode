@@ -13,6 +13,34 @@ fn context(root: &std::path::Path) -> TenantContext {
     .unwrap()
 }
 
+fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
+    StdMutex::new(GatewayMetrics::new("http://unused".into(), root.to_owned()))
+}
+
+#[tokio::test]
+async fn boot_honors_stop_for_the_original_turn_before_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let metrics = recovery_metrics(root.path());
+    let registry = metrics.lock().unwrap().cancellations.clone();
+    registry
+        .cancel("test-tenant", "session", "original-turn")
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let admission: TurnAdmission = Arc::new(|_, _| panic!("cancelled before admission"));
+    let executor = successful_executor(calls.clone());
+    let error = resume_checkpoint(ctx, cp, &executor, Some(&admission), &metrics)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("cancelled"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(registry.working_sessions().is_empty());
+    assert_eq!(metrics.lock().unwrap().active_turns, 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
 fn checkpoint() -> TurnCheckpoint {
     TurnCheckpoint {
         context: None,
@@ -21,6 +49,8 @@ fn checkpoint() -> TurnCheckpoint {
         prompt: "retry this turn".into(),
         provider: "anthropic".into(),
         in_flight: true,
+        pending_turn_id: Some("original-turn".into()),
+        pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: 1,
     }
 }
@@ -54,7 +84,7 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
 }
 
 #[tokio::test]
-async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript() {
+async fn recovery_failure_cannot_redispatch_and_preserves_transcript() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
     let cp = checkpoint();
@@ -65,8 +95,31 @@ async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript()
         .unwrap();
     let executor: TurnExecutor =
         Arc::new(|_, _, _| Box::pin(async { anyhow::bail!("upstream unavailable") }));
-    assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
-    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp.clone(),
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let calls = Arc::new(AtomicUsize::new(0));
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp,
+            &successful_executor(calls.clone()),
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         ctx.store().read_scoped("sessions/session.json").unwrap(),
         original
@@ -84,7 +137,17 @@ async fn recovery_refuses_to_overwrite_a_corrupt_transcript_or_execute_again() {
         .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let executor = successful_executor(calls.clone());
-    assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp,
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     assert_eq!(
@@ -100,7 +163,15 @@ async fn recovery_clears_checkpoint_only_after_appending_the_result() {
     let cp = checkpoint();
     store_checkpoint(&ctx, &cp).unwrap();
     let executor = successful_executor(Arc::new(AtomicUsize::new(0)));
-    resume_checkpoint(ctx.clone(), cp, &executor).await.unwrap();
+    resume_checkpoint(
+        ctx.clone(),
+        cp,
+        &executor,
+        None,
+        &recovery_metrics(root.path()),
+    )
+    .await
+    .unwrap();
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     let saved = load_transcript(&ctx, "session").unwrap();
     assert_eq!(saved.turns.len(), 1);
@@ -139,9 +210,15 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
             })
         })
     });
-    resume_checkpoint(ctx.clone(), recovered, &executor)
-        .await
-        .unwrap();
+    resume_checkpoint(
+        ctx.clone(),
+        recovered,
+        &executor,
+        None,
+        &recovery_metrics(root.path()),
+    )
+    .await
+    .unwrap();
     let saved = load_transcript(&ctx, "session").unwrap();
     let baseline = saved.relay_history.as_ref().unwrap();
     assert_eq!(baseline.len(), 5);
@@ -160,8 +237,60 @@ fn old_prompt_only_requests_and_checkpoints_still_decode() {
     assert!(request.context.is_none());
     let mut value = serde_json::to_value(checkpoint()).unwrap();
     value.as_object_mut().unwrap().remove("context");
+    let object = value.as_object_mut().unwrap();
+    assert!(object.remove("in_flight").is_none());
+    let legacy = object.remove("unfinished").unwrap();
+    object.insert("in_flight".into(), legacy);
+    object.remove("pending_dispatch");
+    object.remove("pending_turn_id");
     let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
     assert!(checkpoint.context.is_none());
+    assert!(!checkpoint.can_dispatch());
+}
+
+#[tokio::test]
+async fn boot_dispatch_requires_the_current_unclaimed_queue_entry_and_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let lease = handoff::Lease::acquire(&ctx, "session").unwrap().unwrap();
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp.clone(),
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    drop(lease);
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            checkpoint(),
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    // Simulate a crash immediately after permission to execute was consumed.
+    seal_dispatch(&ctx, &cp, true).unwrap();
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    assert!(
+        resume_checkpoint(ctx, cp, &executor, None, &recovery_metrics(root.path()))
+            .await
+            .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 async fn live_turn(
@@ -208,6 +337,7 @@ async fn admitted_turn(
             executor,
             false,
             stream_events,
+            true,
             Default::default(),
             task_metrics,
         )
@@ -252,6 +382,7 @@ async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let ledger = ctx.store().root().join("serverless-usage/usage.json");
     assert!(!ledger.exists());
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     gate.notify_one();
     let (response, _) = task.await.unwrap();
     assert!(response.contains("answer"), "{response}");
@@ -330,7 +461,7 @@ async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metri
     assert_eq!(metrics.recent_turns.len(), 1);
     assert!(!metrics.recent_turns[0].ok);
     assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
-    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
 }
 
 #[tokio::test]
@@ -385,7 +516,7 @@ async fn proxy_connection_failure_returns_502_and_settles_metrics() {
     let metrics = metrics.lock().unwrap();
     assert_eq!(metrics.active_turns, 0);
     assert_eq!(metrics.failed_turns, 1);
-    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
 }
 
 #[tokio::test]
@@ -419,7 +550,9 @@ async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_rec
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(metrics.lock().unwrap().active_turns, 0);
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
-    let error = resume_checkpoint(ctx, checkpoint(), &executor)
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let error = resume_checkpoint(ctx, cp, &executor, None, &recovery_metrics(root.path()))
         .await
         .unwrap_err();
     assert!(
@@ -481,6 +614,34 @@ async fn streaming_turn_sends_live_text_then_the_plain_result() {
 }
 
 #[tokio::test]
+async fn failure_after_tool_is_never_a_preflight_rejection() {
+    for streaming in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = context(root.path());
+        let executor: TurnExecutor = Arc::new(|ctx, _, _| {
+            Box::pin(async move {
+                let saved: TurnCheckpoint = serde_json::from_slice(
+                    &ctx.store()
+                        .read_scoped("sessions/session.checkpoint.json")?,
+                )?;
+                assert!(!saved.can_dispatch());
+                let report = live_event_reporter().unwrap();
+                report(LiveTurnEvent::ToolDone {
+                    id: "done".into(),
+                    output: "applied".into(),
+                    is_error: false,
+                });
+                anyhow::bail!("429 Too Many Requests")
+            })
+        });
+        let (response, _) = live_turn_with(ctx, Some(executor), streaming).await;
+        assert!(response.contains("502 Bad Gateway"), "{response}");
+        assert!(response.contains(HOSTED_NO_REPLAY), "{response}");
+        assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn streaming_turn_reports_failures_in_the_end_event() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -513,7 +674,17 @@ async fn recovery_rejects_foreign_and_completed_checkpoints_before_execution() {
     let mut completed = checkpoint();
     completed.in_flight = false;
     for cp in [foreign, completed] {
-        assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+        assert!(
+            resume_checkpoint(
+                ctx.clone(),
+                cp,
+                &executor,
+                None,
+                &recovery_metrics(root.path())
+            )
+            .await
+            .is_err()
+        );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!ctx.store().root().exists());

@@ -27,6 +27,9 @@ pub struct TurnContext {
     /// pool. Explicit/manual routes and old clients remain exact by default.
     #[serde(default)]
     pub allow_account_failover: bool,
+    /// Client policy, independent of permission to change account or model.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retry_recoverable_rate_limits: bool,
     /// Per-session requested effort, applied by the native tenant provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,

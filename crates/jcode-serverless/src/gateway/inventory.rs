@@ -24,8 +24,8 @@ pub fn scan_inflight_checkpoints(root: &Path) -> Vec<super::TurnCheckpoint> {
                 return None;
             };
             (crate::isolation::owns_session(&tenant, &id, &cp.tenant_id, &cp.session_id)
-                && cp.in_flight)
-                .then_some(cp)
+                && cp.can_dispatch())
+            .then_some(cp)
         })
         .collect()
 }

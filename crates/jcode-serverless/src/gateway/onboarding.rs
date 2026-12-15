@@ -394,7 +394,7 @@ struct CheckpointPreview {
     prompt: String,
     #[serde(default)]
     provider: String,
-    #[serde(default)]
+    #[serde(default, alias = "unfinished")]
     in_flight: bool,
     #[serde(default)]
     updated_at_unix_s: u64,

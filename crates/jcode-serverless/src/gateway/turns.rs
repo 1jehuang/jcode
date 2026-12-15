@@ -51,9 +51,24 @@ fn store_checkpoint(ctx: &TenantContext, checkpoint: &TurnCheckpoint) -> Result<
     validate_checkpoint(ctx, checkpoint)?;
     let rel = format!("sessions/{}.checkpoint.json", checkpoint.session_id);
     ctx.store()
-        .write_scoped(rel, &serde_json::to_vec(checkpoint)?)
+        .replace_scoped(rel, &serde_json::to_vec(checkpoint)?)
         .context("persist turn checkpoint")?;
     Ok(())
+}
+
+/// A tool can have external effects before the first live event. Consume the
+/// queue identity under the session lease, not in the asynchronous event sink.
+fn seal_dispatch(ctx: &TenantContext, checkpoint: &TurnCheckpoint, in_flight: bool) -> Result<()> {
+    store_checkpoint(
+        ctx,
+        &TurnCheckpoint {
+            pending_dispatch: None,
+            pending_turn_id: None,
+            in_flight,
+            updated_at_unix_s: now_unix_s(),
+            ..checkpoint.clone()
+        },
+    )
 }
 
 fn store_result(
@@ -84,18 +99,9 @@ fn store_result(
     });
     let rel = format!("sessions/{}.json", checkpoint.session_id);
     ctx.store()
-        .write_scoped(rel, &serde_json::to_vec(&transcript)?)
+        .replace_scoped(rel, &serde_json::to_vec(&transcript)?)
         .context("persist turn transcript")?;
-    // Only clear a checkpoint after the result is durable. A failed recovery
-    // must remain discoverable on the next startup rather than disappear.
-    store_checkpoint(
-        ctx,
-        &TurnCheckpoint {
-            in_flight: false,
-            updated_at_unix_s: now_unix_s(),
-            ..checkpoint.clone()
-        },
-    )?;
+    seal_dispatch(ctx, checkpoint, false)?;
     Ok(super::session_usage::CompletedTurn {
         tenant: ctx.tenant_id().as_key().to_owned(),
         session: checkpoint.session_id.clone(),
@@ -109,25 +115,72 @@ pub(super) async fn resume_checkpoint(
     ctx: TenantContext,
     checkpoint: TurnCheckpoint,
     executor: &TurnExecutor,
+    admission: Option<&TurnAdmission>,
+    metrics: &StdMutex<GatewayMetrics>,
 ) -> Result<super::session_usage::CompletedTurn> {
     validate_checkpoint(&ctx, &checkpoint)?;
-    anyhow::ensure!(checkpoint.in_flight, "checkpoint already completed");
+    anyhow::ensure!(checkpoint.can_dispatch(), "checkpoint not safe to dispatch");
+    let lease =
+        handoff::Lease::acquire(&ctx, &checkpoint.session_id)?.context("session already owned")?;
+    // Inventory is a snapshot. A new submission may have replaced it before
+    // this task got the lease, including an identical prompt in the same second.
+    let saved: TurnCheckpoint = serde_json::from_slice(&ctx.store().read_scoped(format!(
+        "sessions/{}.checkpoint.json",
+        checkpoint.session_id
+    ))?)?;
+    validate_checkpoint(&ctx, &saved)?;
+    anyhow::ensure!(
+        saved.can_dispatch()
+            && saved.pending_dispatch == checkpoint.pending_dispatch
+            && saved.session_id == checkpoint.session_id
+            && saved.provider == checkpoint.provider,
+        "stale checkpoint"
+    );
+    let checkpoint = saved;
+    let token = checkpoint.pending_turn_id.as_deref().unwrap_or_default();
+    let request = TurnRequest {
+        plan_title: None,
+        context: checkpoint.context.clone(),
+        prompt: checkpoint.prompt.clone(),
+        provider: checkpoint.provider.clone(),
+    };
+    lease.admit(token, &request, None)?;
     let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
-    let result = super::usage::meter(&ctx, async {
-        executor(
-            ctx.clone(),
-            checkpoint.session_id.clone(),
-            TurnRequest {
-                plan_title: None,
-                context: checkpoint.context.clone(),
-                prompt: checkpoint.prompt.clone(),
-                provider: checkpoint.provider.clone(),
-            },
-        )
-        .await
-    })
-    .await
-    .context("resume checkpoint execution")?;
+    // Register the original cancellation identity before waiting for admission.
+    let mut active = {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        let active =
+            m.cancellations
+                .register(&checkpoint.tenant_id, &checkpoint.session_id, token)?;
+        m.active_turns += 1;
+        m.total_turns += 1;
+        active
+    };
+    let result = tokio::select! {
+        biased;
+        _ = active.signal.wait_for(|cancelled| *cancelled) => Err(anyhow::anyhow!("turn explicitly cancelled")),
+        result = async {
+            let _guard = match admission {
+                Some(acquire) => Some(acquire(ctx.clone(), checkpoint.session_id.clone()).await?),
+                None => None,
+            };
+            seal_dispatch(&ctx, &checkpoint, true)?;
+            super::usage::meter(&ctx, super::cancellation::with_live_progress(active.progress.clone(), async {
+                metrics.lock().unwrap_or_else(|e| e.into_inner()).resumed_on_boot += 1;
+                executor(ctx.clone(), checkpoint.session_id.clone(), request).await
+            })).await
+        } => result,
+    };
+    {
+        let mut m = metrics.lock().unwrap_or_else(|e| e.into_inner());
+        m.active_turns = m.active_turns.saturating_sub(1);
+        m.turn_finished(&checkpoint.tenant_id, &checkpoint.session_id, now_unix_s());
+        m.failed_turns += u64::from(result.is_err());
+    }
+    if result.is_err() {
+        seal_dispatch(&ctx, &checkpoint, false)?;
+    }
+    let result = result.context("resume checkpoint execution")?;
     store_result(&ctx, &checkpoint, transcript, result)
 }
 
@@ -227,6 +280,7 @@ pub(super) async fn handle_live_turn(
     executor: Option<TurnExecutor>,
     supersede_stale: bool,
     stream_events: bool,
+    recovery_events: bool,
     migration: handoff::Headers,
     metrics: Arc<StdMutex<GatewayMetrics>>,
 ) -> Result<()> {
@@ -272,6 +326,11 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
+    active
+        .progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .recovery_events = recovery_events;
     let lease = match handoff::Lease::acquire(ctx, session_id) {
         Ok(Some(lease)) => lease,
         // Same wire response as a local owner so pre-handoff clients also
@@ -309,6 +368,21 @@ pub(super) async fn handle_live_turn(
         outgoing: outgoing.clone(),
     };
     let mut receipt = None;
+    // Streaming turns commit to 200 + SSE now; the real status travels in the
+    // terminal event. Everything before this point still uses plain errors.
+    let mut events = if stream_events {
+        stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        stream.flush().await?;
+        Some(super::turn_stream::Emitter::new(Arc::clone(
+            &active.progress,
+        )))
+    } else {
+        None
+    };
     let started = Instant::now();
     // Clients older than the identity headers (<= 1.5.0) still announce their
     // version and OS in the "# Session Context" reminder they send.
@@ -348,22 +422,12 @@ pub(super) async fn handle_live_turn(
         provider: req.provider.clone(),
         // Never recover a consumed continuation by replaying the original prompt.
         in_flight: migration.resume.is_none(),
+        pending_turn_id: turn_id.map(str::to_owned),
+        pending_dispatch: (migration.resume.is_none()
+            && req.provider != "worker"
+            && admission.is_some())
+        .then(|| uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
-    };
-    // Streaming turns commit to 200 + SSE now; the real status travels in the
-    // terminal event. Everything before this point still uses plain errors.
-    let mut events = if stream_events {
-        stream
-            .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
-            )
-            .await?;
-        stream.flush().await?;
-        Some(super::turn_stream::Emitter::new(Arc::clone(
-            &active.progress,
-        )))
-    } else {
-        None
     };
     let outcome_future = async {
         let transcript = load_transcript(ctx, session_id)
@@ -373,11 +437,7 @@ pub(super) async fn handle_live_turn(
             biased;
             _ = active.signal.wait_for(|cancelled| *cancelled) => {
                 // Do not recover an explicitly stopped turn after a restart.
-                store_checkpoint(ctx, &TurnCheckpoint {
-                    in_flight: false,
-                    updated_at_unix_s: now_unix_s(),
-                    ..checkpoint.clone()
-                }).map_err(|error| ("500 Internal Server Error", error))?;
+                seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
                 return Err(("409 Conflict", anyhow::anyhow!("turn explicitly cancelled")));
             }
             result = async {
@@ -386,36 +446,34 @@ pub(super) async fn handle_live_turn(
                     Some(acquire) => Some(acquire(ctx.clone(), session_id.to_owned()).await?),
                     None => None,
                 };
+                if checkpoint.pending_dispatch.is_some() {
+                    seal_dispatch(ctx, &checkpoint, true)?;
+                }
                 super::usage::meter(ctx, super::cancellation::with_live_progress(
                     Arc::clone(&active.progress),
                     boundary.run(execute_turn(ctx, session_id, &req, executor)),
                 )).await
             } => {
-                if result.as_ref().err().is_some_and(|e| e.downcast_ref::<super::usage::Exhausted>().is_some()) {
-                    store_checkpoint(ctx, &TurnCheckpoint {
-                        in_flight: false,
-                        updated_at_unix_s: now_unix_s(),
-                        ..checkpoint.clone()
-                    }).map_err(|error| ("500 Internal Server Error", error))?;
+                // A returned failure is terminal, not an interrupted process.
+                // Boot recovery must not re-run the original prompt, even when
+                // this client used a non-streaming submission.
+                if result.is_err() {
+                    seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
                 }
                 result.map_err(|error| {
-                    let status = if error.downcast_ref::<super::usage::Exhausted>().is_some() {
-                        "402 Payment Required"
-                    } else { upstream_failure_status(&error) };
-                    (status, error)
+                    if error.is::<super::usage::Exhausted>() {
+                        ("402 Payment Required", error)
+                    } else if migration.resume.is_some() || active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work() {
+                        ("502 Bad Gateway", error.context(HOSTED_NO_REPLAY.trim_end_matches(':')))
+                    } else {
+                        (upstream_failure_status(&error), error)
+                    }
                 })?
             }
         };
         handoff::merge_usage(prior_usage.flatten(), &mut result);
         if let Some(state) = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            store_checkpoint(
-                ctx,
-                &TurnCheckpoint {
-                    in_flight: false,
-                    ..checkpoint.clone()
-                },
-            )
-            .map_err(|e| ("500 Internal Server Error", e))?;
+            seal_dispatch(ctx, &checkpoint, false).map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
                     .publish(token, &req, state, result.usage)

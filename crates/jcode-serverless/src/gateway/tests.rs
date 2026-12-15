@@ -699,6 +699,8 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         prompt: "finish refactor".to_string(),
         provider: "anthropic".to_string(),
         in_flight: true,
+        pending_turn_id: Some("original-turn".into()),
+        pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
     };
     ctx.store()

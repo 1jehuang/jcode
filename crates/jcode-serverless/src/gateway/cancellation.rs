@@ -43,6 +43,26 @@ pub struct LiveTurnProgress {
     /// next safe injection point. Never serialized back to clients.
     #[serde(skip)]
     pub inbox: Vec<InterleaveRequest>,
+    /// Only negotiated clients can deserialize new event variants.
+    #[serde(skip)]
+    pub recovery_events: bool,
+}
+
+impl LiveTurnProgress {
+    /// Status and todo snapshots may arrive before inference even starts.
+    pub fn observed_work(&self) -> bool {
+        !self.text.is_empty()
+            || self.input_tokens.is_some_and(|n| n > 0)
+            || self.output_tokens.is_some_and(|n| n > 0)
+            || self.events.iter().any(|event| {
+                !matches!(
+                    event,
+                    LiveTurnEvent::Todos { .. }
+                        | LiveTurnEvent::Retrying { .. }
+                        | LiveTurnEvent::RetryRollback { .. }
+                )
+            })
+    }
 }
 
 /// A message the user sent while a remote turn is running, to be injected at
@@ -64,6 +84,15 @@ const MAX_PENDING_INTERLEAVES: usize = 32;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LiveTurnEvent {
+    Retrying {
+        attempt: u32,
+        max: u32,
+        delay_ms: u64,
+    },
+    RetryRollback {
+        attempt: u32,
+        max: u32,
+    },
     Text {
         text: String,
     },
@@ -172,6 +201,14 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
             output.push_str("\n… [output truncated for live display]");
         }
         let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.recovery_events
+            && matches!(
+                event,
+                LiveTurnEvent::Retrying { .. } | LiveTurnEvent::RetryRollback { .. }
+            )
+        {
+            return;
+        }
         p.events.push(event);
         p.seq += 1;
     })
@@ -298,6 +335,7 @@ impl TurnCancellations {
             output_tokens: p.output_tokens,
             seq: p.seq,
             inbox: Vec::new(),
+            recovery_events: p.recovery_events,
         })
     }
 
@@ -563,6 +601,34 @@ mod tests {
         assert!(taken.1.is_empty());
         drop(active);
         assert!(!registry.interleave("a", "s", "t", request("late")));
+    }
+
+    #[tokio::test]
+    async fn retry_events_require_negotiation_and_are_not_tool_progress() {
+        for enabled in [false, true] {
+            let p = Arc::new(StdMutex::new(LiveTurnProgress {
+                recovery_events: enabled,
+                ..Default::default()
+            }));
+            with_live_progress(p.clone(), async {
+                let report = live_event_reporter().unwrap();
+                report(LiveTurnEvent::Retrying {
+                    attempt: 2,
+                    max: 3,
+                    delay_ms: 1250,
+                });
+                report(LiveTurnEvent::RetryRollback { attempt: 2, max: 3 });
+                assert!(!p.lock().unwrap().observed_work());
+                report(LiveTurnEvent::Text {
+                    text: "done".into(),
+                });
+            })
+            .await;
+            let p = p.lock().unwrap();
+            assert_eq!(p.events.len(), if enabled { 3 } else { 1 });
+            assert_eq!(p.seq as usize, p.events.len());
+            assert!(p.observed_work());
+        }
     }
 
     #[tokio::test]
