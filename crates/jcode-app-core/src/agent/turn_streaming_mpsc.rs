@@ -1552,6 +1552,10 @@ impl Agent {
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
             for tool_index in 0..tool_count {
+                if self.is_graceful_shutdown() {
+                    self.checkpoint_stopped_tools()?;
+                    break 'turn_loop;
+                }
                 // Point C: never start dependent calls concurrently with a handed-off tool.
                 if tool_index > 0
                     && (self.has_urgent_interrupt() || has_user_prompt(&self.soft_interrupt_queue))
@@ -1772,24 +1776,24 @@ impl Agent {
                             );
                             tool_results_dirty = true;
                         }
-                        Err(e) => {
-                            let error_msg = format!("Error: {}", e);
+                        Err(mut e) => {
+                            let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                             let _ = event_tx.send(ServerEvent::ToolDone {
                                 id: tc.id.clone(),
                                 name: tc.name.clone(),
-                                output: error_msg.clone(),
-                                error: Some(error_msg.clone()),
+                                output: error_msg,
+                                error: Some(format!("Error: {e}")),
                             });
 
                             self.add_message_with_duration(
                                 Role::User,
-                                vec![ContentBlock::ToolResult {
-                                    tool_use_id: tc.id.clone(),
-                                    content: error_msg,
-                                    is_error: Some(true),
-                                }],
+                                blocks,
                                 Some(tool_elapsed.as_millis() as u64),
                             );
+                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                                self.checkpoint_stopped_tools()?;
+                                return Err(e);
+                            }
                             tool_results_dirty = true;
                         }
                     }

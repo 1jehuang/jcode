@@ -1117,6 +1117,10 @@ impl Agent {
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
             for (index, tc) in tool_calls.into_iter().enumerate() {
+                if self.is_graceful_shutdown() {
+                    self.checkpoint_stopped_tools()?;
+                    break 'turn_loop;
+                }
                 if index > 0
                     && super::turn_streaming_mpsc::has_user_prompt(&self.soft_interrupt_queue)
                 {
@@ -1263,7 +1267,7 @@ impl Agent {
                         );
                         tool_results_dirty = true;
                     }
-                    Err(e) => {
+                    Err(mut e) => {
                         crate::telemetry::record_tool_failure();
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id.clone(),
@@ -1275,7 +1279,7 @@ impl Agent {
                             title: None,
                         }));
 
-                        let error_msg = format!("Error: {}", e);
+                        let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                         if trace {
                             eprintln!(
                                 "[trace] tool_exec_error name={} id={} {}",
@@ -1287,13 +1291,13 @@ impl Agent {
                         }
                         self.add_message_with_duration(
                             Role::User,
-                            vec![ContentBlock::ToolResult {
-                                tool_use_id: tc.id,
-                                content: error_msg,
-                                is_error: Some(true),
-                            }],
+                            blocks,
                             Some(tool_elapsed.as_millis() as u64),
                         );
+                        if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                            self.checkpoint_stopped_tools()?;
+                            return Err(e);
+                        }
                         tool_results_dirty = true;
                     }
                 }

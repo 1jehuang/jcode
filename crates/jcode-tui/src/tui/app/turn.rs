@@ -858,7 +858,7 @@ impl App {
                                     execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
                                 };
                                 self.status = ProcessingStatus::RunningTool(tool_name.clone());
-                                let execute = receipts::execute_native(self.registry.clone(), sender, ctx, tool_name, input);
+                                let execute = receipts::execute_native(self.registry.clone(), sender, ctx, tool_name.clone(), input.clone());
                                 let Some(result) = self.wait_inline(
                                     event_stream,
                                     bus_receiver.as_deref_mut(),
@@ -868,7 +868,10 @@ impl App {
                                 ).await? else {
                                     return Ok(());
                                 };
-                                if let Err(error) = result {
+                                if let Err(mut error) = result {
+                                    if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                                        self.checkpoint_uncertain_callback(request_id, tool_name, input, &mut error)?;
+                                    }
                                     break Err(error);
                                 }
                                 self.status = ProcessingStatus::Streaming;
@@ -1130,7 +1133,8 @@ impl App {
                 self.subagent_status = None; // Clear status after tool completes
                 self.batch_progress = None; // Clear batch progress after tool completes
                 let tool_duration_ms = tool_start.elapsed().as_millis() as u64;
-                let (output, is_error, tool_title) = match result {
+                let mut stop = None;
+                let (output, is_error, tool_title, blocks) = match result {
                     Ok(o) => {
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id.clone(),
@@ -1141,9 +1145,10 @@ impl App {
                             intent: tc.intent.clone(),
                             title: o.title.clone(),
                         }));
-                        (o.output, false, o.title)
+                        let blocks = Message::tool_result(&tc.id, &o.output, false).content;
+                        (o.output, false, o.title, blocks)
                     }
-                    Err(e) => {
+                    Err(mut e) => {
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id.clone(),
                             message_id: message_id.clone(),
@@ -1153,7 +1158,11 @@ impl App {
                             intent: tc.intent.clone(),
                             title: None,
                         }));
-                        (format!("Error: {}", e), true, None)
+                        let (output, blocks) = crate::agent::tool_error_result(&tc.id, &mut e);
+                        if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                            stop = Some(e);
+                        }
+                        (output, true, None, blocks.into())
                     }
                 };
 
@@ -1165,24 +1174,22 @@ impl App {
                 );
 
                 self.set_latest_tool_duration(&tc.id, tool_duration_ms as f32 / 1000.0);
-                self.add_provider_message(Message::tool_result_with_duration(
-                    &tc.id,
-                    &output,
-                    is_error,
-                    Some(tool_duration_ms),
-                ));
-                self.session.add_message_with_duration(
-                    Role::User,
-                    vec![ContentBlock::ToolResult {
-                        tool_use_id: tc.id.clone(),
-                        content: output.clone(),
-                        is_error: if is_error { Some(true) } else { None },
-                    }],
-                    Some(tool_duration_ms),
-                );
+                self.add_provider_message(Message {
+                    role: Role::User,
+                    content: blocks.clone(),
+                    timestamp: Some(chrono::Utc::now()),
+                    tool_duration_ms: Some(tool_duration_ms),
+                });
+                self.session
+                    .add_message_with_duration(Role::User, blocks, Some(tool_duration_ms));
                 self.observe_tool_result(&tc, &output, is_error, tool_title.as_deref());
                 self.note_tool_completed(&tc, is_error);
                 self.note_todo_gate_result(&tc, &output, is_error);
+                if let Some(error) = stop {
+                    self.repair_missing_tool_outputs();
+                    self.session.save().context(INFERENCE_NO_REPLAY)?;
+                    return Err(error);
+                }
                 self.session.save().context(INFERENCE_NO_REPLAY)?;
             }
 

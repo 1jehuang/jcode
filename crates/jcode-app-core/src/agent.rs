@@ -27,9 +27,9 @@ pub(crate) use turn_ownership::{
     RuntimeMutationLease, TurnLease, TurnObserver, TurnPublicationPin,
 };
 mod turn_streaming_mpsc;
+pub use tools::tool_error_result;
 pub use turn_streaming_mpsc::{JCODE_NATIVE_TOOLS, take_relayed_round};
 mod utils;
-
 use self::streaming::{send_stream_keepalive_mpsc, stream_keepalive_ticker};
 use self::tools::{
     cap_sdk_tool_content_for_history, cap_tool_output_for_history, print_tool_summary,

@@ -138,13 +138,28 @@ impl Agent {
                 _ = self.graceful_shutdown.notified() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool cancelled"),
                 _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed"),
                 output = super::turn_streaming_mpsc::execute_with_background(
-                    self.registry.clone(), tool_name, input, ctx, self.soft_interrupt_queue(),
+                    self.registry.clone(), tool_name.clone(), input.clone(), ctx, self.soft_interrupt_queue(),
                 ) => output,
             };
             match output {
                 Ok(output) => NativeToolResult::success(request_id, output.output),
-                Err(error) => {
+                Err(mut error) => {
                     crate::telemetry::record_tool_failure();
+                    if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                        let (_, blocks) = super::tool_error_result(&request_id, &mut error);
+                        self.add_message(
+                            Role::Assistant,
+                            vec![super::ContentBlock::ToolUse {
+                                id: request_id,
+                                name: tool_name,
+                                input,
+                                thought_signature: None,
+                            }],
+                        );
+                        self.add_message(Role::User, blocks);
+                        self.checkpoint_stopped_tools()?;
+                        return Err(error);
+                    }
                     NativeToolResult::error(request_id, error.to_string())
                 }
             }
@@ -155,6 +170,16 @@ impl Agent {
         );
         permit.send(result);
         Ok(())
+    }
+
+    /// Once a remote effect is uncertain, preserve the error for the user,
+    /// close unstarted sibling calls and stop instead of asking the model to
+    /// solve a transport problem by potentially repeating the command.
+    pub(super) fn checkpoint_stopped_tools(&mut self) -> anyhow::Result<()> {
+        self.repair_missing_tool_outputs();
+        self.session
+            .save()
+            .map_err(|e| e.context(INFERENCE_NO_REPLAY))
     }
 
     pub(super) fn checkpoint_receipts(

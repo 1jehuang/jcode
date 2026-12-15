@@ -727,7 +727,7 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
     // disconnect nor a late reply authorizes the next inference to repeat it.
     let limit = std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS + 30_000);
     let frame = request.recv(limit).await.map_err(|err| {
-        anyhow::Error::new(UnknownToolOutcome(format!(
+        anyhow::Error::new(UnknownToolOutcome::new(format!(
             "{err}.{}",
             env_hint(&ctx.session_id)
         )))
@@ -741,7 +741,7 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
         ..
     } = frame
     else {
-        return Err(UnknownToolOutcome("wrong tool result kind".into()).into());
+        return Err(UnknownToolOutcome::new("wrong tool result kind").into());
     };
     if let Some(error) = error {
         return Err(anyhow::Error::msg(error));
@@ -761,14 +761,44 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
     })
 }
 
-#[derive(Debug)]
-pub(crate) struct UnknownToolOutcome(String);
+/// A dispatched action has no authoritative result. It is not an ordinary
+/// tool error: nested tools and all turn owners must stop automatic execution.
+pub struct UnknownToolOutcome {
+    reason: String,
+    // Keep partial tool data out of transport errors and diagnostic logs.
+    partial: Option<ToolOutput>,
+}
+
+impl UnknownToolOutcome {
+    pub(super) fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            partial: None,
+        }
+    }
+
+    pub(super) fn with_partial(mut self, partial: ToolOutput) -> Self {
+        self.partial = Some(partial);
+        self
+    }
+
+    pub(crate) fn take_partial(&mut self) -> Option<ToolOutput> {
+        self.partial.take()
+    }
+}
+
+impl std::fmt::Debug for UnknownToolOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
 impl std::fmt::Display for UnknownToolOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "hosted turn outcome unknown: {} Verify the workspace before repeating the tool.",
-            self.0
+            self.reason
         )
     }
 }

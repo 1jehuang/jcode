@@ -7,6 +7,34 @@ use anyhow::Context;
 pub(super) type Receipts = std::collections::HashMap<String, (String, bool)>;
 
 impl App {
+    pub(super) fn checkpoint_uncertain_callback(
+        &mut self,
+        id: String,
+        name: String,
+        input: serde_json::Value,
+        error: &mut anyhow::Error,
+    ) -> Result<()> {
+        let (_, blocks) = crate::agent::tool_error_result(&id, error);
+        let call = ContentBlock::ToolUse {
+            id,
+            name,
+            input,
+            thought_signature: None,
+        };
+        for (role, content) in [(Role::Assistant, vec![call]), (Role::User, blocks)] {
+            let message = Message {
+                role: role.clone(),
+                content: content.into(),
+                timestamp: Some(chrono::Utc::now()),
+                tool_duration_ms: None,
+            };
+            self.session.add_message(role, message.content.clone());
+            self.add_provider_message(message);
+        }
+        self.session.save().context(INFERENCE_NO_REPLAY)?;
+        Ok(())
+    }
+
     pub(super) fn checkpoint_inline_receipts(
         &mut self,
         text: &mut String,
@@ -101,12 +129,19 @@ pub(super) async fn execute_native(
             "Invalid native tool request".to_string(),
         )
     } else {
-        let result = registry.execute(&tool_name, input, ctx).await;
+        let result = tokio::select! {
+            biased;
+            _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed"),
+            output = registry.execute(&tool_name, input, ctx) => output,
+        };
         crate::telemetry::record_tool_call();
         match result {
             Ok(output) => crate::provider::NativeToolResult::success(request_id, output.output),
             Err(error) => {
                 crate::telemetry::record_tool_failure();
+                if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                    return Err(error);
+                }
                 crate::provider::NativeToolResult::error(request_id, error.to_string())
             }
         }

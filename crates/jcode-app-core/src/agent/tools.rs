@@ -96,6 +96,28 @@ pub(crate) fn tool_output_references(output: &ToolOutput) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Build the same failed receipt for blocking, streaming and inline turns.
+/// Keep completed batch siblings in the transcript, not in the outer error
+/// that may travel back through a provider or be written to diagnostic logs.
+pub fn tool_error_result(id: &str, error: &mut anyhow::Error) -> (String, Vec<ContentBlock>) {
+    let message = format!("Error: {error}");
+    let output = if let Some(mut partial) = error
+        .downcast_mut::<crate::tool::remote_exec::UnknownToolOutcome>()
+        .and_then(|e| e.take_partial())
+    {
+        partial.output = format!("{message}\n\n{}", partial.output);
+        cap_tool_output_for_history("partial result", partial)
+    } else {
+        ToolOutput::new(message)
+    };
+    let text = output.output.clone();
+    let mut blocks = tool_output_to_content_blocks(id.into(), output);
+    if let Some(ContentBlock::ToolResult { is_error, .. }) = blocks.first_mut() {
+        *is_error = Some(true);
+    }
+    (text, blocks)
+}
+
 pub(super) fn tool_output_to_content_blocks(
     tool_use_id: String,
     output: ToolOutput,

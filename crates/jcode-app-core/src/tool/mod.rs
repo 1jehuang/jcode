@@ -937,7 +937,7 @@ impl Registry {
                 fields.push(("elapsed_ms".to_string(), latency_ms.to_string()));
                 fields.push(("error".to_string(), crate::util::format_error_chain(&error)));
                 crate::logging::event_warn("TOOL_LIFECYCLE", fields);
-                if gate_context.is_empty() {
+                if gate_context.is_empty() || error.is::<remote_exec::UnknownToolOutcome>() {
                     return Err(error);
                 }
                 return Err(anyhow::anyhow!(

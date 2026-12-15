@@ -2,6 +2,130 @@ use super::*;
 use crate::network_retry::INFERENCE_NO_REPLAY;
 use crate::provider::{NativeToolResult, NativeToolResultSender};
 
+#[tokio::test]
+async fn lost_worker_receipt_stops_before_siblings_and_preserves_uncertainty() {
+    use crate::tool::remote_exec;
+    use tokio::io::{AsyncBufReadExt, BufReader, duplex, split};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for (streaming, callback) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (sender, mut replies) = tokio_mpsc::channel(2);
+        let (mut agent, tx, log) = setup_with(Some(sender), callback).await;
+        agent
+            .registry
+            .register("write".into(), Arc::new(CaptureTool(log.clone())))
+            .await;
+        let session = agent.session.id.clone();
+        let (local, remote) = duplex(8192);
+        let (reader, writer) = split(local);
+        remote_exec::attach_session_worker_stream(&session, reader, writer, None).await;
+        let peer = tokio::spawn(async move {
+            let mut line = String::new();
+            BufReader::new(remote).read_line(&mut line).await.unwrap();
+            let frame: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(frame["type"], "call");
+            assert_eq!(frame["tool_call_id"], "remote");
+            // The write may have committed; the peer closes before any reply.
+        });
+        let input = json!({"file_path":"fixture","content":"one"});
+        let events = if callback {
+            vec![
+                StreamEvent::NativeToolCall {
+                    request_id: "remote".into(),
+                    tool_name: "write".into(),
+                    input,
+                },
+                native(),
+                finish(),
+            ]
+        } else {
+            vec![
+                start("prior"),
+                delta("prior", r#"{"prior":true}"#),
+                end("prior"),
+                StreamEvent::ToolUseStart {
+                    id: "remote".into(),
+                    name: "write".into(),
+                },
+                delta("remote", &input.to_string()),
+                end("remote"),
+                start("sibling"),
+                delta("sibling", "{}"),
+                end("sibling"),
+                finish(),
+            ]
+        };
+        for event in events {
+            tx.send(Ok(event)).await.unwrap();
+        }
+        drop(tx);
+        let result = tokio::time::timeout(Duration::from_secs(8), async {
+            if streaming {
+                let (events, _rx) = tokio_mpsc::unbounded_channel();
+                agent.run_turn_streaming_mpsc(events).await
+            } else {
+                agent.run_turn(false).await.map(drop)
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .unwrap()
+            .unwrap();
+        remote_exec::unregister_session_worker(&session).await;
+        let error = result.unwrap_err();
+        assert!(error.is::<remote_exec::UnknownToolOutcome>(), "{error:#}");
+        assert!(
+            replies.try_recv().is_err(),
+            "uncertainty is not a provider receipt"
+        );
+        assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+        let prior = if callback {
+            vec![]
+        } else {
+            vec![json!({"prior":true})]
+        };
+        assert_eq!(*log.lock().unwrap(), prior);
+        let saved = crate::session::Session::load(&session).unwrap();
+        let results: Vec<_> = saved
+            .messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } => Some((tool_use_id.as_str(), content)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            results
+                .iter()
+                .any(|&(id, content)| id == "remote" && content.contains("outcome unknown"))
+        );
+        if callback {
+            assert_eq!(results.len(), 1);
+        } else {
+            assert_eq!(results.len(), 3);
+            assert!(results.contains(&("prior", &"ok".to_string())));
+            assert!(
+                results
+                    .iter()
+                    .any(|&(id, content)| id == "sibling" && content.contains("missing"))
+            );
+        }
+        assert!(
+            !saved
+                .messages
+                .iter()
+                .flat_map(|m| &m.content)
+                .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == "done"))
+        );
+    }
+}
+
 fn receipt() -> StreamEvent {
     StreamEvent::ToolResult {
         tool_use_id: "a".into(),
