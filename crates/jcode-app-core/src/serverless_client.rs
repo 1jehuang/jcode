@@ -417,12 +417,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return;
         };
         let gateway_url = self.gateway_url.clone();
-        let provider = self
-            .selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .provider
-            .clone();
+        let provider = self.lock_selection().provider.clone();
         handle.spawn(async move {
             if let Err(error) = reupload_local_vault(&gateway_url, &provider, None).await {
                 crate::logging::warn(&format!(
@@ -440,11 +435,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
-        let selection = self
-            .selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let selection = self.lock_selection().clone();
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
         context.feedback_enabled = crate::telemetry::is_enabled();
         context.submitting_client_env = Some(self.execution.client_env.to_string());
@@ -460,7 +451,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             }),
             None => selection.route,
         };
-        context.allow_account_failover = selection.allow_account_failover;
+        context.allow_account_failover = selection.allow_account_failover
+            && crate::config::Config::load()
+                .provider
+                .same_provider_account_failover;
         context.retry_recoverable_rate_limits = selection.provider == "openai"
             || (selection.provider == "anthropic"
                 && crate::config::config()
@@ -683,7 +677,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .strip_prefix("https://")
             .or_else(|| self.gateway_url.strip_prefix("http://"))
             .unwrap_or(&self.gateway_url);
-        let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let selection = self.lock_selection();
         selection
             .route
             .as_ref()
@@ -695,7 +689,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.set_model(model);
         }
-        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let mut selection = self.lock_selection();
         let next = selection.select(model, &self.gateway_url)?;
         if selection.provider != next.provider
             || selection.route != next.route
@@ -714,10 +708,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.oauth_account_label();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .account_label()
+        self.lock_selection().account_label()
     }
 
     fn serving_account_key(&self) -> Option<String> {
@@ -748,22 +739,35 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.active_route_api_method();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.lock_selection()
             .route
             .as_ref()
             .and_then(|route| route.api_method.clone())
+    }
+
+    fn automatic_account_failover(&self) -> bool {
+        self.inference.is_none() && self.lock_selection().allow_account_failover
+    }
+
+    fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {
+        if self.inference.is_some() {
+            return false;
+        }
+        let mut selected = self.lock_selection();
+        if !selected.route.as_ref().is_some_and(|route| {
+            route.model == model && route.api_method.as_deref() == Some(method)
+        }) {
+            return false;
+        }
+        selected.allow_account_failover = enabled;
+        true
     }
 
     fn reasoning_effort(&self) -> Option<String> {
         if let Some(local) = &self.inference {
             return local.reasoning_effort();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .effective_effort()
+        self.lock_selection().effective_effort()
     }
 
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
@@ -771,7 +775,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             return local.set_reasoning_effort(effort);
         }
         let normalized = effort.trim().to_ascii_lowercase();
-        let mut selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
+        let mut selection = self.lock_selection();
         let levels = selection.available_efforts();
         anyhow::ensure!(
             levels.contains(&normalized.as_str()),
@@ -786,20 +790,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             return local.available_efforts();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .available_efforts()
+        self.lock_selection().available_efforts()
     }
 
     fn active_explicit_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
         if let Some(local) = &self.inference {
             return local.active_explicit_credential();
         }
-        self.selection
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .explicit_credential()
+        self.lock_selection().explicit_credential()
     }
 
     fn active_resolved_credential(&self) -> Option<jcode_provider_core::ResolvedCredential> {
@@ -864,12 +862,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             grant: self.grant.clone(),
             inference: self.inference.as_ref().map(|p| p.fork()),
             grant_lifecycle: self.grant_lifecycle.clone(),
-            selection: std::sync::Mutex::new(
-                self.selection
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-            ),
+            selection: std::sync::Mutex::new(self.lock_selection().clone()),
             served_account: Default::default(),
             interrupts: Default::default(),
             execution: self.execution.fork(),

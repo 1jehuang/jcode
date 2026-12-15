@@ -140,6 +140,17 @@ mod tests {
 
     #[tokio::test]
     async fn provider_complete_forwards_native_context() {
+        let _lock = crate::storage::lock_test_env();
+        for (automatic, enabled) in [(false, true), (true, true), (true, false)] {
+            let _setting = jcode_env::EnvVarGuard::set(
+                "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
+                enabled.to_string(),
+            );
+            check_native_context(automatic, enabled).await;
+        }
+    }
+
+    async fn check_native_context(automatic: bool, enabled: bool) {
         use crate::provider::Provider;
         use futures::StreamExt;
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -164,8 +175,8 @@ mod tests {
             {"role":"assistant", "content":[{"type":"text", "text":"first answer"}]},
             {"role":"user", "content":[{"type":"text", "text":"second prompt"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
         ])).unwrap();
-        let _lock = crate::storage::lock_test_env();
         let mut expected_context = prepare_turn(&messages, "native system").unwrap().1;
+        expected_context.allow_account_failover = automatic && enabled;
         expected_context.feedback_enabled = crate::telemetry::is_enabled();
         expected_context.retry_recoverable_rate_limits = crate::config::config()
             .provider
@@ -234,9 +245,15 @@ mod tests {
                 std::env::current_dir().unwrap(),
             ),
         };
-        provider
-            .set_model("claude-oauth@claude-otter:claude-opus-5-5")
-            .unwrap();
+        crate::provider::restore_session_model(
+            &provider,
+            "claude-opus-5-5",
+            Some("serverless"),
+            Some("claude-oauth@claude-otter"),
+            automatic,
+        )
+        .unwrap();
+        assert_eq!(provider.automatic_account_failover(), automatic);
         provider.set_session_id("native-session");
         provider.set_reasoning_effort("high").unwrap();
         let mut stream = provider

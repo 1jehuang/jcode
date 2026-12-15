@@ -430,6 +430,102 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
     Ok(())
 }
 
+/// Slot a has no weekly quota. Any attempt to fetch its credential, or use
+/// another model, fails the loopback server's ordered request assertions.
+async fn exhausted_primary_mock(
+    expect_alternate: bool,
+) -> (
+    super::super::ByokTenantProvider,
+    tokio::task::JoinHandle<()>,
+) {
+    use super::super::tests::{
+        ALTERNATE_SECRET, credential, openai_mock, openai_routing_response, responses_sse,
+    };
+    let mut snapshot: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
+    snapshot["routing"]["routes"][0]["known_exhausted"] = true.into();
+    let mut steps = vec![("get /v1/vault/routing ", 200, snapshot.to_string())];
+    if expect_alternate {
+        steps.extend([
+            (
+                "x-jcode-provider: openai#2\r\n",
+                200,
+                credential(ALTERNATE_SECRET),
+            ),
+            (
+                "sk-alternate-regression-secret|model|gpt-future-native-2077|effort|high",
+                200,
+                responses_sse("worker on b"),
+            ),
+        ]);
+    }
+    openai_mock(steps).await
+}
+
+#[tokio::test]
+async fn hosted_worker_inherits_automatic_source_or_exact_pin() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for (source, automatic, succeeds) in
+        [("a", true, true), ("a", false, false), ("b", false, true)]
+    {
+        let dir = tempfile::tempdir()?;
+        let ctx = TenantContext::local(dir.path().to_owned());
+        let hub = Hub::default();
+        let sid = format!("route-{source}-{automatic}");
+        let room = hub.room(&ctx, &sid)?;
+        let (native, server) = exhausted_primary_mock(succeeds).await;
+        let provider: Arc<dyn Provider> = Arc::new(native);
+        provider.set_model(&format!("openai-oauth@{source}:gpt-future-native-2077"))?;
+        provider.set_automatic_account_failover(automatic);
+        provider.set_reasoning_effort("high")?;
+        let registry = serverless_registry(provider.clone()).await;
+        let _endpoint = hub
+            .attach(
+                &ctx,
+                &sid,
+                &registry,
+                &provider,
+                SoftInterruptQueue::default(),
+            )
+            .await?;
+        let (client, _peer) = tokio::io::duplex(8192);
+        let (reader, writer) = tokio::io::split(client);
+        let _disconnected = remote_exec::attach_named_session_worker_stream(
+            &room.root, None, None, reader, writer, None,
+        )
+        .await;
+        let input = json!({"action":"spawn", "intent":"check worker routing", "label":"proof", "tasks":["worker-test-task"]});
+        let result = registry.execute("swarm", input, call(&room.root)).await?;
+        let id = result.metadata.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while room.state.lock().unwrap().active.contains_key(&id) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        server.await?;
+        let state = room.state.lock().unwrap();
+        let member = &state.saved.members[&id];
+        let report = member
+            .latest_completion_report
+            .as_deref()
+            .unwrap_or_default();
+        if succeeds {
+            assert_eq!(member.status.as_deref(), Some("completed"), "{report}");
+            assert!(report.contains("worker on b"), "{report}");
+            assert_eq!(provider.serving_account_key().as_deref(), Some("openai:b"));
+        } else {
+            assert_eq!(member.status.as_deref(), Some("failed"));
+            assert!(report.contains("exhausted its usage quota"), "{report}");
+            assert_eq!(provider.serving_account_key(), None);
+        }
+        assert_eq!(provider.oauth_account_label().as_deref(), Some(source));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;

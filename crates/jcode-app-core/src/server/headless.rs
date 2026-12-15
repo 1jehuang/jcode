@@ -45,9 +45,7 @@ pub(super) async fn create_headless_session(
     _swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
     soft_interrupt_queues: &SessionInterruptQueues,
     selfdev_requested: bool,
-    model_override: Option<String>,
-    provider_key_override: Option<String>,
-    route_api_method_override: Option<String>,
+    selection: super::comm_session::SwarmSpawnSelection,
     effort_override: Option<String>,
     mcp_pool: Option<Arc<crate::mcp::SharedMcpPool>>,
     report_back_to_session_id: Option<String>,
@@ -107,20 +105,20 @@ pub(super) async fn create_headless_session(
     ) {
         new_agent.set_inline_output_tap(true);
     }
-    if provider_key_override.is_some() {
-        new_agent.set_session_provider_key(provider_key_override.clone());
+    if selection.provider_key.is_some() {
+        new_agent.set_session_provider_key(selection.provider_key.clone());
     }
     let client_session_id = new_agent.session_id().to_string();
 
-    if let Some(model) = model_override {
+    if let Some(model) = selection.model {
         // Build a model-switch request that preserves the coordinator's auth
         // route (e.g. claude-api vs claude-oauth, or an openai-compatible
         // profile) so the spawned headless agent reconstructs the exact
         // provider/auth the coordinator was using instead of a config default.
         let model_request = crate::provider::MultiProvider::model_switch_request_for_session_route(
             &model,
-            provider_key_override.as_deref(),
-            route_api_method_override.as_deref(),
+            selection.provider_key.as_deref(),
+            selection.route_api_method.as_deref(),
         );
         // A worker that silently runs a model other than the requested one burns
         // the wrong quota and produces results the caller attributes to the wrong
@@ -128,7 +126,13 @@ pub(super) async fn create_headless_session(
         // the *outcome*, not whether `set_model` returned Ok: a provider that
         // cannot switch is fine as long as it already serves the requested model,
         // and a switch that "succeeds" onto a different model is not.
-        let mut switch_error = new_agent.set_model(&model_request).err();
+        let automatic_source = selection
+            .route_api_method
+            .as_deref()
+            .filter(|_| selection.allow_account_failover && !model.contains([':', '@']));
+        let mut switch_error = new_agent
+            .set_inherited_model(&model_request, automatic_source)
+            .err();
         // The inherited route can name a credential this process no longer
         // has (the coordinator's session predates a credential-type change).
         // Keep the requested model on the credential that does exist instead

@@ -17,6 +17,7 @@ impl Agent {
         new_session.mark_active_unregistered();
         new_session.model = Some(self.provider_model());
         new_session.provider_key = self.provider_key_for_new_session();
+        new_session.capture_route(self.provider.as_ref());
         new_session.is_canary = preserve_canary;
         new_session.testing_build = preserve_testing_build;
         new_session.is_debug = preserve_debug;
