@@ -1306,6 +1306,12 @@ fn render_todos_message_with_cap(
             .all(|todo| !crate::todo::is_incomplete_todo(todo))
     {
         lines = render_finished_todo_summary(&todos, base_indent, inner_width, None);
+        todo_summary::push_future_directions(
+            &mut lines,
+            &plan.future_work,
+            base_indent,
+            inner_width,
+        );
         if centered {
             left_pad_lines_for_centered_mode(&mut lines, width);
         }

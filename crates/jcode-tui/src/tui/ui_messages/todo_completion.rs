@@ -18,6 +18,8 @@ struct Snapshot {
 struct CompletionPlan {
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    future_work: Vec<crate::todo::FutureDirection>,
 }
 
 pub(crate) fn completed_at(msg: &DisplayMessage) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -186,6 +188,7 @@ fn render_with_gate_diagnostics(
             );
         }
     }
+    todo_summary::push_future_directions(&mut lines, &snapshot.plan.future_work, "", width);
     if show_gate_diagnostics {
         lines.extend(render_gate_categories(&snapshot.observations, width));
     }
@@ -236,6 +239,53 @@ fn render_gate_categories(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_directions_follow_the_finished_rows_without_moving_the_age() {
+        let content = serde_json::json!({
+            "todo_completion_version": 1,
+            "completed_at": chrono::Utc::now(),
+            "todos": [{"id":"1","content":"Check readback","status":"completed","priority":"high","group":"bootstrap"}],
+            "plan": {"title":"Host I/O", "future_work":[
+                {"name":"Check readback", "relevance":"requested", "promoted_in":1},
+                {"name":"Inspect hardware", "relevance":"necessary"},
+                {"name":"Compare alternatives", "relevance":"related"},
+                {"name":"Document 界\nassumptions in the walkthrough", "relevance":"optional"}
+            ]}
+        }).to_string();
+        let mut snapshot = DisplayMessage::system(content.clone());
+        snapshot.title = Some("Todo completion".into());
+        let card = DisplayMessage::todos(content);
+        let mode = crate::config::DiffDisplayMode::Off;
+        for width in 1..=100 {
+            let lines = render_with_gate_diagnostics(&snapshot, width, false).unwrap();
+            let compact = render_todos_message(&card, width, mode);
+            assert!(
+                lines
+                    .iter()
+                    .chain(&compact)
+                    .all(|l| l.width() <= width as usize)
+            );
+            if width == 80 {
+                assert!(lines[1].to_string().contains("finished"));
+                assert_eq!(lines[2].to_string(), "Future directions");
+                assert_eq!(compact[1].to_string().trim(), "Future directions");
+                assert_eq!(lines[3].to_string(), "↳ requested  Check readback");
+                assert!(lines[4].to_string().starts_with("! necessary"));
+                assert!(lines[5].to_string().starts_with("· related"));
+                assert!(lines[6].to_string().contains("Document 界 assumptions"));
+            }
+            if width == 32 {
+                assert!(lines.len() > 7);
+                assert!(lines.last().unwrap().to_string().ends_with("walkthrough"));
+            }
+        }
+        assert!(
+            !render_pinned_todos_message(&card, 80, mode)
+                .iter()
+                .any(|l| l.to_string().contains("Future directions"))
+        );
+    }
 
     #[test]
     fn todo_completion_plan_title_precedes_lanes_and_age() {

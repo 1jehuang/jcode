@@ -219,6 +219,24 @@ progress and does not dim a prerequisite-ready lane merely because its phase is
 later. This note describes the prerequisite gate, not the lane's lifecycle or
 other blockers.
 
+## Reviewing future directions
+
+When a write completes the last open todo, include `future_work` in **that same call**. This also applies to creating an already finished list. Compare the result to the original user request, not just the last subtask. Use `[]` when there is nothing left to suggest. Do not invent work. A missing review rejects the write before any item is marked complete.
+
+```json
+{
+  "update": [{"name": "Implement the change", "status": "completed"}],
+  "future_work": [
+    {"name": "Verify readback on the requested target", "relevance": "necessary"},
+    {"name": "Compare other platforms", "relevance": "optional"}
+  ]
+}
+```
+
+`requested` means explicitly asked for. `necessary` means required to deliver that request. Both become pending todos in a new phase, with an instruction to act now. Normal auto-poke settings still apply. `related` means adjacent but not needed, and `optional` means a nice-to-have. These are notes only. Relevance does not grant permission for actions outside the user's authorization.
+
+The completed transcript shows **Future directions** below the lane rows: `↳` for work promoted to the checklist, `·` for suggestions and `!` for in-scope work held back by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
+
 ## Cancelling a todo
 
 The active plan uses three statuses: `pending`, `in_progress`, and `completed`.
