@@ -40,6 +40,7 @@ mod turn_stream;
 mod turns;
 pub use turns::VaultRouteError;
 mod usage;
+mod vault_exchange;
 mod vault_routes;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, LiveVaultSync, live_event_reporter,
@@ -1036,6 +1037,21 @@ async fn handle_request(
             )
             .await;
         }
+        if crate::auth_proxy::validate_upload(
+            &req.credentials,
+            req.routing.as_ref(),
+            &req.oauth_credentials,
+        )
+        .is_err()
+        {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"Invalid account routing or credential metadata. Sync your logins again. No credentials changed.",
+            )
+            .await;
+        }
         let store = crate::TenantStore::for_tenant(&storage_root, tenant_id.clone())?;
         const GRANT_TTL_SECS: u64 = 3600;
         let grant = signer.issue(&tenant_id, &req.provider, GRANT_TTL_SECS);
@@ -1044,19 +1060,10 @@ async fn handle_request(
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if !req.oauth_credentials.is_empty() && req.routing.is_none() {
-            return respond(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain",
-                b"OAuth metadata requires exact account routing",
-            )
-            .await;
-        }
         if !req.credentials.is_empty() || req.routing.is_some() {
             // An exchange replaces the entire vault, even when the caller
             // only has one login. Hold the gate through AuthProxy's reply.
-            let _import = match vault_routes::begin_import(&store, &req).await {
+            let import = match vault_routes::begin_import(&store, &req).await {
                 Ok(Some(guard)) => guard,
                 Ok(None) => return respond(
                     &mut stream,
@@ -1071,51 +1078,22 @@ async fn handle_request(
                     b"Could not verify active hosted accounts. No credentials changed.",
                 ).await,
             };
-            let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-                return respond(
-                    &mut stream,
-                    "502 Bad Gateway",
-                    "text/plain",
-                    b"auth proxy unreachable",
-                )
-                .await;
+            let published = vault_exchange::publish(proxy_addr, &grant, &req).await;
+            drop(import);
+            stored_providers = match published {
+                Ok(providers) => providers,
+                Err(error) => {
+                    let message = error.message();
+                    onboarding::record_event(&store, "vault_import_failed", None, &message);
+                    return respond(
+                        &mut stream,
+                        "502 Bad Gateway",
+                        "text/plain",
+                        message.as_bytes(),
+                    )
+                    .await;
+                }
             };
-            let cred_json = req.vault_import_payload()?;
-            let http_req = format!(
-                "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                GRANT_HEADER,
-                grant.expose(),
-                cred_json.len(),
-                cred_json
-            );
-            proxy_sock.write_all(http_req.as_bytes()).await?;
-            proxy_sock.flush().await?;
-            let mut raw = String::new();
-            proxy_sock.read_to_string(&mut raw).await?;
-            if !raw.starts_with("HTTP/1.1 200") {
-                onboarding::record_event(
-                    &store,
-                    "vault_import_failed",
-                    None,
-                    &format!("{} · {}", req.provider, raw.lines().next().unwrap_or("")),
-                );
-                return respond(
-                    &mut stream,
-                    "502 Bad Gateway",
-                    "text/plain",
-                    b"vault import failed",
-                )
-                .await;
-            }
-            if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
-                && let Some(arr) = v["providers"].as_array()
-            {
-                stored_providers = arr
-                    .iter()
-                    .filter_map(|p| p.as_str().map(String::from))
-                    .collect();
-            }
             imported_providers = req.credentials.len();
         } else if let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await {
             let http_req = format!(
