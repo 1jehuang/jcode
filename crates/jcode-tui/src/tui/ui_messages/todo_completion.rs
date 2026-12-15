@@ -249,7 +249,7 @@ mod tests {
             "plan": {"title":"Host I/O", "future_work":[
                 {"name":"Check readback", "relevance":"requested", "promoted_in":1},
                 {"name":"Inspect hardware", "relevance":"necessary"},
-                {"name":"Compare alternatives", "relevance":"related"},
+                {"name":"Compare alternatives", "relevance":"related", "promoted_in":1},
                 {"name":"Document 界\nassumptions in the walkthrough", "relevance":"optional"}
             ]}
         }).to_string();
@@ -271,7 +271,7 @@ mod tests {
             if width == 80 {
                 assert!(lines[1].to_string().contains("finished"));
                 for heading in [&lines[2], &compact[1]] {
-                    assert_eq!(heading.to_string().trim(), "→ Future directions");
+                    assert_eq!(heading.to_string().trim(), "Future directions");
                     for span in heading
                         .spans
                         .iter()
@@ -286,11 +286,11 @@ mod tests {
                     }
                 }
                 for (i, (expected, color)) in [
-                    ("↳ [requested]  Check readback", todo_failure_color()),
-                    ("! [necessary]  Inspect hardware", rgb(245, 150, 65)),
-                    ("· [related]    Compare alternatives", rgb(235, 210, 85)),
+                    ("● [requested]  Check readback", todo_failure_color()),
+                    ("◌ [necessary]  Inspect hardware", rgb(245, 150, 65)),
+                    ("● [related]    Compare alternatives", rgb(235, 210, 85)),
                     (
-                        "· [optional]   Document 界 assumptions in the walkthrough",
+                        "○ [optional]   Document 界 assumptions in the walkthrough",
                         rgb(105, 205, 120),
                     ),
                 ]
@@ -304,11 +304,24 @@ mod tests {
                             .iter()
                             .find(|s| s.content.starts_with('['))
                             .unwrap();
+                        let dot = row
+                            .spans
+                            .iter()
+                            .find(|s| !s.content.trim().is_empty())
+                            .unwrap();
+                        assert_eq!(
+                            dot.style.fg,
+                            Some(if expected.starts_with('◌') {
+                                todo_warning_color()
+                            } else {
+                                jcode_tui_style::theme::info_color()
+                            })
+                        );
                         assert_eq!(badge.style.fg, Some(color));
                         assert!(badge.style.add_modifier.contains(Modifier::BOLD));
                         assert_eq!(
                             row.spans.last().unwrap().style.fg,
-                            Some(jcode_tui_style::theme::ai_text())
+                            Some(jcode_tui_style::theme::info_color())
                         );
                     }
                 }
@@ -317,13 +330,13 @@ mod tests {
                 assert!(
                     lines[6]
                         .to_string()
-                        .starts_with("· [optional]   Document 界")
+                        .starts_with("○ [optional]   Document 界")
                 );
                 assert!(lines[6].to_string().ends_with('…'));
             }
             if width == 18 {
                 assert_eq!(lines[2].to_string(), "Future directions");
-                assert_eq!(lines[5].to_string(), "· related Compare…");
+                assert_eq!(lines[5].to_string(), "● related Compare…");
                 assert!(lines[5].spans.iter().any(|span| {
                     span.content == "related " && span.style.fg == Some(rgb(235, 210, 85))
                 }));

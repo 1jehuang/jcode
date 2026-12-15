@@ -85,21 +85,20 @@ pub(super) fn push_future_directions(
     inner_width: usize,
 ) {
     use crate::todo::IntentRelevance;
-    use jcode_tui_style::theme::{ai_text, header_icon_color};
+    use jcode_tui_style::theme::{header_icon_color, info_color};
 
     if directions.is_empty() {
         return;
     }
-    // Align with the finished lane checks, but never clip the title for the arrow.
-    let title = "Future directions";
-    let arrow = "→ ";
-    let style = Style::default().fg(header_icon_color()).bold();
-    let mut heading = Vec::with_capacity(2);
-    if inner_width >= arrow.width() + title.width() {
-        heading.push(Span::styled(arrow, style));
-    }
-    heading.push(Span::styled(title, style));
-    lines.push(todo_card_line(heading, base_indent, inner_width));
+    lines.push(todo_card_line(
+        vec![Span::styled(
+            "Future directions",
+            Style::default().fg(header_icon_color()).bold(),
+        )],
+        base_indent,
+        inner_width,
+    ));
+    let row = Style::default().fg(info_color());
     let column = directions
         .iter()
         .map(|d| d.relevance.as_str().width())
@@ -109,12 +108,12 @@ pub(super) fn push_future_directions(
     for direction in directions {
         // Status and relevance are independent: a necessary item can be
         // promoted or held, but its badge should look the same either way.
-        let (mark, status_color) = if direction.promoted_in.is_some() {
-            ("↳ ", todo_score_color())
+        let dot = if direction.promoted_in.is_some() {
+            Span::styled("● ", row)
         } else if direction.relevance.actionable() {
-            ("! ", todo_warning_color())
+            Span::styled("◌ ", Style::default().fg(todo_warning_color()))
         } else {
-            ("· ", todo_meta_color())
+            Span::styled("○ ", row)
         };
         let color = match direction.relevance {
             IntentRelevance::Requested => todo_failure_color(),
@@ -135,9 +134,9 @@ pub(super) fn push_future_directions(
             .join(" ");
         lines.push(todo_card_line(
             vec![
-                Span::styled(mark, Style::default().fg(status_color)),
+                dot,
                 Span::styled(badge, Style::default().fg(color).bold()),
-                Span::styled(name, Style::default().fg(ai_text())),
+                Span::styled(name, row),
             ],
             base_indent,
             inner_width,
