@@ -71,9 +71,8 @@ fn test_copy_selection_over_inline_math_copies_latex_only_when_fully_selected() 
         .unwrap();
 
     let layout = crate::tui::ui::last_layout_snapshot().expect("layout snapshot");
-    let (visible_start, visible_end) =
-        crate::tui::ui::copy_viewport_visible_range().expect("visible copy range");
-    let (line_idx, text) = (visible_start..visible_end)
+    let (visible_start, mut reply_rows) = visible_copy_message_rows(1);
+    let (line_idx, text) = reply_rows
         .find_map(|abs| {
             let text = crate::tui::ui::copy_viewport_line_text(abs).unwrap_or_default();
             text.contains("Euler").then_some((abs, text))
@@ -112,7 +111,10 @@ fn test_copy_selection_over_inline_math_copies_latex_only_when_fully_selected() 
         unicode_width::UnicodeWidthStr::width(partial.as_str()),
         "Euler ".len() + 2
     );
-    assert!(!partial.contains('$') && !partial.contains('\\'), "{partial}");
+    assert!(
+        !partial.contains('$') && !partial.contains('\\'),
+        "{partial}"
+    );
     // The whole formula highlighted: copy its LaTeX source.
     assert_eq!(drag(euler_col, done_col), "Euler $e^{i\\pi_{3}} + 1 = 0$");
 }

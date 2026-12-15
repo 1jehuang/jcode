@@ -1,3 +1,15 @@
+/// The viewport origin (for mouse coordinates) and the visible rows of one
+/// fixture message. The updates box can contain arbitrary commit titles, so a
+/// short selection needle is not unique across the entire viewport.
+fn visible_copy_message_rows(message_idx: usize) -> (usize, std::ops::Range<usize>) {
+    let (top, bottom) = crate::tui::ui::copy_viewport_visible_range().expect("visible copy range");
+    let frame = crate::tui::ui::last_chat_frame().expect("rendered chat frame");
+    let &(_, start, len) = jcode_tui_messages::message_row_ranges(&frame)
+        .get(message_idx)
+        .expect("rendered fixture message");
+    (top, top.max(start)..bottom.min(start + len))
+}
+
 /// Drag-select `needle` inside the rendered chat (press, drag, release) and
 /// return what reached the clipboard.
 fn drag_copy_needle_in_chat(
@@ -24,22 +36,21 @@ fn drag_copy_between_in_chat(
     to: &str,
 ) -> Option<String> {
     let layout = crate::tui::ui::last_layout_snapshot().expect("layout snapshot");
-    let (visible_start, visible_end) =
-        crate::tui::ui::copy_viewport_visible_range().expect("visible copy range");
+    let (visible_start, reply_rows) = visible_copy_message_rows(1);
     let locate = |needle: &str, past_end: bool| {
-        let (line_idx, text) = (visible_start..visible_end)
+        let (line_idx, mut col) = reply_rows
+            .clone()
             .find_map(|abs| {
-                let text = crate::tui::ui::copy_viewport_line_text(abs).unwrap_or_default();
-                text.contains(needle).then_some((abs, text))
+                let text = crate::tui::ui::copy_viewport_line_text(abs)?;
+                let byte = text.find(needle)?;
+                Some((abs, unicode_width::UnicodeWidthStr::width(&text[..byte])))
             })
-            .unwrap_or_else(|| panic!("no rendered line contains {needle:?}: {screen}"));
-        let mut col = unicode_width::UnicodeWidthStr::width(&text[..text.find(needle).unwrap()]);
+            .unwrap_or_else(|| panic!("no reply line contains {needle:?}: {screen}"));
         if past_end {
             col += unicode_width::UnicodeWidthStr::width(needle);
         }
         let row = layout.messages_area.y + (line_idx - visible_start) as u16;
-        let column = (layout.messages_area.x
-            ..layout.messages_area.x + layout.messages_area.width)
+        let column = (layout.messages_area.x..layout.messages_area.x + layout.messages_area.width)
             .find(|&column| {
                 crate::tui::ui::copy_viewport_point_from_screen(column, row)
                     .is_some_and(|p| p.abs_line == line_idx && p.column == col)
@@ -136,6 +147,9 @@ fn test_multi_line_drag_inside_code_block_copies_only_highlighted_lines() {
     let _render_lock = scroll_render_test_lock();
     let clipboard = CapturedClipboard::new();
     let (mut app, mut terminal) = create_copy_test_app();
+    // Reproduce the changelog collision even when there are no unseen commits.
+    app.display_messages[0].content = "Show me the remaining println examples".to_string();
+    app.bump_display_messages_version();
     let screen = render_and_snap(&app, &mut terminal);
     let copied = drag_copy_between_in_chat(&mut app, &clipboard, &screen, "main", "println");
     assert_eq!(copied.as_deref(), Some("main() {\n    println"));
@@ -150,7 +164,10 @@ fn test_drag_from_prose_into_blockquote_stops_at_the_highlight() {
     let copied = drag_copy_between_in_chat(&mut app, &clipboard, &screen, "say", "quick")
         .expect("selection should reach the clipboard");
     assert_eq!(
-        copied.lines().filter(|line| !line.is_empty()).collect::<Vec<_>>(),
+        copied
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>(),
         ["say:", "the quick"],
         "selection must stop at the highlight, without gutter or badge chrome: {copied:?}"
     );
@@ -183,9 +200,8 @@ fn test_drag_across_soft_wrapped_quote_copies_only_highlighted_text() {
     app.display_messages[1].content = format!("> {}", words.join(" "));
     app.bump_display_messages_version();
     let screen = render_and_snap(&app, &mut terminal);
-    let (visible_start, visible_end) =
-        crate::tui::ui::copy_viewport_visible_range().expect("visible copy range");
-    let rows: Vec<String> = (visible_start..visible_end)
+    let (_, reply_rows) = visible_copy_message_rows(1);
+    let rows: Vec<String> = reply_rows
         .map(|abs| crate::tui::ui::copy_viewport_line_text(abs).unwrap_or_default())
         .filter(|text| text.contains("word"))
         .collect();
