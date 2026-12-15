@@ -1,0 +1,65 @@
+//! Versioned capabilities advertised in gateway health and worker handshakes.
+use std::collections::HashSet;
+
+pub const CAP_TURNS_V1: &str = "turns.v1";
+pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
+pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
+/// Exact model and saved-account pins are honored rather than silently dropped.
+pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
+pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
+pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
+pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
+pub const CAP_IDLE_CLOSE_V1: &str = "worker.idle_close.v1";
+pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
+pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
+pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
+pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
+pub const CAP_TURN_PROGRESS_V1: &str = "turns.progress.v1";
+pub const CAP_TURN_STREAM_V1: &str = "turns.stream.v1";
+pub const CAP_TURN_RECOVERY_V1: &str = "turns.recovery.v1";
+pub const HOSTED_NO_REPLAY: &str = "hosted turn not replayable:";
+
+pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
+    CAP_TURNS_V1,
+    "handoff.v1",
+    CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1,
+    CAP_ACCOUNT_ROUTING_V1,
+    CAP_WORKER_INFERENCE_V1,
+    CAP_EXACT_ROUTE_V1,
+    CAP_TURN_CANCEL_V1,
+    CAP_EXEC_WORKER_V1,
+    CAP_OUTPUT_CHUNK_V1,
+    CAP_PROBE_ENV_V1,
+    CAP_RUN_HOOK_V1,
+    CAP_TURN_PROGRESS_V1,
+    CAP_TURN_STREAM_V1,
+    CAP_TURN_RECOVERY_V1,
+];
+
+/// Verify that a client advertising `X-Jcode-Capabilities` supports all
+/// `required` capabilities. Clients that do not send the header are treated as
+/// unspecified (legacy/curl) so basic tooling keeps working.
+pub fn check_capabilities(
+    header: Option<&str>,
+    required: &[&str],
+) -> std::result::Result<(), Vec<String>> {
+    let Some(raw) = header else {
+        return Ok(());
+    };
+    let offered: HashSet<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let missing: Vec<String> = required
+        .iter()
+        .filter(|req| !offered.contains(**req))
+        .map(|s| (*s).to_string())
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(missing)
+    }
+}
