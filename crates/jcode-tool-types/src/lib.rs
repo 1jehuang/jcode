@@ -1,4 +1,7 @@
 #![deny(unsafe_code)]
+
+pub mod recovery;
+
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub output: String,

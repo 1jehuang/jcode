@@ -4655,6 +4655,7 @@ dependencies = [
  "jcode-provider-metadata",
  "jcode-sys",
  "jcode-todo-policy",
+ "jcode-tool-types",
  "jcode-transport",
  "jsonschema",
  "libc",
