@@ -47,7 +47,7 @@ fn path() -> Option<PathBuf> {
     // this machine's account inventory. Never share with SSH or custom sockets.
     let socket = crate::server::socket_path();
     if crate::tui::is_ssh_remote()
-        || (socket != PathBuf::from(format!("/tmp/jcode-serverless-{}.sock", std::process::id()))
+        || (socket != Path::new(&format!("/tmp/jcode-serverless-{}.sock", std::process::id()))
             && !crate::server::is_shared_socket(&socket))
     {
         return None;
