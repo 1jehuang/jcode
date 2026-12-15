@@ -7,8 +7,20 @@ pub struct TurnRoute {
     pub api_method: Option<String>,
 }
 
+/// Fixed voice policies only. No client-supplied schemas, service URLs or audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JarvisMode {
+    SpokenReplies,
+    AlwaysOn,
+    AlwaysOnWithCue,
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
+    /// Only the submitting client can service a speech request, for this turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jarvis: Option<JarvisMode>,
     /// Client permits the user-confirmed feedback tool. Old clients default off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub feedback_enabled: bool,

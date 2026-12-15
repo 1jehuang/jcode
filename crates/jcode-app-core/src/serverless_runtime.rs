@@ -11,7 +11,7 @@ use crate::agent::Agent;
 use crate::provider::Provider;
 use crate::session::Session;
 use crate::tool::{Registry, remote_exec};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use jcode_serverless::auth_proxy::TenantGrantSigner;
 use jcode_serverless::gateway::{
     GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, VaultRouteError,
@@ -1096,6 +1096,13 @@ pub async fn start_agent_gateway(
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
+                let origin = submitting_env
+                    .as_deref()
+                    .context("Jarvis requires a submitting client")?;
+                remote_exec::register_speech(&registry, &scoped, &session_id, origin).await?;
+                agent.hosted_jarvis = Some(mode);
+            }
             let swarm_endpoint = swarms
                 .attach(
                     &ctx,

@@ -485,6 +485,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let sid = execution
             .ensure_ready_for_turn(&self.gateway_url, &grant)
             .await?;
+        context.jarvis = crate::tool::sdk::config(&sid)
+            .as_ref()
+            .and_then(crate::jarvis_voice::mode);
         let binding = self
             .inference
             .as_ref()

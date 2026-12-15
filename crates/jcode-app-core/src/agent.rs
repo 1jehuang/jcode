@@ -219,6 +219,8 @@ pub struct Agent {
     reasoning_effort_user_override: bool,
     /// Whether the Jarvis default reasoning effort (`none`) has already been applied to this session.
     jarvis_default_effort_applied: bool,
+    /// Per-turn gateway policy. Never stored in the conversation or given to children.
+    pub(crate) hosted_jarvis: Option<jcode_serverless::gateway::JarvisMode>,
     /// One logical runtime session, independent of the process-global legacy
     /// telemetry slot and of any TUI clients viewing this agent.
     concurrency_session: Option<crate::telemetry::ConcurrencySession>,
@@ -352,6 +354,7 @@ impl Agent {
             telemetry_session_deferred: false,
             reasoning_effort_user_override: false,
             jarvis_default_effort_applied: false,
+            hosted_jarvis: None,
             concurrency_session: None,
         };
         let t = Instant::now();

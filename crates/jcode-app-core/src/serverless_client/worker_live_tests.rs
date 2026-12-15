@@ -9,6 +9,9 @@ use futures::StreamExt;
 #[path = "worker_live_tests/background_receipts.rs"]
 mod background_receipts;
 
+#[path = "worker_live_tests/jarvis.rs"]
+mod jarvis;
+
 struct LaneProvider {
     child: bool,
     release: tokio::sync::watch::Receiver<u8>,

@@ -541,6 +541,8 @@ mod inference;
 pub(crate) use inference::{Callbacks, infer};
 mod video;
 pub(crate) use video::RemoteVideoReader;
+mod speech;
+pub(crate) use speech::register_speech;
 
 /// Model context and attachments belong to the submitting reverse worker.
 /// Never follow the active workspace, a swarm alias or a command worker.

@@ -179,14 +179,14 @@ pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
 mod capabilities;
 pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1,
-    CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1,
+    CAP_JARVIS_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1,
     CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
     CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
     CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
-pub use turn_types::{TurnContext, TurnRequest, TurnResult, TurnRoute};
+pub use turn_types::{JarvisMode, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
 /// Acquire executor resources after session admission but before charging usage.
 /// The returned guard stays alive until execution completes or is cancelled.

@@ -357,6 +357,7 @@ pub(super) async fn execute(
         served_account: None,
         response,
         context: Some(TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
@@ -746,6 +747,7 @@ mod tests {
         restore(&ctx, "shared", &req, &mut session).unwrap();
         assert_eq!(session.messages.len(), 3);
         req.context = Some(TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
@@ -790,6 +792,7 @@ mod tests {
             )
             .unwrap();
         req.context = Some(TurnContext {
+            jarvis: None,
             worker_owns_loop: false,
             worker_handles_tools: false,
             inference_binding: None,
