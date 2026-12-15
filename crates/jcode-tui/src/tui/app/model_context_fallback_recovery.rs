@@ -3,6 +3,63 @@
 use super::*;
 
 impl App {
+    /// Keep the actionable cause visible without dumping nested transport errors
+    /// or repeated request/configuration advice into the transcript.
+    pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        let compact = reason.find('{').and_then(|start| {
+            let mut values = serde_json::Deserializer::from_str(&reason[start..])
+                .into_iter::<serde_json::Value>();
+            let value = match values.next()? {
+                Ok(value) => value,
+                Err(error) => {
+                    crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
+                    return None;
+                }
+            };
+            let message = value
+                .pointer("/error/message")
+                .or_else(|| value.get("message"))
+                .and_then(serde_json::Value::as_str)?;
+            Some(format!("{}{}", &reason[..start], message))
+        });
+        crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
+    }
+
+    /// A terminal receipt outranks any quota or connection error in its detail.
+    /// A missing vault login also stops resubmission, without a turn receipt.
+    pub(in super::super) fn stop_hosted_resend(
+        &mut self,
+        stop: Option<crate::network_retry::HostedTurnStop>,
+    ) {
+        use crate::network_retry::HostedTurnStop::*;
+        self.cancel_pending_provider_failover("Automatic resend stopped");
+        self.clear_pending_fallback_offer();
+        self.restore_terminal_remote_retry_input();
+        self.clear_pending_remote_retry();
+        self.stop_timed_loop();
+        self.overnight_auto_poke = None;
+        if matches!(stop, Some(RetryBudget | CommittedWork)) {
+            // End this dispatch, not the user's preference for future turns.
+            crate::tui::app::commands::clear_queued_poke_messages(self);
+        } else {
+            crate::tui::app::commands::disable_auto_poke(self);
+        }
+        let notice = match stop {
+            Some(CommittedWork) => {
+                "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
+            }
+            Some(RetryBudget) => {
+                "The runtime retried the provider. Check completed tools before resending the turn."
+            }
+            Some(Unknown) => {
+                "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically."
+            }
+            Some(Cancelled) | None => return,
+        };
+        self.push_display_message(DisplayMessage::system(notice.to_string()));
+    }
+
     /// [`Self::offer_fallback_after_error`] with an explicitly captured resend
     /// payload, for callers whose error-cleanup already cleared the pending
     /// retry slot before the offer could be armed.
@@ -13,7 +70,8 @@ impl App {
     ) -> bool {
         // Never compete with the automatic countdown switcher. A migration
         // lease block is not a provider failure: switching model cannot help.
-        if self.pending_provider_failover.is_some()
+        if crate::network_retry::hosted_turn_stop(error).is_some()
+            || self.pending_provider_failover.is_some()
             || self.automatic_failover_stopped
             || self.pending_automatic_failover_route.is_some()
             || self.pending_automatic_failover_request_id.is_some()

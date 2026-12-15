@@ -12,29 +12,6 @@ use super::*;
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
 impl App {
-    /// Keep the actionable cause visible without dumping nested transport errors
-    /// or repeated request/configuration advice into the transcript.
-    pub(super) fn compact_provider_failure(reason: &str) -> String {
-        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-        let compact = reason.find('{').and_then(|start| {
-            let mut values = serde_json::Deserializer::from_str(&reason[start..])
-                .into_iter::<serde_json::Value>();
-            let value = match values.next()? {
-                Ok(value) => value,
-                Err(error) => {
-                    crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
-                    return None;
-                }
-            };
-            let message = value
-                .pointer("/error/message")
-                .or_else(|| value.get("message"))
-                .and_then(serde_json::Value::as_str)?;
-            Some(format!("{}{}", &reason[..start], message))
-        });
-        crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
-    }
-
     /// Shared post-switch bookkeeping for every local model/provider switch
     /// path (/model, model cycling, failover, post-login activation).
     ///
@@ -1324,8 +1301,15 @@ impl App {
 
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
         let error = error.into();
-        self.refresh_openai_usage_after_quota_error(&error);
         self.last_stream_error = Some(error.clone());
+        if let Some(stop) = crate::network_retry::hosted_turn_stop(&error) {
+            self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
+                &error,
+            )));
+            self.stop_hosted_resend(Some(stop));
+            return;
+        }
+        self.refresh_openai_usage_after_quota_error(&error);
 
         if let Some(prompt) = crate::provider::parse_failover_prompt_message(&error) {
             self.handle_provider_failover_prompt(prompt);

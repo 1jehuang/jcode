@@ -327,6 +327,32 @@ fn explicit_session_switch_can_revisit_previous_runtime() {
 }
 
 #[test]
+fn only_the_active_turn_can_roll_back_its_draft() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = RemoteConnection::dummy();
+    start(&mut app, &mut remote, "runtime", 2);
+    let rollback = || ServerEvent::RetryRollback { attempt: 2, max: 3 };
+    for event in [rollback(), scoped("runtime", 1, rollback())] {
+        assert!(!handle_server_event(&mut app, event, &mut remote));
+        assert!(matches!(app.status, ProcessingStatus::Streaming));
+    }
+    assert!(handle_server_event(
+        &mut app,
+        scoped("runtime", 2, rollback()),
+        &mut remote
+    ));
+    assert!(matches!(
+        app.status,
+        ProcessingStatus::Connecting(crate::message::ConnectionPhase::Retrying {
+            attempt: 2,
+            max: 3
+        })
+    ));
+}
+
+#[test]
 fn old_completion_and_error_cannot_idle_newer_external_turn() {
     let mut app = create_test_app();
     let runtime = tokio::runtime::Runtime::new().unwrap();

@@ -116,6 +116,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 | ServerEvent::TextDelta { .. }
                 | ServerEvent::TextReplace { .. }
                 | ServerEvent::TextSuffixReplace { .. }
+                | ServerEvent::RetryRollback { .. }
                 | ServerEvent::ReasoningDelta { .. }
                 | ServerEvent::ReasoningDone { .. }
                 | ServerEvent::ToolStart { .. }

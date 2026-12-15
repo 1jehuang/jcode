@@ -157,6 +157,58 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
 }
 
 #[test]
+fn hosted_terminal_failure_is_not_a_whole_turn_retry_or_poke_off() {
+    for marker in [
+        crate::network_retry::HOSTED_NO_REPLAY,
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED,
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.auto_poke_incomplete_todos = true;
+        app.auto_poke_default_on = true;
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.handle_server_event(crate::protocol::ServerEvent::Error {
+            id: 11,
+            message: format!("turn failed (429 Too Many Requests): turn execution or persistence failed: {marker} connection reset"),
+            retry_after_secs: Some(1),
+        }, &mut remote);
+        assert!(app.auto_poke_default_on && app.auto_poke_incomplete_todos);
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert_eq!(app.input, "original");
+    }
+}
+
+#[test]
+fn committed_inference_cannot_start_payload_context_or_account_recovery() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for reason in [
+        "413 Payload Too Large",
+        "context_length_exceeded: prompt is too long",
+        "429 Too Many Requests",
+    ] {
+        let mut app = create_test_app();
+        let error = format!("{}: {reason}", crate::network_retry::INFERENCE_NO_REPLAY);
+        assert!(!is_request_payload_too_large_error(&error));
+        assert!(!is_context_limit_error(&error));
+        assert!(!app.offer_fallback_after_error(&error));
+        app.last_submitted_input = Some("original".into());
+        app.queued_messages.push("user follow-up".into());
+        app.handle_turn_error(error);
+        assert_eq!(app.input, "original");
+        assert_eq!(app.queued_messages, ["user follow-up"]);
+        assert!(app.pending_provider_failover.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert!(app.rate_limit_reset.is_none());
+    }
+}
+
+#[test]
 fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
     for message in [
         "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted inference retries exhausted: connection reset by peer",

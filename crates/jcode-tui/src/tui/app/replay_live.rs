@@ -44,6 +44,13 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
     }
     for event in progress.events {
         let event = match event {
+            L::Retrying { attempt, max, .. } => E::ConnectionPhase {
+                phase: crate::message::ConnectionPhase::Retrying { attempt, max }.to_string(),
+            },
+            L::RetryRollback { attempt, max } => {
+                tools.clear();
+                E::RetryRollback { attempt, max }
+            }
             L::Text { text } => E::TextDelta { text },
             L::Reasoning { text } => E::ReasoningDelta { text },
             L::ReasoningDone { duration_secs } => E::ReasoningDone { duration_secs },
@@ -181,6 +188,38 @@ mod tests {
             screen.contains("Say hello") && screen.contains("Hi!"),
             "{screen}"
         );
+    }
+
+    #[tokio::test]
+    async fn live_replay_rolls_back_only_the_failed_draft() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "retry_test".into(),
+            None,
+            None,
+        ));
+        app.set_replay_facts(ReplayFacts {
+            live_progress: Some(LiveTurnProgress {
+                events: vec![
+                    L::Text {
+                        text: "discard".into(),
+                    },
+                    L::RetryRollback { attempt: 2, max: 3 },
+                    L::Retrying {
+                        attempt: 2,
+                        max: 3,
+                        delay_ms: 1000,
+                    },
+                    L::Text {
+                        text: "replacement".into(),
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        render(&mut app, vec![]);
+        assert_eq!(app.streaming_text(), "replacement");
+        assert!(app.is_processing);
     }
 
     #[tokio::test]
