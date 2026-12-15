@@ -194,6 +194,16 @@ pub fn downgrade_web_search_calls(input: &mut [Value]) {
 
 pub fn build_responses_input_with_logger(
     messages: &[ChatMessage],
+    logger: impl FnMut(OpenAiRequestLogLevel, &str),
+) -> Vec<Value> {
+    build_responses_input_for_route(messages, false, logger)
+}
+
+/// Keep captured timing only on a native Persistent route. Never pass arbitrary
+/// native items (in particular configuration changes) through from history.
+pub fn build_responses_input_for_route(
+    messages: &[ChatMessage],
+    persistent: bool,
     mut logger: impl FnMut(OpenAiRequestLogLevel, &str),
 ) -> Vec<Value> {
     let missing_output = format!("[Error] {}", TOOL_OUTPUT_MISSING_TEXT);
@@ -315,16 +325,33 @@ pub fn build_responses_input_with_logger(
                 }
             }
             Role::Assistant => {
+                let start = items.len();
                 for block in &msg.content {
                     match block {
                         ContentBlock::ProviderNative { provider, item } => {
                             use jcode_message_types::provider_native;
-                            let is_web_search_call = provider
-                                == provider_native::PROVIDER_NATIVE_OPENAI
-                                && item.get("type").and_then(Value::as_str)
-                                    == Some("web_search_call");
-                            if is_web_search_call {
+                            let openai = provider == provider_native::PROVIDER_NATIVE_OPENAI;
+                            if openai
+                                && (item["type"] == "web_search_call"
+                                    || (persistent && provider_native::is_openai_timing_item(item)))
+                            {
                                 items.push(item.clone());
+                            } else if openai
+                                && persistent
+                                && item["type"] == provider_native::OPENAI_MESSAGE_PHASE
+                            {
+                                // The marker follows the text at output_item.done. Do
+                                // not let an empty message change an earlier answer.
+                                if let Some(last) = items[start..].last_mut()
+                                    && last["role"] == "assistant"
+                                    && last.get("phase").is_none()
+                                    && matches!(
+                                        item["phase"].as_str(),
+                                        Some("commentary" | "final_answer")
+                                    )
+                                {
+                                    last["phase"] = item["phase"].clone();
+                                }
                             } else if let Some(text) =
                                 provider_native::provider_native_text_fallback(provider, item, None)
                             {

@@ -65,16 +65,20 @@ fn stream_event_is_replay_visible(event: &StreamEvent) -> bool {
     }
 }
 
-/// Provider search items are read-only citation rows. They must disappear on
-/// rollback along with draft text. Unknown native actions fail closed.
+/// Provider searches, clock observations and message phases are read-only.
+/// Roll them back with draft text. Unknown native actions fail closed.
 pub fn stream_event_commits_work(event: &StreamEvent) -> bool {
     match event {
         StreamEvent::GeneratedImage { .. }
         | StreamEvent::NativeToolCall { .. }
         | StreamEvent::ToolResult { .. } => true,
         StreamEvent::ProviderNative { provider, item } => {
+            use jcode_message_types::provider_native::{
+                OPENAI_MESSAGE_PHASE, is_openai_timing_item,
+            };
             match (provider.as_str(), item["type"].as_str()) {
-                ("openai", Some("web_search_call"))
+                ("openai", _) if is_openai_timing_item(item) => false,
+                ("openai", Some("web_search_call" | OPENAI_MESSAGE_PHASE))
                 | ("anthropic", Some("web_search_tool_result")) => false,
                 ("anthropic", Some("server_tool_use")) => item["name"] != "web_search",
                 _ => true,

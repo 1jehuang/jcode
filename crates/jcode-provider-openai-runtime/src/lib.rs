@@ -42,6 +42,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 mod model_selection;
 mod openai_ws_connect;
+mod persistent_reasoning;
 mod response_endpoints;
 mod response_request;
 use openai_ws_connect::connect_ws;
@@ -153,10 +154,7 @@ impl OpenAITransportMode {
     fn for_request(self, request: &Value) -> Self {
         // Only the HTTP path can recover a rejected hosted clock before
         // streaming. Apply this before both socket reuse and fresh connects.
-        if request
-            .pointer("/reasoning/experimental/persistent")
-            .is_some()
-        {
+        if persistent_reasoning::enabled(request) {
             Self::HTTPS
         } else {
             self

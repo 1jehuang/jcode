@@ -151,20 +151,7 @@ impl Provider for OpenAIProvider {
                 .await;
         }
 
-        let mut input = build_responses_input(messages);
-        insert_additional_tools(&mut input, messages, tools);
-        {
-            // Stored hosted-search items are replayed only when this request
-            // also declares the hosted tool; otherwise send their summary.
-            let model_id = self.model_id().await;
-            let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
-            if native_web_search::hosted_tools_for_request(&model_id, is_chatgpt_mode, tools)
-                .is_empty()
-            {
-                native_web_search::downgrade_web_search_calls(&mut input);
-            }
-        }
-        let mut request = self.response_request(input, tools, system).await;
+        let mut request = self.response_request(messages, tools, system).await;
         Self::apply_codex_budget(&mut request, messages);
         let input = request["input"]
             .as_array()

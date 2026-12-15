@@ -54,9 +54,7 @@ pub(crate) fn request_reasoning_effort(request: &Value) -> Option<&str> {
 /// Idle budget between HTTPS/SSE events for this request.
 pub(crate) fn effective_https_idle_timeout(request: &Value) -> std::time::Duration {
     if request_reasoning_effort(request) == Some("disabled")
-        || request
-            .pointer("/reasoning/experimental/persistent")
-            .is_some()
+        || crate::persistent_reasoning::enabled(request)
     {
         return jcode_base::provider::max_stream_idle_timeout();
     }

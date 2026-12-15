@@ -119,21 +119,22 @@ impl TenantOpenAIProvider {
         tools: &[ToolDefinition],
         system: &str,
     ) -> Value {
-        let mut input = build_responses_input(messages);
-        insert_additional_tools(&mut input, messages, tools);
         let hosted = native_web_search::hosted_tools_with_config(
             &jcode_base::config::WebSearchConfig::default(),
             model,
             self.endpoint.starts_with("https://api.openai.com/") || self.spec.oauth,
             tools,
         );
-        if hosted.is_empty() {
-            native_web_search::downgrade_web_search_calls(&mut input);
-        }
+        let effort = self.effort_for_model(model);
+        let input = OpenAIProvider::response_input(
+            messages,
+            tools,
+            hosted.is_empty(),
+            !self.spec.oauth && persistent_reasoning::supported(model, effort.as_deref()),
+        );
         let local = native_web_search::without_local_websearch(tools, &hosted);
         let mut api_tools = build_tools(&local);
         api_tools.extend(hosted);
-        let effort = self.effort_for_model(model);
         // Swarm is a UI sentinel, never a provider wire value. Resolve against
         // this model's pure ladder, not host config or a local catalog cache.
         let wire_effort = effort.as_deref().map(|effort| {

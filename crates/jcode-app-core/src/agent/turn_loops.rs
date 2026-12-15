@@ -295,7 +295,6 @@ impl Agent {
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
             let mut reasoning_content = String::new();
             let mut reasoning_signature = String::new();
-            let mut openai_reasoning_items: Vec<ContentBlock> = Vec::new();
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
@@ -713,7 +712,6 @@ impl Agent {
                         generated_image_contexts.clear();
                         reasoning_content.clear();
                         reasoning_signature.clear();
-                        openai_reasoning_items.clear();
                         provider_native_items.clear();
                         openai_native_compaction = None;
                         saw_message_end = false;
@@ -769,12 +767,13 @@ impl Agent {
                         status,
                     } => {
                         if store_reasoning_content {
-                            openai_reasoning_items.push(ContentBlock::OpenAIReasoning {
+                            provider_native_items.push_openai_reasoning(
+                                text_content.len(),
                                 id,
                                 summary,
                                 encrypted_content,
                                 status,
-                            });
+                            );
                         }
                     }
                     StreamEvent::Compaction {
@@ -994,9 +993,6 @@ impl Agent {
                 Some(&reasoning_signature),
                 store_reasoning_content,
             );
-            if store_reasoning_content {
-                content_blocks.extend(openai_reasoning_items.iter().cloned());
-            }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
             }

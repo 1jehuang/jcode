@@ -361,7 +361,6 @@ impl Agent {
             // Last time hidden (non-displayed) reasoning activity was relayed
             // to clients as a keepalive; throttles issue #451 keepalives.
             let mut hidden_activity_last = Instant::now();
-            let mut openai_reasoning_items: Vec<ContentBlock> = Vec::new();
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
@@ -1026,7 +1025,6 @@ impl Agent {
                         reasoning_content.clear();
                         reasoning_signature.clear();
                         reasoning_open = false;
-                        openai_reasoning_items.clear();
                         provider_native_items.clear();
                         provider_native_tracker.clear();
                         openai_native_compaction = None;
@@ -1086,13 +1084,15 @@ impl Agent {
                         encrypted_content,
                         status,
                     } => {
-                        if store_reasoning_content {
-                            openai_reasoning_items.push(ContentBlock::OpenAIReasoning {
+                        if store_reasoning_content && !self.provider.relays_remote_agent_activity()
+                        {
+                            provider_native_items.push_openai_reasoning(
+                                text_content.len(),
                                 id,
                                 summary,
                                 encrypted_content,
                                 status,
-                            });
+                            );
                         }
                     }
                     StreamEvent::Compaction {
@@ -1351,9 +1351,6 @@ impl Agent {
                     Some(&reasoning_signature),
                     store_reasoning_content,
                 );
-                if store_reasoning_content {
-                    content_blocks.extend(openai_reasoning_items.iter().cloned());
-                }
             }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());

@@ -2,6 +2,9 @@ use super::*;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "tenant_persistent_tests.rs"]
+mod persistent;
+
 fn spec(oauth: bool) -> TenantNativeProviderSpec {
     TenantNativeProviderSpec {
         model: "gpt-tenant-future-model".to_owned(),

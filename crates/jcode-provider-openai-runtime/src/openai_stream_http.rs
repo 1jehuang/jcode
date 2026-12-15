@@ -202,20 +202,14 @@ pub(crate) async fn stream_response_explicit(
         // Some gateways reject the clock that the model requires for persistent
         // reasoning. Only retry a pre-stream validation failure, never a live turn.
         if status == StatusCode::BAD_REQUEST
-            && request
-                .pointer("/reasoning/experimental/persistent")
-                .is_some()
+            && persistent_reasoning::enabled(request)
             && serde_json::from_str::<Value>(&body).is_ok_and(|error| {
                 error["detail"] == "Unsupported tool type: clock"
                     || error["error"]["message"] == "Unsupported tool type: clock"
             })
         {
-            let mut fallback = request.clone();
-            if let Some(tools) = fallback["tools"].as_array_mut() {
-                tools.retain(|tool| tool["type"] != "clock");
-            }
-            // Replacing reasoning also makes this retry strictly one-shot.
-            fallback["reasoning"] = reasoning_payload("max");
+            // Removing both forms of Persistent makes this strictly one-shot.
+            let fallback = persistent_reasoning::without_clock(request);
             let notice = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.";
             jcode_base::logging::warn(notice);
             return Box::pin(stream_response_explicit(
@@ -326,7 +320,8 @@ pub(crate) async fn stream_response_explicit(
     }
 
     // Stream the response
-    let mut stream = OpenAIResponsesStream::new(response.bytes_stream());
+    let mut stream = OpenAIResponsesStream::new(response.bytes_stream())
+        .with_persistent_reasoning(persistent_reasoning::enabled(request));
     let mut saw_message_end = false;
     let mut progress = StreamProgress::new();
 
