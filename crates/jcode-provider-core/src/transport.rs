@@ -22,11 +22,11 @@ pub fn native_http_status(message: &str) -> Option<u16> {
                 .get(..prefix.len())
                 .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
         })?;
-    message[prefix.len()..]
-        .split([' ', ':', ')'])
-        .next()?
-        .parse()
-        .ok()
+    let token = message[prefix.len()..].split([' ', ':', ')']).next()?;
+    match reqwest::StatusCode::from_bytes(token.as_bytes()) {
+        Ok(status) => Some(status.as_u16()),
+        Err(_) => None,
+    }
 }
 
 /// Some providers signal expired OAuth credentials as a 403. Do not refresh
@@ -234,6 +234,16 @@ mod tests {
 
     #[test]
     fn native_status_beats_untrusted_response_text() {
+        for message in [
+            "OpenAI API error +401: denied",
+            "Anthropic API error (0429): invalid",
+            "OpenAI API error 50: invalid",
+            "OpenAI API error 503x: invalid",
+            "OpenAI API error 🕒: invalid",
+            "proxy: OpenAI API error 503: quoted",
+        ] {
+            assert_eq!(super::native_http_status(message), None, "{message}");
+        }
         for message in [
             "stream disconnected before completion",
             "stream ended before message completion marker",

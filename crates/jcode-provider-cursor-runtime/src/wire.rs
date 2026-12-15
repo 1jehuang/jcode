@@ -192,70 +192,52 @@ pub fn decode_google_protobuf_value(bytes: &[u8], depth: usize) -> Result<Value>
         bail!("google.protobuf.Value byte size limit ({MAX_VALUE_BYTES}) exceeded");
     }
 
-    for f in iter_fields(bytes) {
-        match f.field {
-            1 => return Ok(Value::Null),
-            2 => {
-                if f.data.len() >= 8 {
-                    let num_val = f64::from_le_bytes(f.data[..8].try_into().unwrap());
-                    if num_val.fract() == 0.0
-                        && num_val >= (i64::MIN as f64)
-                        && num_val <= (i64::MAX as f64)
-                    {
-                        return Ok(Value::Number(serde_json::Number::from(num_val as i64)));
-                    }
-                    if let Some(num) = serde_json::Number::from_f64(num_val) {
-                        return Ok(Value::Number(num));
-                    }
-                    return Ok(Value::Number(serde_json::Number::from(0)));
-                }
+    let mut rest = bytes;
+    let f = read_field(&mut rest).context("Missing or truncated Cursor argument value")?;
+    anyhow::ensure!(rest.is_empty(), "Ambiguous Cursor argument value");
+    match (f.field, f.wire) {
+        (1, 0) if f.varint == 0 => Ok(Value::Null),
+        (2, 1) => {
+            let number = f64::from_le_bytes(f.data.try_into()?);
+            anyhow::ensure!(number.is_finite(), "Non-finite Cursor argument");
+            if number.fract() == 0.0 && number >= i64::MIN as f64 && number < -(i64::MIN as f64) {
+                return Ok(Value::from(number as i64));
             }
-            3 => {
-                let s = std::str::from_utf8(f.data).context("Invalid UTF-8 in StringValue")?;
-                return Ok(Value::String(s.to_string()));
-            }
-            4 => {
-                return Ok(Value::Bool(f.varint != 0));
-            }
-            5 => {
-                let mut map = Map::new();
-                for entry_field in iter_fields(f.data) {
-                    if entry_field.field == 1 && entry_field.wire == 2 {
-                        let mut key = None;
-                        let mut val = None;
-                        for kv in iter_fields(entry_field.data) {
-                            if kv.field == 1 && kv.wire == 2 {
-                                key = std::str::from_utf8(kv.data).ok().map(|s| s.to_string());
-                            } else if kv.field == 2 && kv.wire == 2 {
-                                val = decode_google_protobuf_value(kv.data, depth + 1).ok();
-                            }
-                        }
-                        if let (Some(k), Some(v)) = (key, val)
-                            && k != "__proto__"
-                            && k != "constructor"
-                            && k != "prototype"
-                        {
-                            map.insert(k, v);
-                        }
-                    }
-                }
-                return Ok(Value::Object(map));
-            }
-            6 => {
-                let mut arr = Vec::new();
-                for item_field in iter_fields(f.data) {
-                    if item_field.field == 1 && item_field.wire == 2 {
-                        let item_val = decode_google_protobuf_value(item_field.data, depth + 1)?;
-                        arr.push(item_val);
-                    }
-                }
-                return Ok(Value::Array(arr));
-            }
-            _ => continue,
+            Ok(Value::from(number))
         }
+        (3, 2) => Ok(Value::String(std::str::from_utf8(f.data)?.into())),
+        (4, 0) if f.varint <= 1 => Ok(Value::Bool(f.varint != 0)),
+        (5, 2) => {
+            let mut map = Map::new();
+            for field in checked_fields(f.data)? {
+                anyhow::ensure!(
+                    (field.field, field.wire) == (1, 2),
+                    "Invalid Cursor struct field"
+                );
+                let (key, value) = argument_entry(field.data)?;
+                if !matches!(key, "__proto__" | "constructor" | "prototype") {
+                    let value = decode_google_protobuf_value(value, depth + 1)?;
+                    anyhow::ensure!(
+                        map.insert(key.into(), value).is_none(),
+                        "Duplicate Cursor struct key"
+                    );
+                }
+            }
+            Ok(Value::Object(map))
+        }
+        (6, 2) => {
+            let mut items = Vec::new();
+            for field in checked_fields(f.data)? {
+                anyhow::ensure!(
+                    (field.field, field.wire) == (1, 2),
+                    "Invalid Cursor list field"
+                );
+                items.push(decode_google_protobuf_value(field.data, depth + 1)?);
+            }
+            Ok(Value::Array(items))
+        }
+        _ => bail!("Invalid Cursor argument value"),
     }
-
-    bail!("Empty or unrecognized google.protobuf.Value payload");
 }
 
 // --------------------------------------------------------------------------
@@ -481,50 +463,65 @@ pub fn encode_allowlist_precheck_result(
 // McpArgs & Args Map Decoding
 // --------------------------------------------------------------------------
 
-/// Decode an inbound Cursor McpArgs `args` map (map<string, bytes>) into a JSON Object.
-/// Falls back to UTF-8 JSON text decoding if canonical protobuf Value decoding fails.
-pub fn decode_cursor_args_map(args_data: &[u8]) -> Result<Value> {
-    let mut map = Map::new();
+/// Both the top-level bytes map and nested Struct map require exactly one
+/// key and value. Never silently drop a malformed option before execution.
+fn argument_entry(entry: &[u8]) -> Result<(&str, &[u8])> {
+    let mut key = None;
+    let mut value = None;
+    for field in checked_fields(entry)? {
+        match (field.field, field.wire) {
+            (1, 2) if key.is_none() => key = Some(std::str::from_utf8(field.data)?),
+            (2, 2) if value.is_none() => value = Some(field.data),
+            _ => bail!("Invalid or duplicate Cursor argument field"),
+        }
+    }
+    Ok((
+        key.context("Missing argument key")?,
+        value.context("Missing argument value")?,
+    ))
+}
 
-    for field in checked_fields(args_data)? {
-        if field.field == 2 {
-            anyhow::ensure!(field.wire == 2, "Invalid MCP argument field");
-            // Entry in repeated map<string, bytes>
-            let mut key = None;
-            let mut val_bytes: Option<&[u8]> = None;
-            for kv in checked_fields(field.data)? {
-                if kv.field == 1 && kv.wire == 2 {
-                    key = Some(std::str::from_utf8(kv.data)?.to_string());
-                } else if kv.field == 2 && kv.wire == 2 {
-                    val_bytes = Some(kv.data);
-                }
+/// Older servers can send UTF-8 text instead of a protobuf Value. Do not
+/// reinterpret broken binary frames or an oversized value as a string.
+fn argument_value(bytes: &[u8]) -> Result<Value> {
+    anyhow::ensure!(
+        bytes.len() <= MAX_VALUE_BYTES,
+        "Cursor argument exceeds byte limit"
+    );
+    match decode_google_protobuf_value(bytes, 0) {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let text = std::str::from_utf8(bytes)?;
+            if text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            {
+                return Err(error);
             }
-
-            if let (Some(k), Some(bytes)) = (key, val_bytes) {
-                if k == "__proto__" || k == "constructor" || k == "prototype" {
-                    continue;
-                }
-                // Try canonical protobuf Value first
-                let decoded = match decode_google_protobuf_value(bytes, 0) {
-                    Ok(val) => val,
-                    Err(_) => {
-                        // Fallback: UTF-8 JSON text parse or string
-                        match std::str::from_utf8(bytes) {
-                            Ok(text) => match serde_json::from_str::<Value>(text) {
-                                Ok(json_val) => json_val,
-                                Err(_) => Value::String(text.to_string()),
-                            },
-                            Err(_) => Value::String(String::from_utf8_lossy(bytes).into_owned()),
-                        }
-                    }
-                };
-                anyhow::ensure!(map.insert(k, decoded).is_none(), "Duplicate MCP argument");
-            } else {
-                bail!("Missing MCP argument key or value");
+            match serde_json::from_str(text) {
+                Ok(value) => Ok(value),
+                Err(_) => Ok(Value::String(text.into())),
             }
         }
     }
+}
 
+/// Decode an inbound Cursor McpArgs `args` map (map<string, bytes>).
+pub fn decode_cursor_args_map(args_data: &[u8]) -> Result<Value> {
+    let mut map = Map::new();
+    for field in checked_fields(args_data)? {
+        if field.field == 2 {
+            anyhow::ensure!(field.wire == 2, "Invalid MCP argument field");
+            let (key, bytes) = argument_entry(field.data)?;
+            if !matches!(key, "__proto__" | "constructor" | "prototype") {
+                let value = argument_value(bytes)?;
+                anyhow::ensure!(
+                    map.insert(key.into(), value).is_none(),
+                    "Duplicate MCP argument"
+                );
+            }
+        }
+    }
     Ok(Value::Object(map))
 }
 
@@ -983,9 +980,19 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
     }
 
     let variant = variant.context("ExecServerMessage contained no execution oneof payload")?;
+    // Both legacy numeric and newer string identities are supported. An
+    // executable request must supply at least one usable correlation key.
+    let id = id.unwrap_or(0);
+    let exec_id = exec_id.unwrap_or_else(String::new);
+    if matches!(variant, ExecServerMessageVariant::Mcp(_)) {
+        anyhow::ensure!(
+            id != 0 || !exec_id.trim().is_empty(),
+            "Missing Cursor execution ID"
+        );
+    }
     Ok(ExecServerMessage {
-        id: id.unwrap_or_default(),
-        exec_id: exec_id.unwrap_or_default(),
+        id,
+        exec_id,
         variant,
     })
 }

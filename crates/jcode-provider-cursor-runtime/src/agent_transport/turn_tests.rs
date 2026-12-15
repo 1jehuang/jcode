@@ -313,6 +313,28 @@ fn a_malformed_or_failed_receipt_does_not_settle_work() {
 }
 
 #[tokio::test]
+async fn either_cursor_correlation_key_is_sufficient_on_its_own() {
+    let mut exchange = Exchange::open(200).await;
+    for (identity, expected) in [
+        (field_varint(1, 7), "stream:7:"),
+        (field_str(15, "new:key"), "stream:0:new:key"),
+    ] {
+        let message = [identity, field_ld(11, &field_str(1, "cc_example"))].concat();
+        exchange.send(connect_frame(&field_ld(2, &message)));
+        let id = exchange.request_id().await;
+        assert_eq!(id, expected);
+        exchange
+            .reply(NativeToolResult::success(id, "ok".into()))
+            .await;
+    }
+    exchange.send(trailer(b"{}"));
+    assert!(matches!(
+        exchange.event().await.unwrap(),
+        StreamEvent::MessageEnd { .. }
+    ));
+}
+
+#[tokio::test]
 async fn invalid_native_call_frames_fail_before_dispatch() {
     let mut duplicate_id = field_varint(1, 1);
     duplicate_id.extend(field_varint(1, 2));
@@ -322,6 +344,7 @@ async fn invalid_native_call_frames_fail_before_dispatch() {
     truncated.push(0x80);
     for frame in [
         call(0, "", "tool"),
+        call(0, "  ", "tool"),
         call(u64::from(u32::MAX) + 1, "exec", "tool"),
         connect_frame(&field_ld(2, &duplicate_id)),
         connect_frame(&field_ld(2, &truncated)),
@@ -331,6 +354,37 @@ async fn invalid_native_call_frames_fail_before_dispatch() {
         let mut exchange = Exchange::open(200).await;
         exchange.send([frame, trailer(b"{}")].concat());
         assert!(!exchange.failure().await.is::<PreAcceptanceAuth>());
+    }
+}
+
+#[tokio::test]
+async fn incomplete_nested_arguments_never_reach_a_native_callback() {
+    let entry = |value: &[u8]| [field_str(1, "option"), field_ld(2, value)].concat();
+    let valid = entry(&field_str(3, "value"));
+    let invalid_child = field_ld(1, &entry(&[0x1a, 2, b'x']));
+    for malformed in [
+        [valid.clone(), field_str(1, "other")].concat(),
+        [valid.clone(), field_ld(2, &field_str(3, "replacement"))].concat(),
+        entry(&[0xff]),
+        entry(&field_ld(5, &invalid_child)),
+        entry(&field_ld(6, &field_ld(1, &[0x1a, 2, b'x']))),
+        entry(&[field_str(3, "ok"), vec![0x80]].concat()),
+        entry(&wire::field_fixed64(2, f64::NAN)),
+        entry(&[field_str(3, "one"), field_str(3, "two")].concat()),
+    ] {
+        let args = [field_str(1, "cc_example"), field_ld(2, &malformed)].concat();
+        let message = [field_varint(1, 7), field_ld(11, &args)].concat();
+        let mut exchange = Exchange::open(200).await;
+        exchange.send([connect_frame(&field_ld(2, &message)), trailer(b"{}")].concat());
+        assert!(!exchange.failure().await.is::<PreAcceptanceAuth>());
+    }
+    for (value, expected) in [
+        (b"text".as_slice(), serde_json::json!("text")),
+        (br#"{"n":3}"#, serde_json::json!({"n":3})),
+        (b"2", serde_json::json!(2)),
+    ] {
+        let decoded = wire::decode_cursor_args_map(&field_ld(2, &entry(value))).unwrap();
+        assert_eq!(decoded["option"], expected);
     }
 }
 
