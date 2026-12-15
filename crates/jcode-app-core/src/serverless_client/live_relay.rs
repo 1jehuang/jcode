@@ -18,6 +18,44 @@ pub(super) struct LiveRelay {
 }
 
 impl LiveRelay {
+    pub(super) fn progress(
+        &mut self,
+        progress: super::Progress,
+        local_session: &str,
+    ) -> Vec<crate::message::StreamEvent> {
+        use super::Progress;
+        use crate::message::StreamEvent;
+        match progress {
+            // Status changes must not reset cumulative stream offsets.
+            Progress::Connection(phase, detail) => vec![
+                StreamEvent::ConnectionPhase { phase },
+                StreamEvent::StatusDetail {
+                    detail: detail.into(),
+                },
+            ],
+            Progress::Handoff => {
+                // Reset offsets after all previous snapshots, but keep per-turn notices.
+                *self = Self {
+                    preview_shown: self.preview_shown,
+                    ..Self::default()
+                };
+                Vec::new()
+            }
+            Progress::Snapshot(p) => {
+                let mut events = self.advance(&p, local_session);
+                if p.input_tokens.is_some() || p.output_tokens.is_some() {
+                    events.push(StreamEvent::TokenUsage {
+                        input_tokens: p.input_tokens,
+                        output_tokens: p.output_tokens,
+                        cache_read_input_tokens: None,
+                        cache_creation_input_tokens: None,
+                    });
+                }
+                events
+            }
+        }
+    }
+
     pub(super) fn advance(
         &mut self,
         p: &jcode_serverless::gateway::LiveTurnProgress,

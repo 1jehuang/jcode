@@ -88,6 +88,76 @@ async fn live_worker(
 }
 
 #[tokio::test]
+async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Result<()> {
+    use crate::message::video::PREVIEW;
+
+    #[derive(Clone, Default)]
+    struct PreviewProvider(Arc<tokio::sync::Notify>);
+
+    #[async_trait::async_trait]
+    impl Provider for PreviewProvider {
+        fn name(&self) -> &str {
+            "preview-test"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            let release = self.0.clone();
+            Ok(Box::pin(async_stream::try_stream! {
+                for detail in ["private diagnostic", PREVIEW] {
+                    yield StreamEvent::StatusDetail { detail: detail.into() };
+                }
+                // Force a notice-only progress frame, not a piggyback on the answer.
+                release.notified().await;
+                yield StreamEvent::StatusDetail { detail: PREVIEW.into() };
+                yield StreamEvent::TextDelta("purple, yellow, blue".into());
+                yield StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) };
+            }))
+        }
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let storage = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let model = Arc::new(PreviewProvider::default());
+    let (_gateway, provider, scoped) = live_worker(
+        "live-preview",
+        storage.path(),
+        workspace.path(),
+        model.clone(),
+    )
+    .await?;
+    let mut stream = provider
+        .complete(&[Message::user("colors?")], &[], "", None)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let first = stream.next().await.context("missing preview notice")??;
+        assert!(matches!(first, StreamEvent::StatusDetail { detail } if detail == PREVIEW));
+        model.0.notify_one();
+        let mut answer = String::new();
+        while let Some(event) = stream.next().await {
+            match event? {
+                StreamEvent::TextDelta(text) => answer.push_str(&text),
+                StreamEvent::StatusDetail { .. } => panic!("duplicate or private notice"),
+                _ => {}
+            }
+        }
+        assert_eq!(answer, "purple, yellow, blue");
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    crate::tool::remote_exec::unregister_session_worker(&scoped).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn gateway_lane_status_reaches_relay_during_a_quiet_coordinator_turn() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let storage = tempfile::tempdir()?;

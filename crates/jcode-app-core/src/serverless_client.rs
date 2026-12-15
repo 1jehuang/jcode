@@ -514,33 +514,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
-                    let p = match p {
-                        Progress::Snapshot(p) => p,
-                        Progress::Connection(phase, detail) => {
-                            // Status changes must not reset cumulative stream offsets.
-                            for event in [
-                                StreamEvent::ConnectionPhase { phase },
-                                StreamEvent::StatusDetail {
-                                    detail: detail.into(),
-                                },
-                            ] {
-                                if forward_tx.send(Ok(event)).is_err() {
-                                    return;
-                                }
-                            }
-                            continue;
-                        }
-                        Progress::Handoff => {
-                            // Ordered behind all snapshots from the previous stream.
-                            *streamed_fwd.lock().unwrap_or_else(|e| e.into_inner()) =
-                                LiveRelay::default();
-                            continue;
-                        }
-                    };
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .advance(&p, &local_session);
+                        .progress(p, &local_session);
                     for event in events {
                         if let (Some(fwd), StreamEvent::SoftInterruptRelayed { content, .. }) =
                             (&interleaves_fwd, &event)
@@ -550,18 +527,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         if forward_tx.send(Ok(event)).is_err() {
                             return;
                         }
-                    }
-                    if p.input_tokens.is_none() && p.output_tokens.is_none() {
-                        continue;
-                    }
-                    let event = StreamEvent::TokenUsage {
-                        input_tokens: p.input_tokens,
-                        output_tokens: p.output_tokens,
-                        cache_read_input_tokens: None,
-                        cache_creation_input_tokens: None,
-                    };
-                    if forward_tx.send(Ok(event)).is_err() {
-                        return;
                     }
                 }
             });
@@ -1465,6 +1430,8 @@ async fn read_turn_events(
             #[serde(default)]
             vault_sync_requested: bool,
             #[serde(default)]
+            silent_video_preview: bool,
+            #[serde(default)]
             committed: bool,
             #[serde(default)]
             events: Vec<serde_json::Value>,
@@ -1528,6 +1495,7 @@ async fn read_turn_events(
             Some(Event::Progress {
                 text,
                 vault_sync_requested,
+                silent_video_preview,
                 committed,
                 events,
                 worker_live,
@@ -1535,6 +1503,7 @@ async fn read_turn_events(
                 output_tokens,
             }) => {
                 live.committed |= committed;
+                live.silent_video_preview |= silent_video_preview;
                 if let Some(workers) = worker_live {
                     live.worker_live = workers;
                 }
