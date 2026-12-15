@@ -90,10 +90,10 @@ impl Tool for Counter {
     }
 }
 
-async fn run(script: &Script, effects: usize, requests: usize) -> (App, Result<()>) {
+async fn fixture(script: &Script) -> (App, Arc<Counter>) {
     let registry = Registry::empty();
     let counter = Arc::new(Counter::default());
-    for name in ["inline_probe", "selfdev"] {
+    for name in ["inline_probe", "selfdev", "write"] {
         registry.register(name.into(), counter.clone()).await;
     }
     let mut app = App::new_for_test_harness(Arc::new(script.clone()), registry);
@@ -102,6 +102,11 @@ async fn run(script: &Script, effects: usize, requests: usize) -> (App, Result<(
     app.ambient_system_prompt = Some("test".to_string());
     app.session
         .add_message(Role::User, Message::user("test").content);
+    (app, counter)
+}
+
+async fn run(script: &Script, effects: usize, requests: usize) -> (App, Result<()>) {
+    let (mut app, counter) = fixture(script).await;
     let mut events = futures::stream::pending();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
@@ -461,6 +466,97 @@ async fn committed_provider_work_fences_errors_and_premature_eof() {
                 .to_string()
                 .contains(INFERENCE_NO_REPLAY)
         );
+    }
+}
+
+#[tokio::test]
+async fn lost_inline_worker_receipt_stops_siblings_and_survives_reload() {
+    use crate::tool::remote_exec;
+    use tokio::io::{AsyncBufReadExt, BufReader, duplex, split};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for callback in [false, true] {
+        let input = serde_json::json!({"file_path":"fixture","content":"one"});
+        let events = if callback {
+            vec![
+                StreamEvent::NativeToolCall {
+                    request_id: "one".into(),
+                    tool_name: "write".into(),
+                    input,
+                },
+                native(),
+                end(),
+            ]
+        } else {
+            vec![
+                start("write"),
+                StreamEvent::ToolInputDelta(input.to_string()),
+                StreamEvent::ToolUseEnd,
+                StreamEvent::ToolUseStart {
+                    id: "sibling".into(),
+                    name: "inline_probe".into(),
+                },
+                StreamEvent::ToolUseEnd,
+                end(),
+            ]
+        };
+        let (tx, mut replies) = tokio::sync::mpsc::channel(2);
+        let mut script = Script::new(if callback { Mode::Sdk } else { Mode::Raw }, events);
+        script.sender = Some(tx);
+        let (mut app, counter) = fixture(&script).await;
+        let session = app.session.id.clone();
+        let (local, peer) = duplex(8192);
+        let (reader, writer) = split(local);
+        remote_exec::attach_session_worker_stream(&session, reader, writer, None).await;
+        let lose_reply = async move {
+            let mut line = String::new();
+            BufReader::new(peer).read_line(&mut line).await.unwrap();
+            let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(frame["type"], "call");
+            assert_eq!(frame["tool_call_id"], "one");
+            assert_eq!(frame["name"], "write");
+        };
+        let mut events = futures::stream::pending();
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(
+                app.run_inline_turn(wait::InlineView::default(), &mut events, None),
+                lose_reply
+            )
+        })
+        .await
+        .unwrap();
+        remote_exec::unregister_session_worker(&session).await;
+        let error = result.unwrap_err();
+        assert!(error.is::<remote_exec::UnknownToolOutcome>(), "{error:#}");
+        assert_eq!(script.requests.load(Ordering::SeqCst), 1);
+        assert_eq!(counter.0.load(Ordering::SeqCst), 0);
+        assert!(replies.try_recv().is_err());
+        let saved = crate::session::Session::load(&session).unwrap();
+        let results: Vec<_> = saved
+            .messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error: Some(true),
+                } => Some((tool_use_id.as_str(), content)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), if callback { 1 } else { 2 });
+        assert!(
+            results
+                .iter()
+                .any(|&(id, text)| id == "one" && text.contains("outcome unknown"))
+        );
+        if !callback {
+            assert!(
+                results
+                    .iter()
+                    .any(|&(id, text)| id == "sibling" && text.contains("missing"))
+            );
+        }
     }
 }
 

@@ -53,7 +53,7 @@ impl App {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }
             Some(Unknown) => {
-                "The hosted turn may still be running. Check the session before resending. Nothing was retried automatically."
+                "The action may still be running or may have completed. Check the session and verify its effects before resending. Nothing was retried automatically."
             }
             Some(Cancelled) | None => return,
         };

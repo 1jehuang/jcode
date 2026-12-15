@@ -126,6 +126,7 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
 #[test]
 fn hosted_turn_uncertainty_does_not_replay_pending_input() {
     for message in [
+        "tool outcome unknown: SDK callback timed out after 120s. HTTP 429",
         "hosted turn outcome unknown: lost submission response",
         "turn failed (409 Conflict): session already has an active turn",
         "turn failed (409 Conflict): session already owned or unavailable",
