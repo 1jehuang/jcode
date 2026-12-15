@@ -305,7 +305,7 @@ fn test_should_not_failover_on_generic_error() {
 }
 
 #[test]
-fn test_no_provider_error_mentions_tokens_and_details() {
+fn test_no_provider_error_reports_only_observed_failures() {
     let provider = MultiProvider {
         anthropic: RwLock::new(None),
         openai: RwLock::new(None),
@@ -330,9 +330,21 @@ fn test_no_provider_error_mentions_tokens_and_details() {
         "GitHub Copilot: not configured".to_string(),
     ]);
     let text = err.to_string();
-    assert!(text.contains("No tokens/providers left"));
+    assert!(text.contains("No usable provider"));
     assert!(text.contains("OpenAI: rate limited"));
     assert!(text.contains("GitHub Copilot: not configured"));
+
+    let error = provider.no_provider_available_error(&["OpenRouter: HTTP 402".to_string()]);
+    let text = error.to_string();
+    assert!(text.starts_with("No usable provider: OpenRouter: HTTP 402"));
+    assert!(!text.contains("GitHub Copilot"));
+    assert!(!text.contains("usage may be exhausted"));
+    assert!(
+        provider
+            .no_provider_available_error(&[])
+            .to_string()
+            .starts_with("No usable provider.")
+    );
 }
 
 /// Regression for issue #358: after switching to a direct OpenAI-compatible

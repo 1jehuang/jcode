@@ -71,11 +71,11 @@ impl MultiProvider {
     }
 
     pub(super) fn no_provider_available_error(&self, notes: &[String]) -> anyhow::Error {
-        let mut msg = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable.".to_string();
-        if !notes.is_empty() {
-            msg.push_str(" Details: ");
-            msg.push_str(&notes.join(" | "));
-        }
+        let mut msg = if notes.is_empty() {
+            "No usable provider.".to_string()
+        } else {
+            format!("No usable provider: {}", notes.join(" | "))
+        };
         let extra_guidance = self.additional_no_provider_guidance();
         if !extra_guidance.is_empty() {
             msg.push(' ');
