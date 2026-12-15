@@ -133,8 +133,12 @@ impl App {
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        let mut notices =
-            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        let mut notices = [
+            "OpenAI reported server overload",
+            "Persistent unavailable:",
+            crate::message::video::PREVIEW,
+        ]
+        .into_iter();
         if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages

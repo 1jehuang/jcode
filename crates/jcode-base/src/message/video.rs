@@ -41,6 +41,8 @@ impl Reader for Local {
 }
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// A display notice, not an assistant message. Also used to label model input.
+pub const PREVIEW: &str = "Codex video preview: sampled frames only, without audio";
 const OVERSIZE: &str = "Video exceeds 16 MiB. Trim or compress it before attaching.";
 
 /// The native Responses model family with client-executed video reads.

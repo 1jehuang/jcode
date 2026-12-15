@@ -122,10 +122,8 @@ pub(super) async fn submit(
     if let Some(context) = &request.context {
         conversation::require_context_support(
             gateway_url,
-            context.route.is_some(),
-            context.allow_account_failover || context.reasoning_effort.is_some(),
+            Some(context),
             request.provider == "worker",
-            context.worker_handles_tools && !context.worker_owns_loop,
         )
         .await?;
     }

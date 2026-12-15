@@ -414,6 +414,21 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
 }
 
 #[test]
+fn silent_video_preview_is_shown_once_without_changing_the_answer() {
+    let mut relay = LiveRelay::default();
+    let mut p = jcode_serverless::gateway::LiveTurnProgress {
+        silent_video_preview: true,
+        ..Default::default()
+    };
+    assert!(matches!(&relay.advance(&p, "test")[..],
+        [crate::message::StreamEvent::StatusDetail { detail }] if detail.contains("without audio")));
+    p.seq += 1;
+    assert!(relay.advance(&p, "test").is_empty());
+    assert!(!relay.shown_any);
+    assert_eq!(relay.final_rest("answer".into()), "answer");
+}
+
+#[test]
 fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     use crate::message::StreamEvent as S;
     use jcode_serverless::gateway::{LiveTurnEvent as L, LiveTurnProgress};

@@ -2,6 +2,7 @@
 /// agent loop (text, reasoning, tool calls, tool results) like a local turn.
 #[derive(Default)]
 pub(super) struct LiveRelay {
+    preview_shown: bool,
     workers: Option<crate::serverless_todos::WorkerSnapshot>,
     /// Text forwarded from the legacy `text` field, before any event arrived.
     legacy_text: String,
@@ -25,6 +26,12 @@ impl LiveRelay {
         use crate::message::StreamEvent;
         use jcode_serverless::gateway::LiveTurnEvent as L;
         let mut out = Vec::new();
+        if p.silent_video_preview && !self.preview_shown {
+            self.preview_shown = true;
+            out.push(StreamEvent::StatusDetail {
+                detail: crate::message::video::PREVIEW.to_owned(),
+            });
+        }
         if self.events_seen == 0 && p.events.is_empty() {
             // Older gateway: only cumulative text is available.
             if p.text.len() > self.legacy_text.len()

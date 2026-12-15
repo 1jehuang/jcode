@@ -117,7 +117,7 @@ pub async fn bootstrap_serverless_tui_env(
     let provider = inference::bootstrap_provider(&norm, &creds);
     // Worker-backed inference never uploads credentials, even on renewal.
     if provider == "worker" {
-        conversation::require_context_support(gateway_url, false, false, true, false).await?;
+        conversation::require_context_support(gateway_url, None, true).await?;
         let ex = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
         install_grant(gateway_url, &ex, &[]);
         return Ok(ex);
@@ -413,7 +413,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         }
         let selection = self.selection.lock().unwrap_or_else(|e| e.into_inner());
         selection.provider == "openai"
-            && selection.route.as_ref().is_none_or(|route| crate::message::video::astra(&route.model))
+            && selection
+                .route
+                .as_ref()
+                .is_none_or(|route| crate::message::video::astra(&route.model))
     }
 
     /// A login added or replaced a local account: push the new snapshot to the

@@ -10,7 +10,7 @@ use serde_json::json;
 const MAX_CALLS: usize = 24;
 const REPLAY_BUDGET: usize = 40 * 1024 * 1024;
 const LIMIT: &str = "Video read budget exhausted. Try a shorter clip or a narrower question.";
-pub(super) const PREVIEW: &str = "Codex video preview: sampled frames only, without audio";
+pub(super) use media::PREVIEW;
 
 pub(super) struct Turn {
     reader: Arc<dyn Reader>,
