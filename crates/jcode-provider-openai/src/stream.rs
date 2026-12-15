@@ -16,39 +16,34 @@ static NORMALIZED_NULL_TOOL_ARGUMENTS: AtomicU64 = AtomicU64::new(0);
 
 use crate::websocket_health::{is_structured_response_event, is_websocket_fallback_notice};
 
-fn extract_error_with_retry(
-    response: &Option<Value>,
-    top_level_error: &Option<Value>,
-) -> (String, Option<u64>) {
-    let error = response
-        .as_ref()
-        .and_then(|r| r.get("error"))
-        .or(top_level_error.as_ref());
+/// Only for `error` / `response.failed` envelopes. Preserve sibling causes
+/// before selecting the human-readable message and retry hint.
+pub fn extract_error_with_retry(frame: &Value) -> (String, Option<u64>) {
+    let response = &frame["response"];
+    let error = [&response["error"], &frame["error"]]
+        .into_iter()
+        .find(|error| !error.is_null())
+        .unwrap_or(frame);
+    let (message, hint) = format_stream_error(response, error);
+    match jcode_provider_core::recovery::error_envelope_stop(frame) {
+        Some(stop) => (format!("{} {message}", stop.marker()), None),
+        None => (message, hint),
+    }
+}
 
-    let error = match error {
-        Some(e) => e,
-        None => {
-            if let Some(resp) = response.as_ref()
-                && let Some(msg) = resp
-                    .get("status_message")
-                    .or_else(|| resp.get("message"))
-                    .and_then(|v| v.as_str())
-            {
-                return (msg.to_string(), None);
-            }
-            return (
-                "OpenAI response stream error (no error details)".to_string(),
-                None,
-            );
-        }
-    };
-
+fn format_stream_error(response: &Value, error: &Value) -> (String, Option<u64>) {
     let message = error
         .get("message")
         .and_then(|v| v.as_str())
+        .or_else(|| error.as_str())
+        .or_else(|| response["status_message"].as_str())
+        .or_else(|| response["message"].as_str())
         .unwrap_or("OpenAI response stream error (unknown)")
         .to_string();
-    let error_type = error.get("type").and_then(|v| v.as_str());
+    let error_type = error
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| !matches!(*kind, "error" | "response.failed" | "response.error"));
     let code = error.get("code").and_then(|v| v.as_str());
 
     let message_lower = message.to_lowercase();
@@ -71,12 +66,7 @@ fn extract_error_with_retry(
     let retry_after = error
         .get("retry_after")
         .and_then(|v| v.as_u64())
-        .or_else(|| {
-            response
-                .as_ref()
-                .and_then(|r| r.get("retry_after"))
-                .and_then(|v| v.as_u64())
-        });
+        .or_else(|| response["retry_after"].as_u64());
 
     (message, retry_after)
 }
@@ -94,7 +84,6 @@ struct ResponseSseEvent {
     arguments: Option<String>,
     input: Option<String>,
     response: Option<Value>,
-    error: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -370,6 +359,12 @@ fn parse_openai_response_event_inner(
     }
 
     if is_websocket_fallback_notice(data) {
+        if let Some(stop) = jcode_provider_core::recovery::error_body_stop(data) {
+            return Some(StreamEvent::Error {
+                message: stop.marker().into(),
+                retry_after_secs: None,
+            });
+        }
         jcode_logging::warn("OpenAI stream transport notice (body omitted)");
         return None;
     }
@@ -605,8 +600,20 @@ fn parse_openai_response_event_inner(
                 "OpenAI stream error event (type={}, body omitted)",
                 event.kind
             ));
-            let (message, retry_after_secs) =
-                extract_error_with_retry(&event.response, &event.error);
+            // Decode uncommon error frames in full without allocating for
+            // arbitrary extra fields on every token or tool-argument delta.
+            let (message, retry_after_secs) = match serde_json::from_str(data) {
+                Ok(frame) => extract_error_with_retry(&frame),
+                // The typed event may have skipped an invalid diagnostic
+                // field. An error still ends the stream, never silently drop it.
+                Err(_) => {
+                    let message = jcode_provider_core::recovery::turn_stop(data)
+                        .map_or("OpenAI stream returned an invalid error envelope", |stop| {
+                            stop.marker()
+                        });
+                    (message.to_owned(), None)
+                }
+            };
             return Some(StreamEvent::Error {
                 message,
                 retry_after_secs,

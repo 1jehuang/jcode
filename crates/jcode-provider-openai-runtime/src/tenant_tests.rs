@@ -192,6 +192,67 @@ async fn truncated_sse_preserves_transport_cause() {
 const PLAN_REJECTION: &str = r#"{"error":{"code":"model_not_in_account"}}"#;
 
 #[tokio::test]
+async fn terminal_detail_prevents_quota_reformatting_and_request_repair() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for (oauth, status, message) in [
+        (true, 429, "Rate limit reached"),
+        (true, 400, "model_not_in_account"),
+        (false, 400, "Unsupported tool type: clock"),
+        (true, 200, "server_error: model_not_in_account"),
+    ] {
+        let body = json!({"type":"error","error":{"message":message,"detail":"tool outcome unknown: receipt missing","retry_after":1},"retry_after_seconds":1});
+        let wire = if status == 200 {
+            format!("data: {body}\n\ndata: {{\"type\":\"response.completed\"}}\n\n")
+        } else {
+            body.to_string()
+        };
+        let (endpoint, server) = mock(status, wire).await;
+        let mut injected = spec(oauth);
+        injected.model = "gpt-6.3-astra".into();
+        injected.allow_model_fallback = true;
+        injected.endpoint = Some(endpoint);
+        let provider = TenantOpenAIProvider::new(injected).unwrap();
+        provider.set_reasoning_effort("persistent").unwrap();
+        let events: Vec<_> = tokio::time::timeout(Duration::from_secs(5), async {
+            provider
+                .complete(&[], &[], "", None)
+                .await
+                .unwrap()
+                .collect()
+                .await
+        })
+        .await
+        .expect("terminal OpenAI response unexpectedly stalled");
+        assert_eq!(
+            events.iter().filter(|event| event.is_err()).count(),
+            1,
+            "{events:?}"
+        );
+        let error = events.last().unwrap().as_ref().unwrap_err();
+        assert_eq!(
+            turn_stop(&error.to_string()),
+            Some(TurnStop::Unknown),
+            "{events:?}"
+        );
+        assert!(jcode_provider_core::retry_after::retry_after_from_error(error).is_none());
+        assert_eq!(server.await.unwrap().1["model"], "gpt-6.3-astra");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    Ok(StreamEvent::ConnectionPhase {
+                        phase: jcode_message_types::ConnectionPhase::SendingRequest
+                    })
+                ))
+                .count(),
+            1,
+            "{events:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn tenant_repairs_only_authorized_model_or_rejected_clock_before_streaming() {
     for oauth in [true, false] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

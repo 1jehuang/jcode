@@ -433,6 +433,33 @@ async fn persistent_failed_missing_tool_output_recovers_with_full_replay() {
 // than waiting for a response.completed that never arrives.
 #[tokio::test]
 async fn fresh_ws_terminal_error_ends_stream_with_socket_open() {
+    let frame = serde_json::json!({"type":"error","error":{
+        "type":"usage_limit_reached","message":"The usage limit has been reached"}});
+    let error = fresh_ws_failure(WsMessage::Text(frame.to_string())).await;
+    assert!(error.contains("usage limit"), "{error}");
+}
+
+#[tokio::test]
+async fn fresh_ws_terminal_controls_do_not_reconnect_or_downgrade() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let detail = "tool outcome unknown: private diagnostic";
+    for frame in [
+        WsMessage::Close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: detail.into(),
+        })),
+        WsMessage::Text(format!(
+            "falling back from websockets to https transport: {detail}"
+        )),
+    ] {
+        let error = fresh_ws_failure(frame).await;
+        assert_eq!(turn_stop(&error), Some(TurnStop::Unknown), "{error}");
+        assert!(!error.contains("private diagnostic"));
+    }
+}
+
+async fn fresh_ws_failure(failure: WsMessage) -> String {
     let _env_lock = jcode_base::storage::lock_test_env();
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -448,9 +475,7 @@ async fn fresh_ws_terminal_error_ends_stream_with_socket_open() {
                 break ws;
             }
         };
-        let frame = serde_json::json!({"type":"error","error":{
-            "type":"usage_limit_reached","message":"The usage limit has been reached"}});
-        ws.send(WsMessage::Text(frame.to_string())).await.unwrap();
+        ws.send(failure).await.unwrap();
         while ws.next().await.is_some_and(|frame| frame.is_ok()) {}
     });
     let provider = OpenAIProvider::new(prewarm_test_credentials());
@@ -475,7 +500,7 @@ async fn fresh_ws_terminal_error_ends_stream_with_socket_open() {
     })
     .await;
     server.abort();
-    let errors = errors.expect("usage-limit error left the websocket stream open");
+    let errors = errors.expect("terminal WebSocket failure stalled or retried");
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("usage limit"), "{errors:?}");
+    errors.into_iter().next().unwrap()
 }
