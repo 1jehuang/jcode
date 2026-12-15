@@ -2,6 +2,8 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
+mod accounts;
+
 pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     match created
         .filter(|&t| t > 0)
@@ -198,27 +200,6 @@ impl Columns {
         ])
     }
 
-    fn accounts(width: usize) -> Self {
-        let os = if width >= 84 { 7 } else { 0 };
-        let status = if width >= 86 { 13 } else { 0 };
-        let quota = if width >= 55 { 16 } else { 12 };
-        let sub = if width >= 55 { 12 } else { 8 };
-        let hardware = 12;
-        let gaps = 3 + usize::from(os > 0) + usize::from(status > 0);
-        let free = width.saturating_sub(os + status + quota + sub + hardware + gaps);
-        let feedback = if free >= 25 {
-            (free / 3).max(8).max(free.saturating_sub(46))
-        } else {
-            0
-        };
-        let email = free
-            .saturating_sub(feedback + usize::from(feedback > 0))
-            .min(45);
-        Self([
-            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0, 0, 0, 0, 0,
-            feedback,
-        ])
-    }
     fn environments(width: usize) -> Self {
         let status = if width >= 82 { 14 } else { 0 };
         let versions = if width >= 82 { 20 } else { 0 };
@@ -932,16 +913,7 @@ pub(super) fn render_session_rows(
         if !matches!(page, SessionPage::Accounts) {
             return None;
         }
-        let rating = snap
-            .onboarding
-            .iter()
-            .find(|o| o.tenant_id == tenant)?
-            .feedback
-            .as_ref()?;
-        Some(match rating.rating {
-            Some(score) => format!("{score}/5 {}", rating.comment),
-            None => rating.comment.clone(),
-        })
+        accounts::feedback(snap, tenant)
     };
     let selected_feedback = if focused && height >= 2 && matches!(page, SessionPage::Accounts) {
         live.iter()
