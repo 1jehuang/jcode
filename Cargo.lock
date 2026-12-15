@@ -4482,6 +4482,7 @@ dependencies = [
  "jcode-env",
  "jcode-message-types",
  "jcode-schema-dialect",
+ "jcode-tool-types",
  "serde",
  "serde_json",
 ]
