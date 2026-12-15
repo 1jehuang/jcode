@@ -404,14 +404,25 @@ async fn sever_stream(listener: &TcpListener, session: &str) -> String {
 }
 
 async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufReader<TcpStream> {
-    let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-    let mut headers = String::new();
-    while !headers.ends_with("\r\n\r\n") {
-        assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+    let turn = format!("GET /v1/sessions/{session}/turns/{id}");
+    loop {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut headers = String::new();
+        // The POST response cancels its progress poll. It can leave a TCP
+        // connection with no request, or a progress GET ahead of the lookup.
+        if socket.read_line(&mut headers).await.unwrap() == 0 {
+            continue;
+        }
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+        }
+        assert_eq!(header(&headers, GRANT_HEADER), "grant");
+        if headers.starts_with(&format!("{turn}/progress ")) {
+            continue;
+        }
+        assert!(headers.starts_with(&format!("{turn}/result ")));
+        return socket;
     }
-    assert!(headers.starts_with(&format!("GET /v1/sessions/{session}/turns/{id}/result ")));
-    assert_eq!(header(&headers, GRANT_HEADER), "grant");
-    socket
 }
 
 #[tokio::test]

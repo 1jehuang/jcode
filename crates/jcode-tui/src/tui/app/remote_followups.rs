@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Record (once per distinct reason) why the restored startup auto-submit is
+/// being deferred. This makes "headed-spawn prompt seen but never sent" cases
+/// debuggable without spamming a log line on every event-loop tick.
+fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
+    if !app.submit_input_on_startup {
+        // Nothing pending; clear any stale reason so the next deferral logs.
+        app.startup_submit_deferred_reason = None;
+        return;
+    }
+    if app.startup_submit_deferred_reason == Some(reason) {
+        return;
+    }
+    app.startup_submit_deferred_reason = Some(reason);
+    crate::logging::info(&format!(
+        "Startup auto-submit deferred: {reason} (input_chars={}, pending_images={})",
+        app.input.chars().count(),
+        app.pending_images.len(),
+    ));
+}
+
 pub(in super::super) async fn process_remote_followups(
     app: &mut App,
     remote: &mut RemoteConnection,
@@ -436,5 +456,42 @@ pub(in super::super) async fn process_remote_followups(
                 app.hidden_queued_system_messages.insert(0, combined);
             }
         }
+    }
+}
+
+/// A queued clip may have crossed a reconnect. Hold it before dequeue and
+/// echo, not in the automatic write-retry loop. Ctrl+Up can still recall it.
+pub(super) fn hold_unsupported_video(app: &mut App, remote: &RemoteConnection) -> bool {
+    let images = if app.queued_commands.is_empty() {
+        &app.queued_images
+    } else if let Some(attachments) = app.queued_command_attachments.first() {
+        attachments
+    } else {
+        return false;
+    };
+    if let Some(reason) = remote.video_send_error(images) {
+        app.set_status_notice(reason);
+        return true;
+    }
+    false
+}
+
+/// Run the oldest command queued with Ctrl+Enter through the same path as a
+/// plain Enter, so it behaves exactly as if the user typed it now. One per
+/// call: if it starts a turn, the rest wait for that turn to end.
+async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
+    if app.queued_commands.is_empty() {
+        return;
+    }
+    let command = app.queued_commands.remove(0);
+    crate::logging::info(&format!("Running queued command: {}", command));
+    let draft = input::swap_in_queued_command(app, command.clone());
+    let result = key_handling::submit_remote_enter_input(app, remote).await;
+    input::restore_composer_draft(app, draft);
+    if let Err(error) = result {
+        app.push_display_message(DisplayMessage::error(format!(
+            "Queued command {} failed: {}",
+            command, error
+        )));
     }
 }

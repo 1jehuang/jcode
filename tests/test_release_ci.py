@@ -309,6 +309,50 @@ class ReleaseCITests(unittest.TestCase):
         self.assertEqual(sleeps, [30])
         self.assertEqual(api.calls[0], api.calls[3])
 
+    def test_read_outage_cannot_roll_back_a_newer_run_or_attempt(self):
+        for newest, fail_on in ((run(id=101, run_number=11), '/runs/101'),
+                                (run(run_attempt=2), '/attempts/2/jobs')):
+            with self.subTest(fail_on=fail_on):
+                sleeps = []
+                stale = FakeAPI()
+                fresh = FakeAPI(runs=[newest], detail=newest)
+
+                def read(endpoint, paginated=False):
+                    if sleeps:
+                        return stale(endpoint, paginated)
+                    if fail_on in endpoint:
+                        raise gate.ReadUnavailable('offline')
+                    return fresh(endpoint, paginated)
+
+                with self.assertRaisesRegex(gate.Rejected, 'older'):
+                    gate.authorize(REPO, SHA, timeout=90, api=read, clock=lambda: sum(sleeps),
+                                   sleep=sleeps.append, emit=lambda _: None)
+                self.assertEqual(sleeps, [30])
+
+    def test_wait_never_polls_at_deadline_or_authorizes_late_confirmation(self):
+        elapsed = []
+        api = FakeAPI()
+
+        def read(endpoint, paginated=False):
+            if not elapsed:
+                raise gate.ReadUnavailable('offline')
+            return api(endpoint, paginated)
+
+        with self.assertRaises(gate.WaitExpired):
+            gate.authorize(REPO, SHA, timeout=15, api=read, clock=lambda: sum(elapsed),
+                           sleep=elapsed.append, emit=lambda _: None)
+        self.assertEqual(api.calls, [])
+
+        def late_confirmation(endpoint, paginated=False):
+            response = api(endpoint, paginated)
+            if api.details == 2:
+                elapsed.append(16)
+            return response
+
+        with self.assertRaises(gate.WaitExpired):
+            gate.authorize(REPO, SHA, timeout=15, api=late_confirmation, clock=lambda: sum(elapsed),
+                           sleep=self.fail, emit=lambda _: None)
+
     def test_read_outages_are_bounded_and_never_relax_the_immediate_tag_gate(self):
         for timeout, error, attempts in (
                 (600, subprocess.TimeoutExpired("gh", 60), 5),

@@ -1412,13 +1412,10 @@ impl TodoTool {
             })()
         } else {
             record_todo_write_mode(write_mode_input);
-            (|| {
-                let todos = previous;
-                let goals = load_goals(&ctx.session_id).unwrap_or_default();
-                let plan = load_plan(&ctx.session_id).unwrap_or_default();
-                record_todo_telemetry(&todos, &todos, &goals, &plan);
-                build_todo_output(todos, plan, goals, None, None, Vec::new())
-            })()
+            let goals = load_goals(&ctx.session_id).unwrap_or_default();
+            let plan = load_plan(&ctx.session_id).unwrap_or_default();
+            record_todo_telemetry(&previous, &previous, &goals, &plan);
+            build_todo_output(previous, plan, goals, None, None, Vec::new())
         };
         result.map(Some).map_err(|err| {
             crate::logging::warn(&format!(

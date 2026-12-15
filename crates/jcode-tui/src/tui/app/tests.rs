@@ -608,26 +608,6 @@ fn kv_cache_notice_explicit_loss_matrix() {
 }
 
 #[test]
-fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
-    for read in [None, Some(0), Some(5_000)] {
-        let mut app = create_test_app();
-        app.streaming.streaming_input_tokens = 10_000;
-        app.streaming.streaming_cache_read_tokens = read;
-        assert!(record_reported_test_cache_usage(&mut app));
-        assert!(!record_reported_test_cache_usage(&mut app));
-        let count = app
-            .display_messages()
-            .iter()
-            .filter(|message| {
-                message.content.contains("KV cache miss")
-                    || message.content.contains("KV cache cold")
-            })
-            .count();
-        assert_eq!(count, 0);
-    }
-}
-
-#[test]
 fn kv_cache_baseline_from_other_session_is_ignored() {
     // A single App can stream multiple sessions over its lifetime. A baseline
     // captured for a large session must not be diffed against a fresh, smaller

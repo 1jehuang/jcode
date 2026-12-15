@@ -181,7 +181,11 @@ def status_reason(item, label):
     raise Rejected(f"{label} has invalid status/conclusion")
 
 
-def check_once(repository, sha, api, preview=False):
+def run_order(run):
+    return run["run_number"], run["id"], run["run_attempt"]
+
+
+def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
     base = f"repos/{repository}/actions"
     runs = objects(api, f"{base}/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=100", "workflow_runs")
     # Reject different-SHA green evidence rather than trusting API query filtering.
@@ -191,13 +195,16 @@ def check_once(repository, sha, api, preview=False):
         return "missing exact-SHA main push CI run"
     for run in candidates:
         run_identity(run, sha)
-    latest = max(candidates, key=lambda run: (run["run_number"], run["id"], run["run_attempt"]))
+    latest = max(candidates, key=run_order)
+    observe(latest)
     run = api(f"{base}/runs/{latest['id']}")
     if not isinstance(run, dict):
         raise Rejected("Malformed CI run response")
     run_identity(run, sha)
-    if run["id"] != latest["id"] or run["run_attempt"] < latest["run_attempt"]:
+    if (run["id"] != latest["id"] or run["run_number"] != latest["run_number"]
+            or run["run_attempt"] < latest["run_attempt"]):
         raise Rejected("CI run detail does not match latest run/attempt")
+    observe(run)
     run_status = preview_run_status if preview else status_reason
     reason = run_status(run, f"CI run {run['id']} attempt {run['run_attempt']}")
     jobs = objects(api, f"{base}/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs")
@@ -247,8 +254,9 @@ def check_once(repository, sha, api, preview=False):
     if not isinstance(current, dict):
         raise Rejected("Malformed CI run confirmation")
     run_identity(current, sha)
-    if current["id"] != run["id"]:
+    if current["id"] != run["id"] or current["run_number"] != run["run_number"]:
         raise Rejected("CI run changed identity")
+    observe(current)
     confirmation = run_status(current, "CI run confirmation")
     if current["run_attempt"] != run["run_attempt"]:
         return "CI run attempt changed during verification"
@@ -261,9 +269,21 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
     sha = sha.lower()
     deadline = clock() + timeout
     failures = 0
-    while True:
+    newest = None
+
+    def observe(run):
+        # Remember identity, never success. If the next request fails, a
+        # subsequent poll must not authorize a previously superseded run.
+        nonlocal newest
+        key = run_order(run)
+        if newest is not None and key < newest:
+            raise Rejected("CI returned an older run or attempt while waiting")
+        newest = key
+
+    reason = "no CI evidence yet"
+    while not timeout or clock() < deadline:
         try:
-            reason = check_once(repository, sha, api, preview=preview)
+            reason = check_once(repository, sha, api, preview=preview, observe=observe)
         except ReadUnavailable as exc:
             # Only repeat reads. In particular, the final --timeout 0 gate in
             # quick-release.sh still rejects every API error immediately.
@@ -273,15 +293,18 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
             reason = f"{exc}, retrying full CI check ({failures}/{MAX_READ_FAILURES})"
         else:
             failures = 0
+        remaining = deadline - clock()
         if reason is None:
+            if timeout and remaining <= 0:
+                raise WaitExpired("WAIT EXPIRED: CI confirmation arrived too late")
             policy = "preview policy satisfied" if preview else "mandatory jobs succeeded"
             emit(f"AUTHORIZED: exact-SHA main push CI and {policy} for {sha}")
             return
-        remaining = deadline - clock()
         if remaining <= 0:
-            raise WaitExpired(f"WAIT EXPIRED: {reason}")
+            break
         emit(f"WAITING: {reason}")
         sleep(min(poll_interval, remaining))
+    raise WaitExpired(f"WAIT EXPIRED: {reason}")
 
 
 def main(argv=None):

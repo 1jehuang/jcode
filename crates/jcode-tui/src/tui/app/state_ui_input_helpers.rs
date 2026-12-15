@@ -1441,35 +1441,6 @@ impl App {
         true
     }
 
-    /// Whether to show the dedicated first-run onboarding welcome screen
-    /// (gray telemetry header, prominent donut, welcome text, login prompt).
-    ///
-    /// This is true exactly when the empty screen is showing onboarding
-    /// suggestion prompts (brand-new install / unauthenticated / new user) so
-    /// the welcome layout and the suggestions stay in sync.
-    pub fn onboarding_welcome_active(&self) -> bool {
-        if crate::tui::is_ssh_remote() {
-            return false;
-        }
-        // While the guided onboarding flow is driving the pre-suggestion phases
-        // (model select / continue prompt), keep the welcome screen up even
-        // though the server may have pushed scaffolding messages. The flow
-        // renders its own body via `onboarding_welcome_kind()`.
-        if self.onboarding_flow_drives_welcome() {
-            return true;
-        }
-        // Once the guided phases are done, onboarding lands on the regular
-        // new-session screen. The only remaining welcome body is the
-        // unauthenticated "log in" hint. The preview mimics an empty session,
-        // so it ignores the real transcript here.
-        if (!self.display_messages.is_empty() || self.is_processing)
-            && !self.onboarding_preview_mode
-        {
-            return false;
-        }
-        !self.suggestion_prompts().is_empty()
-    }
-
     /// Get suggestion prompts for new users on the initial empty screen.
     /// Returns (label, prompt_text) pairs. Empty once user is experienced or not authenticated.
     pub fn suggestion_prompts(&self) -> Vec<(String, String)> {
