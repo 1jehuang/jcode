@@ -325,6 +325,7 @@ pub(super) fn reset_current_session(app: &mut App) {
     app.queued_messages.clear();
     app.queued_images.clear();
     app.queued_commands.clear();
+    app.queued_command_attachments.clear();
     app.pasted_contents.clear();
     app.pending_images.clear();
     app.clear_inline_image_state();

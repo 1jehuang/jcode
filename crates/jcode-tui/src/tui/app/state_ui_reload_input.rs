@@ -144,6 +144,7 @@ impl App {
                 "queued_messages": queued_messages,
                 "queued_images": queued_images,
                 "queued_commands": self.queued_commands,
+                "queued_command_attachments": self.queued_command_attachments,
                 "hidden_queued_system_messages": hidden_queued_system_messages,
                 "interleave_message": self.interleave_message,
                 "pending_soft_interrupts": self.pending_soft_interrupts,

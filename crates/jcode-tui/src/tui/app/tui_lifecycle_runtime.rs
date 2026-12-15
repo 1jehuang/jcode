@@ -29,6 +29,7 @@ impl App {
         app.queued_messages.clear();
         app.queued_images.clear();
         app.queued_commands.clear();
+        app.queued_command_attachments.clear();
         app.hidden_queued_system_messages.clear();
         app.status_notice = None;
         // Historical replay must never show today's on-disk todo state.

@@ -178,6 +178,7 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
             ("", false, KeyModifiers::NONE),
             ("", true, KeyModifiers::CONTROL),
             ("/fork ", false, KeyModifiers::NONE),
+            ("/btw ", true, KeyModifiers::CONTROL),
         ] {
             let mut app = create_test_app();
             app.is_remote = true;
@@ -199,6 +200,11 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
             ))
             .unwrap();
             if !prefix.is_empty() {
+                if busy {
+                    assert_eq!(app.queued_commands, ["/btw [video 1]"]);
+                    app.is_processing = false;
+                    rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
+                }
                 let split = app.pending_split_prompt.unwrap();
                 assert_eq!(split.content, "[video 1]");
                 assert_eq!(split.images, [clip()]);
@@ -213,6 +219,41 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
                 assert_eq!(sent.images, [clip()]);
             }
         }
+    });
+}
+
+#[test]
+fn video_queued_command_recall_after_reload_keeps_its_own_payloads() {
+    with_local_env(|| {
+        let mut app = create_test_app();
+        app.is_processing = true;
+        app.set_input_for_test("/fork [video 1]");
+        app.pending_images.push(clip());
+        assert!(try_queue_command(&mut app));
+        assert!(app.pending_images.is_empty());
+        let session_id = format!("video-command-reload-{}", std::process::id());
+        app.save_input_for_reload(&session_id);
+        let mut restored = App::new_for_remote(Some(session_id));
+        assert!(retrieve_pending_message_for_edit(&mut restored));
+        assert_eq!(restored.input, "/fork [video 1]");
+        assert_eq!(restored.pending_images, [clip()]);
+        assert!(restored.queued_command_attachments.is_empty());
+    });
+}
+
+#[test]
+fn video_file_first_drop_queues_as_prompt_not_command() {
+    with_local_env(|| {
+        let (dir, video, _) = fixtures();
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, b"example").unwrap();
+        let mut app = create_test_app();
+        app.is_processing = true;
+        app.handle_paste(format!("'{}' '{}'", notes.display(), video.display()));
+        handle_alternate_enter(&mut app);
+        assert!(app.queued_commands.is_empty());
+        assert_eq!(app.queued_images, [clip()]);
+        assert!(app.queued_messages[0].ends_with("[video 1]"));
     });
 }
 

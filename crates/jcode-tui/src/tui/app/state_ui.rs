@@ -20,6 +20,7 @@ pub(super) struct RestoredReloadInput {
     pub queued_messages: Vec<String>,
     pub queued_images: Vec<(String, String)>,
     pub queued_commands: Vec<String>,
+    pub queued_command_attachments: Vec<Vec<(String, String)>>,
     pub hidden_queued_system_messages: Vec<String>,
     pub startup_status_notice: Option<String>,
     pub startup_display_message: Option<(String, String)>,
@@ -348,6 +349,11 @@ impl App {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
+            let mut queued_command_attachments: Vec<Vec<(String, String)>> = value
+                .get("queued_command_attachments")
+                .and_then(|items| serde_json::from_value(items.clone()).ok())
+                .unwrap_or_default();
+            queued_command_attachments.resize_with(queued_commands.len(), Vec::new);
             let hidden_queued_system_messages = value
                 .get("hidden_queued_system_messages")
                 .and_then(|v| v.as_array())
@@ -501,6 +507,7 @@ impl App {
                     }
                 },
                 queued_commands,
+                queued_command_attachments,
                 hidden_queued_system_messages,
                 startup_status_notice,
                 startup_display_message,
@@ -541,6 +548,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             startup_status_notice: None,
             startup_display_message: None,

@@ -60,6 +60,15 @@ impl DroppedFiles {
             }
             parts.push(format_dropped_path(path, paths.len() > 1 || offset > 0));
         }
+        // A regular file followed by an attachment is a prompt, not a slash
+        // command or a shell command, including when queued with Ctrl+Enter.
+        if !attachments.is_empty()
+            && let Some(first) = parts.first_mut()
+            && first.starts_with(['/', '!'])
+        {
+            first.insert(0, '"');
+            first.push('"');
+        }
         let files = paths.len() - attachments.len();
         Some(Self {
             text: parts.join(" "),

@@ -1024,6 +1024,8 @@ pub struct App {
     /// Slash (`/...`) and shell (`!...`) commands queued with Ctrl+Enter while
     /// a turn was running. They run as real commands once the turn ends.
     queued_commands: Vec<String>,
+    // Each command runs as an independent prompt with its own marker indices.
+    queued_command_attachments: Vec<Vec<(String, String)>>,
     hidden_queued_system_messages: Vec<String>,
     // Upstream provider (e.g., which provider OpenRouter routed to)
     upstream_provider: Option<String>,

@@ -1107,17 +1107,14 @@ pub(super) fn try_queue_command(app: &mut App) -> bool {
     if !app.is_processing() || !is_queueable_command_input(&app.input) {
         return false;
     }
-    let raw_input = std::mem::take(&mut app.input);
-    let expanded = expand_paste_placeholders(app, &raw_input);
-    app.pasted_contents.clear();
-    app.cursor_pos = 0;
-    app.clear_input_undo_history();
+    let prepared = take_prepared_input(app);
     app.reset_tab_completion();
     // Close any picker preview the command text opened (e.g. `/model`).
     app.sync_model_picker_preview_from_input();
-    let command = expanded.trim().to_string();
+    let command = prepared.expanded.trim().to_string();
     app.set_status_notice(format!("Queued {} to run after this turn", command));
     app.queued_commands.push(command);
+    app.queued_command_attachments.push(prepared.images);
     true
 }
 
@@ -1174,6 +1171,11 @@ pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> Composer
     let mut draft = ComposerDraft {
         cursor_pos: command.len(),
         input: command,
+        pending_images: if app.queued_command_attachments.is_empty() {
+            Vec::new()
+        } else {
+            app.queued_command_attachments.remove(0)
+        },
         ..Default::default()
     };
     draft.swap(app);
@@ -1254,9 +1256,13 @@ pub(super) fn retrieve_pending_message_for_edit(app: &mut App) -> bool {
             count,
             if count == 1 { "" } else { "s" }
         ));
-    } else if let Some(command) = app.queued_commands.pop() {
+    } else if let Some(mut command) = app.queued_commands.pop() {
         // Commands are recalled one at a time (newest first): joining several
         // would turn them into a single malformed command.
+        if let Some(images) = app.queued_command_attachments.pop() {
+            offset_image_markers(&mut command, images.len(), app.pending_images.len());
+            app.pending_images.extend(images);
+        }
         app.input = command;
         app.cursor_pos = app.input.len();
         app.sync_model_picker_preview_from_input();
