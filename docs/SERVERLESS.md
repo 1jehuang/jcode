@@ -303,6 +303,24 @@ the gateway does not replay a stream after exposing text or tool calls. If the
 runtime reports `hosted inference retries exhausted`, the client pauses rather
 than resubmitting the whole turn. Check any completed tools before resending.
 
+### Signing in while a native turn is running (`vault.live_routes.v1`)
+
+An upload replaces the account snapshot for the whole tenant. After checking
+the credential revision, the gateway reserves the provider and account key
+used by the turn, including the source that authorizes automatic failover.
+Workers share those reservations. A second sign-in that would remove or
+duplicate one of these identities gets **409 before import**. Sync the active
+logins or wait for their turns to finish, then retry **sign-in**, not the prompt.
+Read-only grant renewal, slot reordering, and same-identity updates still work.
+For legacy credentials without stable identities, writes wait until the turn
+finishes. No credential is copied into a reservation or merged back after logout.
+
+Gateway generations must share the tenant volume and support advisory file
+locks. A one-use handoff carries the reservations until admission or expiry.
+Turns already running on pre-capability gateways do not acquire reservations
+retroactively. This guard does not override quota, policy or revocation, and
+does not make an unknown tool outcome safe to replay.
+
 ### Worker-backed model inference
 
 The agent gateway supports `worker_inference.v1`. Anthropic and OpenAI keep

@@ -25,7 +25,7 @@ impl TenantStore {
         self.pinned_directory(&self.sessions_dir(), false)
     }
 
-    fn pinned_directory(&self, path: &Path, write: bool) -> io::Result<File> {
+    pub(crate) fn pinned_directory(&self, path: &Path, write: bool) -> io::Result<File> {
         let invalid = || io::Error::new(ErrorKind::InvalidInput, "invalid hosted directory");
         if !path.starts_with(&self.root) {
             return Err(invalid());
