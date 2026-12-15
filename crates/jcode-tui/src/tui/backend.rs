@@ -192,6 +192,8 @@ pub struct RemoteConnection {
     /// The connected server accepts `Request::ClientFocus`. Learned from its
     /// Pong, so an older server is never sent a request it would reject.
     server_accepts_focus: bool,
+    /// A hot-reloaded composer can still be talking to an image-only daemon.
+    server_accepts_video: Option<bool>,
     /// Last (focused, hidden) state reported to this server, if any.
     reported_focus: Option<(bool, bool)>,
     last_account_usage_poll: Option<Instant>,
@@ -372,6 +374,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_video: None,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,
@@ -785,12 +788,32 @@ impl RemoteConnection {
     /// Record the capability list from a Pong. Stream keepalive Pongs carry
     /// none and must not clear what the server already advertised.
     pub fn note_server_capabilities(&mut self, capabilities: &[String]) {
+        if !capabilities.is_empty() {
+            self.server_accepts_video = Some(
+                capabilities
+                    .iter()
+                    .any(|capability| capability == crate::protocol::VIDEO_INPUT_CAPABILITY),
+            );
+        }
         if capabilities
             .iter()
             .any(|capability| capability == crate::protocol::CLIENT_FOCUS_CAPABILITY)
         {
             self.server_accepts_focus = true;
         }
+    }
+
+    pub(crate) fn video_send_error(&self, images: &[(String, String)]) -> Option<&'static str> {
+        if self.server_accepts_video == Some(true)
+            || !images.iter().any(|(mime, _)| mime.starts_with("video/"))
+        {
+            return None;
+        }
+        Some(if self.server_accepts_video.is_none() {
+            "Waiting for the Jcode server to confirm video support. Try again once connected."
+        } else {
+            "This Jcode server cannot receive video. Update it and reconnect, or run /server-reload."
+        })
     }
 
     /// Tell the server whether this window has focus, and whether an
@@ -1341,6 +1364,7 @@ impl RemoteConnection {
             protocol_bytes_scanned: 0,
             has_loaded_history: false,
             server_accepts_focus: false,
+            server_accepts_video: None,
             reported_focus: None,
             last_account_usage_poll: None,
             call_output_tokens_seen: 0,

@@ -3031,6 +3031,10 @@ pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
 
 pub(super) fn take_prepared_input(app: &mut App) -> PreparedInput {
     promote_dropped_images(app);
+    take_promoted_input(app)
+}
+
+pub(super) fn take_promoted_input(app: &mut App) -> PreparedInput {
     let raw_input = std::mem::take(&mut app.input);
     app.record_prompt_history(&raw_input);
     let expanded = app.compact_attachment_markers(expand_paste_placeholders(app, &raw_input));

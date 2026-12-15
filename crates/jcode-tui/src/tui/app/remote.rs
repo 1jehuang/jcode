@@ -387,12 +387,14 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing && !app.queued_commands.is_empty() {
+    let hold_queue = !app.is_processing && hold_unsupported_video(app, remote);
+    if !app.is_processing && !hold_queue && !app.queued_commands.is_empty() {
         // Commands queued with Ctrl+Enter run before queued prompts. Hand them
         // to the follow-up dispatcher, which runs them one at a time.
         app.pending_queued_dispatch = true;
         needs_redraw = true;
     } else if !app.is_processing
+        && !hold_queue
         && !app.queued_messages.is_empty()
         && !app.reload_recovery_blocks_queue()
     {
@@ -1571,6 +1573,24 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
         ));
         app.set_status_notice("Server update available - manual /reload recommended");
     }
+}
+
+/// A queued clip may have crossed a reconnect. Hold it before dequeue and
+/// echo, not in the automatic write-retry loop. Ctrl+Up can still recall it.
+fn hold_unsupported_video(app: &mut App, remote: &RemoteConnection) -> bool {
+    let images = if !app.queued_commands.is_empty() {
+        app.queued_command_attachments
+            .first()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    } else {
+        &app.queued_images
+    };
+    if let Some(reason) = remote.video_send_error(images) {
+        app.set_status_notice(reason);
+        return true;
+    }
+    false
 }
 
 /// Run the oldest command queued with Ctrl+Enter through the same path as a

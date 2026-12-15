@@ -11,9 +11,15 @@ mod bench_tests;
 /// blocks without copying their strings. Mutating any snapshot preserves the
 /// independent-value semantics of the original vector. Serialization remains a
 /// plain JSON array, including legacy persisted sessions.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize)]
 #[serde(transparent)]
 pub struct SharedContent(Arc<ContentPayload>);
+
+impl<'de> serde::Deserialize<'de> for SharedContent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<ContentBlock>::deserialize(deserializer).map(Self::from)
+    }
+}
 
 impl std::fmt::Debug for SharedContent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -24,7 +30,7 @@ impl std::fmt::Debug for SharedContent {
     }
 }
 
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, serde::Serialize)]
 #[serde(transparent)]
 struct ContentPayload {
     blocks: Vec<ContentBlock>,
@@ -133,7 +139,15 @@ impl SharedContent {
 }
 
 impl From<Vec<ContentBlock>> for SharedContent {
-    fn from(value: Vec<ContentBlock>) -> Self {
+    fn from(mut value: Vec<ContentBlock>) -> Self {
+        // Older relays persisted every `images` pair as an image, even MP4s.
+        // Normalize before sharing, hashing or clamping the payload. This also
+        // covers gateway turn context and journal replay without copying bytes.
+        for block in &mut value {
+            if let ContentBlock::Image { media_type, data } = block {
+                *block = ContentBlock::attachment(std::mem::take(media_type), std::mem::take(data));
+            }
+        }
         Self(Arc::new(ContentPayload {
             blocks: value,
             metrics: ContentMetrics::default(),
@@ -353,6 +367,24 @@ mod tests {
         assert_eq!(json, serde_json::to_string(shared.as_slice()).unwrap());
         let loaded: SharedContent = serde_json::from_str(&json).unwrap();
         assert_eq!(serde_json::to_string(&loaded).unwrap(), json);
+    }
+
+    #[test]
+    fn legacy_video_in_image_slot_is_repaired_before_sharing() {
+        let mut wire = serde_json::json!([
+            {"type":"image", "media_type":"image/png", "data":"still"},
+            {"type":"image", "media_type":"video/mp4", "data":"clip"},
+            {"type":"text", "text":"[video 2]"},
+            {"type":"video", "media_type":"video/webm", "data":"other"}
+        ]);
+        let loaded: SharedContent = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(&loaded[1], ContentBlock::Video { data, .. } if data == "clip"));
+        wire[1]["type"] = "video".into();
+        assert_eq!(serde_json::to_value(&loaded).unwrap(), wire);
+        assert_eq!(
+            loaded.serialized_json_bytes(),
+            serde_json::to_vec(&wire).unwrap().len()
+        );
     }
 
     #[test]
