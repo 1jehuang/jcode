@@ -3,10 +3,51 @@
 use super::{ContentBlock, Message, Role};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::{io::Read, path::Path};
+use serde_json::{Value, json};
+use std::{io::Read, path::Path, sync::Arc};
+
+mod decoder;
+
+/// Media decoding belongs to the submitting client, never the shared gateway.
+/// The request holds only the reader for this turn, not a process-wide cache.
+#[async_trait::async_trait]
+pub trait Reader: Send + Sync {
+    /// `None` requests a bounded preview for Codex, which lacks video_read.
+    async fn sample(&self, mime: &str, data: &str, call: Option<&Value>) -> Result<Value>;
+}
+
+tokio::task_local! {
+    pub static SUBMITTER: Arc<dyn Reader>;
+}
+
+pub struct Local;
+
+#[async_trait::async_trait]
+impl Reader for Local {
+    async fn sample(&self, mime: &str, data: &str, call: Option<&Value>) -> Result<Value> {
+        let bytes = decode(mime, data)?;
+        if let Some(call) = call {
+            return match decoder::read(&bytes, call).await {
+                Err(err) if !decoder::dependency_error(&err) => Ok(Value::String(err.to_string())),
+                result => result,
+            };
+        }
+        let frames = decoder::preview(&bytes).await?;
+        ensure!(!frames.is_empty(), "Could not extract video preview frames");
+        Ok(Value::Array(frames.into_iter().map(|(timestamp, jpeg)| {
+            json!({"timestamp_seconds":timestamp, "image_url":format!("data:image/jpeg;base64,{jpeg}")})
+        }).collect()))
+    }
+}
 
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 const OVERSIZE: &str = "Video exceeds 16 MiB. Trim or compress it before attaching.";
+
+/// The native Responses model family with client-executed video reads.
+pub fn astra(model: &str) -> bool {
+    let model = jcode_provider_core::model_id::canonical(model);
+    model == "gpt-6.3-astra" || model.starts_with("gpt-6.3-astra-")
+}
 
 pub fn media_type(path: &Path) -> Option<&'static str> {
     Some(
@@ -83,6 +124,17 @@ pub fn unsupported(model: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "The selected model or route ({model}) does not accept video. Choose GPT-6.3 Astra or a video-capable Gemini or OpenRouter model, or remove the attachment."
     )
+}
+
+/// Run on the real user message before adding transient prompt suffixes.
+pub fn request_snapshot(
+    messages: Vec<Message>,
+    provider: &dyn jcode_provider_core::Provider,
+) -> Result<Vec<Message>> {
+    match for_provider(&messages, provider)? {
+        std::borrow::Cow::Borrowed(_) => Ok(messages),
+        std::borrow::Cow::Owned(filtered) => Ok(filtered),
+    }
 }
 
 /// Check the *actual* route. Older clips must not make a session unusable

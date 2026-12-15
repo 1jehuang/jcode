@@ -90,6 +90,40 @@ async fn creation_policy_rejects_native_agent_before_dispatch() {
 }
 
 #[tokio::test]
+async fn unsupported_video_is_not_dispatched_or_lost_on_model_switch() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = Arc::new(NativeAgentProvider::default());
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        let clip =
+            Message::user_with_images("watch", vec![("video/webm".into(), "GkXfow==".into())]);
+        agent.add_message(Role::User, clip.content.clone());
+        let err = if streaming {
+            agent
+                .run_turn_streaming_mpsc(tokio_mpsc::unbounded_channel().0)
+                .await
+                .unwrap_err()
+        } else {
+            agent.run_turn(false).await.unwrap_err()
+        };
+        assert!(err.to_string().contains("does not accept video"), "{err}");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        let history = [
+            clip,
+            Message::assistant_text("done"),
+            Message::user("follow up"),
+        ];
+        let outbound = crate::message::video::for_provider(&history, provider.as_ref()).unwrap();
+        assert!(
+            matches!(&outbound[0].content[0], ContentBlock::Text { text, .. } if text.contains("Video omitted"))
+        );
+        assert!(
+            matches!(&history[0].content[0], ContentBlock::Video { data, .. } if data == "GkXfow==")
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_acp_agent_route_has_no_inference_prompt_or_tool_loop() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let workspace = tempfile::tempdir().unwrap();

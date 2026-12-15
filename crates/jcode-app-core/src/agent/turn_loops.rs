@@ -123,6 +123,7 @@ impl Agent {
             if self.provider.owns_agent_loop() && messages.is_empty() {
                 break;
             }
+            let messages = crate::message::video::request_snapshot(messages, self.provider.as_ref())?;
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
             let memory_pending = if self.provider.owns_agent_loop() {
