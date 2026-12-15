@@ -367,6 +367,7 @@ pub(super) async fn dispatch_swarm_worker_report(
     )
     .await
     {
+        jcode_base::swarm_traffic::record(&event.worker_session_id, &event.session_id, true);
         return;
     }
     if !run_live_turn_if_idle(
@@ -386,8 +387,10 @@ pub(super) async fn dispatch_swarm_worker_report(
         ).await;
         if !queued {
             crate::logging::warn("Could not queue worker report for coordinator session");
+            return;
         }
     }
+    jcode_base::swarm_traffic::record(&event.worker_session_id, &event.session_id, true);
 }
 
 pub(super) async fn dispatch_background_task_progress(
