@@ -336,6 +336,13 @@ therefore returns **409 before import** for such a move, or **503 before
 import** if it cannot establish the previous mapping. This also covers pending
 handoffs. It never changes the requested primary account to make a swap work.
 
+If a client sends only the access credential for an active OAuth login, even
+an in-place upload could discard its renewal. The gateway returns **409 before
+import** unless the proxy's authenticated `oauth_slots_v1` list shows that the
+previous slot had no renewal data. Older proxies cannot confirm this. Sync the
+complete login or wait for the turn to finish. API keys and read-only grant
+renewals do not require OAuth metadata.
+
 Gateway generations must share the tenant volume and support advisory file
 locks. A one-use handoff carries the reservations until admission or expiry.
 Turns already running on pre-capability gateways do not acquire reservations
