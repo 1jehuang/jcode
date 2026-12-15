@@ -723,6 +723,64 @@ fn configured_swarm_root_effort_reads_real_config() {
 }
 
 #[test]
+fn persistent_compacted_api_failover_keeps_tool_results_and_client_deadline() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let provider = OpenAIProvider::new(api_key_creds("sk-test-compacted"));
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let mut prompt = user_text("keep going");
+    prompt.timestamp = Some("2026-12-15T01:00:00Z".parse().unwrap());
+    let mut history = vec![
+        ChatMessage {
+            role: Role::User,
+            content: vec![ContentBlock::OpenAICompaction {
+                encrypted_content: "opaque".into(),
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        },
+        assistant_tool_use("call_1", "read", serde_json::json!({})),
+        ChatMessage::tool_result("call_1", "already ran", false),
+        user_text("retry interrupted execution"),
+        prompt,
+    ];
+    let request = |history: &[ChatMessage]| {
+        provider.response_request_for_model(model, history, &[], "instructions", false)
+    };
+    let first = request(&history);
+    assert_eq!(first["reasoning"]["effort"], "max");
+    assert!(!persistent_reasoning::enabled(&first));
+    assert_eq!(first["tools"], serde_json::json!([]));
+    let input = first["input"].as_array().unwrap();
+    assert_eq!(input[1]["encrypted_content"], "opaque");
+    assert_eq!(function_call_outputs(input, "call_1"), ["already ran"]);
+    assert!(
+        !input
+            .iter()
+            .any(|item| item["type"] == "configuration_update")
+    );
+    assert!(
+        input[input.len() - 2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("2026-12-16T01:00:00")
+    );
+    history.push(assistant_tool_use("call_2", "read", serde_json::json!({})));
+    history.push(ChatMessage::tool_result("call_2", "done", false));
+    let next = request(&history);
+    assert!(next["input"].as_array().unwrap().starts_with(input));
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
+    provider.set_reasoning_effort("max").unwrap();
+    let explicit_max = request(&history);
+    assert_eq!(
+        &explicit_max["input"].as_array().unwrap()[1..],
+        build_responses_input(&history)
+    );
+}
+
+#[test]
 fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
     let _guard = jcode_base::storage::lock_test_env();
     let model = "gpt-6.3-astra";
@@ -738,7 +796,7 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
     provider.set_reasoning_effort("").unwrap();
     assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
     for oauth in [false, true] {
-        let mut req = provider.response_request_for_model(model, &[], &[], "", oauth);
+        let req = provider.response_request_for_model(model, &[], &[], "", oauth);
         if oauth {
             assert_eq!(req["reasoning"]["effort"], "disabled");
             assert!(req["reasoning"].get("experimental").is_none());
@@ -752,7 +810,7 @@ fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
             let mut user = ChatMessage::user("start");
             user.timestamp = Some("2026-01-01T00:00:00Z".parse().unwrap());
             let result = ChatMessage::tool_result("call_time", "noon", false);
-            OpenAIProvider::apply_codex_budget(&mut req, &[user, result]);
+            let req = provider.response_request_for_model(model, &[user, result], &[], "", oauth);
             assert!(
                 req["input"][0]["content"]
                     .as_str()

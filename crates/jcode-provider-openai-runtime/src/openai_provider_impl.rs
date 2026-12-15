@@ -151,8 +151,7 @@ impl Provider for OpenAIProvider {
                 .await;
         }
 
-        let mut request = self.response_request(messages, tools, system).await;
-        Self::apply_codex_budget(&mut request, messages);
+        let request = self.response_request(messages, tools, system).await;
         let input = request["input"]
             .as_array()
             .context("OpenAI request input is not an array")?;

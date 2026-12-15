@@ -20,12 +20,23 @@ pub(super) fn canonical_request_fields(request: &Value) -> [(&'static str, &Valu
 }
 
 impl OpenAIProvider {
-    // Codex Persistent removes the fixed effort cap and supplies a client-side
-    // time budget. Tool results are user-role messages, not new turns.
-    pub(super) fn apply_codex_budget(request: &mut Value, messages: &[ChatMessage]) {
-        if request["reasoning"]["effort"] != "disabled" {
+    // Only Persistent can use a client budget. Codex sends disabled and a
+    // compacted API switch sends max. Explicit Max must not get a deadline.
+    pub(super) fn apply_client_budget(
+        request: &mut Value,
+        messages: &[ChatMessage],
+        requested: Option<&str>,
+    ) {
+        if requested != Some("persistent")
+            || messages.is_empty()
+            || !matches!(
+                request["reasoning"]["effort"].as_str(),
+                Some("disabled" | "max")
+            )
+        {
             return;
         }
+        // A tool result is a user-role message, not a new turn.
         let start = messages
             .iter()
             .rev()
@@ -91,7 +102,7 @@ impl OpenAIProvider {
         let service_tier = self.effective_service_tier(model_id);
         let native_compaction_threshold =
             self.native_compaction_threshold_for_context_window(self.context_window());
-        Self::build_response_request(
+        let mut request = Self::build_response_request(
             model_id,
             system.to_string(),
             input,
@@ -103,7 +114,9 @@ impl OpenAIProvider {
             Some(&self.cache_routing_key()),
             self.prompt_cache_retention.as_deref(),
             native_compaction_threshold,
-        )
+        );
+        Self::apply_client_budget(&mut request, messages, api_reasoning_effort.as_deref());
+        request
     }
 
     pub(super) fn response_input(
