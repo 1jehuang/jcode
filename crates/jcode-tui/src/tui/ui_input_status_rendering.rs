@@ -440,7 +440,7 @@ pub(in super::super) fn draw_input(
     let (prompt_char, caret_color) = input_prompt(app);
     let num_str = format!("{}", next_prompt);
     let prompt_len = input_prompt_len(app, next_prompt);
-    let reserved_width = send_mode_reserved_width(app);
+    let reserved_width = composer_right_reserved(app, area.width as usize, prompt_len);
     let line_width = (area.width as usize).saturating_sub(prompt_len + reserved_width);
 
     if line_width == 0 {
@@ -644,7 +644,7 @@ pub(in super::super) fn draw_input(
         let row = (area.height as usize - 1).min(lines.len().saturating_sub(1));
         let used = lines.get(row).map(|l| l.width()).unwrap_or(0);
         let hint_w = unicode_width::UnicodeWidthStr::width(hint) + 2;
-        let reserved = send_mode_reserved_width(app);
+        let reserved = composer_right_reserved(app, area.width as usize, prompt_len);
         let total = area.width as usize;
         if row == area.height as usize - 1 && used + hint_w + reserved <= total {
             let hint_area = Rect::new(area.x, area.y + row as u16, (total - reserved) as u16, 1);
