@@ -534,7 +534,7 @@ pub(super) async fn dispatch_due_remote_retry(
         );
         return false;
     }
-    let Some(pending) = app.rate_limit_pending_message.clone() else {
+    let Some(pending) = app.rate_limit_pending_message.as_ref() else {
         app.log_recovery_event(
             crate::logging::LogLevel::Warn,
             "RECOVERY_RETRY_DISARMED",
@@ -543,6 +543,11 @@ pub(super) async fn dispatch_due_remote_retry(
         app.rate_limit_reset = None;
         return false;
     };
+    if let Some(reason) = remote.video_send_error(&pending.images) {
+        app.set_status_notice(reason);
+        return false;
+    }
+    let pending = pending.clone();
     app.rate_limit_reset = None;
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
         && !crate::network_retry::is_probably_online().await

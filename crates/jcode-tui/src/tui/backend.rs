@@ -816,6 +816,10 @@ impl RemoteConnection {
         })
     }
 
+    pub(crate) fn video_capability_pending(&self) -> bool {
+        self.server_accepts_video.is_none()
+    }
+
     /// Tell the server whether this window has focus, and whether an
     /// unfocused window is out of sight, once per change, so it can batch
     /// streamed text for sessions nobody is looking at. A no-op until the
