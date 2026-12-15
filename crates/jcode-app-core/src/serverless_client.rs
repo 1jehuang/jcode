@@ -1519,12 +1519,14 @@ async fn read_turn_events(
                 if let Some(text) = text {
                     live.text.push_str(&text);
                 }
-                // Skip unknown display event kinds from newer gateways.
-                live.events.extend(
-                    events
-                        .into_iter()
-                        .filter_map(|item| serde_json::from_value(item).ok()),
-                );
+                // A new or malformed display event may represent work the
+                // client cannot render. It is not permission to resubmit.
+                for item in events {
+                    match serde_json::from_value(item) {
+                        Ok(event) => live.events.push(event),
+                        Err(_) => *observed = true,
+                    }
+                }
                 live.input_tokens = input_tokens.or(live.input_tokens);
                 live.output_tokens = output_tokens.or(live.output_tokens);
                 live.seq += 1;
@@ -1546,7 +1548,8 @@ async fn read_turn_events(
                 );
                 return Ok((code, body));
             }
-            Some(Event::Unknown) | None => {}
+            Some(Event::Unknown) => *observed = true,
+            None => {}
         }
     }
     Err(io::Error::from(io::ErrorKind::UnexpectedEof))
@@ -1556,6 +1559,11 @@ async fn read_turn_events(
 /// Interpret a finished turn's HTTP status and body.
 fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome> {
     if !status.is_success() {
+        // Do not let a nested usage notice, consent payload or legacy BYOK
+        // status turn a terminal receipt into a retry or a vault mutation.
+        if crate::network_retry::hosted_turn_stop(&body).is_some() {
+            anyhow::bail!("turn failed ({status}): {}", body.trim());
+        }
         if let Some(prompt) = routing_consent::from_response(&body) {
             anyhow::bail!("{}", prompt.to_error_message());
         }
@@ -1592,7 +1600,6 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
         // An intermediary 5xx or a failure to save a completed response is
         // not a pre-connect failure. Never start another whole turn for it.
         if status.is_server_error()
-            && crate::network_retry::hosted_turn_stop(&body).is_none()
             && (status != reqwest::StatusCode::BAD_GATEWAY
                 || !body
                     .trim()

@@ -83,6 +83,41 @@ fn reexec_runtime_mode_is_explicit_even_when_local() {
 }
 
 #[test]
+fn terminal_receipt_outranks_legacy_quota_and_credential_rewrites() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for stop in [
+        TurnStop::Unknown,
+        TurnStop::CommittedWork,
+        TurnStop::RetryBudget,
+        TurnStop::Cancelled,
+    ] {
+        for body in [
+            format!(
+                "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): {}",
+                stop.marker()
+            ),
+            serde_json::json!({"code":"serverless_hours_exhausted", "reason":stop.marker()})
+                .to_string(),
+        ] {
+            let error = turn_outcome(reqwest::StatusCode::BAD_GATEWAY, body)
+                .err()
+                .unwrap();
+            let message = error.to_string();
+            assert_eq!(turn_stop(&message), Some(stop));
+            assert!(
+                message.starts_with("turn failed (502 Bad Gateway)"),
+                "{message}"
+            );
+            assert!(!is_missing_vault_account(&error));
+            assert!(
+                !jcode_provider_core::classify_failover_error_message(&message).should_failover()
+            );
+            assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+        }
+    }
+}
+
+#[test]
 fn legacy_gateway_recovers_only_explicit_upstream_client_status() {
     use reqwest::StatusCode;
     for code in [400, 401, 402, 403, 404, 429] {

@@ -74,7 +74,7 @@ impl LiveRelay {
                 }
                 L::Reasoning { text } => out.push(StreamEvent::ThinkingDelta(text)),
                 L::ReasoningDone { duration_secs } => out.push(StreamEvent::ThinkingDone {
-                    duration_secs: duration_secs.unwrap_or_default(),
+                    duration_secs: duration_secs.unwrap_or(0.0),
                 }),
                 L::ToolStart { id, name } => {
                     self.segment.clear();

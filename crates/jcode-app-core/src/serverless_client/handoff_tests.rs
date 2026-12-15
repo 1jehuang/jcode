@@ -160,6 +160,14 @@ async fn late_vault_conflict_cannot_replay_earlier_tools() {
             .await
             .unwrap_err(),
     );
+    for event in [json!({"kind":"tool_exec"}), json!({"kind":"future_action"})] {
+        let unknown = json!({"type":"progress", "events":[event]});
+        assert_unknown(
+            sse(&format!("data: {unknown}\n\ndata: {end}\n\n"))
+                .await
+                .unwrap_err(),
+        );
+    }
     let setup = json!({"type":"progress", "events":[{"kind":"todos","payload":"{}"}]});
     assert!(is_missing_vault_account(
         &sse(&format!("data: {setup}\n\ndata: {end}\n\n"))
@@ -381,32 +389,40 @@ async fn stop_during_handoff_prevents_continuation_submission() {
     reply(&mut cancel, "application/json", "{}").await;
 }
 
+async fn sever_stream(listener: &TcpListener, session: &str) -> String {
+    let (mut socket, headers) = next_request(listener).await;
+    assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
+    let id = header(&headers, TURN_ID_HEADER);
+    let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+    socket.read_exact(&mut body).await.unwrap();
+    socket.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
+    id.to_owned()
+}
+
+async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufReader<TcpStream> {
+    let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+    }
+    assert!(headers.starts_with(&format!("GET /v1/sessions/{session}/turns/{id}/result ")));
+    assert_eq!(header(&headers, GRANT_HEADER), "grant");
+    socket
+}
+
 #[tokio::test]
 async fn broken_stream_recovers_only_matching_reply_without_reposting() {
     for matching in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
         let server = async {
-            let (mut socket, headers) = next_request(&listener).await;
-            let id = header(&headers, TURN_ID_HEADER);
-            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
-            socket.read_exact(&mut body).await.unwrap();
-            socket.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
-            drop(socket);
+            let id = sever_stream(&listener, "delivery").await;
             for pending in [true, false] {
-                let mut socket = BufReader::new(listener.accept().await.unwrap().0);
-                let mut headers = String::new();
-                while !headers.ends_with("\r\n\r\n") {
-                    assert!(socket.read_line(&mut headers).await.unwrap() > 0);
-                }
-                assert!(
-                    headers.starts_with(&format!("GET /v1/sessions/delivery/turns/{id}/result "))
-                );
-                assert_eq!(header(&headers, GRANT_HEADER), "grant");
+                let mut socket = next_lookup(&listener, "delivery", &id).await;
                 if pending {
                     socket.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
                 } else {
-                    let result = json!({"session_id":"delivery", "turn_id": if matching {id} else {"other"}, "response":"hello"});
+                    let result = json!({"session_id":"delivery", "turn_id": if matching {id.as_str()} else {"other"}, "response":"hello"});
                     reply(&mut socket, "application/json", &result.to_string()).await;
                 }
             }
@@ -424,6 +440,136 @@ async fn broken_stream_recovers_only_matching_reply_without_reposting() {
         } else {
             assert_unknown(result.unwrap_err());
         }
+    }
+}
+
+#[tokio::test]
+async fn explicit_stop_wakes_pending_receipt_get_and_cancels_once() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for (session, response) in [
+        ("lookup-headers", ""),
+        (
+            "lookup-body",
+            "HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{",
+        ),
+        (
+            "lookup-delay",
+            "HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let id = sever_stream(&listener, session).await;
+            let mut lookup = next_lookup(&listener, session, &id).await;
+            lookup
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            crate::turn_cancel_registry::remote::fire(session);
+            crate::turn_cancel_registry::remote::fire(session);
+            let (mut cancel, headers) = next_request(&listener).await;
+            assert!(
+                headers.starts_with(&format!("POST /v1/sessions/{session}/turns/{id}/cancel "))
+            );
+            assert_eq!(header(&headers, GRANT_HEADER), "grant");
+            reply(&mut cancel, "application/json", "{}").await;
+            // Keep a stalled GET open until the client has observed Stop.
+            lookup
+        };
+        let (_held, result) = tokio::time::timeout(Duration::from_millis(1500), async {
+            tokio::join!(
+                server,
+                send_turn(&url, session, "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .expect("Stop waited for polling backoff or HTTP timeout");
+        let error = result.unwrap_err();
+        assert_eq!(turn_stop(&format!("{error:#}")), Some(TurnStop::Cancelled));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_account() {
+    let session = "receipt-body-retry";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = async {
+        let id = sever_stream(&listener, session).await;
+        let mut first = next_lookup(&listener, session, &id).await;
+        first
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{")
+            .await
+            .unwrap();
+        drop(first);
+        let mut second = next_lookup(&listener, session, &id).await;
+        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work"});
+        reply(&mut second, "application/json", &body.to_string()).await;
+    };
+    let ((), result) = tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(
+            server,
+            send_turn_detailed(&url, session, "grant", "anthropic", "hello", None, None)
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        result.unwrap(),
+        ("hello".to_owned(), Some("work".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn unverifiable_receipts_end_lookup_without_another_request() {
+    let session = "invalid-receipt";
+    for template in [
+        r#"{"session_id":"other","turn_id":"ID","response":"wrong session"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response":"two"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","handoff":"ID"}"#,
+        r#"["invalid-receipt","ID","array",null]"#,
+        r#"{"handoff":"ID"}"#,
+        "not JSON",
+        "404",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let id = sever_stream(&listener, session).await;
+            let mut lookup = next_lookup(&listener, session, &id).await;
+            if template == "404" {
+                lookup
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+            } else {
+                reply(
+                    &mut lookup,
+                    "application/json",
+                    &template.replace("ID", &id),
+                )
+                .await;
+            }
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_millis(1500), async {
+            tokio::join!(
+                server,
+                send_turn(&url, session, "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .expect("invalid receipt led to a retry");
+        assert_unknown(result.unwrap_err());
     }
 }
 
