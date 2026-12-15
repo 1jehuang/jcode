@@ -117,7 +117,7 @@ pub async fn bootstrap_serverless_tui_env(
     let provider = inference::bootstrap_provider(&norm, &creds);
     // Worker-backed inference never uploads credentials, even on renewal.
     if provider == "worker" {
-        conversation::require_context_support(gateway_url, false, false, true).await?;
+        conversation::require_context_support(gateway_url, false, false, true, false).await?;
         let ex = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
         install_grant(gateway_url, &ex, &[]);
         return Ok(ex);
@@ -446,6 +446,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         context.feedback_enabled = crate::telemetry::is_enabled();
         context.submitting_client_env = Some(self.execution.client_env.to_string());
         context.worker_owns_loop = self.inference.as_ref().is_some_and(|p| p.owns_agent_loop());
+        context.worker_handles_tools = self
+            .inference
+            .as_ref()
+            .is_some_and(|p| p.handles_tools_internally());
         context.route = match &self.inference {
             Some(local) => Some(jcode_serverless::gateway::TurnRoute {
                 model: local.model(),

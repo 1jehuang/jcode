@@ -327,6 +327,7 @@ pub(super) async fn execute(
         response,
         context: Some(TurnContext {
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
             submitting_client_env: None,
@@ -715,6 +716,7 @@ mod tests {
         assert_eq!(session.messages.len(), 3);
         req.context = Some(TurnContext {
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
             submitting_client_env: None,
@@ -758,6 +760,7 @@ mod tests {
             .unwrap();
         req.context = Some(TurnContext {
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
             submitting_client_env: None,

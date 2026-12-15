@@ -72,6 +72,10 @@ pub(super) fn bootstrap_provider(
 }
 
 #[cfg(test)]
+#[path = "worker_callback_tests.rs"]
+mod callback_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 pub const CAP_TURNS_V1: &str = "turns.v1";
 pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
+pub const CAP_WORKER_CALLBACKS_V1: &str = "worker_callbacks.v1";
 pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
 /// Exact model and saved-account pins are honored rather than silently dropped.
 pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
@@ -26,6 +27,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
     CAP_WORKER_INFERENCE_V1,
+    CAP_WORKER_CALLBACKS_V1,
     CAP_EXACT_ROUTE_V1,
     CAP_TURN_CANCEL_V1,
     CAP_EXEC_WORKER_V1,

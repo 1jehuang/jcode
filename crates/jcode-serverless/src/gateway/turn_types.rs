@@ -18,6 +18,9 @@ pub struct TurnContext {
     /// Agent-native providers expect user messages, not a second tool loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub worker_owns_loop: bool,
+    /// SDKs may execute tools without owning the entire agent loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_handles_tools: bool,
     /// Session-local worker affinity and telemetry. Never an authorization token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitting_client_env: Option<String>,

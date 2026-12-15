@@ -86,20 +86,19 @@ fn finish(
     );
     // Older runtimes did not label reverse-channel failures. Agent-native
     // workers can also execute tools before the first progress event arrives.
-    let worker_uncertain = request.provider == "worker"
-        && !status.is_success()
-        && body
-            .trim()
-            .strip_prefix("turn execution or persistence failed: ")
-            .is_some_and(|reason| {
-                request
-                    .context
-                    .as_ref()
-                    .is_some_and(|context| context.worker_owns_loop)
-                    || reason.contains("inference worker disconnected")
-                    || reason.contains("inference writer disconnected")
-                    || reason.contains("no attached inference worker for session")
-            });
+    let worker_uncertain =
+        request.provider == "worker"
+            && !status.is_success()
+            && body
+                .trim()
+                .strip_prefix("turn execution or persistence failed: ")
+                .is_some_and(|reason| {
+                    request.context.as_ref().is_some_and(|context| {
+                        context.worker_owns_loop || context.worker_handles_tools
+                    }) || reason.contains("inference worker disconnected")
+                        || reason.contains("inference writer disconnected")
+                        || reason.contains("no attached inference worker for session")
+                });
     let result = turn_outcome(status, body);
     if worker_uncertain {
         result.map_err(|err| prevent_replay(err, "worker failed during turn execution"))
@@ -123,6 +122,7 @@ pub(super) async fn submit(
             context.route.is_some(),
             context.allow_account_failover || context.reasoning_effort.is_some(),
             request.provider == "worker",
+            context.worker_handles_tools && !context.worker_owns_loop,
         )
         .await?;
     }

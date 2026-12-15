@@ -10,6 +10,8 @@ pub(super) struct WorkerInference {
     binding: String,
     client_env: String,
     owns_loop: bool,
+    handles_tools: bool,
+    callbacks: remote_exec::Callbacks,
     model: String,
 }
 
@@ -40,6 +42,11 @@ impl WorkerInference {
             binding: binding.into(),
             client_env: client_env.into(),
             owns_loop: context.worker_owns_loop,
+            handles_tools: context.worker_handles_tools,
+            callbacks: remote_exec::Callbacks::new(
+                context.worker_owns_loop,
+                context.worker_handles_tools,
+            ),
             model,
         }))
     }
@@ -61,14 +68,21 @@ impl Provider for WorkerInference {
             messages,
             tools,
             system,
+            &self.callbacks,
         )
         .await?;
-        Ok(checked_stream(stream, self.owns_loop))
+        Ok(checked_stream(stream, self.owns_loop || self.handles_tools))
     }
     fn supports_compaction(&self) -> bool {
         // An agent-style worker manages its own conversation. Raw inference
         // workers rely on the gateway to keep the native history in budget.
-        !self.owns_loop
+        !self.owns_loop && !self.handles_tools
+    }
+    fn handles_tools_internally(&self) -> bool {
+        self.handles_tools
+    }
+    fn native_result_sender(&self) -> Option<crate::provider::NativeToolResultSender> {
+        self.callbacks.sender()
     }
     fn owns_agent_loop(&self) -> bool {
         self.owns_loop
@@ -80,7 +94,10 @@ impl Provider for WorkerInference {
         self.model.clone()
     }
     fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
+        Arc::new(Self {
+            callbacks: remote_exec::Callbacks::new(self.owns_loop, self.handles_tools),
+            ..self.clone()
+        })
     }
 }
 
@@ -121,7 +138,7 @@ fn checked_stream(mut stream: EventStream, owns_loop: bool) -> EventStream {
                     match event {
                         StreamEvent::MessageEnd { .. } => ended = true,
                         StreamEvent::RetryRollback { .. } => ended = false,
-                        StreamEvent::NativeToolCall { .. } | StreamEvent::ToolResult { .. } => {
+                        _ if crate::network_retry::stream_event_commits_work(&event) => {
                             may_have_executed = true;
                         }
                         _ => {}
@@ -160,6 +177,8 @@ mod tests {
             binding: uuid::Uuid::new_v4().to_string(),
             client_env: uuid::Uuid::new_v4().to_string(),
             owns_loop: false,
+            handles_tools: false,
+            callbacks: Default::default(),
             model: "fixture".into(),
         };
         let (local, remote) = duplex(8192);

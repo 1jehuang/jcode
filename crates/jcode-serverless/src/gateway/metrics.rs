@@ -88,10 +88,9 @@ impl TurnCheckpoint {
     pub(super) fn can_dispatch(&self) -> bool {
         self.in_flight
             && self.provider != "worker"
-            && self
-                .context
-                .as_ref()
-                .is_none_or(|c| c.inference_binding.is_none() && !c.worker_owns_loop)
+            && self.context.as_ref().is_none_or(|c| {
+                c.inference_binding.is_none() && !c.worker_owns_loop && !c.worker_handles_tools
+            })
             && self.pending_turn_id.as_deref().is_none_or(valid_session_id)
             && self
                 .pending_dispatch

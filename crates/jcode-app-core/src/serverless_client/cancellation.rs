@@ -159,6 +159,7 @@ mod tests {
                 "run",
                 Some(TurnContext {
                     worker_owns_loop: false,
+                    worker_handles_tools: false,
                     inference_binding: None,
                     feedback_enabled: false,
                     submitting_client_env: None,

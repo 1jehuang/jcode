@@ -11,6 +11,7 @@ pub(super) async fn require_context_support(
     exact_route: bool,
     turn_controls: bool,
     worker_inference: bool,
+    native_callbacks: bool,
 ) -> Result<()> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
     let response = super::build_http_client(gateway_url)?
@@ -26,6 +27,9 @@ pub(super) async fn require_context_support(
     ];
     if worker_inference {
         required.push(jcode_serverless::gateway::CAP_WORKER_INFERENCE_V1);
+    }
+    if native_callbacks {
+        required.push(jcode_serverless::gateway::CAP_WORKER_CALLBACKS_V1);
     }
     if exact_route {
         required.push(jcode_serverless::gateway::CAP_EXACT_ROUTE_V1);
@@ -71,6 +75,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
         prompt,
         TurnContext {
             worker_owns_loop: false,
+            worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
             submitting_client_env: None,
@@ -251,20 +256,25 @@ mod tests {
 
     #[tokio::test]
     async fn native_turn_refuses_gateway_without_context_capability_before_inference() {
-        assert_missing_capability(false, false).await;
+        assert_missing_capability(false, false, false).await;
     }
 
     #[tokio::test]
     async fn saved_account_refuses_gateway_without_exact_route_capability_before_inference() {
-        assert_missing_capability(true, false).await;
+        assert_missing_capability(true, false, false).await;
     }
 
     #[tokio::test]
     async fn requested_effort_refuses_gateway_without_turn_controls_before_inference() {
-        assert_missing_capability(false, true).await;
+        assert_missing_capability(false, true, false).await;
     }
 
-    async fn assert_missing_capability(exact_route: bool, turn_controls: bool) {
+    #[tokio::test]
+    async fn sdk_turn_requires_native_callback_support_before_inference() {
+        assert_missing_capability(false, false, true).await;
+    }
+
+    async fn assert_missing_capability(exact_route: bool, turn_controls: bool, sdk: bool) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
@@ -281,7 +291,9 @@ mod tests {
                     break;
                 }
             }
-            let body = if exact_route || turn_controls {
+            let body = if sdk {
+                r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1","worker_inference.v1"]}"#
+            } else if exact_route || turn_controls {
                 r#"{"capabilities":["turns.v1","turn_context.v1","turns.cancel.v1"]}"#
             } else {
                 r#"{"capabilities":["turns.v1"]}"#
@@ -298,10 +310,11 @@ mod tests {
             &gateway,
             "native-session",
             "grant",
-            "anthropic",
+            if sdk { "worker" } else { "anthropic" },
             "prompt",
             Some(TurnContext {
                 worker_owns_loop: false,
+                worker_handles_tools: sdk,
                 inference_binding: None,
                 feedback_enabled: false,
                 submitting_client_env: None,
@@ -319,7 +332,9 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains(if turn_controls {
+        assert!(error.to_string().contains(if sdk {
+            "worker_callbacks.v1"
+        } else if turn_controls {
             "turn_controls.v1"
         } else if exact_route {
             "exact_route.v1"
