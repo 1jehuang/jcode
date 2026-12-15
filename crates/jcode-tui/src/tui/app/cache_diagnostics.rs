@@ -59,7 +59,12 @@ impl App {
             (None, _, _) => "no_baseline",
             (_, None, _) => "usage_not_reported",
             (_, _, Some(0)) => "no_shortfall",
-            (_, _, Some(n)) if n <= self.kv_cache.kv_cache_tail.tolerance(&request.provider) => {
+            (_, _, Some(n))
+                if n <= self
+                    .kv_cache
+                    .kv_cache_tail
+                    .tolerance_for_route(&request.provider, &request.model) =>
+            {
                 "below_miss_threshold"
             }
             _ if generation_matches == Some(false) => "cache_generation_changed",
