@@ -32,14 +32,18 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
-/// An assistant tool request is persisted before execution. If it is still the
-/// last message after restart, execution never persisted a result.
-pub(super) fn last_message_has_pending_tool(session: &crate::session::StoredMessage) -> bool {
-    session.role == crate::message::Role::Assistant
-        && session
+pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
+    let Some(m) = last else { return false };
+    match m.role {
+        crate::message::Role::User => {
+            !m.has_context_display_role() && !super::runtime_upgrade::checkpointed_user_tail(id, m)
+        }
+        // A tool request at the tail never persisted its result.
+        crate::message::Role::Assistant => m
             .content
             .iter()
-            .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
+            .any(|b| matches!(b, ContentBlock::ToolUse { .. })),
+    }
 }
 
 pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
@@ -69,15 +73,8 @@ pub(super) fn restored_session_was_interrupted(
     previous_status: &crate::session::SessionStatus,
     agent: &Agent,
 ) -> bool {
-    let last_is_user = agent.messages().last().is_some_and(|message| {
-        message.role == crate::message::Role::User && !message.has_context_display_role()
-    });
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
-    let pending_turn = last_is_user
-        || agent
-            .messages()
-            .last()
-            .is_some_and(last_message_has_pending_tool);
+    let pending_turn = pending_at_reload(session_id, agent.messages().last());
     let closed_pending_turn_during_reload =
         matches!(previous_status, crate::session::SessionStatus::Closed)
             && pending_turn
