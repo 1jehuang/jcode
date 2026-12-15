@@ -15,16 +15,13 @@ impl ByokTenantProvider {
         system: &str,
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
-        anyhow::ensure!(
-            !route.known_exhausted,
-            "selected serverless account has exhausted its usage quota"
-        );
+        anyhow::ensure!(!route.known_exhausted, VaultRouteError::Exhausted);
         anyhow::ensure!(
             self.routing_state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .healthy(route, request_started_at),
-            "selected serverless account is cooling down"
+            VaultRouteError::CoolingDown
         );
         let secret = self
             .fetch_secret_slot_with(
@@ -96,7 +93,7 @@ impl ByokTenantProvider {
             .await
         {
             Ok(renewed) => renewed,
-            Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
+            Err(error) if error.is::<VaultRouteError>() => return Err(error),
             Err(_) => return Err(error.context("auth proxy OAuth renewal unavailable")),
         };
         if renewed.secret == credential.secret {

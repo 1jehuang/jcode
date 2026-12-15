@@ -122,6 +122,9 @@ pub async fn bootstrap_serverless_tui_env(
         install_grant(gateway_url, &ex, &[]);
         return Ok(ex);
     }
+    // An empty *routed* snapshot is a logout in AuthProxy. A launch without
+    // credentials must not revoke other sessions' logins for this tenant.
+    anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     jcode_serverless::gateway::validate_byok_snapshot(&creds)?;
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let fingerprint =
@@ -568,7 +571,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
-                        reupload_local_vault(&gateway_url, &selection.provider, Some(&context))
+                        reupload_local_vault(&gateway_url, &selection.provider, Some((&context, &grant)))
                             .await
                             .map_err(|reupload| {
                                 if reupload.to_string() == NO_LOCAL_PROVIDER_ACCOUNT || is_missing_vault_account(&reupload) {
@@ -1401,15 +1404,26 @@ fn is_missing_vault_account(error: &anyhow::Error) -> bool {
 async fn reupload_local_vault(
     gateway_url: &str,
     provider: &str,
-    repair: Option<&jcode_serverless::gateway::TurnContext>,
+    repair: Option<(&jcode_serverless::gateway::TurnContext, &str)>,
 ) -> Result<()> {
     let account_token = crate::subscription_catalog::configured_api_key()
         .context("Local account sign-in required to re-upload credentials")?;
+    if let Some((_, grant)) = repair {
+        // Do not replace another tenant's credentials if the user switched
+        // Jcode logins after starting this session. Verify without importing,
+        // then use the very same account token for the actual exchange.
+        let (tenant, _) = grant.split_once(':').context("Invalid serverless grant")?;
+        let check = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
+        anyhow::ensure!(
+            check.provider == provider && !tenant.is_empty() && tenant == check.tenant_id,
+            "Serverless account changed. Reconnect before syncing logins."
+        );
+    }
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
     anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
-    if let Some(context) = repair {
+    if let Some((context, _)) = repair {
         let present = match context.route.as_ref() {
             Some(route) => {
                 crate::serverless_runtime::snapshot_contains_route(provider, route, &routing)
@@ -1452,6 +1466,7 @@ async fn read_turn_events(
     resp: reqwest::Response,
     progress: Option<&ProgressSender>,
     observed: &mut bool,
+    sync_vault: impl std::future::Future<Output = ()>,
 ) -> Result<(reqwest::StatusCode, String)> {
     use futures::TryStreamExt;
     use futures::io::{AsyncBufReadExt, BufReader};
@@ -1461,6 +1476,10 @@ async fn read_turn_events(
     enum Event {
         Progress {
             text: Option<String>,
+            #[serde(default)]
+            vault_sync_requested: bool,
+            #[serde(default)]
+            committed: bool,
             #[serde(default)]
             events: Vec<serde_json::Value>,
             worker_live:
@@ -1485,6 +1504,7 @@ async fn read_turn_events(
     let mut reader = BufReader::new(body);
     let mut buffer = String::new();
     let mut pending = None;
+    let mut sync_vault = Some(sync_vault);
     let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
     loop {
         buffer.clear();
@@ -1514,11 +1534,14 @@ async fn read_turn_events(
         match pending.take() {
             Some(Event::Progress {
                 text,
+                vault_sync_requested,
+                committed,
                 events,
                 worker_live,
                 input_tokens,
                 output_tokens,
             }) => {
+                live.committed |= committed;
                 if let Some(workers) = worker_live {
                     live.worker_live = workers;
                 }
@@ -1539,6 +1562,14 @@ async fn read_turn_events(
                 *observed = *observed || live.observed_work();
                 if let Some(progress) = progress {
                     let _ = progress.send(Progress::Snapshot(live.clone()));
+                }
+                // Only the live, fully delimited SSE frame can request sync.
+                // Receipts, polled progress, end events and tool text cannot.
+                if vault_sync_requested
+                    && *observed
+                    && let Some(sync) = sync_vault.take()
+                {
+                    sync.await;
                 }
             }
             Some(Event::End { status, body }) => {
