@@ -339,43 +339,32 @@ pub(super) fn pending_prompt_count(app: &dyn TuiState) -> usize {
 
 pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
     let mut previews = Vec::new();
+    let mut push_preview = |indicator: &str, msg: &str| {
+        let normalized = normalize_repaint_sensitive_notice_text(msg);
+        let text = normalized.chars().take(100).collect::<String>();
+        previews.push(format!("{indicator} {text}"));
+    };
     if app.is_processing() {
         for msg in app.pending_soft_interrupts() {
             if !msg.is_empty() {
-                let normalized = normalize_repaint_sensitive_notice_text(msg);
-                previews.push(format!(
-                    "↻ {}",
-                    normalized.chars().take(100).collect::<String>()
-                ));
+                push_preview("↻", msg);
             }
         }
         if let Some(msg) = app.interleave_message()
             && !msg.is_empty()
         {
-            let normalized = normalize_repaint_sensitive_notice_text(msg);
-            previews.push(format!(
-                "⚡ {}",
-                normalized.chars().take(100).collect::<String>()
-            ));
+            push_preview("⚡", msg);
         }
     }
     for msg in app.queued_commands() {
-        let normalized = normalize_repaint_sensitive_notice_text(msg);
-        previews.push(format!(
-            "⏳ {}",
-            normalized.chars().take(100).collect::<String>()
-        ));
+        push_preview("⏳", msg);
     }
     for msg in app
         .queued_messages()
         .iter()
         .filter(|msg| !crate::todo::is_auto_poke_message(msg))
     {
-        let normalized = normalize_repaint_sensitive_notice_text(msg);
-        previews.push(format!(
-            "⏳ {}",
-            normalized.chars().take(100).collect::<String>()
-        ));
+        push_preview("⏳", msg);
     }
     previews
 }

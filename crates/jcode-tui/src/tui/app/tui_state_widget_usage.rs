@@ -2,6 +2,65 @@
 
 use super::*;
 
+pub(super) fn remote_oauth_widget_usage_for_route(
+    provider: crate::tui::info_widget::UsageProvider,
+    route_api_method: Option<&str>,
+    server_label: Option<&str>,
+    quota_rejected: bool,
+    output_tps: Option<f32>,
+    lookup: impl FnOnce(&str) -> Option<crate::usage::AccountUsageSnapshot>,
+) -> crate::tui::info_widget::UsageInfo {
+    let snapshot = remote_oauth_account_label(server_label, route_api_method).and_then(lookup);
+    remote_oauth_widget_usage(provider, snapshot.as_ref(), quota_rejected, output_tps)
+}
+
+pub(super) fn remote_oauth_widget_usage(
+    provider: crate::tui::info_widget::UsageProvider,
+    snapshot: Option<&crate::usage::AccountUsageSnapshot>,
+    quota_rejected: bool,
+    output_tps: Option<f32>,
+) -> crate::tui::info_widget::UsageInfo {
+    use crate::tui::info_widget::UsageInfo;
+    let Some(snapshot) = snapshot else {
+        return UsageInfo {
+            provider,
+            output_tps,
+            limit_reached: quota_rejected,
+            ..Default::default()
+        };
+    };
+    // Older daemons report one unattributed reset. Only use it for a single window.
+    let legacy_reset = (snapshot.five_hour_ratio.is_some() != snapshot.seven_day_ratio.is_some())
+        .then_some(snapshot.resets_at.as_ref())
+        .flatten();
+    UsageInfo {
+        provider,
+        account_hint: snapshot
+            .email
+            .as_deref()
+            .map(crate::tui::app::helpers::mask_email),
+        primary_limit_label: snapshot.five_hour_ratio.and(snapshot.primary_label.clone()),
+        five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
+        five_hour_resets_at: snapshot
+            .five_hour_ratio
+            .and(snapshot.five_hour_resets_at.as_ref().or(legacy_reset))
+            .cloned(),
+        secondary_limit_label: snapshot
+            .seven_day_ratio
+            .and(snapshot.secondary_label.clone()),
+        seven_day: snapshot.seven_day_ratio.unwrap_or(0.0),
+        seven_day_resets_at: snapshot
+            .seven_day_ratio
+            .and(snapshot.seven_day_resets_at.as_ref().or(legacy_reset))
+            .cloned(),
+        output_tps,
+        limit_reached: quota_rejected,
+        available: snapshot.error.is_none()
+            && (snapshot.five_hour_ratio.is_some() || snapshot.seven_day_ratio.is_some()),
+        ..Default::default()
+    }
+}
+
 impl App {
     pub(super) fn widget_usage_info_inner(
         &self,

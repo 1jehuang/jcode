@@ -5,9 +5,9 @@ mod inventory;
 pub(super) use inventory::fit_account_row;
 use inventory::inventory_lines;
 use inventory::load_inventory;
-#[cfg(test)]
-use inventory::remaining_bars;
 use inventory::remote_inventory_lines;
+#[cfg(test)]
+use inventory::{inline_account_row, priority_row, remaining_bars};
 
 use crate::auth::account_pool::{AccountPool, OAuthLogin, account_key};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -163,50 +163,6 @@ pub(super) fn remote_lines(
         provider_name,
         selected_label,
     ))
-}
-
-const QUOTA_SEPARATOR: &str = "  ";
-
-fn inline_account_row(mut identity: Line<'static>, quotas: Vec<Line<'static>>) -> Line<'static> {
-    if quotas.is_empty() {
-        return identity;
-    }
-    // Keep status/error and banked-reset telemetry after the quotas, so fitting
-    // cannot sacrifice a model window just to retain a countdown.
-    let suffix = identity.spans.split_off(3);
-    for quota in quotas {
-        identity.spans.push(Span::styled(
-            QUOTA_SEPARATOR,
-            Style::default().fg(dim_color()),
-        ));
-        identity.spans.extend(quota.spans);
-    }
-    identity.spans.extend(suffix);
-    identity
-}
-
-fn priority_row(mut row: Line<'static>, priority: u32, tiers: &[u32]) -> Line<'static> {
-    let rank = tiers.binary_search(&priority).unwrap_or(0);
-    let dimming = if tiers.len() < 2 {
-        0
-    } else {
-        rank * 40 / (tiers.len() - 1)
-    };
-    // Only decorate the identity span. Arrows, status dots and the info widget's
-    // usage-limit bars retain their established glyphs and colors.
-    if let Some(identity) = row.spans.get_mut(2)
-        && dimming > 0
-        && let Some(base) = identity.style.fg
-    {
-        let (r, g, b) = match base {
-            Color::Rgb(r, g, b) => (r, g, b),
-            Color::Indexed(index) => jcode_tui_style::indexed_to_rgb(index),
-            _ => return row,
-        };
-        let scale = |value: u8| (usize::from(value) * (100 - dimming) / 100) as u8;
-        identity.style = identity.style.fg(Color::Rgb(scale(r), scale(g), scale(b)));
-    }
-    row
 }
 
 // Quotas already use the daemon mirror for connected local clients. Resets must
