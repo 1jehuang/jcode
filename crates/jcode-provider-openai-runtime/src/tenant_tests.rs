@@ -4,6 +4,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[path = "tenant_persistent_tests.rs"]
 mod persistent;
+#[path = "tenant_video_tests.rs"]
+mod video_tests;
 
 fn spec(oauth: bool) -> TenantNativeProviderSpec {
     TenantNativeProviderSpec {

@@ -314,13 +314,18 @@ pub fn parse_openai_response_event(
         streaming_tool_calls,
         completed_tool_items,
         pending,
-        false,
+        &mut EventMetadata::default(),
     )
 }
 
+#[derive(Default)]
 struct EventMetadata {
     model: Option<String>,
     persistent: bool,
+    // Only stateless, client-executed tools need complete output replay. Keep
+    // it on this stream, never in general provider-native history or logs.
+    output: Option<Vec<Value>>,
+    completed: bool,
 }
 
 fn parse_event(
@@ -330,14 +335,10 @@ fn parse_event(
     streaming_tool_calls: &mut HashMap<String, StreamingToolCallState>,
     completed_tool_items: &mut HashSet<String>,
     pending: &mut VecDeque<StreamEvent>,
-    persistent: bool,
+    metadata: &mut EventMetadata,
 ) -> Option<StreamEvent> {
     // Use only upstream response metadata, never the requested model alias.
     // Keep this in the shared parser so WebSocket and HTTP transports agree.
-    let mut metadata = EventMetadata {
-        model: None,
-        persistent,
-    };
     let event = parse_openai_response_event_inner(
         data,
         saw_text_delta,
@@ -345,9 +346,9 @@ fn parse_event(
         streaming_tool_calls,
         completed_tool_items,
         pending,
-        &mut metadata,
+        metadata,
     );
-    if let Some(model) = metadata.model {
+    if let Some(model) = metadata.model.take() {
         if let Some(event) = event {
             pending.push_front(event);
         }
@@ -385,7 +386,7 @@ fn parse_openai_response_event_inner(
         });
     }
 
-    let event: ResponseSseEvent = match serde_json::from_str(data) {
+    let mut event: ResponseSseEvent = match serde_json::from_str(data) {
         Ok(parsed) => parsed,
         Err(error) => {
             jcode_logging::warn(&format!(
@@ -413,6 +414,24 @@ fn parse_openai_response_event_inner(
             "OPENAI_CACHE_RESPONSE: {}",
             cache_response_evidence(response)
         ));
+    }
+
+    if let Some(items) = metadata.output.as_mut() {
+        match event.kind.as_str() {
+            "response.output_item.done" => items.extend(event.item.iter().cloned()),
+            "response.completed" => {
+                metadata.completed = true;
+                // Prefer the authoritative output. Some compatible endpoints
+                // only expose the completed items in the preceding SSE frames.
+                if let Some(Value::Array(output)) =
+                    event.response.as_mut().and_then(|r| r.get_mut("output"))
+                    && !output.is_empty()
+                {
+                    *items = std::mem::take(output);
+                }
+            }
+            _ => {}
+        }
     }
 
     match event.kind.as_str() {
@@ -976,7 +995,7 @@ fn handle_openai_image_generation_item(
 }
 
 pub struct OpenAIResponsesStream {
-    persistent: bool,
+    metadata: EventMetadata,
     last_transport_activity: std::time::Instant,
     transport_bytes: u64,
     inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
@@ -995,7 +1014,7 @@ pub struct OpenAIResponsesStream {
 impl OpenAIResponsesStream {
     pub fn new(stream: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static) -> Self {
         Self {
-            persistent: false,
+            metadata: EventMetadata::default(),
             last_transport_activity: std::time::Instant::now(),
             transport_bytes: 0,
             inner: Box::pin(stream),
@@ -1012,8 +1031,20 @@ impl OpenAIResponsesStream {
 
     /// Only native Persistent Responses support replay of hosted clock state.
     pub fn with_persistent_reasoning(mut self, persistent: bool) -> Self {
-        self.persistent = persistent;
+        self.metadata.persistent = persistent;
         self
+    }
+
+    pub fn capture_output(&mut self) {
+        self.metadata.output = Some(Vec::new());
+    }
+
+    /// A truncated response or bare [DONE] is not authorization to execute a call.
+    pub fn take_completed_output(&mut self) -> Option<Vec<Value>> {
+        self.metadata
+            .output
+            .take()
+            .filter(|_| self.metadata.completed)
     }
 
     /// Includes SSE comments and status events that do not produce agent events.
@@ -1053,7 +1084,7 @@ impl OpenAIResponsesStream {
                 &mut self.streaming_tool_calls,
                 &mut self.completed_tool_items,
                 &mut self.pending,
-                self.persistent,
+                &mut self.metadata,
             ) {
                 return Some(event);
             }

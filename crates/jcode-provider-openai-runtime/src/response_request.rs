@@ -113,7 +113,7 @@ impl OpenAIProvider {
         persistent: bool,
     ) -> Vec<Value> {
         let mut input = jcode_base::provider::openai_request::build_responses_input_for_route(
-            messages, persistent,
+            messages, persistent, true,
         );
         insert_additional_tools(&mut input, messages, tools);
         if downgrade_search {
