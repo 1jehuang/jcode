@@ -98,15 +98,6 @@ struct ProcessingMessage {
     server_failover: bool,
 }
 
-// A client request ID is not a turn identity: clients can reuse it after cancel.
-type ProcessingCompletion = (
-    u64,
-    Result<()>,
-    Option<String>,
-    tokio::task::Id,
-    Option<crate::agent::TurnPublicationPin>,
-);
-
 struct ProcessingState<'a> {
     client_is_processing: &'a mut bool,
     message_id: &'a mut Option<u64>,
@@ -3443,10 +3434,10 @@ mod model_catalog_retry_tests;
 #[path = "client_processing.rs"]
 mod client_processing;
 use client_processing::{
-    append_context_message, cancel_processing_message, cancel_soft_interrupts_by_id,
-    clear_soft_interrupts, move_tool_to_background, queue_soft_interrupt,
-    reconcile_processing_completions, record_processing_completion, start_processing_message,
-    try_available_models_snapshot,
+    ProcessingCompletion, append_context_message, cancel_processing_message,
+    cancel_soft_interrupts_by_id, clear_soft_interrupts, move_tool_to_background,
+    queue_soft_interrupt, reconcile_processing_completions, record_processing_completion,
+    start_processing_message, try_available_models_snapshot,
 };
 
 /// Process a message and stream events (mpsc channel - per-client)

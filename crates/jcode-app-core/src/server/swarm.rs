@@ -241,55 +241,6 @@ pub(super) fn member_consumes_swarm_capacity(member: &SwarmMember) -> bool {
     !member_status_is_terminal(&member.status)
 }
 
-/// Visible workers can have no session parent. Use the same ownership edge
-/// as spawn authorization, not the coordinator label or the whole workspace.
-pub(super) fn active_workers_for_root(
-    members: &HashMap<String, SwarmMember>,
-    session_id: &str,
-) -> Option<usize> {
-    let root = members.get(session_id)?;
-    if !root.swarm_enabled || root.swarm_id.is_none() || root.report_back_to_session_id.is_some() {
-        return None;
-    }
-    Some(
-        members
-            .values()
-            .filter(|member| {
-                member.swarm_id == root.swarm_id
-                    && member.report_back_to_session_id.as_deref() == Some(session_id)
-                    && matches!(member.status.as_str(), "running" | "streaming" | "thinking")
-            })
-            .count(),
-    )
-}
-
-/// `jcode run` owns its loop outside the daemon. Read ownership from the
-/// durable roster, but use live turn markers, not saved status, for activity.
-/// Never start a daemon or register a swarm just to consider a reminder.
-pub(crate) fn standalone_active_workers(session_id: &str) -> Option<usize> {
-    if !crate::config::config().features.swarm {
-        return None;
-    }
-    let id = super::util::swarm_id_for_session(session_id)?;
-    let Some(snapshot) = super::swarm_persistence::read_transfer_snapshot(&id).ok()? else {
-        return Some(0);
-    };
-    let active = crate::session::streaming_session_ids();
-    let mut count = 0;
-    for member in snapshot.members {
-        let worker = member.record;
-        if worker.session_id == session_id && worker.report_back_to_session_id.is_some() {
-            return None;
-        }
-        if worker.report_back_to_session_id.as_deref() == Some(session_id)
-            && active.contains(&worker.session_id)
-        {
-            count += 1;
-        }
-    }
-    Some(count)
-}
-
 pub(super) fn expired_terminal_member_ids(
     members: &HashMap<String, SwarmMember>,
     retention: Duration,
