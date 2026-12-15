@@ -29,11 +29,33 @@ pub use notifications::{
     parse_background_task_started_notification_markdown, strip_ansi_escape_sequences,
 };
 
+/// Hosted interleaves can lose their display role. Only recognize the exact
+/// receipts emitted by `serverless_runtime::swarm_waits`, not user prose or
+/// the tool's registration response. Keep the ID in the original message.
+pub fn hosted_swarm_wait_outcome(content: &str) -> Option<&str> {
+    let (id, outcome) = content
+        .trim_start()
+        .strip_prefix("Swarm wait ")?
+        .split_once(' ')?;
+    if id.len() != uuid::fmt::Hyphenated::LENGTH || uuid::Uuid::try_parse(id).is_err() {
+        return None;
+    }
+    let outcome = outcome.trim_end();
+    match outcome {
+        "satisfied" | "timed out" | "interrupted by gateway restart. Check worker status." => {
+            Some(outcome)
+        }
+        _ => None,
+    }
+}
+
 /// Legacy persisted wakes can retain the provider's user role even though
 /// their display role is a background notification, never a human prompt.
 pub fn is_background_task_notification_content(content: &str) -> bool {
     let trimmed = content.trim_start();
-    if trimmed.starts_with("🐝 **Swarm await finished**") {
+    if trimmed.starts_with("🐝 **Swarm await finished**")
+        || hosted_swarm_wait_outcome(trimmed).is_some()
+    {
         return true;
     }
     // Both parsers anchor on a `**Background task` header. Bail out before

@@ -146,6 +146,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_replay_pins_gateway_todos_and_renders_worker_reply() {
+        let receipt = "Swarm wait 1b182cd1-cb68-4341-9b3f-7ec3744add06 satisfied";
         let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
             "gateway_test".into(),
             None,
@@ -161,6 +162,10 @@ mod tests {
                         content: "Agent Todo-hello completed their work.\n\nFinal response:\nHi! 👋".into(),
                         client_ids: vec![],
                     },
+                    L::Interleaved {
+                        content: receipt.into(),
+                        client_ids: vec![],
+                    },
                 ],
                 ..Default::default()
             }),
@@ -171,6 +176,11 @@ mod tests {
             app.display_messages()
                 .iter()
                 .any(|m| m.role == "swarm" && m.title.as_deref() == Some("Swarm · Todo-hello"))
+        );
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.role == "background_task" && m.content == receipt)
         );
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
@@ -186,6 +196,10 @@ mod tests {
             .collect();
         assert!(
             screen.contains("Say hello") && screen.contains("Hi!"),
+            "{screen}"
+        );
+        assert!(
+            !screen.contains("1b182cd1") && !screen.contains("satisfied"),
             "{screen}"
         );
     }

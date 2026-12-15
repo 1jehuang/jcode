@@ -34,7 +34,7 @@ use super::*;
 mod cache_support;
 use crate::message::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,
-    parse_background_task_notification_markdown,
+    hosted_swarm_wait_outcome, parse_background_task_notification_markdown,
     parse_background_task_progress_notification_markdown, strip_ansi_escape_sequences,
 };
 use cache_support::{centered_wrap_width, left_pad_lines_for_centered_mode};
@@ -428,8 +428,16 @@ pub(super) fn needs_message_separator(msg: &DisplayMessage) -> bool {
 }
 
 pub(crate) fn is_routine_swarm_await_result(msg: &DisplayMessage) -> bool {
-    if !matches!(msg.effective_role(), "system" | "background_task" | "swarm") {
+    let role = msg.effective_role();
+    if !matches!(role, "system" | "background_task" | "swarm") {
         return false;
+    }
+    // Hosted workers report their own outcomes separately. A satisfied wait
+    // only acknowledges the watch, not the success of the underlying work.
+    if role == "background_task"
+        && let Some(outcome) = hosted_swarm_wait_outcome(&msg.content)
+    {
+        return outcome == "satisfied";
     }
     let summary = if msg
         .content
@@ -2823,6 +2831,9 @@ pub(crate) fn render_background_task_message(
     if is_swarm_await_started(msg) {
         return Vec::new();
     }
+    if let Some(outcome) = hosted_swarm_wait_outcome(&msg.content) {
+        return render_compact_swarm_await("🐝 Swarm await", outcome, width).unwrap_or_default();
+    }
     if msg
         .content
         .trim_start()
@@ -3944,7 +3955,11 @@ fn swarm_notification_token_count(content: &str) -> usize {
 
 fn style_swarm_await_token(token: &str) -> Style {
     let trimmed = token.trim();
-    if trimmed == "timed out" || trimmed.ends_with(" timed out") || trimmed.ends_with(" blocked") {
+    if trimmed == "timed out"
+        || trimmed.ends_with(" timed out")
+        || trimmed.ends_with(" blocked")
+        || trimmed.starts_with("interrupted by gateway restart")
+    {
         Style::default().fg(todo_warning_color())
     } else if trimmed.ends_with(" failed") || trimmed.ends_with(" cancelled") {
         Style::default().fg(todo_failure_color())
