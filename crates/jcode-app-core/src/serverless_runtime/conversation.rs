@@ -6,6 +6,7 @@ use crate::session::{Session, StoredMessage};
 use anyhow::{Context, Result, ensure};
 use jcode_serverless::TenantContext;
 use jcode_serverless::gateway::{TurnContext, TurnRequest, TurnResult};
+use std::collections::BTreeMap;
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 struct Conversation {
@@ -243,8 +244,7 @@ pub(super) async fn execute(
         let sample_workers = || {
             let workers = endpoint
                 .as_ref()
-                .map(|e| e.live_statuses())
-                .unwrap_or_default();
+                .map_or_else(BTreeMap::new, |e| e.live_statuses());
             let active = !workers.is_empty();
             report_workers(workers);
             active
@@ -253,7 +253,9 @@ pub(super) async fn execute(
             if let Some(event) = crate::serverless_todos::snapshot_with_workers(
                 &session_id,
                 &mut last,
-                endpoint.as_ref().map(|e| e.statuses()).unwrap_or_default(),
+                endpoint
+                    .as_ref()
+                    .map_or_else(BTreeMap::new, |e| e.statuses()),
             ) {
                 report(event);
             }

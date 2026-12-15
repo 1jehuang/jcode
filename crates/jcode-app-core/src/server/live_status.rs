@@ -79,8 +79,7 @@ impl Projection {
         let elapsed = self.streaming_elapsed
             + self
                 .streaming_started
-                .map(|s| now.saturating_duration_since(s))
-                .unwrap_or_default();
+                .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
         self.value.output_tps_milli = (elapsed.as_secs_f64() > 0.1 && self.total_output > 0)
             .then(|| (self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64);
     }

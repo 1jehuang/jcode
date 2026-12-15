@@ -518,7 +518,14 @@ impl Endpoint {
     }
 
     pub(super) fn active_workers_for_root(&self) -> Option<usize> {
-        let state = self.room.state.try_lock().ok()?;
+        let state = match self.room.state.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                crate::logging::debug("Skipping worker count: swarm lock poisoned");
+                return None;
+            }
+        };
         self.current_coordinator(&state)
             .then_some(state.active.len())
     }
@@ -539,7 +546,7 @@ impl Endpoint {
                 .unwrap_or(&event.tool_name)
                 .lines()
                 .next()
-                .unwrap_or_default()
+                .unwrap_or("")
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(120)
