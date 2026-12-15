@@ -161,7 +161,7 @@ pub(super) async fn run_stream_with_retries(
         };
 
         let mut response_accepted = false;
-        match stream_response(
+        let response = stream_response(
             attempt_client,
             token.clone(),
             is_oauth,
@@ -180,11 +180,17 @@ pub(super) async fn run_stream_with_retries(
             ),
             &mut response_accepted,
             usage_label.as_deref(),
-        )
-        .await
-        {
+        );
+        let Some(result) =
+            jcode_provider_core::attempt_tracker::while_consumer_open(&tx, response).await
+        else {
+            return;
+        };
+        match result {
             Ok(()) => {
-                attempt_guard.finish().await;
+                if attempt_guard.finish_checked(&tx, None).await.is_none() {
+                    return;
+                }
                 if direct_transport.tenant && model_name != original_model && !tx.is_closed() {
                     let mut current = model_state.write().unwrap_or_else(|p| p.into_inner());
                     if *current == original_model
@@ -255,11 +261,15 @@ pub(super) async fn run_stream_with_retries(
                     jcode_base::logging::info(
                         "Anthropic OAuth authentication failed, forcing token refresh...",
                     );
-                    let _ = tx
+                    if tx
                         .send(Ok(StreamEvent::ConnectionPhase {
                             phase: jcode_message_types::ConnectionPhase::Authenticating,
                         }))
-                        .await;
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                     match force_refresh_oauth_token(Arc::clone(&credentials), &oauth_account_label)
                         .await
                     {

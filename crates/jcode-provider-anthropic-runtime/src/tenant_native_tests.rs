@@ -384,6 +384,20 @@ async fn tenant_no_replay_for_model_pins_auth_general_quota_or_accepted_streams(
             "weekly rate limit",
         ),
         (true, true, false, "401 Unauthorized", EFFORT_REJECTED),
+        (
+            true,
+            true,
+            false,
+            "400 Bad Request",
+            "tool outcome unknown: thinking is not supported",
+        ),
+        (
+            true,
+            true,
+            false,
+            "429 Too Many Requests",
+            "hosted turn explicitly cancelled: Fable weekly rate limit",
+        ),
         (true, true, false, "503 Service Unavailable", MODEL_REJECTED),
         (true, true, false, "200 OK", partial),
     ] {
@@ -416,6 +430,37 @@ async fn tenant_no_replay_for_model_pins_auth_general_quota_or_accepted_streams(
         assert_eq!(provider.model(), "claude-fable-5");
         assert_eq!(server.join().unwrap()[0].1["model"], provider.model());
     }
+}
+
+#[tokio::test]
+async fn terminal_stream_failure_does_not_commit_the_fallback_model() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    let failure = concat!(
+        "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\",\"details\":[{\"cause\":\"tool outcome unknown\\u003a missing receipt\"}]}}\n\n",
+        "event: message_stop\ndata: {}\n\n"
+    );
+    let (endpoint, server) = mock([("404 Not Found", MODEL_REJECTED), ("200 OK", failure)]);
+    let mut injected = spec("tenant-secret", false, Some(endpoint));
+    injected.model = "claude-fable-5".into();
+    injected.allow_model_fallback = true;
+    let provider = AnthropicProvider::new_tenant(injected).unwrap();
+    let events: Vec<_> = tokio::time::timeout(Duration::from_secs(5), async {
+        provider
+            .complete(&[Message::user("hello")], &[], "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await
+    })
+    .await
+    .expect("terminal SSE failure stalled");
+    assert_eq!(requests_sent(&events), 2, "{events:?}");
+    assert!(
+        matches!(events.last(), Some(Ok(StreamEvent::Error { message, retry_after_secs: None })) if turn_stop(message) == Some(TurnStop::Unknown)),
+        "{events:?}"
+    );
+    assert_eq!(provider.model(), "claude-fable-5");
+    assert_eq!(server.join().unwrap()[1].1["model"], "claude-opus-4-8");
 }
 
 #[tokio::test]
