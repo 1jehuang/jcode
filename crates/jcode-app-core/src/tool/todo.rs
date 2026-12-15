@@ -988,7 +988,7 @@ impl Tool for TodoTool {
                 "intent": super::intent_schema_property(),
                 "future_work": {
                     "type": "array",
-                    "description": "Required when completing the last todo. List concrete remaining directions relative to the original user intent ([] if none). Requested or necessary work becomes pending. Related or optional ideas stay notes.",
+                    "description": "Required when completing the last todo. List concrete directions against the original request ([] if none). Requested/necessary become pending, related gets a scope review, optional stays a note.",
                     "items": {"type":"object", "required":["name","relevance"], "additionalProperties":false,
                         "properties": {"name":{"type":"string","minLength":1}, "relevance":{"type":"string","enum":["requested","necessary","related","optional"]}}}
                 },

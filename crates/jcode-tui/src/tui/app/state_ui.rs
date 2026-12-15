@@ -38,6 +38,7 @@ pub(super) struct RestoredReloadInput {
     pub todo_confidence_spike_challenged: bool,
     pub last_todo_ownership_fingerprint: Option<String>,
     pub final_response_todo_fingerprint: Option<String>,
+    pub related_review: crate::todo::directions::RelatedReview,
     pub peer_poke_fingerprint: Option<String>,
 }
 
@@ -544,6 +545,10 @@ impl App {
                     .get("final_response_todo_fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
+                related_review: value
+                    .get("related_review")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default(),
                 peer_poke_fingerprint: value
                     .get("peer_poke_fingerprint")
                     .and_then(|v| v.as_str())

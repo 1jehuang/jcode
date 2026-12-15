@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod await_dependency;
 pub mod completion_report;
+pub mod directions;
 pub mod followup;
 pub mod store;
 
@@ -950,6 +951,7 @@ pub fn is_auto_poke_message(message: &str) -> bool {
             || first_line.ends_with(LEGACY_AUTO_POKE_CONTINUE))
         && (trimmed == first_line
             || trimmed[first_line.len()..].starts_with("\nActionable todos:")))
+        || trimmed.starts_with(directions::REVIEW_PROMPT)
         || trimmed.starts_with(TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
         || trimmed.starts_with(PRE_COMPACT_TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
         || trimmed.starts_with(PRE_TODO_REMINDER_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
@@ -995,6 +997,9 @@ pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
     let trimmed = unwrap_auto_poke_reminder(message);
     if !is_auto_poke_message(trimmed) {
         return None;
+    }
+    if trimmed.starts_with(directions::REVIEW_PROMPT) {
+        return Some(directions::REVIEW_NOTICE);
     }
     if trimmed.starts_with("You have ") && trimmed.contains("\nActionable todos:") {
         return Some("Auto-poking: incomplete todos...");
