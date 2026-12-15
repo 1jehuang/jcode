@@ -12,6 +12,9 @@ env:
   # .cargo/config.toml (a POSIX shell script; see scripts/rustc-parallel-frontend).
   CARGO_BUILD_RUSTC_WRAPPER: ""
   CARGO_TERM_COLOR: always
+  # Keep compiler caching on macOS and Windows, but not rust-cache archives:
+  # release tags cannot reuse each other's large target directories and no
+  # default-branch CI job populates these release-specific cache keys.
   SCCACHE_GHA_ENABLED: "true"
   CARGO_INCREMENTAL: "0"
   # Optimize published binaries fully without changing local/selfdev profiles.
@@ -173,6 +176,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     env:
+      RUSTUP_TOOLCHAIN: stable
       JUSTRUST_DISABLE: "1"
     strategy:
       fail-fast: false
@@ -234,6 +238,9 @@ jobs:
     # cross-compiled on the faster Apple Silicon runner. Keep headroom for
     # healthy cold-cache builds without changing any acceptance checks.
     timeout-minutes: 90
+    env:
+      # As in CI, ignore nested rust-toolchain.toml files (convert_case pins 1.83).
+      RUSTUP_TOOLCHAIN: stable
     strategy:
       fail-fast: false
       matrix:
@@ -280,11 +287,6 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.7
         continue-on-error: true
         id: sccache
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          cache-all-crates: "true"
 
       - name: Install pinned justrust
         shell: bash
@@ -483,16 +485,14 @@ jobs:
     needs: [create-release, recovery-preflight]
     if: ${{ always() && needs.create-release.result == 'success' && (needs.recovery-preflight.result == 'success' || needs.recovery-preflight.result == 'skipped') }}
     env:
+      RUSTUP_TOOLCHAIN: stable
       # Pinned alpha.17 measurement crashed on Windows x64 requesting 30 GiB.
       # Disable measurement only: the CLI still executes local Cargo and returns
       # its exit status. Native Windows hosted routing is unsupported. All
       # compile, launch, installer, signing and publication gates remain active.
       JUSTRUST_DISABLE: "1"
-    # Both Windows architectures are required by the final complete-asset gate.
+    # Signing consumes the unsigned binaries from both Windows architectures.
     # A compile failure must stop signing rather than cascading into missing files.
-    # Windows x64 release smoke tests compile the e2e harness after the release
-    # binary. GitHub-hosted Windows runners sometimes exceed 25 minutes, which
-    # cancels otherwise healthy releases before artifacts can be uploaded.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -544,11 +544,6 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.7
         continue-on-error: true
         id: sccache
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-          cache-all-crates: "true"
 
       - name: Install pinned justrust
         shell: bash
@@ -609,13 +604,45 @@ jobs:
           name: ${{ matrix.unsigned_artifact }}
           path: dist/${{ matrix.artifact }}.exe
 
-      # These debug-harness tests provide extra signal, but they must not block
-      # publishing a release binary that already built, launched, and passed the
-      # installer verification. A transient server-test disconnect caused the
-      # Windows x64 asset to disappear from releases v0.44.0-v0.46.0 (#480).
+  # These two debug e2e tests do not use the release binary. Run them in parallel
+  # so neither compilation time nor a server disconnect (#480) delays signing.
+  windows-smoke:
+    name: Advisory Windows runtime smoke tests (x64)
+    runs-on: windows-latest
+    needs: [create-release, recovery-preflight]
+    if: ${{ always() && needs.create-release.result == 'success' && (needs.recovery-preflight.result == 'success' || needs.recovery-preflight.result == 'skipped') }}
+    continue-on-error: true
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: stable
+      JUSTRUST_DISABLE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.create-release.outputs.tag_sha }}
+          fetch-depth: 0
+
+      - name: Apply reviewed release source recovery
+        shell: bash
+        env:
+          WORKFLOW_SHA: ${{ github.sha }}
+          RELEASE_PROVENANCE_PATH: ${{ runner.temp }}/release-provenance.json
+        run: |
+          set -euo pipefail
+          git show "$WORKFLOW_SHA:scripts/apply_release_recovery.py" > "$RUNNER_TEMP/recovery.py"
+          python3 "$RUNNER_TEMP/recovery.py" "$RELEASE_TAG" "$RELEASE_REPAIR" "$WORKFLOW_SHA"
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
       - name: Run advisory Windows runtime smoke tests (x64)
-        if: matrix.target == 'x86_64-pc-windows-msvc'
-        continue-on-error: true
         shell: pwsh
         run: |
           $tests = @(
@@ -624,7 +651,7 @@ jobs:
           )
 
           foreach ($testName in $tests) {
-            & cargo test --locked --target ${{ matrix.target }} --test e2e $testName -- --exact --nocapture
+            & cargo test --locked --target x86_64-pc-windows-msvc --test e2e $testName -- --exact --nocapture
             if ($LASTEXITCODE -ne 0) {
               throw "Windows smoke test failed: $testName"
             }
