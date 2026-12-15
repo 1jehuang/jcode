@@ -280,3 +280,27 @@ Jcode's todo assessments record the feedback loop, its coverage, how directly it
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
 
 Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).
+
+## Inline HTML previews (mobile and desktop)
+
+On mobile, send `"supports_inline_html":true` in the initial `hello` alongside
+`"client":"jcode-ios/2"` (or your own client name). Repeat on reconnect.
+Rust clients set `ConnectOptions.supports_inline_html` or
+`SshConnectOptions.supports_inline_html`. Omitted means off, even if the
+client name contains `inline_html_v1`. Only opt in with a sandboxed renderer.
+
+The bridge adds the private slash-delimited `inline_html_v1` marker to daemon
+`client_name`. The eager `inline_html` tool is available for the issuing
+connection's turn, not for other clients attached to the session. No separate
+capability frame or tool callback is needed.
+
+Match the top-level tool call to its successful result by call ID. Render the
+persisted input, e.g. `{"title":"Plot","html":"<canvas></canvas>"}`, on both
+live completion and history replay. Both fields are required nonblank strings.
+`html` is limited to 262144 UTF-8 bytes. The output is just `Interactive preview
+ready.` Never render partial, failed or unmatched calls. Unsupported clients
+can show a normal tool row.
+
+Treat HTML as untrusted even on replay. Isolate it from app data and native
+bridges in a sandbox with no network access, file access or external navigation.
+Display the title as plain text.
