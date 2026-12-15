@@ -23,6 +23,10 @@ impl Fixture {
                 let context = request.context.unwrap();
                 let response = if let Some(state) = take_resume() {
                     assert_eq!(state, json!({"completed": 1}));
+                    if request.prompt == "missing after handoff" {
+                        assert!(LiveVaultSync::capture().request());
+                        return Err(VaultRouteError::Missing.into());
+                    }
                     format!(
                         "resumed:{}:{}",
                         context.feedback_enabled, context.retry_recoverable_rate_limits
@@ -162,6 +166,37 @@ async fn handoff_binds_even_fields_the_draining_gateway_did_not_decode() {
         .unwrap();
     assert_eq!(result["response"], "resumed:true:true");
     assert_eq!(resume(&original).await.unwrap().status(), 409);
+}
+
+#[tokio::test]
+async fn first_inference_after_handoff_cannot_become_a_fresh_vault_retry() {
+    let f = Fixture::new(600).await;
+    f.drain().await;
+    let mut request = native_request();
+    request["prompt"] = json!("missing after handoff");
+    let first = f
+        .post(None, &request)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let receipt = first["handoff"].as_str().unwrap();
+    let response = f.post(Some(receipt), &request).send().await.unwrap();
+    assert_eq!(response.status(), 409);
+    let body = response.text().await.unwrap();
+    assert!(body.contains(HOSTED_NO_REPLAY));
+    assert!(body.ends_with(&VaultRouteError::Missing.to_string()));
+    assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
+    assert_eq!(
+        f.post(Some(receipt), &request)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
 }
 
 #[tokio::test]

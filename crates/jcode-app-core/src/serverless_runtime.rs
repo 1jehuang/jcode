@@ -14,7 +14,8 @@ use crate::tool::{Registry, remote_exec};
 use anyhow::Result;
 use jcode_serverless::auth_proxy::TenantGrantSigner;
 use jcode_serverless::gateway::{
-    GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, WorkerAttachHandler,
+    GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, VaultRouteError,
+    WorkerAttachHandler,
 };
 use jcode_serverless::{TenantContext, TenantId};
 use std::net::SocketAddr;
@@ -191,6 +192,7 @@ struct ByokTenantProvider {
     client: reqwest::Client,
     native_endpoint: Option<String>,
     routing_state: Arc<std::sync::Mutex<routing::RoutingState>>,
+    vault_sync: jcode_serverless::gateway::LiveVaultSync,
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
@@ -271,17 +273,6 @@ struct RoutingSnapshot {
     routing: Option<jcode_provider_core::VaultRoutingManifest>,
     routing_revision: u64,
 }
-
-#[derive(Debug)]
-struct RoutingRevisionChanged;
-
-impl std::fmt::Display for RoutingRevisionChanged {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AuthProxy routing revision changed, retry the turn with a fresh snapshot")
-    }
-}
-
-impl std::error::Error for RoutingRevisionChanged {}
 
 impl ByokTenantProvider {
     fn note_served(&self, account_key: &str) {
@@ -378,6 +369,19 @@ impl ByokTenantProvider {
             .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
         if !resp.status().is_success() {
             let status = resp.status();
+            // A concurrent snapshot can remove this slot entirely. Unlike a
+            // successful lookup the 404 carries no revision, so prove that
+            // the manifest advanced before treating this as a reorder.
+            if status == reqwest::StatusCode::NOT_FOUND
+                && let Some(old) = revision
+                && let Ok(Some(fresh)) = self.fetch_routing().await
+                && fresh.routing_revision > old
+                && fresh.routing.is_some_and(|m| {
+                    m.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+                })
+            {
+                return Err(VaultRouteError::RevisionChanged.into());
+            }
             anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
         }
         let val: serde_json::Value = resp
@@ -385,7 +389,7 @@ impl ByokTenantProvider {
             .await
             .map_err(|_| anyhow::anyhow!("malformed AuthProxy credential response"))?;
         if revision.is_some_and(|revision| val["routing_revision"].as_u64() != Some(revision)) {
-            return Err(RoutingRevisionChanged.into());
+            return Err(VaultRouteError::RevisionChanged.into());
         }
         let secret = val["secret"]
             .as_str()
@@ -419,29 +423,16 @@ impl ByokTenantProvider {
             routing_revision: revision,
         })
     }
-}
 
-#[async_trait::async_trait]
-impl Provider for ByokTenantProvider {
-    // The gateway owns the native tool loop and sees its full history. The
-    // submitting relay only sees final answers and cannot compact these rounds.
-    fn supports_compaction(&self) -> bool {
-        true
-    }
-
-    async fn complete(
+    async fn complete_on_snapshot(
         &self,
+        snapshot: Option<&RoutingSnapshot>,
+        exact: Option<exact_route::ExactRoute>,
+        revision_pin: &mut Option<String>,
         messages: &[crate::message::Message],
         tools: &[crate::message::ToolDefinition],
         system: &str,
-        _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
-        require_supported_byok_provider(&self.provider_name)?;
-        let exact = self
-            .exact_route
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
         let allow_model_fallback = exact.is_none();
         let model = exact
             .as_ref()
@@ -453,11 +444,8 @@ impl Provider for ByokTenantProvider {
             tools,
             system,
         };
-        let snapshot = self.fetch_routing().await?;
-        let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
-        let manifest = snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.routing.as_ref());
+        let revision = snapshot.map(|snapshot| snapshot.routing_revision);
+        let manifest = snapshot.and_then(|snapshot| snapshot.routing.as_ref());
         let automatic_source = if self
             .allow_account_failover
             .load(std::sync::atomic::Ordering::Acquire)
@@ -495,6 +483,13 @@ impl Provider for ByokTenantProvider {
                 anyhow::anyhow!("exact routes require a fresh vault routing manifest")
             })?;
             let route = exact.account(&self.provider_name, manifest)?;
+            anyhow::ensure!(
+                revision_pin
+                    .as_ref()
+                    .is_none_or(|key| key == &route.account_key),
+                VaultRouteError::RevisionChanged
+            );
+            *revision_pin = Some(route.account_key.clone());
             return self
                 .complete_single_route(route, revision, Some(exact), &request)
                 .await;
@@ -534,6 +529,13 @@ impl Provider for ByokTenantProvider {
         };
         let mut attempted = std::collections::BTreeSet::new();
         let mut last_error = None;
+        // A concurrent upload may also reorder the preferred pool or add a
+        // metered key. Revalidate consent on the new snapshot, but resume the
+        // interrupted credential lookup only for its original identity.
+        if let Some(key) = revision_pin.as_ref() {
+            candidates.retain(|route| &route.account_key == key);
+            anyhow::ensure!(!candidates.is_empty(), VaultRouteError::RevisionChanged);
+        }
         while !candidates.is_empty() {
             let route = candidates.remove(0);
             attempted.insert(route.account_key.clone());
@@ -546,6 +548,7 @@ impl Provider for ByokTenantProvider {
             {
                 continue;
             }
+            *revision_pin = Some(route.account_key.clone());
             let secret = match self
                 .fetch_secret_slot_with(
                     &route.slot,
@@ -556,7 +559,7 @@ impl Provider for ByokTenantProvider {
                 .await
             {
                 Ok(secret) => secret,
-                Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
+                Err(error) if error.is::<VaultRouteError>() => return Err(error),
                 Err(error) => return Err(last_error.unwrap_or(error)),
             };
             match self
@@ -616,8 +619,96 @@ impl Provider for ByokTenantProvider {
                 Err(error) => return Err(error),
             }
         }
-        Err(last_error
-            .unwrap_or_else(|| anyhow::anyhow!("no BYOK pool account currently available")))
+        Err(last_error.unwrap_or_else(|| VaultRouteError::PoolUnavailable.into()))
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for ByokTenantProvider {
+    // The gateway owns the native tool loop and sees its full history. The
+    // submitting relay only sees final answers and cannot compact these rounds.
+    fn supports_compaction(&self) -> bool {
+        true
+    }
+
+    async fn complete(
+        &self,
+        messages: &[crate::message::Message],
+        tools: &[crate::message::ToolDefinition],
+        system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<crate::provider::EventStream> {
+        require_supported_byok_provider(&self.provider_name)?;
+        let exact = self
+            .exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        // A tenant upload replaces the entire manifest. Re-resolve the stable
+        // identity, never the old slot, before the *next inference*. Nothing
+        // below catches an upstream error, an exposed stream or a tool result.
+        let mut snapshot = self.fetch_routing().await?;
+        let mut revision_pin = None;
+        let mut revisions_left = 2;
+        let mut waits = [250, 500, 1000, 2000, 4000, 8000].into_iter();
+        loop {
+            let error = match self
+                .complete_on_snapshot(
+                    snapshot.as_ref(),
+                    exact.clone(),
+                    &mut revision_pin,
+                    messages,
+                    tools,
+                    system,
+                )
+                .await
+            {
+                Ok(stream) => return Ok(stream),
+                Err(error) => error,
+            };
+            // A bare model or auth-mode request can bind a different primary
+            // (even a metered API key) on the new revision. Do not retarget it.
+            if !exact.as_ref().is_some_and(|r| r.label.is_some()) {
+                return Err(error);
+            }
+            match error.downcast_ref::<VaultRouteError>() {
+                Some(VaultRouteError::RevisionChanged) if revisions_left > 0 => {
+                    revisions_left -= 1;
+                }
+                Some(VaultRouteError::Missing) => {
+                    // A new turn can still use the relay's ordinary 409 repair.
+                    // A later round, including the first after a handoff, must
+                    // stay on this agent. Older clients can also benefit from
+                    // another session finishing its concurrent sync.
+                    let Some(delay) = waits.next() else {
+                        return Err(error);
+                    };
+                    if !self.vault_sync.request() && self.serving_account_key().is_none() {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                }
+                _ => return Err(error),
+            }
+            let Ok(Some(fresh)) = self.fetch_routing().await else {
+                return Err(error);
+            };
+            // Do not downgrade to legacy routing or accept an unchanged
+            // revision after a credential/manifest mismatch.
+            if fresh
+                .routing
+                .as_ref()
+                .is_none_or(|m| m.version != jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION)
+                || (error.downcast_ref::<VaultRouteError>()
+                    == Some(&VaultRouteError::RevisionChanged)
+                    && snapshot
+                        .as_ref()
+                        .is_some_and(|old| fresh.routing_revision <= old.routing_revision))
+            {
+                return Err(error);
+            }
+            snapshot = Some(fresh);
+        }
     }
 
     fn name(&self) -> &str {
@@ -729,6 +820,7 @@ impl Provider for ByokTenantProvider {
             client: self.client.clone(),
             native_endpoint: self.native_endpoint.clone(),
             routing_state: Arc::clone(&self.routing_state),
+            vault_sync: self.vault_sync.clone(),
             served_account: Arc::clone(&self.served_account),
             exact_route: std::sync::Mutex::new(
                 self.exact_route
@@ -784,6 +876,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             client: client.clone(),
             native_endpoint: None,
             routing_state,
+            vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
             exact_route: std::sync::Mutex::new(None),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),

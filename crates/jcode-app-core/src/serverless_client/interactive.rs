@@ -14,6 +14,7 @@ pub async fn run_interactive_session(
     })?;
     refresh_local_oauth_accounts().await;
     let (creds, vault_keys, api_slots) = collect_local_byok_upload();
+    anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
     let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
     let provider = if provider.eq_ignore_ascii_case("auto") || provider.trim().is_empty() {
         "anthropic"

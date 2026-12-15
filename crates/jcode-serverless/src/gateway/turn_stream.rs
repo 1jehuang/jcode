@@ -26,6 +26,8 @@ pub(super) struct Emitter {
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
+    sent_vault_sync: bool,
+    sent_commit: bool,
     /// The client went away. The turn still runs to completion and persists.
     dead: bool,
 }
@@ -39,6 +41,8 @@ impl Emitter {
             sent_events: 0,
             tokens: (None, None),
             worker_live: BTreeMap::new(),
+            sent_vault_sync: false,
+            sent_commit: false,
             dead: false,
         }
     }
@@ -88,7 +92,7 @@ impl Emitter {
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
-        let (delta, events, tokens, workers_changed) = {
+        let (delta, events, tokens, workers_changed, sync, committed) = {
             let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
@@ -106,14 +110,38 @@ impl Emitter {
             if changed {
                 self.worker_live.clone_from(&p.worker_live);
             }
-            (delta, events, (p.input_tokens, p.output_tokens), changed)
+            let sync = p.vault_sync_requested && !self.sent_vault_sync;
+            (
+                delta,
+                events,
+                (p.input_tokens, p.output_tokens),
+                changed,
+                sync,
+                p.committed && !self.sent_commit,
+            )
         };
         let tokens_changed = tokens != self.tokens;
-        if delta.is_empty() && events.is_empty() && !tokens_changed && !workers_changed {
+        if delta.is_empty()
+            && events.is_empty()
+            && !tokens_changed
+            && !workers_changed
+            && !sync
+            && !committed
+        {
             return false;
         }
         self.tokens = tokens;
         let mut event = serde_json::json!({ "type": "progress" });
+        if sync {
+            // Old relays ignore additive fields. No remote-supplied account,
+            // credential, provider or endpoint is ever sent in this signal.
+            event["vault_sync_requested"] = true.into();
+            self.sent_vault_sync = true;
+        }
+        if committed {
+            event["committed"] = true.into();
+            self.sent_commit = true;
+        }
         if workers_changed {
             // Empty is an explicit clear. Missing means unchanged.
             event["worker_live"] = serde_json::json!(&self.worker_live);

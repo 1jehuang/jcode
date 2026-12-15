@@ -429,6 +429,13 @@ pub(super) async fn handle_live_turn(
         None => (req, None, None),
     };
     let outgoing = Arc::new(StdMutex::new(None));
+    if resumed.is_some() {
+        active
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .committed = true;
+    }
     let boundary = handoff::Boundary {
         drain: metrics
             .lock()
@@ -533,17 +540,8 @@ pub(super) async fn handle_live_turn(
                     seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
                 }
                 result.map_err(|error| {
-                    // The usage meter can also expire after a tool has run.
-                    if error.is::<super::usage::Exhausted>()
-                        && !active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work()
-                        && jcode_provider_core::recovery::turn_stop(&format!("{error:#}")).is_none()
-                    {
-                        ("402 Payment Required", error)
-                    } else if migration.resume.is_some() || active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work() {
-                        ("502 Bad Gateway", error.context(HOSTED_NO_REPLAY.trim_end_matches(':')))
-                    } else {
-                        (upstream_failure_status(&error), error)
-                    }
+                    let committed = active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work();
+                    execution_failure(error, committed)
                 })?
             }
         };
@@ -735,6 +733,79 @@ pub(super) async fn handle_live_turn(
     }
 }
 
+/// Local route preconditions are distinct from upstream provider errors. These
+/// messages also cross the agent's string-only error boundary and older relays
+/// expect the exact missing-account message on a preflight conflict.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VaultRouteError {
+    Missing,
+    Exhausted,
+    CoolingDown,
+    PoolUnavailable,
+    RevisionChanged,
+}
+
+impl VaultRouteError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "selected serverless account is not in the uploaded vault",
+            Self::Exhausted => "selected serverless account has exhausted its usage quota",
+            Self::CoolingDown => "selected serverless account is cooling down",
+            Self::PoolUnavailable => "no BYOK pool account currently available",
+            Self::RevisionChanged => "AuthProxy routing revision changed during account selection",
+        }
+    }
+
+    fn from_error(error: &anyhow::Error) -> Option<Self> {
+        // Never promote an embedded reason in a provider, consent or stop envelope.
+        let detail = error.to_string();
+        [
+            Self::Missing,
+            Self::Exhausted,
+            Self::CoolingDown,
+            Self::PoolUnavailable,
+            Self::RevisionChanged,
+        ]
+        .into_iter()
+        .find(|kind| detail == kind.message())
+    }
+}
+
+impl std::fmt::Display for VaultRouteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for VaultRouteError {}
+
+fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, anyhow::Error) {
+    if committed {
+        // A 429 here could trigger a whole-turn retry on an older client. Keep
+        // the stop marker AND distinguish a local conflict from a broken gateway.
+        // A provider can also report a definitive plan reset between two
+        // rounds, before the vault has recorded the depleted account. A
+        // generic 429, transport error or uncertain outcome is not proof.
+        let status = if VaultRouteError::from_error(&error).is_some()
+            || jcode_provider_core::is_definitive_usage_exhaustion(&format!("{error:#}"))
+        {
+            "409 Conflict"
+        } else {
+            "502 Bad Gateway"
+        };
+        return (
+            status,
+            error.context(HOSTED_NO_REPLAY.trim_end_matches(':')),
+        );
+    }
+    if error.is::<super::usage::Exhausted>()
+        && jcode_provider_core::recovery::turn_stop(&format!("{error:#}")).is_none()
+    {
+        return ("402 Payment Required", error);
+    }
+    (upstream_failure_status(&error), error)
+}
+
 /// HTTP status for a failed turn execution. Upstream rate-limit and quota
 /// failures surface as 429 so clients classify them as rate limits and fail
 /// over, instead of a generic 502 that only restores the prompt.
@@ -742,6 +813,12 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     let detail = format!("{error:#}").to_ascii_lowercase();
     if jcode_provider_core::recovery::turn_stop(&detail).is_some() {
         return "502 Bad Gateway";
+    }
+    if let Some(route) = VaultRouteError::from_error(error) {
+        return match route {
+            VaultRouteError::Exhausted => "429 Too Many Requests",
+            _ => "409 Conflict",
+        };
     }
     if detail.ends_with("selected serverless account is not in the uploaded vault")
         || detail.ends_with("selected serverless account is cooling down")
@@ -844,6 +921,26 @@ fn sanitized_error_detail(detail: &str) -> String {
 #[cfg(test)]
 mod client_error_body_tests {
     use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn hard_plan_limit_after_work_does_not_authorize_a_turn_retry() {
+        use jcode_provider_core::recovery::{TurnStop, turn_stop};
+        let detail = "Rate limited: The usage limit has been reached. Resets in 6d 20h 8m";
+        for (committed, expected) in [(false, "429 Too Many Requests"), (true, "409 Conflict")] {
+            let (status, error) = super::execution_failure(anyhow::anyhow!(detail), committed);
+            assert_eq!(status, expected);
+            let body = client_error_body(&format!("{error:#}"));
+            assert!(body.ends_with(detail));
+            assert_eq!(
+                turn_stop(&body),
+                committed.then_some(TurnStop::CommittedWork)
+            );
+        }
+        let (status, error) =
+            super::execution_failure(anyhow::anyhow!("tool outcome unknown: {detail}"), true);
+        assert_eq!(status, "502 Bad Gateway");
+        assert_eq!(turn_stop(&format!("{error:#}")), Some(TurnStop::Unknown));
+    }
 
     #[test]
     fn structured_consent_preserves_route_while_sanitizing_reason() {

@@ -648,6 +648,27 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
     assert_eq!(policy["routing"]["failover_enabled"], false);
 
+    let empty = http_call(
+        gw.addr(), "POST", "/v1/auth/exchange", None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{},"routing":{"version":1,"failover_enabled":true,"routes":[]}}"#,
+    ).await;
+    assert!(empty.starts_with("HTTP/1.1 400 Bad Request"));
+    let renewal = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{}}"#,
+    )
+    .await;
+    assert!(renewal.starts_with("HTTP/1.1 200 OK"));
+    let unchanged = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(unchanged.split_once("\r\n\r\n").unwrap().1)
+            .unwrap(),
+        policy
+    );
+
     // Legacy clients defaulted to Anthropic even with only Gemini slots.
     // Reject during bootstrap without replacing Alice's working vault.
     let unsupported = http_call(

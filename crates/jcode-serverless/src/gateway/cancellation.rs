@@ -51,12 +51,21 @@ pub struct LiveTurnProgress {
     /// Only negotiated clients can deserialize new event variants.
     #[serde(skip)]
     pub recovery_events: bool,
+    /// SSE control only. A progress/result lookup is read-only and must never
+    /// authorize a credential exchange, even after a stream disconnect.
+    #[serde(skip)]
+    pub vault_sync_requested: bool,
+    /// A durable worker assignment or an admitted handoff can predate any
+    /// model output on the current SSE connection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub committed: bool,
 }
 
 impl LiveTurnProgress {
     /// Status and todo snapshots may arrive before inference even starts.
     pub fn observed_work(&self) -> bool {
-        !self.text.is_empty()
+        self.committed
+            || !self.text.is_empty()
             || self.input_tokens.is_some_and(|n| n > 0)
             || self.output_tokens.is_some_and(|n| n > 0)
             || self.events.iter().any(|event| {
@@ -148,6 +157,40 @@ tokio::task_local! { static LIVE_PROGRESS: Arc<StdMutex<LiveTurnProgress>>; }
 /// Outside a gateway turn the task-local is intentionally unbound.
 fn current_progress() -> Option<Arc<StdMutex<LiveTurnProgress>>> {
     LIVE_PROGRESS.try_with(Arc::clone).ok()
+}
+
+/// Spawned workers do not inherit task locals. They can request a sync from
+/// their own coordinator, but must not keep its stream alive or write to it.
+#[derive(Clone, Default)]
+pub struct LiveVaultSync(std::sync::Weak<StdMutex<LiveTurnProgress>>);
+
+impl LiveVaultSync {
+    pub fn capture() -> Self {
+        Self(LIVE_PROGRESS.try_with(Arc::downgrade).unwrap_or_default())
+    }
+
+    pub fn worker_dispatched(&self) {
+        if let Some(progress) = self.0.upgrade() {
+            let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+            p.committed = true;
+            p.seq += 1;
+        }
+    }
+
+    pub fn request(&self) -> bool {
+        let Some(progress) = self.0.upgrade() else {
+            return false;
+        };
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.observed_work() {
+            return false;
+        }
+        if !p.vault_sync_requested {
+            p.vault_sync_requested = true;
+            p.seq += 1;
+        }
+        true
+    }
 }
 
 /// Run a turn executor with live progress reporting bound to `progress`.
@@ -361,6 +404,8 @@ impl TurnCancellations {
             seq: p.seq,
             inbox: Vec::new(),
             recovery_events: p.recovery_events,
+            vault_sync_requested: false,
+            committed: p.committed,
         })
     }
 
@@ -654,6 +699,34 @@ mod tests {
             assert_eq!(p.seq as usize, p.events.len());
             assert!(p.observed_work());
         }
+    }
+
+    #[tokio::test]
+    async fn detached_worker_can_only_signal_its_original_live_turn() {
+        let root = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let other = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let signal = with_live_progress(root.clone(), async { LiveVaultSync::capture() }).await;
+        assert!(!signal.request());
+        let worker = signal.clone();
+        tokio::spawn(with_live_progress(other.clone(), async move {
+            worker.worker_dispatched();
+            assert!(worker.request());
+            assert!(worker.request());
+        }))
+        .await
+        .unwrap();
+        let p = root.lock().unwrap().clone();
+        assert!(p.observed_work() && p.vault_sync_requested);
+        assert_eq!(p.seq, 2);
+        assert!(
+            serde_json::to_value(p)
+                .unwrap()
+                .get("vault_sync_requested")
+                .is_none()
+        );
+        assert_eq!(*other.lock().unwrap(), LiveTurnProgress::default());
+        drop(root);
+        assert!(!signal.request());
     }
 
     #[tokio::test]

@@ -374,6 +374,7 @@ impl Room {
 struct Coordinator {
     ctx: TenantContext,
     provider: Arc<dyn Provider>,
+    vault_sync: jcode_serverless::gateway::LiveVaultSync,
     // Keep the queue alive until detach, even if the agent was cancelled.
     queue: SoftInterruptQueue,
 }
@@ -506,6 +507,7 @@ impl Endpoint {
             launch: Some(Coordinator {
                 ctx,
                 provider,
+                vault_sync: jcode_serverless::gateway::LiveVaultSync::capture(),
                 queue,
             }),
         })
@@ -940,6 +942,9 @@ impl Endpoint {
             room.save(&state)?;
             return Err(e);
         }
+        // A saved lane may launch before the coordinator's first inference.
+        // Failure now cannot safely authorize replay of the original prompt.
+        coordinator.vault_sync.worker_dispatched();
         state.active.insert(child.clone(), token.clone());
         let live = Arc::new(crate::server::CaptureStatus::new());
         state.live.insert(child.clone(), live.clone());
