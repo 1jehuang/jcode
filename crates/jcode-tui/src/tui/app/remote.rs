@@ -1778,8 +1778,38 @@ pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteCo
     }
 }
 
-async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConnection) -> String {
+pub(super) async fn handle_debug_command(
+    app: &mut App,
+    cmd: &str,
+    remote: &mut RemoteConnection,
+) -> String {
     let cmd = cmd.trim();
+    if let Some(session) = cmd.strip_prefix("jarvis:on:") {
+        // Check the target at dispatch, not before sending a synthetic Enter.
+        // A reconnect can switch sessions or restore a draft in between.
+        if session.is_empty()
+            || app.remote_session_id.as_deref() != Some(session)
+            || !remote.has_loaded_history()
+        {
+            return "ERR: Jarvis requires the specified connected session".into();
+        }
+        if app.is_processing
+            || app.pending_turn
+            || app.pending_queued_dispatch
+            || app.current_message_id.is_some()
+            || remote.local_tools_request.is_some()
+        {
+            return "ERR: session busy".into();
+        }
+        app.handle_jarvis_command("/jarvis on", Some(remote.jarvis_tools_configured));
+        if !crate::tui::jarvis::enabled() {
+            return "ERR: cannot enable Jarvis speech".into();
+        }
+        if let Err(error) = app.prepare_local_tools(remote).await {
+            return format!("ERR: {error}");
+        }
+        return "OK: requested spoken replies".into();
+    }
     if cmd.starts_with("message:") {
         let msg = cmd.strip_prefix("message:").unwrap_or("");
         app.input = msg.to_string();
@@ -1818,6 +1848,8 @@ async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConne
             "provider_session_id": app.provider_session_id,
             "jarvis_enabled": crate::tui::jarvis::enabled(),
             "jarvis_ready": crate::tui::jarvis::enabled() && remote.jarvis_tools_configured,
+            "jarvis_always_on": crate::tui::jarvis::always_on(),
+            "jarvis_screen": crate::tui::jarvis::screen_enabled(),
             "provider_name": app.remote_provider_name,
             "model": app.remote_provider_model.as_deref().unwrap_or(app.provider.name()),
             "connection_type": app.connection_type,

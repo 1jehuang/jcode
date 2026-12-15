@@ -15,6 +15,11 @@ opt-in continuous-listening variant and Waybar meter, see
 [JARVIS_ALWAYS_ON.md](JARVIS_ALWAYS_ON.md). `--jarvis-screen` opts in to passive
 local window metadata, without screenshots.
 
+For an authorized local debug connection, `client:jarvis:on:<session_id>`
+requests spoken replies only if that exact conversation is connected and idle.
+It leaves drafts and attachments alone. Check `client:state` for `jarvis_ready`
+after registration. The request by itself does not confirm playback.
+
 ## Session prompting
 
 Jarvis registers an opt-in, session-owned addition to the existing system prompt
