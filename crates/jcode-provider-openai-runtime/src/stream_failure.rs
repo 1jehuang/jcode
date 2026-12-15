@@ -11,6 +11,15 @@ pub(super) enum OpenAIStreamFailure {
 }
 
 impl OpenAIStreamFailure {
+    pub(super) fn detail(&self) -> String {
+        match self {
+            Self::Other(error) | Self::TenantPlanRejected(error) | Self::FallbackToHttps(error) => {
+                format!("{error:#}")
+            }
+            Self::OpaqueWsRejection => "invalid_request_error: Invalid request".into(),
+        }
+    }
+
     pub(super) fn into_error(self) -> anyhow::Error {
         match self {
             Self::Other(error) | Self::TenantPlanRejected(error) | Self::FallbackToHttps(error) => {

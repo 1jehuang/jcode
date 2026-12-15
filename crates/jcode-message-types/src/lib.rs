@@ -872,8 +872,8 @@ pub enum StreamEvent {
     /// about to retry the same request from the top. Consumers must discard
     /// any partial output accumulated for the current attempt (text, tool
     /// calls, reasoning) so the replayed stream renders cleanly instead of
-    /// duplicating. Safe for jcode HTTP providers because tools only execute
-    /// after the stream completes, so a partial attempt has no side effects.
+    /// duplicating. Only uncommitted drafts may roll back. Generated files,
+    /// native actions and tool receipts cannot be discarded or replayed.
     RetryRollback { attempt: u32, max: u32 },
     /// Token usage update
     TokenUsage {

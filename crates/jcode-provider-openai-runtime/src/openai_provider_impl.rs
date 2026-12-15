@@ -365,7 +365,17 @@ impl Provider for OpenAIProvider {
                         return;
                     };
                     drop(attempt_tx);
-                    let saw_output = attempt_guard.finish().await;
+                    let failure = match &continuation_result {
+                        PersistentWsResult::Failed(message) => Some(message.as_str()),
+                        PersistentWsResult::OpaqueWsRejection => Some("WebSocket request rejected"),
+                        PersistentWsResult::NotAvailable => {
+                            Some("WebSocket continuation unavailable")
+                        }
+                        PersistentWsResult::Success | PersistentWsResult::TerminalError => None,
+                    };
+                    let Some(saw_output) = attempt_guard.finish_checked(&tx, failure).await else {
+                        return;
+                    };
 
                     match continuation_result {
                         PersistentWsResult::OpaqueWsRejection => {
@@ -599,10 +609,12 @@ impl Provider for OpenAIProvider {
                         )
                         .await
                     };
-                    let saw_output = attempt_guard.finish().await;
-                    if tx.is_closed() {
+                    let failure = result.as_ref().err().map(OpenAIStreamFailure::detail);
+                    let Some(saw_output) =
+                        attempt_guard.finish_checked(&tx, failure.as_deref()).await
+                    else {
                         return;
-                    }
+                    };
 
                     match result {
                         Err(OpenAIStreamFailure::OpaqueWsRejection) => {

@@ -193,25 +193,7 @@ impl NativeToolRequests {
     }
 }
 
-/// Provider search items are read-only citation rows. They must disappear on
-/// rollback along with draft text. Unknown native actions fail closed.
-pub fn stream_event_commits_work(event: &crate::message::StreamEvent) -> bool {
-    use crate::message::StreamEvent;
-    match event {
-        StreamEvent::GeneratedImage { .. }
-        | StreamEvent::NativeToolCall { .. }
-        | StreamEvent::ToolResult { .. } => true,
-        StreamEvent::ProviderNative { provider, item } => {
-            match (provider.as_str(), item["type"].as_str()) {
-                ("openai", Some("web_search_call"))
-                | ("anthropic", Some("web_search_tool_result")) => false,
-                ("anthropic", Some("server_tool_use")) => item["name"] != "web_search",
-                _ => true,
-            }
-        }
-        _ => false,
-    }
-}
+pub use jcode_provider_core::attempt_tracker::stream_event_commits_work;
 
 fn classify_text(text: &str) -> Option<String> {
     if hosted_turn_stop(text).is_some() || is_stream_idle_timeout_message(text) {
