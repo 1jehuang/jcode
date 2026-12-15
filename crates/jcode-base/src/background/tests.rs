@@ -1148,3 +1148,50 @@ async fn reload_grace_does_not_wait_for_selfdev_tasks() -> Result<()> {
     assert!(started.elapsed() < Duration::from_secs(10));
     Ok(())
 }
+
+/// A status-file update must be published atomically: a concurrent reader sees
+/// either the previous complete file or the new complete file, never a
+/// truncated one that parses as "task missing".
+#[tokio::test]
+async fn status_reads_never_observe_a_partially_written_status_file() -> Result<()> {
+    let tmp = tempdir()?;
+    let task_id = "atomic-status";
+    let reader = BackgroundTaskManager::with_output_dir(tmp.path().to_path_buf());
+    let path = reader.status_path_for(task_id);
+    let base = running_status_fixture(task_id, "session-atomic");
+    reader.write_status_file(&path, &base).await;
+
+    let writers: Vec<_> = (0..4)
+        .map(|writer_index| {
+            let output_dir = tmp.path().to_path_buf();
+            let path = path.clone();
+            let mut status = base.clone();
+            tokio::spawn(async move {
+                let manager = BackgroundTaskManager::with_output_dir(output_dir);
+                for round in 0..2000 {
+                    status.error = Some(format!("writer-{writer_index}-round-{round}"));
+                    manager.write_status_file(&path, &status).await;
+                }
+            })
+        })
+        .collect();
+
+    // Reads only race while writers are still publishing; once they are done
+    // the file is stable, so the assertions stay inside that window.
+    let mut finished = 0;
+    while finished < writers.len() {
+        let readers: Vec<_> = (0..64).map(|_| reader.status(task_id)).collect();
+        for status in futures::future::join_all(readers).await {
+            assert!(
+                status.is_some(),
+                "a concurrent status write made the task look missing"
+            );
+        }
+        finished = writers.iter().filter(|writer| writer.is_finished()).count();
+        tokio::task::yield_now().await;
+    }
+    for writer in writers {
+        writer.await.expect("writer task must not panic");
+    }
+    Ok(())
+}
