@@ -276,6 +276,73 @@ impl Submission<'_> {
         }
     }
 
+    // A broken SSE connection says nothing about execution. Only GET the
+    // original turn. In particular, never accept a handoff from this path.
+    async fn lookup_result(
+        &self,
+        client: &reqwest::Client,
+        progress: Option<&ProgressSender>,
+    ) -> Option<TurnOutcome> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Receipt {
+            session_id: String,
+            turn_id: String,
+            response: String,
+            served_account: Option<String>,
+        }
+        let url = format!(
+            "{}/v1/sessions/{}/turns/{}/result",
+            self.gateway_url.trim_end_matches('/'),
+            self.session_id,
+            self.turn_id
+        );
+        crate::logging::info("Hosted stream lost, checking original turn without resubmitting");
+        let mut last_seq = None;
+        let mut misses = 0;
+        loop {
+            self.check_cancelled().ok()?;
+            let response = client
+                .get(&url)
+                .header(GRANT_HEADER, self.grant)
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await;
+            self.check_cancelled().ok()?;
+            match response {
+                Ok(r) if r.status() == StatusCode::OK => {
+                    let receipt = r.json::<Receipt>().await.ok()?;
+                    if receipt.session_id != self.session_id || receipt.turn_id != self.turn_id {
+                        return None;
+                    }
+                    self.check_cancelled().ok()?;
+                    return Some(TurnOutcome::Finished(
+                        receipt.response,
+                        receipt.served_account,
+                    ));
+                }
+                Ok(r) if r.status() == StatusCode::ACCEPTED => {
+                    let snapshot = r.json::<LiveTurnProgress>().await.ok()?;
+                    if let Some(tx) = progress
+                        && last_seq != Some(snapshot.seq)
+                    {
+                        last_seq = Some(snapshot.seq);
+                        tx.send(Progress::Snapshot(snapshot)).ok()?;
+                    }
+                    misses = 0;
+                }
+                Ok(r) if !r.status().is_server_error() => return None,
+                _ => {
+                    misses += 1;
+                    if misses >= 10 {
+                        return None;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
     async fn receive(
         &self,
         client: &reqwest::Client,
@@ -320,7 +387,17 @@ impl Submission<'_> {
                 .and_then(|v| v.split(';').next())
                 .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
         {
-            read_turn_events(resp, progress, &mut observed).await?
+            let can_lookup = resp
+                .headers()
+                .get("x-jcode-turn-result")
+                .is_some_and(|v| v == "v1");
+            match read_turn_events(resp, progress, &mut observed).await {
+                Ok(end) => end,
+                Err(error) if can_lookup && error.is::<std::io::Error>() => {
+                    return self.lookup_result(client, progress).await.ok_or(error);
+                }
+                Err(error) => return Err(error),
+            }
         } else {
             // An incomplete error body is no more conclusive than an incomplete
             // success. reqwest's text() also silently replaces invalid UTF-8.

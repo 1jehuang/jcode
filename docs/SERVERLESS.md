@@ -321,6 +321,16 @@ or a continuation fails, do not retry the original prompt automatically. Receipt
 expire after two minutes. An accepted continuation is not crash-replayed from
 the original prompt. This is planned migration, not exactly-once crash recovery.
 
+## Recovering a disconnected turn stream
+
+`X-Jcode-Turn-Result: v1` on a streaming response permits read-only recovery
+on transport failure or early EOF. The client uses the original grant to GET
+`/v1/sessions/<session>/turns/<turn>/result`. A 202 carries cumulative live
+progress. A 200 returns the latest committed answer and served account only
+when the session and turn IDs match. A missing or superseded result, an
+expired grant, or an unsupported gateway leaves the outcome unknown. This
+lookup never resubmits the prompt or authorizes handoff.
+
 ## Rolling a production gateway
 
 Use `scripts/serverless/jcode-serverless-roll`, not a restart or an in-place

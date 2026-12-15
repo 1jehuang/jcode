@@ -380,3 +380,130 @@ async fn stop_during_handoff_prevents_continuation_submission() {
     assert_eq!(header(&headers, GRANT_HEADER), "grant");
     reply(&mut cancel, "application/json", "{}").await;
 }
+
+#[tokio::test]
+async fn broken_stream_recovers_only_matching_reply_without_reposting() {
+    for matching in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let (mut socket, headers) = next_request(&listener).await;
+            let id = header(&headers, TURN_ID_HEADER);
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            socket.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
+            drop(socket);
+            for pending in [true, false] {
+                let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+                let mut headers = String::new();
+                while !headers.ends_with("\r\n\r\n") {
+                    assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+                }
+                assert!(
+                    headers.starts_with(&format!("GET /v1/sessions/delivery/turns/{id}/result "))
+                );
+                assert_eq!(header(&headers, GRANT_HEADER), "grant");
+                if pending {
+                    socket.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+                } else {
+                    let result = json!({"session_id":"delivery", "turn_id": if matching {id} else {"other"}, "response":"hello"});
+                    reply(&mut socket, "application/json", &result.to_string()).await;
+                }
+            }
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(
+                server,
+                send_turn(&gateway, "delivery", "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .unwrap();
+        if matching {
+            assert_eq!(result.unwrap(), "hello");
+        } else {
+            assert_unknown(result.unwrap_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_terminal_frame_recovers_from_real_gateway_transcript() {
+    use jcode_serverless::auth_proxy::TenantGrantSigner;
+    use jcode_serverless::gateway::{GatewayHandlers, ServerlessGateway, TurnResult};
+    use jcode_serverless::{SecretString, TenantId};
+    use std::sync::Arc;
+    let root = tempfile::tempdir().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("recovery-test"));
+    let grant = signer.issue(
+        &TenantId::remote("recovery-tenant").unwrap(),
+        "anthropic",
+        60,
+    );
+    let gateway = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse().unwrap(),
+        root.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        GatewayHandlers {
+            turn_executor: Some(Arc::new(|_, _, _| {
+                Box::pin(async {
+                    Ok(TurnResult {
+                        response: "persisted answer".into(),
+                        served_account: Some("claude:work".into()),
+                        context: None,
+                        usage: None,
+                    })
+                })
+            })),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    let sever = async {
+        let (mut downstream, headers) = next_request(&proxy).await;
+        let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+        downstream.read_exact(&mut body).await.unwrap();
+        let mut upstream = TcpStream::connect(gateway.addr()).await.unwrap();
+        upstream.write_all(headers.as_bytes()).await.unwrap();
+        upstream.write_all(&body).await.unwrap();
+        let mut wire = String::new();
+        upstream.read_to_string(&mut wire).await.unwrap();
+        let (head, events) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(events.contains("persisted answer"), "{events}");
+        // Cut the terminal event mid-JSON after the server has committed the turn.
+        downstream
+            .get_mut()
+            .write_all(format!("{head}\r\n\r\ndata: {{\"ty").as_bytes())
+            .await
+            .unwrap();
+        drop(downstream);
+        let (mut lookup, _) = proxy.accept().await.unwrap();
+        let mut method = [0; 4];
+        lookup.read_exact(&mut method).await.unwrap();
+        assert_eq!(&method, b"GET ");
+        let mut upstream = TcpStream::connect(gateway.addr()).await.unwrap();
+        upstream.write_all(&method).await.unwrap();
+        tokio::io::copy_bidirectional(&mut lookup, &mut upstream)
+            .await
+            .unwrap();
+    };
+    let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            sever,
+            send_turn(
+                &url,
+                "recover-lost-end",
+                grant.expose(),
+                "anthropic",
+                "hello"
+            )
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), "persisted answer");
+}

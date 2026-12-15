@@ -1450,8 +1450,8 @@ async fn read_turn_events(
     progress: Option<&ProgressSender>,
     observed: &mut bool,
 ) -> Result<(reqwest::StatusCode, String)> {
+    use futures::TryStreamExt;
     use futures::io::{AsyncBufReadExt, BufReader};
-    use futures::{StreamExt, TryStreamExt};
 
     #[derive(serde::Deserialize)]
     #[serde(tag = "type", rename_all = "snake_case")]
@@ -1477,11 +1477,22 @@ async fn read_turn_events(
         .bytes_stream()
         .map_err(io::Error::other)
         .into_async_read();
-    let mut lines = BufReader::new(body).lines();
+    let mut reader = BufReader::new(body);
+    let mut buffer = String::new();
     let mut pending = None;
     let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
-    while let Some(line) = lines.next().await {
-        let line = line.context("hosted turn outcome unknown: turn stream interrupted")?;
+    loop {
+        buffer.clear();
+        reader
+            .read_line(&mut buffer)
+            .await
+            .context("hosted turn outcome unknown: turn stream interrupted")?;
+        // A close-delimited response can end mid-JSON without an I/O error.
+        // Never parse a partial last line as an event or a terminal delimiter.
+        let Some(line) = buffer.strip_suffix('\n') else {
+            break;
+        };
+        let line = line.strip_suffix('\r').unwrap_or(line);
         if let Some(data) = line.strip_prefix("data:") {
             anyhow::ensure!(
                 pending.is_none(),
@@ -1535,7 +1546,8 @@ async fn read_turn_events(
             Some(Event::Unknown) | None => {}
         }
     }
-    anyhow::bail!("hosted turn outcome unknown: turn stream ended without a result")
+    Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+        .context("hosted turn outcome unknown: turn stream ended without a result")
 }
 
 /// Interpret a finished turn's HTTP status and body.

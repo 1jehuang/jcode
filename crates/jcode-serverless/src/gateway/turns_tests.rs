@@ -330,7 +330,7 @@ async fn admitted_turn(
             &ctx,
             "session",
             br#"{"prompt":"hello"}"#,
-            None,
+            Some("live-turn"),
             None,
             None,
             admission,
@@ -747,4 +747,38 @@ fn recovery_inventory_requires_matching_directory_and_filename() {
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     store_checkpoint(&ctx, &cp).unwrap();
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn result_lookup_only_returns_the_exact_committed_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (response, metrics) = live_turn_with(
+        context(root.path()),
+        Some(successful_executor(calls.clone())),
+        true,
+    )
+    .await;
+    assert!(response.contains("X-Jcode-Turn-Result: v1"));
+    for (session, id, status) in [
+        ("session", "live-turn", 200),
+        ("session", "other", 404),
+        ("other", "live-turn", 404),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        handle_result(&mut server, &ctx, "GET", session, id, &metrics)
+            .await
+            .unwrap();
+        drop(server);
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).await.unwrap();
+        assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{wire}");
+        assert_eq!(wire.contains("answer"), status == 200);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

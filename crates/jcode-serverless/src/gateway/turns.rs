@@ -10,6 +10,11 @@ mod tests;
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub(super) struct StoredTranscript {
     pub(super) turns: Vec<StoredTurn>,
+    // Written atomically with the last reply. Never infer identity from prompt text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_served_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) context: Option<TurnContext>,
     /// The client's view omits tool rounds executed inside the gateway. Match
@@ -37,6 +42,62 @@ fn load_transcript(ctx: &TenantContext, session_id: &str) -> Result<StoredTransc
         }
         Err(error) => Err(error).context("read stored transcript"),
     }
+}
+
+/// Read-only reattachment after a broken stream. Never return a continuation
+/// token, start an executor, or substitute another turn's last response.
+pub(super) async fn handle_result(
+    stream: &mut TcpStream,
+    ctx: &TenantContext,
+    method: &str,
+    session_id: &str,
+    turn_id: &str,
+    metrics: &Arc<StdMutex<GatewayMetrics>>,
+) -> Result<()> {
+    if method != "GET" {
+        return respond(
+            stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            b"method not allowed",
+        )
+        .await;
+    }
+    if !valid_session_id(session_id) || !valid_session_id(turn_id) {
+        return respond(stream, "400 Bad Request", "text/plain", b"invalid id").await;
+    }
+    let registry = metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cancellations
+        .clone();
+    let (status, body) =
+        if let Some(progress) = registry.progress(ctx.tenant_id().as_key(), session_id, turn_id) {
+            ("202 Accepted", serde_json::to_vec(&progress)?)
+        } else {
+            let transcript = load_transcript(ctx, session_id)?;
+            let Some(last) = transcript
+                .turns
+                .last()
+                .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
+            else {
+                return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
+            };
+            (
+                "200 OK",
+                serde_json::to_vec(&serde_json::json!({
+                    "session_id": session_id, "turn_id": turn_id,
+                    "response": last.response, "served_account": transcript.last_served_account,
+                }))?,
+            )
+        };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(&body).await?;
+    Ok(())
 }
 
 fn validate_checkpoint(ctx: &TenantContext, cp: &TurnCheckpoint) -> Result<()> {
@@ -92,6 +153,8 @@ fn store_result(
         }));
         history
     });
+    transcript.last_turn_id = checkpoint.pending_turn_id.clone();
+    transcript.last_served_account = result.served_account;
     transcript.context = result.context;
     transcript.turns.push(StoredTurn {
         prompt: checkpoint.prompt.clone(),
@@ -373,7 +436,7 @@ pub(super) async fn handle_live_turn(
     let mut events = if stream_events {
         stream
             .write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: close\r\n\r\n",
             )
             .await?;
         stream.flush().await?;

@@ -1274,6 +1274,12 @@ async fn handle_request(
 
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
         if let Some((session_id, tail)) = rest.split_once("/turns/")
+            && let Some(turn_id) = tail.strip_suffix("/result")
+        {
+            return turns::handle_result(&mut stream, &ctx, method, session_id, turn_id, &metrics)
+                .await;
+        }
+        if let Some((session_id, tail)) = rest.split_once("/turns/")
             && let Some(turn_id) = tail.strip_suffix("/progress")
         {
             return cancellation::handle_progress(
