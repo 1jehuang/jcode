@@ -69,21 +69,61 @@ def release_run(tag, sha, api=ci.gh_api, sleep=time.sleep):
 
 
 def verify_publication(run_id, tag, sha):
-    # The release workflow can succeed with skipped jobs. Require real installer
-    # evidence and independently download *all* assets, including late FreeBSD.
-    jobs = ci.objects(ci.gh_api, f'repos/{REPO}/actions/runs/{run_id}/jobs?filter=latest&per_page=100', 'jobs')
-    finalize = [job for job in jobs if job.get('name') == 'Finalize release']
-    if (len(finalize) != 1 or finalize[0].get('conclusion') != 'success'
-            or finalize[0].get('head_sha') != sha or str(finalize[0].get('run_id')) != run_id):
-        raise ci.Rejected('Missing successful release finalization')
-    for name in ('Publish completed release', 'Verify public assets and exact source provenance',
-                 'Smoke test public Linux installer in an isolated home'):
-        statuses = [step.get('conclusion') for step in finalize[0].get('steps', [])
-                    if step.get('name') == name]
-        if statuses != ['success']:
-            raise ci.Rejected(f'Missing successful release step: {name}')
+    endpoint = f'repos/{REPO}/actions/runs/{run_id}'
+
+    def successful_attempt():
+        run = ci.gh_api(endpoint)
+        if (not isinstance(run, dict) or run.get('id') != int(run_id)
+                or run.get('event') != 'push' or run.get('head_branch') != tag
+                or run.get('head_sha') != sha or run.get('path') != '.github/workflows/release.yml'
+                or type(run.get('run_attempt')) is not int or run['run_attempt'] < 1
+                or ci.status_reason(run, 'Release workflow')):
+            raise ci.Rejected('Expected a successful release.yml push for the pinned tag and SHA')
+        return run['run_attempt']
+
+    attempt = successful_attempt()
+    jobs = ci.objects(ci.gh_api, f'{endpoint}/attempts/{attempt}/jobs?per_page=100', 'jobs')
+
+    def require(job_name, *steps):
+        matches = [j for j in jobs if j.get('name') == job_name]
+        if (len(matches) != 1 or matches[0].get('run_id') != int(run_id)
+                or matches[0].get('run_attempt', attempt) != attempt
+                or matches[0].get('head_sha') != sha or ci.status_reason(matches[0], job_name)):
+            raise ci.Rejected(f'Missing successful job in release attempt {attempt}: {job_name}')
+        evidence = matches[0].get('steps')
+        if not isinstance(evidence, list) or not all(isinstance(s, dict) for s in evidence):
+            raise ci.Rejected(f'Malformed step evidence: {job_name}')
+        for name in steps:
+            if [s.get('conclusion') for s in evidence if s.get('name') == name] != ['success']:
+                raise ci.Rejected(f'Missing successful release step: {name}')
+        return evidence
+
+    # An overall green workflow can still include skipped or advisory jobs.
+    require('Finalize release', 'Verify staged assets before publication', 'Publish completed release',
+            'Verify public assets and exact source provenance',
+            'Smoke test public Linux installer in an isolated home')
+    for arch in ('aarch64', 'x86_64'):
+        require(f'Build ({arch}-apple-darwin)', 'Package binary', 'Publish asset to release')
+    windows = require('Sign and publish Windows assets', 'Determine signing mode',
+                      'Verify signatures and package Windows assets', 'Publish Windows assets to release')
+    signed = [s.get('conclusion') for s in windows if s.get('name') == 'Authenticode-sign Windows binaries']
+    if signed == ['skipped']:
+        notes = ci.gh_api(f'repos/{REPO}/releases/tags/{tag}').get('body')
+        if (not isinstance(notes, str) or 'Windows executables are **unsigned**' not in notes
+                or 'WINDOWS_SIGNING_REQUIRED=false' not in notes):
+            raise ci.Rejected('Windows signing skipped without a disclosed unsigned release override')
+        signing = 'Windows UNSIGNED (WINDOWS_SIGNING_REQUIRED=false)'
+    elif signed == ['success']:
+        signing = 'Windows Authenticode verified by release workflow'
+    else:
+        raise ci.Rejected('Missing or failed Windows signing evidence')
+
+    # Download *all* assets, including the asynchronous FreeBSD build.
     subprocess.run([sys.executable, 'scripts/verify_public_release.py', tag, '--repo', REPO,
                     '--sha', sha], cwd=ROOT, check=True)
+    if successful_attempt() != attempt:
+        raise ci.Rejected('Release attempt changed during verification. Resume the same tag and SHA.')
+    return signing
 
 
 def publish(tag, sha):
@@ -95,25 +135,43 @@ def publish(tag, sha):
 
     def check_checkout():
         origin = output('git', 'remote', 'get-url', 'origin')
+        if output('git', 'remote', 'get-url', '--push', '--all', 'origin').splitlines() != [origin]:
+            raise ci.Rejected('Release requires a single origin push URL matching its fetch URL')
         if output('gh', 'repo', 'view', origin, '--json', 'nameWithOwner', '--jq', '.nameWithOwner') != REPO:
             raise ci.Rejected('Remote publication is restricted to the canonical Jcode repository')
         if output('git', 'rev-parse', 'HEAD') != sha or output('git', 'status', '--porcelain'):
             raise ci.Rejected('Resume in a clean release worktree at the pinned SHA')
 
+    def check_tag(*, allow_new=False):
+        ref = f'refs/tags/{tag}'
+        lines = output('git', 'ls-remote', '--tags', 'origin', ref, ref + '^{}').splitlines()
+        if not lines and allow_new:
+            history = ci.objects(ci.gh_api, f'repos/{REPO}/actions/workflows/release.yml/runs'
+                                 f'?branch={tag}&event=push&per_page=100', 'workflow_runs')
+            if history:
+                raise ci.Rejected('Missing remote tag with existing release history. Do not retag.')
+            return
+        refs = {name: oid for oid, name in (line.split('\t') for line in lines)}
+        if ref not in refs or refs.get(ref + '^{}', refs[ref]) != sha:
+            raise ci.Rejected(f'Remote tag {tag} is missing or no longer points to {sha}')
+
     check_checkout()
     progress(f'{tag}: waiting for exact-SHA CI on {sha}')
     ci.authorize(REPO, sha, timeout=10800, emit=progress)
     check_checkout()
+    check_tag(allow_new=True)
     # The helper independently rechecks the gate, version, local and remote
     # tags and source ancestry. It is idempotent after a monitor disconnect.
     subprocess.run(['bash', 'scripts/quick-release.sh', '--remote', '--source-commit', sha, tag],
                    cwd=ROOT, check=True)
+    check_tag()
     run_id = release_run(tag, sha)
     progress(f'{tag}: https://github.com/{REPO}/actions/runs/{run_id}')
     subprocess.run(['bash', 'scripts/watch_release_run.sh', run_id], cwd=ROOT, check=True,
                    env={**os.environ, 'GH_REPO': REPO})
-    verify_publication(run_id, tag, sha)
-    print(f'VERIFIED: {tag} at {sha}, release run {run_id}, public downloads and installer smoke passed')
+    signing = verify_publication(run_id, tag, sha)
+    check_tag()
+    print(f'VERIFIED: {tag} at {sha}, release run {run_id}, public downloads and installer smoke passed. {signing}')
 
 
 def main():

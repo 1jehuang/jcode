@@ -110,6 +110,8 @@ fn test_remote_release_command_uses_tag_only_ci_path() {
     assert!(preflight < push && push < driver && driver < tag);
     assert!(prompt.contains("one normal push"));
     assert!(prompt.contains("resume with the same tag and SHA"));
+    assert!(prompt.contains("rerun its original workflow, never retag"));
+    assert!(prompt.contains("actual signing mode"));
     assert!(!prompt.contains("Stop on missing, pending"));
     assert!(prompt.contains("without any local build"));
     assert!(prompt.contains("publication gated"));

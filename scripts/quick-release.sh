@@ -190,6 +190,7 @@ elapsed() {
 
 tag_and_push() {
     local head_commit remote_tags remote_commit local_commit repository origin_url package_version
+    local push_urls current_tags
     head_commit="$RELEASE_COMMIT"
     if [[ -z "$PINNED_COMMIT" ]]; then
         head_commit="$(git rev-parse HEAD)"
@@ -246,6 +247,16 @@ tag_and_push() {
         exit 1
     fi
 
+    push_urls="$(git remote get-url --push --all origin)"
+    if [[ "$push_urls" != "$origin_url" || "$(git remote get-url origin)" != "$origin_url" ]]; then
+        echo "Error: CI-verified origin must have exactly one matching push URL." >&2
+        exit 1
+    fi
+    current_tags="$(git ls-remote --tags origin "refs/tags/$VERSION" "refs/tags/$VERSION^{}")"
+    if [[ "$current_tags" != "$remote_tags" ]]; then
+        echo "Error: remote tag changed during CI preflight. Inspect the original run, do not retag." >&2
+        exit 1
+    fi
     if [[ -n "$remote_tags" ]]; then
         echo "  Remote tag already exists at the CI-verified commit"
         return
