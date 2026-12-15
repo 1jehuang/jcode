@@ -3,29 +3,34 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 pub(super) fn run_command_auto_poke_enabled() -> bool {
-    jcode_env::var("JCODE_RUN_AUTO_POKE")
-        .ok()
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !matches!(value.as_str(), "0" | "false" | "off" | "no")
-        })
-        .unwrap_or_else(|| crate::config::config().features.auto_poke)
+    let Ok(value) = jcode_env::var("JCODE_RUN_AUTO_POKE") else {
+        return crate::config::config().features.auto_poke;
+    };
+    let value = value.trim().to_ascii_lowercase();
+    !matches!(value.as_str(), "0" | "false" | "off" | "no")
 }
 
 pub(super) fn run_command_auto_poke_max_turns() -> Option<usize> {
-    jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
+    let Ok(value) = jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS") else {
+        return None;
+    };
+    match value.trim().parse::<usize>() {
+        Ok(0) => None,
+        Ok(limit) => Some(limit),
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Ignoring invalid JCODE_RUN_AUTO_POKE_MAX_TURNS: {error}"
+            ));
+            None
+        }
+    }
 }
 
 pub(super) fn run_command_auto_poke_limit_reached(
     turns_completed: usize,
     max_turns: Option<usize>,
 ) -> bool {
-    max_turns
-        .map(|max_turns| turns_completed >= max_turns)
-        .unwrap_or(false)
+    max_turns.is_some_and(|max_turns| turns_completed >= max_turns)
 }
 
 #[derive(Debug)]
