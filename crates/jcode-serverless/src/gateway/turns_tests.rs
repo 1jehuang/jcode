@@ -614,6 +614,63 @@ async fn streaming_turn_sends_live_text_then_the_plain_result() {
 }
 
 #[tokio::test]
+async fn late_vault_conflicts_preserve_completed_tools_and_do_not_masquerade_as_502() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for streaming in [false, true] {
+        for fault in [
+            VaultRouteError::Missing,
+            VaultRouteError::Exhausted,
+            VaultRouteError::CoolingDown,
+            VaultRouteError::PoolUnavailable,
+            VaultRouteError::RevisionChanged,
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                Box::pin(async move {
+                    let sync = LiveVaultSync::capture();
+                    assert!(!sync.request());
+                    live_event_reporter().unwrap()(LiveTurnEvent::ToolDone {
+                        id: "write".into(),
+                        output: "applied".into(),
+                        is_error: false,
+                    });
+                    if fault == VaultRouteError::Missing {
+                        assert!(sync.request());
+                        assert!(sync.request());
+                    }
+                    Err(fault.into())
+                })
+            });
+            let (response, metrics) =
+                live_turn_with(context(root.path()), Some(executor), streaming).await;
+            let body = if streaming {
+                let frames = sse_events(&response);
+                let end = frames.last().unwrap();
+                assert_eq!(end["status"], "409 Conflict");
+                assert_eq!(
+                    frames
+                        .iter()
+                        .filter(|event| event["vault_sync_requested"] == true)
+                        .count(),
+                    usize::from(fault == VaultRouteError::Missing)
+                );
+                end["body"].as_str().unwrap().to_owned()
+            } else {
+                assert!(response.starts_with("HTTP/1.1 409 Conflict"));
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            };
+            assert_eq!(turn_stop(&body), Some(TurnStop::CommittedWork));
+            assert!(body.ends_with(fault.message()));
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+            assert_eq!(
+                metrics.lock().unwrap().recent_turns[0].status,
+                "409 Conflict"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn failure_after_tool_is_never_a_preflight_rejection() {
     for streaming in [false, true] {
         let root = tempfile::tempdir().unwrap();

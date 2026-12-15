@@ -38,10 +38,12 @@ pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
+pub use turns::VaultRouteError;
 mod usage;
 pub use cancellation::{
-    InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_interleave_taker,
-    live_text_reporter, live_usage_reporter, live_worker_reporter, report_live_usage,
+    InterleaveRequest, LiveTurnEvent, LiveTurnProgress, LiveVaultSync, live_event_reporter,
+    live_interleave_taker, live_text_reporter, live_usage_reporter, live_worker_reporter,
+    report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -1009,6 +1011,19 @@ async fn handle_request(
             )
             .await;
         };
+        // A grant exchange is not an explicit logout. Older relays can submit
+        // an empty manifest at startup. Forwarding that to AuthProxy would
+        // revoke every credential, including those in use by other sessions.
+        // Credential-free renewals and worker grants omit routing entirely.
+        if req.routing.is_some() && req.credentials.is_empty() {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"Cannot replace the vault with an empty account snapshot during sign-in.",
+            )
+            .await;
+        }
         if let Err(error) = validate_byok_snapshot(&req.credentials) {
             return respond(
                 &mut stream,

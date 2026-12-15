@@ -148,6 +148,7 @@ pub(super) async fn submit(
         request,
         native,
         cancel,
+        vault_sync: Default::default(),
         supersede_stale,
     };
     let mut resume: Option<String> = None;
@@ -200,6 +201,7 @@ struct Submission<'a> {
     request: TurnRequest,
     native: Option<&'a NativeTurn<'a>>,
     cancel: cancellation::Registration,
+    vault_sync: std::sync::OnceLock<()>,
     supersede_stale: bool,
 }
 
@@ -267,7 +269,7 @@ impl Submission<'_> {
             self.check_cancelled()?;
         }
         // Interleaves must outlive the POST headers, including the SSE body.
-        let response = self.receive(&client, post, &url);
+        let response = self.receive(&client, post, &url, resume.is_some());
         tokio::pin!(response);
         if let Some(fwd) = self.native.and_then(|turn| turn.interleaves) {
             tokio::select! {
@@ -284,9 +286,12 @@ impl Submission<'_> {
         client: &reqwest::Client,
         post: reqwest::RequestBuilder,
         url: &str,
+        resumed: bool,
     ) -> Result<TurnOutcome> {
         let progress = self.native.map(|turn| turn.progress);
-        let mut observed = false;
+        // A receipt is issued only after a completed tool round. Its work
+        // predates this leg's progress frames and must not be replayed.
+        let mut observed = resumed;
         let send = post.json(&self.request).send();
         tokio::pin!(send);
         let resp = if let Some(progress) = progress {
@@ -327,7 +332,7 @@ impl Submission<'_> {
                 .headers()
                 .get("x-jcode-turn-result")
                 .is_some_and(|v| v == "v1");
-            match read_turn_events(resp, progress, &mut observed).await {
+            match read_turn_events(resp, progress, &mut observed, self.sync_missing_route()).await {
                 Ok(end) => end,
                 Err(error) if can_lookup && error.is::<std::io::Error>() => {
                     return self.lookup_result(client, progress).await;
@@ -346,6 +351,44 @@ impl Submission<'_> {
             (status, body.to_owned())
         };
         finish(&self.request, status, body, observed)
+    }
+
+    async fn sync_missing_route(&self) {
+        let Some(context) = self.request.context.as_ref() else {
+            return;
+        };
+        let Some(native) = self.native else { return };
+        let provider = self.request.provider.as_str();
+        if context.inference_binding.is_some()
+            || !matches!(provider, "openai" | "anthropic")
+            || !context
+                .route
+                .as_ref()
+                .and_then(|r| r.api_method.as_deref())
+                .is_some_and(|method| {
+                    jcode_provider_core::oauth_account_label(method).is_some()
+                        && ServerlessGatewayProvider::vault_provider_keys()
+                            .iter()
+                            .any(|key| {
+                                ServerlessGatewayProvider::pool_key_to_api_method(key) == method
+                            })
+                })
+            || native.execution.generation() != native.generation
+            || self.check_cancelled().is_err()
+            || self.vault_sync.set(()).is_err()
+        {
+            return;
+        }
+        let repair = reupload_local_vault(self.gateway_url, provider, Some((context, self.grant)));
+        tokio::select! {
+            biased;
+            _ = self.cancel.stopped() => {}
+            result = tokio::time::timeout(Duration::from_secs(10), repair) => {
+                if !matches!(result, Ok(Ok(()))) {
+                    crate::logging::warn("Could not sync the current serverless account. Waiting for the original turn result.");
+                }
+            }
+        }
     }
 }
 
