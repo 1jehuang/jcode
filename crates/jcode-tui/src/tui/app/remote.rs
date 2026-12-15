@@ -1516,26 +1516,6 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     true
 }
 
-/// Record (once per distinct reason) why the restored startup auto-submit is
-/// being deferred. This makes "headed-spawn prompt seen but never sent" cases
-/// debuggable without spamming a log line on every event-loop tick.
-fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
-    if !app.submit_input_on_startup {
-        // Nothing pending; clear any stale reason so the next deferral logs.
-        app.startup_submit_deferred_reason = None;
-        return;
-    }
-    if app.startup_submit_deferred_reason == Some(reason) {
-        return;
-    }
-    app.startup_submit_deferred_reason = Some(reason);
-    crate::logging::info(&format!(
-        "Startup auto-submit deferred: {reason} (input_chars={}, pending_images={})",
-        app.input.chars().count(),
-        app.pending_images.len(),
-    ));
-}
-
 /// Fire a pending server reload (newer binary on disk, or a server/client
 /// runtime-identity mismatch that the History handler intentionally deferred).
 ///
