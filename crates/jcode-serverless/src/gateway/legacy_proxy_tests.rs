@@ -70,16 +70,38 @@ async fn live_oauth_move_requires_private_support_until_the_last_holder_leaves()
     let old = json!({"routing_revision":1,"routing":same["routing"]});
     let mut upgraded = old.clone();
     upgraded["oauth_reorder_v1"] = true.into();
+    let mut renewable = upgraded.clone();
+    renewable["oauth_slots_v1"] = json!(["openai"]);
+    let mut access_only = upgraded.clone();
+    access_only["oauth_slots_v1"] = json!(["openai#2"]);
+    let mut inconsistent = upgraded.clone();
+    inconsistent["oauth_slots_v1"] = json!(["openai#3"]);
+    let omit = |mut upload: Value| {
+        upload.as_object_mut().unwrap().remove("oauth_credentials");
+        // A client cannot attest that the stored login has no renewal.
+        upload["oauth_slots_v1"] = json!([]);
+        upload
+    };
+    let incomplete = omit(same.clone());
+    let incomplete_move = omit(moved.clone());
     let mut ambiguous = upgraded.clone();
     ambiguous["routing"]["routes"][1]["account_key"] = json!("openai:active");
     let malformed = json!({"routing":same["routing"]});
     for (held, upload, policy, status) in [
+        (true, &incomplete, &old, 409),
+        (true, &incomplete_move, &upgraded, 409),
+        (true, &incomplete, &renewable, 409),
+        (true, &incomplete_move, &renewable, 409),
+        (true, &incomplete, &inconsistent, 503),
+        (true, &incomplete_move, &access_only, 200),
+        (true, &incomplete, &access_only, 200),
         (true, &moved, &old, 409),
         (true, &same, &old, 200),
         (true, &moved, &malformed, 503),
         (true, &moved, &ambiguous, 503),
         (true, &moved, &upgraded, 200),
         (false, &moved, &old, 200),
+        (false, &incomplete, &renewable, 200),
     ] {
         if !held {
             drop(active.take());

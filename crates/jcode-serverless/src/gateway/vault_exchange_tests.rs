@@ -84,6 +84,40 @@ fn assert_primary(vault: &TenantSecretVault, upload: &Value) {
 }
 
 #[tokio::test]
+async fn active_renewal_survives_an_access_only_snapshot_until_release() -> Result<()> {
+    use crate::TenantContext;
+    let dir = tempfile::tempdir()?;
+    let vault = TenantSecretVault::new();
+    let exchange = Exchange::start(dir.path(), &vault).await?;
+    let owner = TenantId::remote("owner")?;
+    let ctx = TenantContext::remote(
+        owner,
+        dir.path(),
+        "http://unused",
+        SecretString::new("fixture"),
+    )?;
+    let original = routed(2);
+    exchange.post(&original, 200).await?;
+    let route = serde_json::from_value(original["routing"]["routes"][0].clone())?;
+    ctx.vault_routes().read().await?.reserve(Some(&route))?;
+    let before = vault.routing_snapshot("owner");
+    let mut stale = original.clone();
+    stale["credentials"]["openai"] = json!("fixture-stale");
+    stale["oauth_credentials"] = json!({});
+    exchange.post(&stale, 409).await?;
+    assert_eq!(vault.routing_snapshot("owner"), before);
+    assert_primary(&vault, &original);
+    assert_eq!(before["oauth_slots_v1"], json!(["openai"]));
+    assert_eq!(vault.routing_snapshot("other")["oauth_slots_v1"], json!([]));
+    assert!(!before.to_string().contains("fixture"));
+    drop(ctx);
+    exchange.post(&stale, 200).await?;
+    assert_primary(&vault, &stale);
+    assert_eq!(vault.routing_snapshot("owner")["oauth_slots_v1"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_snapshots_never_grant_or_replace_the_previous_revision() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let vault = TenantSecretVault::new();

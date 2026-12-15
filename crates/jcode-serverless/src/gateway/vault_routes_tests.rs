@@ -165,6 +165,10 @@ async fn pending_oauth_handoff_needs_a_slot_check_even_without_a_live_process() 
     let pending = begin_import(writer.store(), &reordered).await?.unwrap();
     assert_eq!(pending.live_oauth.len(), 1);
     drop(pending);
+    reordered.oauth_credentials.clear();
+    let omitted = begin_import(writer.store(), &reordered).await?.unwrap();
+    assert_eq!(omitted.live_oauth.len(), 1);
+    drop(omitted);
     writer.store().remove_scoped(bridge_path("pending"))?;
     assert!(
         begin_import(writer.store(), &reordered)
@@ -173,6 +177,34 @@ async fn pending_oauth_handoff_needs_a_slot_check_even_without_a_live_process() 
             .live_oauth
             .is_empty()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_login_type_does_not_depend_on_incoming_renewal_data() -> Result<()> {
+    for (provider, key, oauth) in [
+        ("anthropic", "claude:active", true),
+        ("openai", "openai:active", true),
+        ("anthropic", "claude", true),
+        ("openai", "openai", true),
+        ("anthropic", "anthropic-api", false),
+        ("openai", "openai-api", false),
+        ("gemini", "gemini", false),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let active = context(dir.path(), "owner");
+        let upload: AuthExchangeRequest = serde_json::from_value(json!({
+            "account_token":"fixture", "provider":provider, "credentials":{(provider):"fixture"},
+            "routing":{"version":1,"routes":[{"provider":provider,"slot":provider,"account_key":key}]}
+        }))?;
+        active
+            .vault_routes()
+            .read()
+            .await?
+            .reserve(Some(first(&upload)))?;
+        let guard = begin_import(active.store(), &upload).await?.unwrap();
+        assert_eq!(guard.live_oauth.len(), usize::from(oauth), "{key}");
+    }
     Ok(())
 }
 

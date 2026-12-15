@@ -17,6 +17,7 @@ mod tests;
 pub(super) enum ImportFailure {
     CheckFailed,
     ActiveMove,
+    IncompleteLogin,
     Unavailable,
     Rejected,
     Unconfirmed,
@@ -26,7 +27,7 @@ impl ImportFailure {
     pub(super) fn status(&self) -> &'static str {
         match self {
             Self::CheckFailed => "503 Service Unavailable",
-            Self::ActiveMove => "409 Conflict",
+            Self::ActiveMove | Self::IncompleteLogin => "409 Conflict",
             Self::Unavailable | Self::Rejected | Self::Unconfirmed => "502 Bad Gateway",
         }
     }
@@ -35,6 +36,7 @@ impl ImportFailure {
         match self {
             Self::CheckFailed => "Could not verify the active login order. No credentials changed.".into(),
             Self::ActiveMove => "Sign-in would move a login in use by a hosted turn. Keep the same login order or wait for the turn to finish. No credentials changed.".into(),
+            Self::IncompleteLogin => "Sign-in is missing renewal data for a login in use by a hosted turn. Sync the full login or wait for the turn to finish. No credentials changed.".into(),
             Self::Unavailable => "auth proxy unreachable".into(),
             Self::Rejected => "vault import failed".into(),
             Self::Unconfirmed => format!(
@@ -50,15 +52,18 @@ struct ProxyRouting {
     routing_revision: u64,
     #[serde(default)]
     oauth_reorder_v1: bool,
+    // An older proxy omits this field. Absence is not an empty set.
+    oauth_slots_v1: Option<Vec<String>>,
 }
 
 /// The same gateway binary can be paired with an older standalone proxy.
 /// Verify the current pair under the import gate, not from client metadata or
 /// a previous generation's cache. Never fetch a credential to check a move.
-async fn check_active_moves(
+async fn check_active_logins(
     client: &reqwest::Client,
     addr: &str,
     grant: &SecretString,
+    req: &AuthExchangeRequest,
     guard: &ImportGuard<'_>,
 ) -> Result<(), ImportFailure> {
     use ImportFailure::{ActiveMove, CheckFailed};
@@ -81,6 +86,12 @@ async fn check_active_moves(
     if old.routing_revision == 0 || crate::auth_proxy::validate_routes(&old.routing).is_err() {
         return Err(CheckFailed);
     }
+    if let Some(slots) = &old.oauth_slots_v1 {
+        let mut valid: HashSet<_> = old.routing.routes.iter().map(|r| &r.slot).collect();
+        if slots.iter().any(|slot| !valid.remove(slot)) {
+            return Err(CheckFailed);
+        }
+    }
     for new in &guard.live_oauth {
         let mut matches = old
             .routing
@@ -90,6 +101,16 @@ async fn check_active_moves(
         let previous = matches.next().ok_or(CheckFailed)?;
         if matches.next().is_some() {
             return Err(CheckFailed);
+        }
+        // Same-slot imports also replace the entire renewal map. Consult the
+        // *previous* slot, not the destination or a client capability claim.
+        if !req.oauth_credentials.contains_key(&new.slot)
+            && old
+                .oauth_slots_v1
+                .as_ref()
+                .is_none_or(|slots| slots.contains(&previous.slot))
+        {
+            return Err(ImportFailure::IncompleteLogin);
         }
         if new.slot != previous.slot && !old.oauth_reorder_v1 {
             return Err(ActiveMove);
@@ -133,7 +154,7 @@ pub(super) async fn publish(
         .timeout(Duration::from_secs(35))
         .build()
         .map_err(|_| Unavailable)?;
-    check_active_moves(&client, addr, grant, &guard).await?;
+    check_active_logins(&client, addr, grant, req, &guard).await?;
     let response = client
         .post(format!("http://{addr}/v1/vault/import"))
         .header(GRANT_HEADER, grant.expose())

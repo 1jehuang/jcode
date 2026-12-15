@@ -194,11 +194,25 @@ impl TenantSecretVault {
 
     pub fn routing_snapshot(&self, tenant: &str) -> serde_json::Value {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let routing = state.routing.get(tenant);
+        // Derive membership under the same read lock as the revision. Never
+        // include token values, fingerprints, expiry or another tenant's slots.
+        let oauth_slots: Vec<_> = routing
+            .into_iter()
+            .flat_map(|manifest| &manifest.routes)
+            .filter(|r| {
+                state
+                    .oauth
+                    .contains_key(&crate::isolation::credential_key(tenant, &r.slot))
+            })
+            .map(|r| &r.slot)
+            .collect();
         serde_json::json!({
-            "routing": state.routing.get(tenant),
+            "routing": routing,
             "routing_revision": state.revisions.get(tenant).copied().unwrap_or(0),
             // Authenticated proxy response, never a flag supplied by a client.
             "oauth_reorder_v1": true,
+            "oauth_slots_v1": oauth_slots,
         })
     }
 

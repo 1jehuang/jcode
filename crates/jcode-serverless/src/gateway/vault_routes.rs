@@ -19,6 +19,17 @@ const GATE: &str = "import.lock";
 // it until the turn ends, but read-only grant renewals are still allowed.
 const LEGACY: &str = "legacy";
 
+/// Native inference and import admission must agree even for older clients
+/// that can send the access credential but not the refresh metadata.
+pub fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
+    match (provider, account_key) {
+        ("anthropic", "anthropic-api") | ("openai", "openai-api") => Ok(false),
+        ("anthropic", key) if key == "claude" || key.starts_with("claude:") => Ok(true),
+        ("openai", key) if key == "openai" || key.starts_with("openai:") => Ok(true),
+        _ => anyhow::bail!("unsupported credential identity in vault routing manifest"),
+    }
+}
+
 // Slot numbers, priorities, token bytes and health are deliberately absent.
 fn identity(route: &VaultAccountRoute) -> String {
     let mut hash = Sha256::new();
@@ -265,7 +276,12 @@ pub(super) async fn begin_import<'a>(
         let Some(Some(route)) = identities.remove(&key) else {
             return Ok(None);
         };
-        if request.oauth_credentials.contains_key(&route.slot) {
+        // Do not let the upload itself decide whether a stored login needs
+        // protection. A stale client may omit even a single slot's metadata.
+        if request.oauth_credentials.contains_key(&route.slot)
+            || (matches!(route.provider.as_str(), "openai" | "anthropic")
+                && account_oauth_mode(&route.provider, &route.account_key)?)
+        {
             live_oauth.push(route);
         }
     }

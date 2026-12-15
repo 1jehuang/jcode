@@ -15,7 +15,7 @@ use anyhow::{Context, Result};
 use jcode_serverless::auth_proxy::TenantGrantSigner;
 use jcode_serverless::gateway::{
     GatewayHandlers, ServerlessGateway, TurnExecutor, TurnRequest, TurnResult, VaultRouteError,
-    WorkerAttachHandler,
+    WorkerAttachHandler, account_oauth_mode,
 };
 use jcode_serverless::{TenantContext, TenantId};
 use std::net::SocketAddr;
@@ -242,24 +242,6 @@ struct TenantCredential {
     account_id: Option<String>,
     slot: String,
     routing_revision: Option<u64>,
-}
-
-/// The manifest's stable identity is authoritative, including old OAuth
-/// imports that predate expiry/id-token metadata in the vault.
-fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
-    if account_key == format!("{provider}-api") {
-        return Ok(false);
-    }
-    let prefix = if provider == "anthropic" {
-        "claude"
-    } else {
-        "openai"
-    };
-    anyhow::ensure!(
-        account_key == prefix || account_key.starts_with(&format!("{prefix}:")),
-        "unsupported credential identity in vault routing manifest"
-    );
-    Ok(true)
 }
 
 fn initial_auth_rejection(error: &anyhow::Error) -> bool {

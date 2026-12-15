@@ -57,7 +57,7 @@ use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
 pub use usage::meter as meter_worker;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
-pub use vault_routes::LiveVaultRoutes;
+pub use vault_routes::{LiveVaultRoutes, account_oauth_mode};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 /// Lifetime of gateway-minted Auth Proxy grants used while executing a turn.
