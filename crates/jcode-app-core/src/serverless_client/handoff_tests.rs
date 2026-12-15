@@ -2,7 +2,9 @@ use super::*;
 use crate::message::{Message, StreamEvent};
 use crate::provider::Provider;
 use futures::StreamExt;
-use jcode_serverless::gateway::{CLIENT_ENV_HEADER, SUPERSEDE_STALE_TURN_HEADER, TURN_ID_HEADER};
+use jcode_serverless::gateway::{
+    CAPABILITIES_HEADER, CLIENT_ENV_HEADER, SUPERSEDE_STALE_TURN_HEADER, TURN_ID_HEADER,
+};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -16,6 +18,9 @@ fn only_unambiguous_terminal_200_can_authorize_resume() {
         r#"{"handoff":"invalid"}"#.to_owned(),
         json!({"handoff":id,"response":"ambiguous"}).to_string(),
         format!(r#"{{"handoff":"{id}","handoff":"{id}"}}"#),
+        r#"{"response":"first","response":"second"}"#.to_owned(),
+        r#"{"response":"ok","handoff":null}"#.to_owned(),
+        r#"["response",null]"#.to_owned(),
         "{}".to_owned(),
     ] {
         assert!(TurnOutcome::parse(StatusCode::OK, &body).is_err());
@@ -50,6 +55,146 @@ fn header<'a>(headers: &'a str, name: &str) -> &'a str {
 
 async fn reply(socket: &mut BufReader<TcpStream>, mime: &str, body: &str) {
     socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+}
+
+/// Read the full request before simulating loss. A second POST would hang
+/// this test because only the first connection receives a response.
+async fn after_submission(response: &[u8]) -> Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let server = async {
+        let (mut socket, headers) = next_request(&listener).await;
+        assert!(headers.starts_with("POST /v1/sessions/delivery/turn "));
+        assert_eq!(
+            header(&headers, CAPABILITIES_HEADER),
+            "turns.v1,turns.recovery.v1"
+        );
+        let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+        socket.read_exact(&mut body).await.unwrap();
+        socket.get_mut().write_all(response).await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let ((), result) = tokio::join!(
+            server,
+            send_turn(&gateway, "delivery", "grant", "anthropic", "hello")
+        );
+        result
+    })
+    .await
+    .expect("unexpected second turn submission")
+}
+
+async fn sse(body: &str) -> Result<String> {
+    after_submission(format!("HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream; charset=utf-8\r\nConnection: close\r\n\r\n{body}").as_bytes()).await
+}
+
+fn assert_unknown(error: anyhow::Error) {
+    assert!(
+        error
+            .to_string()
+            .starts_with("hosted turn outcome unknown:"),
+        "{error:#}"
+    );
+    assert!(!is_missing_vault_account(&error));
+    assert!(
+        crate::network_retry::classify_network_interruption(error.as_ref()).is_none(),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn only_connection_failure_before_submission_is_recoverable() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let error = send_turn(&gateway, "not-sent", "grant", "anthropic", "hello")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with("failed to connect to"));
+    assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_some());
+
+    for response in [
+        b"".as_slice(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 512\r\n\r\n{\"response\":\"incomplete\"}",
+        b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 512\r\n\r\nretry after 5 seconds",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"response\":\"\xff\"}",
+        b"HTTP/1.1 202 Accepted\r\nConnection: close\r\n\r\n{\"response\":\"pending\"}",
+        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /duplicate\r\nContent-Length: 0\r\n\r\n",
+    ] {
+        assert_unknown(after_submission(response).await.unwrap_err());
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_unterminated_sse_cannot_authorize_recovery() {
+    let end = json!({"type":"end", "status":"200 OK", "body":r#"{"response":"done"}"#});
+    assert_eq!(
+        sse(&format!(": keepalive\r\n\r\ndata: {end}\r\n\r\n"))
+            .await
+            .unwrap(),
+        "done"
+    );
+    for frame in [
+        format!("data: {end}\n"),
+        format!("data: {end}\ndata: {end}\n\n"),
+        format!("data: {{broken\n\ndata: {end}\n\n"),
+        "data: {\"type\":\"end\",\"status\":\"429 Too Many Requests\"}\n\n".into(),
+        "data: {\"type\":\"end\",\"body\":\"connection reset by peer\"}\n\n".into(),
+        "data: {\"type\":\"end\",\"status\":\"200 OK\",\"status\":\"429\",\"body\":\"rate limited\"}\n\n".into(),
+        "data: {\"type\":\"end\",\"status\":\"+429\",\"body\":\"rate limited\"}\n\n".into(),
+        "data: {\"type\":\"progress\",\"text\":\"hello\"}\n\n".into(),
+    ] {
+        assert_unknown(sse(&frame).await.unwrap_err());
+    }
+}
+
+#[tokio::test]
+async fn late_vault_conflict_cannot_replay_earlier_tools() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let end = json!({"type":"end", "status":"409 Conflict", "body":"turn execution or persistence failed: selected serverless account is not in the uploaded vault"});
+    let tool = json!({"type":"progress", "events":[{"kind":"tool_exec","id":"t"}]});
+    assert_unknown(
+        sse(&format!("data: {tool}\n\ndata: {end}\n\n"))
+            .await
+            .unwrap_err(),
+    );
+    let setup = json!({"type":"progress", "events":[{"kind":"todos","payload":"{}"}]});
+    assert!(is_missing_vault_account(
+        &sse(&format!("data: {setup}\n\ndata: {end}\n\n"))
+            .await
+            .unwrap_err()
+    ));
+}
+
+#[test]
+fn legacy_worker_loss_is_unsafe_even_before_visible_progress() {
+    let (prompt, context) = conversation::prepare_turn(&[Message::user("hello")], "").unwrap();
+    let mut request = TurnRequest {
+        provider: "worker".into(),
+        plan_title: None,
+        prompt,
+        context: Some(context),
+    };
+    let failure = |request: &TurnRequest, status, body: &str| {
+        finish(request, status, body.into(), false).err().unwrap()
+    };
+    assert_unknown(failure(
+        &request,
+        StatusCode::BAD_GATEWAY,
+        "turn execution or persistence failed: inference worker disconnected",
+    ));
+    let limited = "turn execution or persistence failed: 429 Too Many Requests";
+    assert!(
+        failure(&request, StatusCode::TOO_MANY_REQUESTS, limited)
+            .to_string()
+            .starts_with("turn failed (429")
+    );
+    request.context.as_mut().unwrap().worker_owns_loop = true;
+    assert_unknown(failure(&request, StatusCode::TOO_MANY_REQUESTS, limited));
+    let admission = failure(&request, StatusCode::TOO_MANY_REQUESTS, "too many turns");
+    assert!(admission.to_string().starts_with("turn failed (429"));
 }
 
 #[tokio::test]
@@ -121,6 +266,10 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             }
             let (mut socket, headers) = next_request(&listener).await;
             assert_eq!(header(&headers, "x-jcode-handoff"), "v1");
+            assert_eq!(
+                header(&headers, CAPABILITIES_HEADER),
+                "turns.v1,turns.recovery.v1"
+            );
             assert_eq!(header(&headers, GRANT_HEADER), "grant");
             let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
             socket.read_exact(&mut body).await.unwrap();

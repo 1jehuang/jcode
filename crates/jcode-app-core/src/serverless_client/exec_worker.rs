@@ -77,9 +77,8 @@ impl ExecutionWorker {
         }
     }
 
-    /// No turn is submitted until the upgrade and local tool registry are ready.
-    /// Failed or dead connections are replaced on the next completion attempt.
-    #[cfg(test)]
+    /// Recheck after a capability probe or account sync. A dead connection
+    /// can still be safely replaced before submitting the request.
     pub(super) async fn ensure_ready(&self, gateway: &str, grant: &str) -> Result<String> {
         self.ensure_ready_inner(gateway, grant, false).await
     }
@@ -469,11 +468,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_attaches_before_turn_and_uses_application_session() {
+    async fn provider_reattaches_after_preflight_disconnect_before_only_turn() {
         use crate::provider::Provider;
         use futures::StreamExt;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
+        let check = Arc::clone(&execution);
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut worker = BufReader::new(stream);
@@ -492,8 +493,35 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut health = BufReader::new(stream);
             assert!(headers(&mut health).await.starts_with("GET /health "));
+            // Hold the preflight response until the initial worker has exited.
+            drop(worker);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !check
+                    .state
+                    .lock()
+                    .unwrap()
+                    .worker
+                    .as_ref()
+                    .unwrap()
+                    .0
+                    .is_finished()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            drop(check);
             let body = r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#;
             health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut worker = BufReader::new(stream);
+            assert!(
+                headers(&mut worker)
+                    .await
+                    .starts_with("POST /v1/sessions/mobile_session/worker ")
+            );
+            worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut turn = BufReader::new(stream);
             assert!(
@@ -516,7 +544,7 @@ mod tests {
             )),
             served_account: Default::default(),
             interrupts: Default::default(),
-            execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
+            execution,
         };
         provider.set_session_id("mobile_session");
         assert!(provider.owns_agent_loop());

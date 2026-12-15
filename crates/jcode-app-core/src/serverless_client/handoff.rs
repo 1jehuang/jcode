@@ -28,29 +28,85 @@ impl TurnOutcome {
         struct Handoff {
             handoff: String,
         }
+        #[derive(serde::Deserialize)]
+        struct Finished {
+            response: String,
+            served_account: Option<String>,
+        }
+        anyhow::ensure!(
+            status == StatusCode::OK,
+            "hosted turn outcome unknown: unexpected turn response status"
+        );
+        // Deserialize the original bytes into the chosen shape to catch
+        // duplicate fields, which a Value alone would silently overwrite.
         let value: serde_json::Value = serde_json::from_str(body)
             .context("hosted turn outcome unknown: unreadable turn response")?;
-        if status == StatusCode::OK
-            && value.get("handoff").is_some()
-            && let Ok(Handoff { handoff }) = serde_json::from_str(body)
-        {
+        anyhow::ensure!(
+            value.is_object(),
+            "hosted turn outcome unknown: malformed turn response"
+        );
+        if value.get("handoff").is_some() {
+            let Handoff { handoff } = serde_json::from_str(body)
+                .context("hosted turn outcome unknown: ambiguous handoff")?;
             anyhow::ensure!(
                 uuid::Uuid::parse_str(&handoff).is_ok() && handoff.len() == 36,
                 "hosted turn outcome unknown: invalid handoff token"
             );
             return Ok(Self::Handoff(handoff));
         }
-        anyhow::ensure!(
-            value.get("handoff").is_none(),
-            "hosted turn outcome unknown: ambiguous handoff"
-        );
-        let response = value["response"]
-            .as_str()
-            .context("hosted turn outcome unknown: missing turn response")?;
-        Ok(Self::Finished(
-            response.to_owned(),
-            value["served_account"].as_str().map(str::to_owned),
-        ))
+        let Finished {
+            response,
+            served_account,
+        } = serde_json::from_str(body)
+            .context("hosted turn outcome unknown: unreadable turn response")?;
+        Ok(Self::Finished(response, served_account))
+    }
+}
+
+/// Legacy gateways can report an otherwise recoverable rejection on a later
+/// inference, after earlier rounds have already run tools. Do not replay the
+/// original turn, but preserve more specific stop reasons from newer gateways.
+fn prevent_replay(error: anyhow::Error, reason: &'static str) -> anyhow::Error {
+    if crate::network_retry::hosted_turn_stop(&error.to_string()).is_some() {
+        error
+    } else {
+        error.context(format!("hosted turn outcome unknown: {reason}"))
+    }
+}
+
+fn finish(
+    request: &TurnRequest,
+    status: StatusCode,
+    body: String,
+    observed: bool,
+) -> Result<TurnOutcome> {
+    anyhow::ensure!(
+        status == StatusCode::OK || status.is_client_error() || status.is_server_error(),
+        "hosted turn outcome unknown: unexpected turn response status"
+    );
+    // Older runtimes did not label reverse-channel failures. Agent-native
+    // workers can also execute tools before the first progress event arrives.
+    let worker_uncertain = request.provider == "worker"
+        && !status.is_success()
+        && body
+            .trim()
+            .strip_prefix("turn execution or persistence failed: ")
+            .is_some_and(|reason| {
+                request
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| context.worker_owns_loop)
+                    || reason.contains("inference worker disconnected")
+                    || reason.contains("inference writer disconnected")
+                    || reason.contains("no attached inference worker for session")
+            });
+    let result = turn_outcome(status, body);
+    if worker_uncertain {
+        result.map_err(|err| prevent_replay(err, "worker failed during turn execution"))
+    } else if observed {
+        result.map_err(|err| prevent_replay(err, "gateway failed after turn progress"))
+    } else {
+        result
     }
 }
 
@@ -98,7 +154,7 @@ pub(super) async fn submit(
         // In particular, a failed resume must not trigger the fresh-turn
         // missing-vault-account retry in ServerlessGatewayProvider::complete.
         let outcome = if resume.is_some() {
-            result.context("hosted turn outcome unknown: continuation failed")?
+            result.map_err(|err| prevent_replay(err, "continuation failed"))?
         } else {
             result?
         };
@@ -106,6 +162,7 @@ pub(super) async fn submit(
             TurnOutcome::Finished(reply, account) => return Ok((reply, account)),
             TurnOutcome::Handoff(token) => {
                 let native = native.context("hosted turn outcome unknown: unsolicited handoff")?;
+                turn.check_cancelled()?;
                 anyhow::ensure!(
                     tokens.insert(token.clone()),
                     "hosted turn outcome unknown: repeated handoff"
@@ -144,6 +201,17 @@ struct Submission<'a> {
 }
 
 impl Submission<'_> {
+    fn check_cancelled(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.cancel.cancelled()
+                && !crate::turn_cancel_registry::active_turn_signals(self.session_id)
+                    .iter()
+                    .any(|signal| signal.is_set()),
+            "turn cancelled before remote submission"
+        );
+        Ok(())
+    }
+
     async fn attempt(&self, resume: Option<&str>) -> Result<TurnOutcome> {
         // Never reuse a connection to a draining gateway. A dedicated path
         // prevents older servers ignoring the token and replaying /turn.
@@ -160,6 +228,10 @@ impl Submission<'_> {
             .header("x-jcode-client-os", std::env::consts::OS)
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
+            .header(
+                jcode_serverless::gateway::CAPABILITIES_HEADER,
+                "turns.v1,turns.recovery.v1",
+            )
             .header(GRANT_HEADER, self.grant);
         if self.native.is_some() {
             post = post.header("x-jcode-handoff", "v1");
@@ -173,13 +245,24 @@ impl Submission<'_> {
                 if self.supersede_stale { "1" } else { "0" },
             );
         }
-        anyhow::ensure!(
-            !self.cancel.cancelled()
-                && !crate::turn_cancel_registry::active_turn_signals(self.session_id)
-                    .iter()
-                    .any(|signal| signal.is_set()),
-            "turn cancelled before remote submission"
-        );
+        self.check_cancelled()?;
+        if resume.is_none()
+            && let Some(native) = self.native
+        {
+            // Health checks and vault repair can outlive the worker attached
+            // by complete(). Only reconnect before delivery, to the same workspace.
+            let worker = native.execution;
+            anyhow::ensure!(
+                worker.generation() == native.generation,
+                "execution workspace changed before turn submission"
+            );
+            let sid = worker.ensure_ready(self.gateway_url, self.grant).await?;
+            anyhow::ensure!(
+                sid == self.session_id && worker.generation() == native.generation,
+                "execution workspace changed before turn submission"
+            );
+            self.check_cancelled()?;
+        }
         // Interleaves must outlive the POST headers, including the SSE body.
         let response = self.receive(&client, post, &url);
         tokio::pin!(response);
@@ -200,6 +283,7 @@ impl Submission<'_> {
         url: &str,
     ) -> Result<TurnOutcome> {
         let progress = self.native.map(|turn| turn.progress);
+        let mut observed = false;
         let send = post.json(&self.request).send();
         tokio::pin!(send);
         let resp = if let Some(progress) = progress {
@@ -210,6 +294,7 @@ impl Submission<'_> {
                 self.grant,
                 self.turn_id,
                 progress,
+                &mut observed,
             );
             tokio::select! {
                 resp = &mut send => resp,
@@ -219,7 +304,7 @@ impl Submission<'_> {
             send.await
         }
         .map_err(|error| {
-            if error.is_connect() {
+            if error.is_connect() && !observed {
                 anyhow::Error::new(error).context(format!("failed to connect to {url}"))
             } else {
                 anyhow::Error::new(error)
@@ -227,25 +312,27 @@ impl Submission<'_> {
             }
         })?;
         let status = resp.status();
-        if status == StatusCode::OK
+        let (status, body) = if status == StatusCode::OK
             && resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
-                .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"))
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.split(';').next())
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
         {
-            let (status, body) = read_turn_events(resp, progress).await?;
-            return turn_outcome(status, body);
-        }
-        let body = if status.is_success() {
-            resp.text()
-                .await
-                .context("hosted turn outcome unknown: unreadable turn response")?
+            read_turn_events(resp, progress, &mut observed).await?
         } else {
-            resp.text()
+            // An incomplete error body is no more conclusive than an incomplete
+            // success. reqwest's text() also silently replaces invalid UTF-8.
+            let bytes = resp
+                .bytes()
                 .await
-                .unwrap_or_else(|error| format!("<could not read error response: {error}>"))
+                .context("hosted turn outcome unknown: unreadable turn response")?;
+            let body = std::str::from_utf8(&bytes)
+                .context("hosted turn outcome unknown: invalid turn response encoding")?;
+            (status, body.to_owned())
         };
-        turn_outcome(status, body)
+        finish(&self.request, status, body, observed)
     }
 }
 
