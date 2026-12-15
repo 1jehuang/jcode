@@ -104,7 +104,7 @@ pub(super) fn push_future_directions(
         .iter()
         .map(|d| d.relevance.as_str().width())
         .max()
-        .unwrap_or_default();
+        .unwrap_or(0);
     let compact = inner_width < column + 12;
     for direction in directions {
         // Status and relevance are independent: a necessary item can be

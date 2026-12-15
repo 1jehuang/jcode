@@ -545,10 +545,7 @@ impl App {
                     .get("final_response_todo_fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
-                related_review: value
-                    .get("related_review")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_default(),
+                related_review: reload_input::restore_related_review(&value),
                 peer_poke_fingerprint: value
                     .get("peer_poke_fingerprint")
                     .and_then(|v| v.as_str())

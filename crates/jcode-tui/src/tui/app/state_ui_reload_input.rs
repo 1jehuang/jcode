@@ -2,6 +2,18 @@
 
 use super::*;
 
+pub(super) fn restore_related_review(
+    input: &serde_json::Value,
+) -> crate::todo::directions::RelatedReview {
+    let Some(review) = input.get("related_review") else {
+        return Default::default();
+    };
+    serde_json::from_value(review.clone()).unwrap_or_else(|error| {
+        crate::logging::warn(&format!("Cannot restore todo review state: {error}"));
+        Default::default()
+    })
+}
+
 impl App {
     pub(in super::super) fn save_input_for_reload(&self, session_id: &str) {
         let resume_prompt = self.rate_limit_pending_message.as_ref().filter(|pending| {
