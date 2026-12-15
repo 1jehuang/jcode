@@ -160,6 +160,78 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
 }
 
 #[tokio::test]
+async fn foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict() -> Result<()> {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use tokio::io::{AsyncBufReadExt, BufReader, duplex, split};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let storage = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let tenant = TenantId::remote("foreground-test")?;
+    let signer = TenantGrantSigner::new(SecretString::new("foreground-test-key"));
+    let grant = signer.issue(&tenant, "anthropic", 60);
+    let provider = Arc::new(WriteToolProvider {
+        calls: AtomicUsize::new(0),
+    });
+    let model = provider.clone();
+    let gateway = start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.path().into(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        Arc::new(move |_, _| Ok(model.clone())),
+    )
+    .await?;
+    let scoped = scoped_session_id(&tenant, "foreground");
+    let (local, peer) = duplex(8192);
+    let (reader, writer) = split(local);
+    remote_exec::attach_session_worker_stream(
+        &scoped,
+        reader,
+        writer,
+        Some(workspace.path().into()),
+    )
+    .await;
+    let marker = workspace.path().join("marker.txt");
+    let run = async {
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let post = client
+            .post(format!(
+                "http://{}/v1/sessions/foreground/turn",
+                gateway.addr()
+            ))
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, grant.expose())
+            .json(&serde_json::json!({"prompt":"write once", "provider":"anthropic"}))
+            .send();
+        let worker = async {
+            let mut line = String::new();
+            let mut socket = BufReader::new(peer);
+            socket.read_line(&mut line).await?;
+            let frame: serde_json::Value = serde_json::from_str(&line)?;
+            assert_eq!(frame["name"], "write");
+            // Simulate the worker exiting after a successful side effect but
+            // before sending its receipt. The gateway cannot know it succeeded.
+            std::fs::write(&marker, frame["input"]["content"].as_str().unwrap())?;
+            drop(socket);
+            Ok::<_, anyhow::Error>(())
+        };
+        let (response, dispatched) = tokio::join!(post, worker);
+        dispatched?;
+        let response = response?;
+        assert_eq!(response.status(), 409);
+        assert_eq!(turn_stop(&response.text().await?), Some(TurnStop::Unknown));
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_to_string(&marker)?,
+            "hello from reverse worker"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), run).await;
+    remote_exec::unregister_session_worker(&scoped).await;
+    result?
+}
+
+#[tokio::test]
 async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated() {
     let storage_dir = tempfile::tempdir().unwrap();
     let ws_a = tempfile::tempdir().unwrap();

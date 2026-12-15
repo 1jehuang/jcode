@@ -73,6 +73,10 @@ const ROUTED: &[&str] = &["bash", "read", "write", "edit", "apply_patch", "agent
 /// Longest foreground command the worker runs before `bash` promotes it into
 /// the worker's own background manager, where the runtime cannot follow.
 const BACKGROUND_COMMAND_TIMEOUT_MS: u64 = 600_000;
+/// Include delivery time in both the caller's deadline and the reverse worker's
+/// grace period for returning already accepted calls on a retiring connection.
+const TOOL_REPLY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS + 30_000);
 
 /// Set in the worker process so it executes locally instead of re-routing.
 static WORKER_MODE: AtomicBool = AtomicBool::new(false);
@@ -725,8 +729,7 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
     })?;
     // A submitted call may already have changed the workspace. Neither a
     // disconnect nor a late reply authorizes the next inference to repeat it.
-    let limit = std::time::Duration::from_millis(BACKGROUND_COMMAND_TIMEOUT_MS + 30_000);
-    let frame = request.recv(limit).await.map_err(|err| {
+    let frame = request.recv(TOOL_REPLY_TIMEOUT).await.map_err(|err| {
         anyhow::Error::new(UnknownToolOutcome::new(format!(
             "{err}.{}",
             env_hint(&ctx.session_id)
@@ -832,6 +835,7 @@ mod worker;
 mod worker_callbacks;
 #[cfg(test)]
 use worker::*;
+pub(crate) use worker::{WorkerLifecycle, connect_worker_to_gateway_controlled};
 pub use worker::{
     connect_worker_to_gateway, connect_worker_to_gateway_ready, run_worker, run_worker_stdio,
 };

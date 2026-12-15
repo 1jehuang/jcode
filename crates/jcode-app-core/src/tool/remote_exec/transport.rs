@@ -3,7 +3,6 @@
 //! routed to the currently selected worker or to a different kind of RPC.
 use super::*;
 use std::collections::HashSet;
-use std::sync::Weak;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
@@ -115,7 +114,9 @@ pub(super) struct Client {
 
 pub(super) struct Request {
     pub(super) id: u64,
-    client: Weak<Client>,
+    // Replacing the dispatch slot must not drop the issuing socket while a
+    // returned stream still owns a request. The I/O pump holds only a Weak.
+    client: Arc<Client>,
     pub(super) closed: CancellationToken,
     replies: mpsc::UnboundedReceiver<Frame>,
 }
@@ -150,7 +151,7 @@ impl Client {
         );
         Ok(Request {
             id,
-            client: Arc::downgrade(self),
+            client: Arc::clone(self),
             closed,
             replies: rx,
         })
@@ -202,10 +203,7 @@ impl Request {
         content: String,
         is_error: bool,
     ) -> Result<()> {
-        let client = self
-            .client
-            .upgrade()
-            .context("inference worker disconnected")?;
+        let client = &self.client;
         let pending = client.lock();
         anyhow::ensure!(
             pending
@@ -234,9 +232,7 @@ impl Request {
 
 impl Drop for Request {
     fn drop(&mut self) {
-        let Some(client) = self.client.upgrade() else {
-            return;
-        };
+        let client = &self.client;
         let mut pending = client.lock();
         if pending.active.remove(&self.id).is_some() {
             pending.cancelled.insert(self.id);

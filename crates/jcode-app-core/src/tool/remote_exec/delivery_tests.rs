@@ -227,6 +227,50 @@ async fn open(
 }
 
 #[tokio::test]
+async fn replacing_the_dispatch_slot_preserves_the_original_callback_socket() {
+    let session = "transport::rotating-callback";
+    let (_, mut original) = attach(session).await;
+    let slot = Callbacks::new(false, true);
+    let (id, mut stream) = open(session, &mut original, &slot).await;
+    send(&mut original, callback(id)).await;
+    assert!(matches!(
+        timeout(LIMIT, stream.next()).await.unwrap(),
+        Some(Ok(StreamEvent::NativeToolCall { .. }))
+    ));
+    // No Arc other than the pending request keeps the original Client alive.
+    let (replacement, mut next) = attach(session).await;
+    slot.sender()
+        .unwrap()
+        .send(NativeToolResult::success("same-id".into(), "first".into()))
+        .await
+        .unwrap();
+    let finish = tokio::spawn(async move { stream.next().await });
+    assert!(
+        matches!(read(&mut original).await, Frame::InferReceipt {id: reply, content, ..} if reply == id && content == "first")
+    );
+    send(&mut original, Frame::InferEnd { id, error: None }).await;
+    assert!(timeout(LIMIT, finish).await.unwrap().unwrap().is_none());
+    assert!(
+        timeout(LIMIT, transport::read_frame(&mut original))
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    let mut request = replacement.submit(hook(1)).unwrap();
+    assert!(matches!(
+        read(&mut next).await,
+        Frame::RunHook { id: 1, .. }
+    ));
+    send(&mut next, hook_result(1)).await;
+    assert!(matches!(
+        request.recv(LIMIT).await.unwrap(),
+        Frame::HookResult { id: 1, .. }
+    ));
+    unregister_session_worker(session).await;
+}
+
+#[tokio::test]
 async fn identical_callback_ids_on_two_inferences_do_not_cross_or_outlive_the_socket() {
     let session = "transport::callback-routing";
     let (client, mut peer) = attach(session).await;

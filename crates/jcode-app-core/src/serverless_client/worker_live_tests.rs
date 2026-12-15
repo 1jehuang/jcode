@@ -5,6 +5,10 @@ use crate::message::{Message, StreamEvent, ToolDefinition};
 use crate::provider::{EventStream, Provider};
 use futures::StreamExt;
 
+#[cfg(unix)]
+#[path = "worker_live_tests/background_receipts.rs"]
+mod background_receipts;
+
 struct LaneProvider {
     child: bool,
     release: tokio::sync::watch::Receiver<u8>,
@@ -48,16 +52,51 @@ impl Provider for LaneProvider {
     }
 }
 
+async fn live_worker(
+    session: &str,
+    storage: &std::path::Path,
+    workspace: &std::path::Path,
+    model: Arc<dyn Provider>,
+) -> Result<(ServerlessGateway, Arc<dyn Provider>, String)> {
+    let signer = TenantGrantSigner::new(SecretString::new("worker-test"));
+    let tenant = TenantId::remote("worker-test")?;
+    let grant = signer.issue(&tenant, "anthropic", 60);
+    let scoped = crate::serverless_runtime::scoped_session_id(&tenant, session);
+    let gateway = crate::serverless_runtime::start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        Arc::new(move |_, _| Ok(model.clone())),
+    )
+    .await?;
+    let provider = ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: format!("http://{}", gateway.addr()),
+        grant: grant.expose().to_owned(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
+        execution: exec_worker::ExecutionWorker::new(workspace.to_owned()),
+        served_account: Default::default(),
+        interrupts: Default::default(),
+    };
+    provider.set_session_id(session);
+    Ok((gateway, Arc::new(provider), scoped))
+}
+
 #[tokio::test]
 async fn gateway_lane_status_reaches_relay_during_a_quiet_coordinator_turn() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let storage = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
-    let signer = TenantGrantSigner::new(SecretString::new("worker-test"));
-    let tenant = TenantId::remote("worker-test")?;
-    let grant = signer.issue(&tenant, "anthropic", 60);
     let session = "live-worker";
-    let scoped = crate::serverless_runtime::scoped_session_id(&tenant, session);
+    let (release, rx) = tokio::sync::watch::channel(0);
+    let model = Arc::new(LaneProvider {
+        child: false,
+        release: rx,
+    });
+    let (_gateway, provider, scoped) =
+        live_worker(session, storage.path(), workspace.path(), model).await?;
     crate::todo::save_todos(
         &scoped,
         &[crate::todo::TodoItem {
@@ -71,31 +110,6 @@ async fn gateway_lane_status_reaches_relay_during_a_quiet_coordinator_turn() -> 
             ..Default::default()
         }],
     )?;
-    let (release, rx) = tokio::sync::watch::channel(0);
-    let gateway = crate::serverless_runtime::start_agent_gateway(
-        "127.0.0.1:0".parse()?,
-        storage.path().to_owned(),
-        "http://127.0.0.1:1".into(),
-        signer,
-        Arc::new(move |_, _| {
-            Ok(Arc::new(LaneProvider {
-                child: false,
-                release: rx.clone(),
-            }))
-        }),
-    )
-    .await?;
-    let provider = ServerlessGatewayProvider {
-        inference: None,
-        gateway_url: format!("http://{}", gateway.addr()),
-        grant: grant.expose().to_owned(),
-        grant_lifecycle: None,
-        selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
-        execution: exec_worker::ExecutionWorker::new(workspace.path().to_owned()),
-        served_account: Default::default(),
-        interrupts: Default::default(),
-    };
-    provider.set_session_id(session);
     let mut stream = provider
         .complete(&[Message::user("start")], &[], "", None)
         .await?;

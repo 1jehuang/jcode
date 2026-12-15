@@ -12,6 +12,71 @@ use tokio::sync::{Mutex, OwnedRwLockWriteGuard};
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_REPORT_BYTES: u64 = 64 * 1024;
 
+/// An idle exec cannot have interrupted a turn. In particular a failed request
+/// can leave an ordinary user message at the tail with the draft back in the
+/// terminal. Inferring a crash from that tail would silently resubmit it.
+/// Capture ownership before startup prunes the old image's presence markers.
+struct IdleCheckpoint {
+    sessions: std::collections::HashSet<String>,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+static IDLE_CHECKPOINT: std::sync::OnceLock<IdleCheckpoint> = std::sync::OnceLock::new();
+
+impl IdleCheckpoint {
+    fn capture(
+        state: &super::ReloadState,
+        sessions: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<Self> {
+        // The runtime-dir marker is shared by unrelated daemons. A packaged
+        // exec preserves its PID and writes Starting before replacing itself.
+        if state.pid != std::process::id()
+            || state.phase != super::ReloadPhase::Starting
+            || state.hash != "packaged"
+            || !state.request_id.starts_with("packaged_upgrade_")
+        {
+            return None;
+        }
+        let Ok(at) = state.timestamp.parse::<chrono::DateTime<chrono::Utc>>() else {
+            crate::logging::warn("Ignoring an idle upgrade checkpoint with an invalid timestamp");
+            return None;
+        };
+        if !(chrono::Duration::zero()..=chrono::Duration::seconds(60)).contains(&(now - at)) {
+            return None;
+        }
+        Some(Self {
+            sessions: sessions.iter().cloned().collect(),
+            at,
+        })
+    }
+
+    fn covers(&self, session_id: &str, timestamp: Option<chrono::DateTime<chrono::Utc>>) -> bool {
+        timestamp.is_some_and(|sent| sent <= self.at) && self.sessions.contains(session_id)
+    }
+}
+
+pub(super) fn prewarm_owned_sessions() {
+    let owned = crate::session::prewarm::sessions_owned_by(std::process::id());
+    if !owned.is_empty()
+        && let Some(state) = super::ReloadState::load()
+        && let Some(checkpoint) = IdleCheckpoint::capture(&state, &owned, chrono::Utc::now())
+        && IDLE_CHECKPOINT.set(checkpoint).is_err()
+    {
+        crate::logging::warn("Keeping the original idle upgrade checkpoint on duplicate prewarm");
+    }
+    crate::session::prewarm::spawn_prewarm(owned);
+}
+
+pub(super) fn checkpointed_user_tail(
+    session_id: &str,
+    message: &crate::session::StoredMessage,
+) -> bool {
+    IDLE_CHECKPOINT
+        .get()
+        .is_some_and(|snapshot| snapshot.covers(session_id, message.timestamp))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FileIdentity {
     len: u64,
