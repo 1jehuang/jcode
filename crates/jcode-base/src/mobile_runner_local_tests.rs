@@ -255,14 +255,24 @@ async fn failed_delivery_is_reported_instead_of_dropped() {
 }
 
 #[tokio::test]
-async fn photo_validation_and_unsupported_host_fail_explicitly_without_text_delivery() {
-    for (data, expected) in [
-        ("aGk=", "does not support photo messages"),
-        ("bad base64", "invalid image base64"),
+async fn attachment_validation_and_unsupported_host_fail_explicitly_without_text_delivery() {
+    for (media_type, data, expected) in [
+        (
+            "image/png",
+            "aGk=",
+            "does not support photo or video messages",
+        ),
+        ("image/png", "bad base64", "invalid image base64"),
+        ("video/mp4", "aGk=", "Invalid video"),
+        (
+            "video/webm",
+            "GkXfow==",
+            "does not support photo or video messages",
+        ),
     ] {
         let mut command = message("session_a", "look at this");
         command["command"]["images"] =
-            serde_json::json!([{ "media_type":"image/png", "data":data }]);
+            serde_json::json!([{ "media_type":media_type, "data":data }]);
         let (base, server) = api(vec![(200, command), (200, serde_json::json!({}))]).await;
         let host = FakeHost {
             live: vec![live("session_a", false)],

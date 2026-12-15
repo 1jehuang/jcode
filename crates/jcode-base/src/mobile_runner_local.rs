@@ -40,7 +40,7 @@ pub trait LocalSessionHost: Send + Sync + 'static {
     /// Hand `text` to a live session as a user message. Returns once the
     /// message was accepted (turn started or queued), not when the turn ends.
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>>;
-    /// Deliver validated SDK image tuples without silently discarding attachments.
+    /// Deliver validated SDK media tuples without silently discarding attachments.
     fn deliver_images<'a>(
         &'a self,
         session_id: &'a str,
@@ -50,7 +50,7 @@ pub trait LocalSessionHost: Send + Sync + 'static {
         Box::pin(async move {
             anyhow::ensure!(
                 images.is_empty(),
-                "this computer does not support photo messages"
+                "this computer does not support photo or video messages"
             );
             self.deliver(session_id, text).await
         })
