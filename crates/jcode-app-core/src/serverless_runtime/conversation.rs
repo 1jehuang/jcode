@@ -231,6 +231,7 @@ pub(super) async fn execute(
     // Relay display events (text, reasoning, tools) to the live progress so the
     // submitting client renders the remote loop like a local turn.
     let report = jcode_serverless::gateway::live_event_reporter();
+    let preview = jcode_serverless::gateway::live_video_preview_reporter();
     let report_workers = jcode_serverless::gateway::live_worker_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
@@ -272,6 +273,12 @@ pub(super) async fn execute(
                 _ = tick.tick(), if active => active = sample_workers(),
                 event = rx.recv() => {
                     let Some(event) = event else { break };
+                    if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
+                        && detail == crate::message::video::PREVIEW
+                        && let Some(preview) = &preview
+                    {
+                        preview();
+                    }
                     if let Some(event) = live_event(event) { report(event); }
                 }
                 change = changes.recv() => match change {

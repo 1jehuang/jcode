@@ -16,12 +16,17 @@ pub(crate) async fn stream_response(
         initial_status_detail,
         tx,
         None,
+        None,
     )
     .await
 }
 
 /// The tenant variant shares the complete native HTTP parser but does not read
 /// saved credentials, account quota state, or persist model/usage caches.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit tenant and turn-local media binding"
+)]
 pub(crate) async fn stream_response_explicit(
     client: Client,
     credentials: Arc<RwLock<CodexCredentials>>,
@@ -30,7 +35,76 @@ pub(crate) async fn stream_response_explicit(
     initial_status_detail: String,
     tx: mpsc::Sender<Result<StreamEvent>>,
     tenant_endpoint: Option<&str>,
+    video: Option<&video::Turn>,
 ) -> Result<(), OpenAIStreamFailure> {
+    let mut current = std::borrow::Cow::Borrowed(request);
+    let mut detail = initial_status_detail;
+    let mut exchange = video
+        .filter(|v| !v.preview)
+        .map(|_| video::Exchange::default());
+    if let Some(turn) = video.filter(|v| v.preview) {
+        emit_status_detail(&tx, video::PREVIEW).await;
+        let Some(rendered) = while_consumer_open(&tx, turn.render_preview(current.to_mut())).await
+        else {
+            return Ok(());
+        };
+        rendered?;
+        detail = video::PREVIEW.to_owned();
+    }
+    loop {
+        let mut round = Round {
+            tenant_endpoint,
+            video: exchange.as_mut(),
+            rejected_clock: false,
+        };
+        stream_one(
+            client.clone(),
+            Arc::clone(&credentials),
+            account_label.clone(),
+            &current,
+            detail,
+            tx.clone(),
+            &mut round,
+        )
+        .await?;
+        if round.rejected_clock {
+            current = std::borrow::Cow::Owned(persistent_reasoning::without_clock(&current));
+            detail = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.".into();
+            continue;
+        }
+        let (Some(turn), Some(state)) = (video, exchange.as_mut()) else {
+            break;
+        };
+        if state.pending.is_none() || tx.is_closed() {
+            break;
+        }
+        emit_status_detail(&tx, "Reading video on the submitting client").await;
+        let Some(result) = while_consumer_open(&tx, state.append(turn, current.to_mut())).await
+        else {
+            break;
+        };
+        result?;
+        detail = "Continuing OpenAI video analysis".into();
+    }
+    Ok(())
+}
+
+struct Round<'a> {
+    tenant_endpoint: Option<&'a str>,
+    video: Option<&'a mut video::Exchange>,
+    rejected_clock: bool,
+}
+
+async fn stream_one(
+    client: Client,
+    credentials: Arc<RwLock<CodexCredentials>>,
+    account_label: Option<String>,
+    request: &Value,
+    initial_status_detail: String,
+    tx: mpsc::Sender<Result<StreamEvent>>,
+    round: &mut Round<'_>,
+) -> Result<(), OpenAIStreamFailure> {
+    let tenant_endpoint = round.tenant_endpoint;
     let tenant = tenant_endpoint.is_some();
     use jcode_message_types::ConnectionPhase;
     let requested_tier = request
@@ -78,6 +152,11 @@ pub(crate) async fn stream_response_explicit(
     }
     let mut usage_recorder = (!tenant).then(|| OAuthUsageRecorder::capture(&creds, request));
     let is_chatgpt_mode = !creds.refresh_token.is_empty() || creds.id_token.is_some();
+    if is_chatgpt_mode && round.video.is_some() {
+        return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
+            "OpenAI account mode changed during a video read. Retry the request."
+        )));
+    }
     let catalog_scope = if tenant {
         String::new()
     } else {
@@ -217,19 +296,8 @@ pub(crate) async fn stream_response_explicit(
             })
         {
             // Removing both forms of Persistent makes this strictly one-shot.
-            let fallback = persistent_reasoning::without_clock(request);
-            let notice = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.";
-            jcode_base::logging::warn(notice);
-            return Box::pin(stream_response_explicit(
-                client,
-                credentials,
-                account_label,
-                &fallback,
-                notice.into(),
-                tx,
-                tenant_endpoint,
-            ))
-            .await;
+            round.rejected_clock = true;
+            return Ok(());
         }
 
         if !tenant
@@ -330,6 +398,9 @@ pub(crate) async fn stream_response_explicit(
     // Stream the response
     let mut stream = OpenAIResponsesStream::new(response.bytes_stream())
         .with_persistent_reasoning(persistent_reasoning::enabled(request));
+    if round.video.is_some() {
+        stream.capture_output();
+    }
     let mut saw_message_end = false;
     let mut progress = StreamProgress::new();
 
@@ -438,6 +509,13 @@ pub(crate) async fn stream_response_explicit(
                 }
                 if let Some(recorder) = &mut usage_recorder {
                     recorder.observe(&event).await;
+                }
+                if let Some(exchange) = round.video.as_deref_mut() {
+                    exchange.observe(&mut event);
+                    if saw_message_end && exchange.needs_read(stream.take_completed_output()) {
+                        // Internal continuation, not the end of the agent's turn.
+                        break;
+                    }
                 }
                 if tx.send(Ok(event)).await.is_err() {
                     // Receiver dropped, stop streaming

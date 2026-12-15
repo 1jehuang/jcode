@@ -883,7 +883,7 @@ impl JcodeClient {
         })
     }
 
-    /// Send a user message.
+    /// Send a user message with optional images or videos (see [`RunOptions::images`]).
     ///
     /// The harness does not reply to `send_message` at the request level: it
     /// acknowledges by emitting `message_accepted` once the agent has the
@@ -951,7 +951,7 @@ impl JcodeClient {
         self.soft_interrupt_with_images(session_id, content, Vec::new(), urgent)
     }
 
-    /// Inject text and image attachments at the next safe point without cancelling.
+    /// Inject text and image or video attachments at the next safe point without cancelling.
     pub fn soft_interrupt_with_images(
         &self,
         session_id: &str,
@@ -1544,7 +1544,7 @@ impl JcodeClient {
         self.send_message(
             session_id,
             content,
-            options.images.clone(),
+            options.images,
             Some(Duration::from_secs(10)),
         )?;
         let mut result = TurnResult::default();

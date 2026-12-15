@@ -235,6 +235,53 @@ fn a_filtered_subscription_only_sees_its_own_session() {
     }
 }
 
+#[test]
+fn run_sends_mixed_image_and_video_attachments() {
+    let (sent, received) = channel();
+    let client = fake_harness(move |frame, writer| {
+        let ApiRequest::SendMessage {
+            session_id, images, ..
+        } = &frame.request
+        else {
+            panic!("expected a message");
+        };
+        sent.send(images.clone()).unwrap();
+        push(
+            ApiEvent::MessageAccepted {
+                session_id: session_id.clone(),
+            },
+            writer,
+        );
+        push(
+            ApiEvent::TurnDone {
+                session_id: session_id.clone(),
+                success: None,
+                stop_reason: None,
+                pending_soft_interrupts: None,
+            },
+            writer,
+        );
+    });
+    let images = vec![
+        ("image/png".into(), "aW1hZ2U=".into()),
+        ("video/webm".into(), "GkXfow==".into()),
+    ];
+    client
+        .run(
+            "s1",
+            "Compare",
+            jcode_sdk::RunOptions {
+                images: images.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(5)).unwrap(),
+        images
+    );
+}
+
 /// `run` collects one turn: text, reasoning, tool calls, usage. The turn ends
 /// on `turn_done` rather than on the stream closing.
 #[test]

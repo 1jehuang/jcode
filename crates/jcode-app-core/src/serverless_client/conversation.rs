@@ -8,10 +8,8 @@ use jcode_serverless::gateway::TurnContext;
 /// Check on every native turn, including after a runtime downgrade/reconnect.
 pub(super) async fn require_context_support(
     gateway_url: &str,
-    exact_route: bool,
-    turn_controls: bool,
+    context: Option<&TurnContext>,
     worker_inference: bool,
-    native_callbacks: bool,
 ) -> Result<()> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
     let response = super::build_http_client(gateway_url)?
@@ -21,6 +19,14 @@ pub(super) async fn require_context_support(
         .await?
         .error_for_status()?;
     let health: serde_json::Value = response.json().await?;
+    check_context_support(&health, context, worker_inference)
+}
+
+fn check_context_support(
+    health: &serde_json::Value,
+    context: Option<&TurnContext>,
+    worker_inference: bool,
+) -> Result<()> {
     let mut required = vec![
         jcode_serverless::gateway::CAP_TURN_CONTEXT_V1,
         jcode_serverless::gateway::CAP_TURN_CANCEL_V1,
@@ -28,14 +34,23 @@ pub(super) async fn require_context_support(
     if worker_inference {
         required.push(jcode_serverless::gateway::CAP_WORKER_INFERENCE_V1);
     }
-    if native_callbacks {
+    if context.is_some_and(|c| c.worker_handles_tools && !c.worker_owns_loop) {
         required.push(jcode_serverless::gateway::CAP_WORKER_CALLBACKS_V1);
     }
-    if exact_route {
+    if context.is_some_and(|c| c.route.is_some()) {
         required.push(jcode_serverless::gateway::CAP_EXACT_ROUTE_V1);
     }
-    if turn_controls {
+    if context.is_some_and(|c| c.allow_account_failover || c.reasoning_effort.is_some()) {
         required.push(jcode_serverless::gateway::CAP_TURN_CONTROLS_V1);
+    }
+    if let Some(c) = context
+        && c.current_message.iter().chain(&c.history).any(|message| {
+            message["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "video"))
+        })
+    {
+        required.push(jcode_serverless::gateway::CAP_VIDEO_INPUT_V1);
     }
     for required in required {
         ensure!(
@@ -120,6 +135,31 @@ mod tests {
             context.current_message.unwrap(),
             serde_json::to_value(&messages[4]).unwrap()
         );
+    }
+
+    #[test]
+    fn video_requires_capability_for_current_and_historical_clips_only() {
+        use jcode_serverless::gateway::{
+            CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_VIDEO_INPUT_V1,
+        };
+        let health = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1]});
+        let msg = Message::user_with_images("watch", vec![("video/mp4".into(), "clip".into())]);
+        let (_, mut context) = prepare_turn(&[msg], "").unwrap();
+        assert!(
+            check_context_support(&health, Some(&context), false)
+                .unwrap_err()
+                .to_string()
+                .contains(CAP_VIDEO_INPUT_V1)
+        );
+        context
+            .history
+            .push(context.current_message.take().unwrap());
+        context.current_message = Some(serde_json::to_value(Message::user("next")).unwrap());
+        assert!(check_context_support(&health, Some(&context), false).is_err());
+        let upgraded = serde_json::json!({"capabilities":[CAP_TURN_CONTEXT_V1, CAP_TURN_CANCEL_V1, CAP_VIDEO_INPUT_V1]});
+        check_context_support(&upgraded, Some(&context), false).unwrap();
+        context.history.clear();
+        check_context_support(&health, Some(&context), false).unwrap();
     }
 
     #[test]

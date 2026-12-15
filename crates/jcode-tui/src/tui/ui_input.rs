@@ -311,7 +311,7 @@ pub(super) fn wrapped_input_line_count(
         prompt_char,
         caret_color,
         prompt_len,
-        &|number| app.input_image_attached(number),
+        &|kind, number| app.input_has_attachment(kind, number),
         voice_ghost(preview.as_ref()),
     );
     lines.len().max(1)
@@ -1761,7 +1761,7 @@ pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usi
         prompt,
         user_color(),
         prompt_len,
-        &|_| false,
+        &|_, _| false,
     );
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -2020,7 +2020,7 @@ pub(crate) fn wrap_input_text<'a>(
         prompt_char,
         caret_color,
         prompt_len,
-        &|_| false,
+        &|_, _| false,
     )
 }
 
@@ -2034,7 +2034,7 @@ fn wrap_input_text_with_images<'a>(
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
-    attached: &dyn Fn(usize) -> bool,
+    attached: &dyn Fn(&str, usize) -> bool,
 ) -> (Vec<Line<'a>>, usize, usize) {
     wrap_input_text_with_ghost(
         input,
@@ -2061,7 +2061,7 @@ fn wrap_input_text_with_ghost<'a>(
     prompt_char: &'a str,
     caret_color: Color,
     prompt_len: usize,
-    attached: &dyn Fn(usize) -> bool,
+    attached: &dyn Fn(&str, usize) -> bool,
     ghost: Option<(&str, Style)>,
 ) -> (Vec<Line<'a>>, usize, usize) {
     let ghost_start = input.chars().count();
@@ -2078,17 +2078,15 @@ fn wrap_input_text_with_ghost<'a>(
         }
         None => (input, None),
     };
-    let image_ranges: Vec<(std::ops::Range<usize>, bool)> = input
-        .match_indices("[image ")
-        .filter_map(|(start, _)| {
-            let suffix = &input[start + 7..];
-            let digits = suffix.bytes().take_while(u8::is_ascii_digit).count();
-            if digits == 0 || !suffix[digits..].starts_with(']') {
-                return None;
-            }
-            let char_start = input[..start].chars().count();
-            let present = suffix[..digits].parse::<usize>().is_ok_and(attached);
-            Some((char_start..char_start + 8 + digits, present))
+    let attachment_ranges: Vec<_> = crate::tui::attachment::MARKER
+        .captures_iter(input)
+        .filter_map(|captures| {
+            let tag = captures.get(0)?;
+            let char_start = input[..tag.start()].chars().count();
+            let present = captures[2]
+                .parse::<usize>()
+                .is_ok_and(|n| attached(&captures[1], n));
+            Some((char_start..char_start + tag.len(), present))
         })
         .collect();
     let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
@@ -2125,7 +2123,7 @@ fn wrap_input_text_with_ghost<'a>(
             let position = segment.start_char + offset;
             let style = if let Some(ghost_style) = ghost_style.filter(|_| position >= ghost_start) {
                 ghost_style
-            } else if let Some((_, present)) = image_ranges
+            } else if let Some((_, present)) = attachment_ranges
                 .iter()
                 .find(|(range, _)| range.contains(&position))
             {

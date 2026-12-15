@@ -1,6 +1,6 @@
 use super::openai_stream_cancellation::while_consumer_open;
 use super::openai_stream_runtime::{
-    recover_opaque_ws_rejection, stream_response, stream_response_websocket_persistent,
+    recover_opaque_ws_rejection, stream_response_explicit, stream_response_websocket_persistent,
     try_persistent_ws_continuation,
 };
 use super::response_request::canonical_request_fields;
@@ -146,12 +146,15 @@ impl Provider for OpenAIProvider {
         }
         let selected_model = self.model();
         if is_chatgpt_web_model(&selected_model) {
+            let messages = jcode_base::message::video::for_provider(messages, self)?;
             return Arc::clone(&self.chatgpt_web)
-                .complete(messages, tools, system, &selected_model)
+                .complete(&messages, tools, system, &selected_model)
                 .await;
         }
 
-        let request = self.response_request(messages, tools, system).await;
+        let mut request = self.response_request(messages, tools, system).await;
+        let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
+        let video = video::Turn::attach(&mut request, messages, is_chatgpt_mode, false)?;
         let input = request["input"]
             .as_array()
             .context("OpenAI request input is not an array")?;
@@ -159,18 +162,22 @@ impl Provider for OpenAIProvider {
         // must count the same wire items that are hashed for prefix checks.
         let input_item_count = input.len();
         let model_id = openai_request_model(&request);
-        let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
 
         // --- Persistent WebSocket continuation path ---
         // Try to reuse an existing WebSocket connection with previous_response_id
         // to send only incremental input items instead of the full conversation.
         let persistent_ws = Arc::clone(&self.persistent_ws);
-        let transport_mode_snapshot = self
-            .transport_mode
-            .try_read()
-            .map(|g| *g)
-            .unwrap_or(OpenAITransportMode::HTTPS)
-            .for_request(&request);
+        let transport_mode_snapshot = if video.is_some() {
+            // Native video uses stateless output replay. Never send unsampled
+            // Codex references or partial continuations to a warmed socket.
+            OpenAITransportMode::HTTPS
+        } else {
+            self.transport_mode
+                .try_read()
+                .map(|g| *g)
+                .unwrap_or(OpenAITransportMode::HTTPS)
+                .for_request(&request)
+        };
         let use_websocket_transport = match transport_mode_snapshot {
             OpenAITransportMode::HTTPS => false,
             OpenAITransportMode::WebSocket => true,
@@ -568,7 +575,7 @@ impl Provider for OpenAIProvider {
                         } else {
                             jcode_provider_core::fresh_transport_client()
                         };
-                        stream_response(
+                        stream_response_explicit(
                             attempt_client,
                             Arc::clone(&credentials),
                             account_label.clone(),
@@ -592,6 +599,8 @@ impl Provider for OpenAIProvider {
                                 "https".to_string()
                             },
                             attempt_tx,
+                            None,
+                            video.as_ref(),
                         )
                         .await
                     };
@@ -862,6 +871,10 @@ impl Provider for OpenAIProvider {
 
     fn supports_image_input(&self) -> bool {
         !is_chatgpt_web_model(&self.model())
+    }
+
+    fn supports_video_input(&self) -> bool {
+        !self.is_browser_only() && jcode_base::message::video::astra(&self.model())
     }
 
     fn supports_deferred_tools(&self) -> bool {

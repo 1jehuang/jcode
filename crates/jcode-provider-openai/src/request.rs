@@ -204,6 +204,24 @@ pub fn build_responses_input_with_logger(
 pub fn build_responses_input_for_route(
     messages: &[ChatMessage],
     persistent: bool,
+    logger: impl FnMut(OpenAiRequestLogLevel, &str),
+) -> Vec<Value> {
+    build_responses_input_with_media(messages, persistent, false, logger)
+}
+
+/// Keep cache keys stable across replay but distinct when a clip is replaced.
+/// No path, MIME or file content belongs in a client video reference.
+pub fn video_id(data: &str) -> String {
+    format!(
+        "clip_{:016x}",
+        jcode_provider_core::fingerprint::stable_hash_str(data)
+    )
+}
+
+pub fn build_responses_input_with_media(
+    messages: &[ChatMessage],
+    persistent: bool,
+    video: bool,
     mut logger: impl FnMut(OpenAiRequestLogLevel, &str),
 ) -> Vec<Value> {
     let missing_output = format!("[Error] {}", TOOL_OUTPUT_MISSING_TEXT);
@@ -233,6 +251,16 @@ pub fn build_responses_input_for_route(
                 let mut content_parts: Vec<serde_json::Value> = Vec::new();
                 for block in &msg.content {
                     match block {
+                        ContentBlock::Video { data, .. } => {
+                            content_parts.push(if video {
+                                serde_json::json!({
+                                    "type": "input_video_reference", "execution": "client",
+                                    "video_id": video_id(data)
+                                })
+                            } else {
+                                serde_json::json!({"type": "input_text", "text": "[Video attachment omitted]"})
+                            });
+                        }
                         ContentBlock::Image { media_type, data } => {
                             content_parts.push(serde_json::json!({
                                 "type": "input_image",

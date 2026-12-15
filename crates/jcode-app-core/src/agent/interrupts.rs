@@ -489,7 +489,7 @@ impl Agent {
             parts.clear();
             let mut blocks: Vec<ContentBlock> = std::mem::take(images)
                 .into_iter()
-                .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+                .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
                 .collect();
             if !content.is_empty() {
                 blocks.push(ContentBlock::Text {

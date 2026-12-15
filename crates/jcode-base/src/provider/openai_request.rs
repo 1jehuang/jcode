@@ -9,13 +9,18 @@ use jcode_provider_openai::OpenAiRequestLogLevel;
 use serde_json::Value;
 
 pub fn build_responses_input(messages: &[ChatMessage]) -> Vec<Value> {
-    build_responses_input_for_route(messages, false)
+    build_responses_input_for_route(messages, false, false)
 }
 
-pub fn build_responses_input_for_route(messages: &[ChatMessage], persistent: bool) -> Vec<Value> {
-    jcode_provider_openai::request::build_responses_input_for_route(
+pub fn build_responses_input_for_route(
+    messages: &[ChatMessage],
+    persistent: bool,
+    video: bool,
+) -> Vec<Value> {
+    jcode_provider_openai::request::build_responses_input_with_media(
         messages,
         persistent,
+        video,
         |level, message| match level {
             OpenAiRequestLogLevel::Info => crate::logging::info(message),
             OpenAiRequestLogLevel::Warn => crate::logging::warn(message),

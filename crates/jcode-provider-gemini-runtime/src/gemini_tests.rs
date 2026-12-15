@@ -47,6 +47,32 @@ impl Drop for EnvVarGuard {
 }
 
 #[test]
+fn video_input_follows_the_selected_gemini_model_and_forks() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let provider = GeminiProvider::new();
+    provider.set_model("gemini:gemini-4-hydrogen").unwrap();
+    assert!(provider.supports_video_input());
+    let fork = provider.fork();
+    for model in ["other-model", "gemini-3-pro-image", "gemini-3.8-flash-tts"] {
+        provider.set_model(model).unwrap();
+        assert!(!provider.supports_video_input(), "{model}");
+    }
+    assert!(fork.supports_video_input());
+    let messages = [Message::user_with_images(
+        "Watch this",
+        vec![("video/mp4".into(), "AAAAAGZ0eXA=".into())],
+    )];
+    let result = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(provider.complete(&messages, &[], "", None));
+    let Err(error) = result else {
+        panic!("unsupported video reached Gemini dispatch");
+    };
+    assert!(error.to_string().contains("video"));
+}
+
+#[test]
 fn build_contents_replays_thought_signature_on_function_call() {
     // Gemini 3 (Antigravity Cloud Code backend) rejects function calls that
     // omit the original thoughtSignature on later turns. Verify the signature

@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) async fn await_serverless_startup(
+    startup: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(30), startup)
+        .await
+        .context("serverless: timed out preparing the gateway runtime")?
+}
+
 pub(crate) async fn server_is_running() -> bool {
     server_is_running_at(&server::socket_path()).await
 }

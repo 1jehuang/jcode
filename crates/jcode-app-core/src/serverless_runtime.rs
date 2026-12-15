@@ -625,6 +625,10 @@ impl ByokTenantProvider {
 
 #[async_trait::async_trait]
 impl Provider for ByokTenantProvider {
+    fn supports_video_input(&self) -> bool {
+        self.provider_name == "openai" && crate::message::video::astra(&self.model())
+    }
+
     // The gateway owns the native tool loop and sees its full history. The
     // submitting relay only sees final answers and cannot compact these rounds.
     fn supports_compaction(&self) -> bool {
@@ -1104,9 +1108,15 @@ pub async fn start_agent_gateway(
             let (result, mut usage) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
-                TURN_HUB.scope(
-                    (swarms, submitting_env.clone()),
-                    conversation::execute(&mut agent, Some(swarm_endpoint)),
+                crate::message::video::SUBMITTER.scope(
+                    Arc::new(remote_exec::RemoteVideoReader {
+                        scoped_session_id: scoped.clone(),
+                        submitting_client_env: submitting_env.clone(),
+                    }),
+                    TURN_HUB.scope(
+                        (swarms, submitting_env.clone()),
+                        conversation::execute(&mut agent, Some(swarm_endpoint)),
+                    ),
                 ),
             )
             .await;

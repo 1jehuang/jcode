@@ -43,6 +43,7 @@ impl Agent {
             self.graceful_shutdown.clone(),
         );
         let mut final_text = String::new();
+        let mut preview_shown = false;
         let trace = trace_enabled();
         let mut context_limit_retries = 0u32;
         let mut incomplete_continuations = 0u32;
@@ -123,6 +124,8 @@ impl Agent {
             if self.provider.owns_agent_loop() && messages.is_empty() {
                 break;
             }
+            let messages =
+                crate::message::video::request_snapshot(messages, self.provider.as_ref())?;
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
             let memory_pending = if self.provider.owns_agent_loop() {
@@ -689,6 +692,13 @@ impl Agent {
                         }
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        if print_output
+                            && !preview_shown
+                            && detail == crate::message::video::PREVIEW
+                        {
+                            eprintln!("{detail}");
+                            preview_shown = true;
+                        }
                         if trace {
                             eprintln!("[trace] status_detail={}", detail);
                         }

@@ -665,10 +665,18 @@ impl crate::tui::TuiState for App {
     }
 
     fn input_image_attached(&self, number: usize) -> bool {
+        self.input_has_attachment("image", number)
+    }
+
+    fn input_has_attachment(&self, kind: &str, number: usize) -> bool {
         number
             .checked_sub(1)
             .and_then(|index| self.pending_images.get(index))
-            .is_some_and(|(media_type, data)| !media_type.is_empty() && !data.is_empty())
+            .is_some_and(|(media_type, data)| {
+                !media_type.is_empty()
+                    && !data.is_empty()
+                    && crate::tui::attachment::kind(media_type) == kind
+            })
     }
 
     fn cursor_pos(&self) -> usize {
@@ -1292,7 +1300,7 @@ impl crate::tui::TuiState for App {
                                 + encrypted_content.as_ref().map(String::len).unwrap_or(0)
                                 + status.as_ref().map(String::len).unwrap_or(0);
                         }
-                        ContentBlock::Image { data, .. } => {
+                        ContentBlock::Image { data, .. } | ContentBlock::Video { data, .. } => {
                             user_chars += data.len();
                         }
                         ContentBlock::OpenAICompaction { encrypted_content } => {

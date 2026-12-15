@@ -962,61 +962,8 @@ fn acp_subcommand_parses() {
     }
 }
 
-#[test]
-fn run_json_subcommand_parses() {
-    on_cli_parser_stack(check_run_json_subcommand);
-}
-
-fn on_cli_parser_stack(check: fn()) {
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(check)
-        .unwrap()
-        .join()
-        .unwrap();
-}
-
-fn check_run_json_subcommand() {
-    let args =
-        Args::try_parse_from(["jcode", "run", "--json", "--effort", "high", "hello"]).unwrap();
-    match args.command {
-        Some(Command::Run {
-            json,
-            ndjson,
-            message,
-            effort,
-        }) => {
-            assert_eq!(effort.as_deref(), Some("high"));
-            assert!(json);
-            assert!(!ndjson);
-            assert_eq!(message, "hello");
-        }
-        other => panic!("unexpected command: {:?}", other),
-    }
-}
-
-#[test]
-fn run_ndjson_subcommand_parses() {
-    on_cli_parser_stack(check_run_ndjson_subcommand);
-}
-
-fn check_run_ndjson_subcommand() {
-    let args = Args::try_parse_from(["jcode", "run", "--ndjson", "hello"]).unwrap();
-    match args.command {
-        Some(Command::Run {
-            json,
-            ndjson,
-            message,
-            effort,
-        }) => {
-            assert_eq!(effort, None);
-            assert!(!json);
-            assert!(ndjson);
-            assert_eq!(message, "hello");
-        }
-        other => panic!("unexpected command: {:?}", other),
-    }
-}
+#[path = "run_tests.rs"]
+mod run_tests;
 
 #[test]
 fn version_subcommand_parses() {

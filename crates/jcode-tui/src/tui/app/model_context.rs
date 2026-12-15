@@ -256,24 +256,12 @@ impl App {
         if self.input.is_empty() {
             // The composer may already have attachment slots. Remap markers
             // in the recovered prompt once, so swaps and collisions cannot
-            // associate its text with a different image.
-            static IMAGE_MARKER: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
-                std::sync::LazyLock::new(|| regex::Regex::new(r"\[image (\d+)\]"));
-            self.input = if let Ok(marker) = &*IMAGE_MARKER {
-                marker
-                    .replace_all(&restored, |captures: &regex::Captures<'_>| {
-                        captures[1]
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|number| number.checked_sub(1))
-                            .and_then(|index| image_indices.get(index).copied().flatten())
-                            .map(|index| format!("[image {index}]"))
-                            .unwrap_or_else(|| captures[0].to_string())
-                    })
-                    .into_owned()
-            } else {
-                restored.clone()
-            };
+            // associate its text with a different attachment.
+            self.input = crate::tui::attachment::remap(&restored, |kind, slot| {
+                let number = image_indices.get(slot).copied().flatten()?;
+                (crate::tui::attachment::kind(&self.pending_images[number - 1].0) == kind)
+                    .then_some(number)
+            });
             self.cursor_pos = self.input.len();
         } else if !restored.is_empty() && self.input != restored {
             // Do not turn a partially typed command or prompt into a different
@@ -283,10 +271,10 @@ impl App {
             )));
         }
         // Attachment synchronization intentionally drops payloads without a
-        // marker. Keep recovered images attached even for image-only prompts
+        // marker. Keep recovered media attached even for attachment-only prompts
         // or when a newer draft was already present.
         for index in image_indices.into_iter().flatten() {
-            let marker = format!("[image {index}]");
+            let marker = crate::tui::attachment::marker(&self.pending_images[index - 1].0, index);
             if !self.input.contains(&marker) {
                 if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
                     self.input.push(' ');

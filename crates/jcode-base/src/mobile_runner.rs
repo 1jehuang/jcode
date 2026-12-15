@@ -96,27 +96,31 @@ pub struct MobileImage {
 impl MobileCommand {
     fn validated_images(&self) -> Result<Vec<(String, String)>> {
         use base64::Engine;
-        anyhow::ensure!(self.images.len() <= 4, "at most 4 images are allowed");
+        anyhow::ensure!(self.images.len() <= 4, "at most 4 attachments are allowed");
         let mut bytes = 0usize;
         self.images
             .iter()
             .map(|image| {
                 anyhow::ensure!(
-                    matches!(
-                        image.media_type.as_str(),
-                        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-                    ),
-                    "unsupported image media type"
-                );
-                anyhow::ensure!(
                     !image.data.is_empty() && image.data.len() <= 1_398_104,
-                    "invalid image size"
+                    "invalid attachment size"
                 );
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(&image.data)
-                    .context("invalid image base64")?;
+                let decoded = match image.media_type.as_str() {
+                    "image/jpeg" | "image/png" | "image/webp" | "image/gif" => {
+                        base64::engine::general_purpose::STANDARD
+                            .decode(&image.data)
+                            .context("invalid image base64")?
+                    }
+                    "video/mp4" | "video/webm" | "video/quicktime" => {
+                        crate::message::video::decode(&image.media_type, &image.data)?
+                    }
+                    _ => anyhow::bail!("unsupported attachment media type"),
+                };
                 bytes += decoded.len();
-                anyhow::ensure!(bytes <= 1024 * 1024, "images exceed 1 MiB decoded total");
+                anyhow::ensure!(
+                    bytes <= 1024 * 1024,
+                    "attachments exceed 1 MiB decoded total"
+                );
                 Ok((image.media_type.clone(), image.data.clone()))
             })
             .collect()
@@ -485,7 +489,7 @@ async fn complete(
 async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<String> {
     anyhow::ensure!(
         command.images.is_empty(),
-        "photo commands require a live computer session"
+        "attachments require a live computer session"
     );
     let exe = std::env::current_exe().context("locating jcode executable")?;
     let mut cmd = jcode_env::tokio_command(exe);
@@ -703,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn photo_wire_contract_validates_types_base64_and_total_budget() {
+    fn attachment_wire_contract_validates_types_base64_and_total_budget() {
         use base64::Engine;
         let wire = |images| {
             serde_json::from_value::<MobileCommand>(serde_json::json!({
@@ -717,7 +721,27 @@ mod tests {
                 .unwrap(),
             vec![("image/png".into(), "aGk=".into())]
         );
+        let mp4 = "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy";
+        let mov = "AAAAGGZ0eXBxdCAgAAAAAHF0ICBxdCAg";
+        let webm = serde_json::json!({"media_type":"video/webm", "data":"GkXfow=="});
+        let mixed = wire(serde_json::json!([
+            valid, {"media_type":"video/mp4", "data":mp4}, webm,
+            {"media_type":"video/quicktime", "data":mov}
+        ]));
+        assert_eq!(
+            mixed.validated_images().unwrap(),
+            vec![
+                ("image/png".into(), "aGk=".into()),
+                ("video/mp4".into(), mp4.into()),
+                ("video/webm".into(), "GkXfow==".into()),
+                ("video/quicktime".into(), mov.into()),
+            ]
+        );
         for image in [
+            serde_json::json!({"media_type":"video/webm", "data":mp4}),
+            serde_json::json!({"media_type":"video/mp4", "data":"aGk="}),
+            serde_json::json!({"media_type":"video/quicktime", "data":"invalid!"}),
+            serde_json::json!({"media_type":"video/unknown", "data":mp4}),
             serde_json::json!({"media_type":"image/svg+xml", "data":"aGk="}),
             serde_json::json!({"media_type":"image/png", "data":""}),
             serde_json::json!({"media_type":"image/png", "data":"aGk"}),
@@ -737,6 +761,11 @@ mod tests {
             wire(serde_json::json!([image.clone()]))
                 .validated_images()
                 .is_ok()
+        );
+        assert!(
+            wire(serde_json::json!([image, webm]))
+                .validated_images()
+                .is_err()
         );
         assert!(
             wire(serde_json::json!([image, {"media_type":"image/gif", "data":"aGk="}]))

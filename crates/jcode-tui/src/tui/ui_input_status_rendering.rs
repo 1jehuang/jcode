@@ -468,7 +468,7 @@ pub(in super::super) fn draw_input(
         prompt_char,
         caret_color,
         prompt_len,
-        &|number| app.input_image_attached(number),
+        &|kind, number| app.input_has_attachment(kind, number),
         voice_ghost(voice_preview.as_ref()),
     );
 

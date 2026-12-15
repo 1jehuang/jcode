@@ -168,9 +168,9 @@ impl Client {
         }
         let slot = pending.active.get(&id).context("unknown worker reply ID")?;
         anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
-        if let Frame::OutputChunk { stream, data, .. } = frame {
+        if let Frame::OutputChunk { data, .. } = frame {
             crate::logging::debug(&format!(
-                "Execution worker chunk call={id} stream={stream} bytes={}",
+                "Execution worker chunk call={id} bytes={}",
                 data.len()
             ));
         } else if slot.replies.send(frame).is_err() {

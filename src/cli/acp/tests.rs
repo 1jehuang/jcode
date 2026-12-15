@@ -187,7 +187,12 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
             method: Some("session/prompt".into()),
             params: json!({
                 "sessionId": child_id,
-                "prompt": [{"type": "text", "text": "continue in the fork"}]
+                "prompt": [
+                    {"type": "text", "text": "continue in the fork"},
+                    {"type": "resource", "resource": {
+                        "uri": "file:///demo.mp4", "mimeType": "video/mp4", "blob": "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"
+                    }}
+                ]
             }),
         })
         .await
@@ -198,6 +203,10 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
         .expect("prompt should reach the forked connection")
         .expect("fake daemon should observe the prompt");
     assert_eq!(prompt["content"], "continue in the fork");
+    assert_eq!(
+        prompt["images"],
+        json!([["video/mp4", "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"]])
+    );
 }
 
 #[test]
@@ -227,23 +236,8 @@ fn json_rpc_parse_errors_use_standard_codes() {
     assert!(message.contains("jsonrpc"));
 }
 
-#[test]
-fn prompt_from_params_accepts_text_images_and_resources() {
-    let params = json!({
-        "sessionId": "s1",
-        "prompt": [
-            {"type": "text", "text": "hello"},
-            {"type": "image", "mimeType": "image/png", "data": "abc"},
-            {"type": "resource", "resource": {"uri": "file:///tmp/a.rs", "text": "fn main(){}"}},
-            {"type": "resource_link", "uri": "file:///tmp/b.rs", "name": "b.rs"}
-        ]
-    });
-    let (text, images) = prompt_from_params(&params).unwrap();
-    assert!(text.contains("hello"));
-    assert!(text.contains("Embedded resource: file:///tmp/a.rs"));
-    assert!(text.contains("Resource link: b.rs"));
-    assert_eq!(images, vec![("image/png".to_string(), "abc".to_string())]);
-}
+#[path = "prompt_content_tests.rs"]
+mod prompt_content_tests;
 
 #[test]
 fn prompt_usage_deduplicates_live_snapshots_and_resets_per_call() {

@@ -177,17 +177,19 @@ impl Provider for TenantOpenAIProvider {
         system: &str,
         _resume: Option<&str>,
     ) -> Result<EventStream> {
-        let request = self.request(messages, tools, system);
+        let mut request = self.request(messages, tools, system);
+        let video = video::Turn::attach(&mut request, messages, self.spec.oauth, true)?;
         let first_model = openai_request_model(&request);
         // An account failover preference is not permission to switch models.
-        let retry_inputs = (self.spec.oauth && self.spec.allow_model_fallback).then(|| {
-            (
-                self.clone(),
-                messages.to_vec(),
-                tools.to_vec(),
-                system.to_owned(),
-            )
-        });
+        let retry_inputs = (video.is_none() && self.spec.oauth && self.spec.allow_model_fallback)
+            .then(|| {
+                (
+                    self.clone(),
+                    messages.to_vec(),
+                    tools.to_vec(),
+                    system.to_owned(),
+                )
+            });
         let credentials = Arc::new(RwLock::new(CodexCredentials {
             access_token: self.spec.access_token.clone(),
             refresh_token: String::new(),
@@ -212,6 +214,7 @@ impl Provider for TenantOpenAIProvider {
                     "tenant native HTTPS".to_string(),
                     tx.clone(),
                     Some(&endpoint),
+                    video.as_ref(),
                 )
                 .await;
                 let Some((provider, messages, tools, system)) = &retry_inputs else {
@@ -273,6 +276,9 @@ impl Provider for TenantOpenAIProvider {
     }
     fn model(&self) -> String {
         self.current_model()
+    }
+    fn supports_video_input(&self) -> bool {
+        jcode_base::message::video::astra(&self.current_model())
     }
     fn reasoning_effort(&self) -> Option<String> {
         self.effort_for_model(&self.current_model())

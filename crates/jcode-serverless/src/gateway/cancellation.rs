@@ -22,6 +22,9 @@ pub(super) struct ActiveTurn {
 /// single request/response turn POST is still open.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTurnProgress {
+    /// An optional display hint, independent of assistant output and replay safety.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub silent_video_preview: bool,
     /// Prompt tokens (including cache reads/writes) of the current model request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
@@ -207,6 +210,18 @@ pub fn report_live_usage(input_tokens: Option<u64>, output_tokens: Option<u64>) 
     if let Some(report) = live_usage_reporter() {
         report(input_tokens, output_tokens);
     }
+}
+
+/// Relay only the known video notice, never arbitrary provider diagnostics.
+pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
+    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    Some(move || {
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if !p.silent_video_preview {
+            p.silent_video_preview = true;
+            p.seq += 1;
+        }
+    })
 }
 
 /// Bind the coordinator's worker telemetry to this turn only. Spawned workers
@@ -396,6 +411,7 @@ impl TurnCancellations {
             .map(|(_, (_, p))| Arc::clone(p))?;
         let p = progress.lock().unwrap_or_else(|e| e.into_inner());
         Some(LiveTurnProgress {
+            silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),
             events: p.events.clone(),
             worker_live: p.worker_live.clone(),
@@ -671,6 +687,28 @@ mod tests {
         assert!(taken.1.is_empty());
         drop(active);
         assert!(!registry.interleave("a", "s", "t", request("late")));
+    }
+
+    #[tokio::test]
+    async fn video_preview_is_optional_not_replay_or_assistant_progress() {
+        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let old = serde_json::to_value(&*p.lock().unwrap()).unwrap();
+        assert!(old.get("silent_video_preview").is_none());
+        assert!(
+            !serde_json::from_value::<LiveTurnProgress>(old)
+                .unwrap()
+                .silent_video_preview
+        );
+        with_live_progress(p.clone(), async {
+            let report = live_video_preview_reporter().unwrap();
+            report();
+            report();
+        })
+        .await;
+        let p = p.lock().unwrap();
+        assert!(p.silent_video_preview && !p.observed_work());
+        assert_eq!(p.seq, 1);
+        assert!(p.text.is_empty() && p.events.is_empty());
     }
 
     #[tokio::test]

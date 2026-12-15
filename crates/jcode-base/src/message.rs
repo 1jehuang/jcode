@@ -17,6 +17,7 @@ pub use jcode_message_types::{
 };
 
 mod notifications;
+pub mod video;
 
 pub use notifications::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,

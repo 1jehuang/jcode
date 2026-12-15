@@ -539,6 +539,24 @@ mod transport;
 use transport::{Client, spawn_client_io};
 mod inference;
 pub(crate) use inference::{Callbacks, infer};
+mod video;
+pub(crate) use video::RemoteVideoReader;
+
+/// Model context and attachments belong to the submitting reverse worker.
+/// Never follow the active workspace, a swarm alias or a command worker.
+fn submitting_worker(session_id: &str, client_env: &str) -> Result<Option<Arc<Client>>> {
+    let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut matching = envs
+        .get(session_id)
+        .into_iter()
+        .flat_map(|entry| entry.envs.values())
+        .filter(|slot| slot.online() && slot.config.command.is_empty())
+        .filter_map(|slot| slot.client.as_ref())
+        .filter(|client| client.client_env.as_deref() == Some(client_env));
+    let client = matching.next().cloned();
+    anyhow::ensure!(matching.next().is_none(), "ambiguous submitting worker");
+    Ok(client)
+}
 
 const GLOBAL_POOL_KEY: &str = "__default__";
 static CLIENTS: std::sync::LazyLock<tokio::sync::Mutex<HashMap<String, Arc<Client>>>> =

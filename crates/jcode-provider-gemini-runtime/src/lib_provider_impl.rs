@@ -205,6 +205,14 @@ impl Provider for GeminiProvider {
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let model = self.model();
+        if messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .any(|block| matches!(block, jcode_message_types::ContentBlock::Video { .. }))
+            && !jcode_provider_gemini::model_supports_video_input(&model)
+        {
+            return Err(jcode_base::message::video::unsupported(&model));
+        }
         let messages = messages.to_vec();
         let tools = tools.to_vec();
         let system = system.to_string();
@@ -411,6 +419,10 @@ impl Provider for GeminiProvider {
 
     fn supports_image_input(&self) -> bool {
         true
+    }
+
+    fn supports_video_input(&self) -> bool {
+        jcode_provider_gemini::model_supports_video_input(&self.model())
     }
 
     fn supports_deferred_tools(&self) -> bool {

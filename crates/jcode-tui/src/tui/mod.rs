@@ -4,6 +4,7 @@ use picker_memory::estimate_picker_entry_bytes;
 
 pub mod account_picker;
 pub(crate) mod app;
+mod attachment;
 pub mod jarvis;
 pub mod justrust_status;
 mod reload_notice;
@@ -808,6 +809,9 @@ pub trait TuiState {
     /// This does not acknowledge delivery to a provider.
     fn input_image_attached(&self, _number: usize) -> bool {
         false
+    }
+    fn input_has_attachment(&self, kind: &str, number: usize) -> bool {
+        kind == "image" && self.input_image_attached(number)
     }
     fn cursor_pos(&self) -> usize;
     fn is_processing(&self) -> bool;

@@ -45,6 +45,7 @@ mod openai_ws_connect;
 mod persistent_reasoning;
 mod response_endpoints;
 mod response_request;
+mod video;
 use openai_ws_connect::connect_ws;
 mod native_compaction;
 mod openai_retry_diagnostics;

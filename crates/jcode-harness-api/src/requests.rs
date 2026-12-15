@@ -104,7 +104,7 @@ pub enum ApiRequest {
         /// Hidden recovery/context instruction, not a user transcript message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system_reminder: Option<String>,
-        /// (media_type, base64_data) pairs.
+        /// Images and videos as `(MIME type, standard base64)` pairs, without data URL prefixes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         /// Persist the message as context without starting a model turn.
@@ -137,7 +137,7 @@ pub enum ApiRequest {
     SoftInterrupt {
         session_id: String,
         content: String,
-        /// (media_type, base64_data) pairs.
+        /// Images and videos as `(MIME type, standard base64)` pairs, without data URL prefixes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default)]
