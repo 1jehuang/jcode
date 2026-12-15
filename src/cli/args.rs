@@ -226,6 +226,10 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
 
+        /// Attach a local video for a video-capable model (repeatable, 16 MiB per file)
+        #[arg(long, value_name = "PATH")]
+        video: Vec<std::path::PathBuf>,
+
         /// The message to send
         message: String,
     },

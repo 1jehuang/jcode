@@ -548,6 +548,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
         Some(Command::Run {
             effort,
             message,
+            video,
             json,
             ndjson,
         }) => {
@@ -561,7 +562,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
                 args.model.as_deref(),
                 args.resume.as_deref(),
                 effort.as_deref(),
-                &message,
+                commands::RunPrompt::load(message, &video)?,
                 json,
                 ndjson,
             )

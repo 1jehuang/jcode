@@ -187,7 +187,12 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
             method: Some("session/prompt".into()),
             params: json!({
                 "sessionId": child_id,
-                "prompt": [{"type": "text", "text": "continue in the fork"}]
+                "prompt": [
+                    {"type": "text", "text": "continue in the fork"},
+                    {"type": "resource", "resource": {
+                        "uri": "file:///demo.mp4", "mimeType": "video/mp4", "blob": "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"
+                    }}
+                ]
             }),
         })
         .await
@@ -198,6 +203,10 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
         .expect("prompt should reach the forked connection")
         .expect("fake daemon should observe the prompt");
     assert_eq!(prompt["content"], "continue in the fork");
+    assert_eq!(
+        prompt["images"],
+        json!([["video/mp4", "AAAAGGZ0eXBpc29tAAAAAGlzb21tcDQy"]])
+    );
 }
 
 #[test]
@@ -243,6 +252,41 @@ fn prompt_from_params_accepts_text_images_and_resources() {
     assert!(text.contains("Embedded resource: file:///tmp/a.rs"));
     assert!(text.contains("Resource link: b.rs"));
     assert_eq!(images, vec![("image/png".to_string(), "abc".to_string())]);
+}
+
+#[test]
+fn embedded_video_uses_attachment_order_and_leaves_other_resources_as_text() {
+    let params = json!({"prompt": [
+        {"type": "image", "mimeType": "image/png", "data": "aW1hZ2U="},
+        {"type": "resource", "resource": {
+            "uri": "file:///clip.webm", "mime_type": "Video/WebM; codecs=vp9", "blob": "GkXfow=="
+        }},
+        {"type": "resource", "resource": {
+            "uri": "file:///notes.pdf", "mimeType": "application/pdf", "blob": "cGRm"
+        }}
+    ]});
+    let (text, attachments) = prompt_from_params(&params).unwrap();
+    assert_eq!(
+        text,
+        "[Embedded binary resource: file:///notes.pdf (application/pdf, 4 base64 bytes)]"
+    );
+    assert_eq!(
+        attachments,
+        vec![
+            ("image/png".into(), "aW1hZ2U=".into()),
+            ("video/webm".into(), "GkXfow==".into()),
+        ]
+    );
+}
+
+#[test]
+fn embedded_video_requires_a_valid_blob_without_reading_uri() {
+    for blob in [Value::Null, json!("not base64!")] {
+        let params = json!({"prompt": [{"type": "resource", "resource": {
+            "uri": "file:///demo.mp4", "mimeType": "video/mp4", "blob": blob
+        }}]});
+        assert!(prompt_from_params(&params).unwrap_err().contains("video"));
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -2297,6 +2297,37 @@ Re-run with `--force` if you really want to stop the server.";
     Ok(())
 }
 
+/// Local and hosted runs both send file contents, never local file paths.
+pub struct RunPrompt {
+    message: String,
+    attachments: Vec<(String, String)>,
+}
+
+impl<T: Into<String>> From<T> for RunPrompt {
+    fn from(message: T) -> Self {
+        Self {
+            message: message.into(),
+            attachments: Vec::new(),
+        }
+    }
+}
+
+impl RunPrompt {
+    pub fn load(message: impl Into<String>, videos: &[PathBuf]) -> Result<Self> {
+        let attachments = videos
+            .iter()
+            .map(|path| {
+                crate::message::video::load(path)
+                    .with_context(|| format!("Could not attach --video {}", path.display()))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            message: message.into(),
+            attachments,
+        })
+    }
+}
+
 /// Run a standalone, in-process agent, including its local continuation loop.
 ///
 /// Even when a daemon is available (or started on demand for swarm tools), it
@@ -2307,7 +2338,7 @@ pub async fn run_single_message_command(
     model: Option<&str>,
     resume_session: Option<&str>,
     effort: Option<&str>,
-    message: &str,
+    prompt: impl Into<RunPrompt>,
     emit_json: bool,
     emit_ndjson: bool,
 ) -> Result<()> {
@@ -2357,7 +2388,7 @@ pub async fn run_single_message_command(
         return Err(error.context(format!("Could not set reasoning effort to {effort:?}")));
     }
 
-    run_single_message_with_agent(&mut agent, provider, message, emit_json, emit_ndjson).await
+    run_single_message_with_agent(&mut agent, provider, prompt.into(), emit_json, emit_ndjson).await
 }
 
 /// Provider id for `jcode run --json`/`--ndjson` output.
@@ -2386,7 +2417,7 @@ fn run_report_provider_name(
 async fn run_single_message_with_agent(
     agent: &mut crate::agent::Agent,
     provider: std::sync::Arc<dyn crate::provider::Provider>,
-    message: &str,
+    prompt: RunPrompt,
     emit_json: bool,
     emit_ndjson: bool,
 ) -> Result<()> {
@@ -2397,7 +2428,7 @@ async fn run_single_message_with_agent(
     let result: Result<()> = async {
         let _runtime_activity = crate::runtime_activity::global().try_enter()?;
         if emit_json {
-            let text = run_single_message_command_capture_with_auto_poke(agent, message).await?;
+            let text = run_single_message_command_capture_with_auto_poke(agent, prompt).await?;
             let report = RunCommandReport {
                 session_id: agent.session_id().to_string(),
                 provider: run_report_provider_name(
@@ -2410,9 +2441,9 @@ async fn run_single_message_with_agent(
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if emit_ndjson {
-            run_single_message_command_ndjson(agent, provider, message).await?;
+            run_single_message_command_ndjson(agent, provider, prompt).await?;
         } else {
-            run_single_message_command_plain_with_auto_poke(agent, message).await?;
+            run_single_message_command_plain_with_auto_poke(agent, prompt).await?;
         }
         Ok(())
     }
@@ -2553,16 +2584,18 @@ use todo_followup::{run_actionable_todos, take_run_gate_digest};
 
 async fn run_single_message_command_plain_with_auto_poke(
     agent: &mut crate::agent::Agent,
-    message: &str,
+    mut prompt: RunPrompt,
 ) -> Result<()> {
-    let mut next_message = message.to_string();
+    let mut next_message = prompt.message;
     let max_turns = run_command_auto_poke_max_turns();
     let mut turns_completed = 0usize;
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
-        agent.run_once(&next_message).await?;
+        agent
+            .run_once_with_attachments(&next_message, std::mem::take(&mut prompt.attachments))
+            .await?;
         turns_completed += 1;
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
@@ -2679,9 +2712,9 @@ async fn run_single_message_command_plain_with_auto_poke(
 
 async fn run_single_message_command_capture_with_auto_poke(
     agent: &mut crate::agent::Agent,
-    message: &str,
+    mut prompt: RunPrompt,
 ) -> Result<String> {
-    let mut next_message = message.to_string();
+    let mut next_message = prompt.message;
     let max_turns = run_command_auto_poke_max_turns();
     let mut outputs = Vec::new();
     let mut turns_completed = 0usize;
@@ -2689,7 +2722,14 @@ async fn run_single_message_command_capture_with_auto_poke(
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
-        outputs.push(agent.run_once_capture(&next_message).await?);
+        outputs.push(
+            agent
+                .run_once_capture_with_attachments(
+                    &next_message,
+                    std::mem::take(&mut prompt.attachments),
+                )
+                .await?,
+        );
         turns_completed += 1;
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
@@ -2814,7 +2854,7 @@ fn restore_agent_session_if_requested(
 async fn run_single_message_command_ndjson(
     agent: &mut crate::agent::Agent,
     provider: std::sync::Arc<dyn crate::provider::Provider>,
-    message: &str,
+    mut prompt: RunPrompt,
 ) -> Result<()> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
     let session_id = agent.session_id().to_string();
@@ -2836,7 +2876,7 @@ async fn run_single_message_command_ndjson(
     )?;
 
     let max_turns = run_command_auto_poke_max_turns();
-    let mut next_message = message.to_string();
+    let mut next_message = prompt.message;
     let mut result: Result<()> = Ok(());
     let mut turns_completed = 0usize;
     let mut pokes_sent = 0usize;
@@ -2847,7 +2887,7 @@ async fn run_single_message_command_ndjson(
         let turn_result = {
             let mut run_future = std::pin::pin!(agent.run_once_streaming_mpsc(
                 &next_message,
-                Vec::new(),
+                std::mem::take(&mut prompt.attachments),
                 None,
                 event_tx.clone(),
             ));
