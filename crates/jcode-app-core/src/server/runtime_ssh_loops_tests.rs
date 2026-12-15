@@ -219,6 +219,10 @@ struct RecordingProvider {
     calls: Arc<AtomicUsize>,
     progress_session: Arc<std::sync::Mutex<Option<String>>>,
     progress_turns: usize,
+    /// Turns (by 1-based call number) answered with text only, like a model
+    /// waiting for the user. Every other turn runs a tool, as real work does
+    /// even when it leaves the todo list unchanged.
+    idle: Option<fn(usize) -> bool>,
 }
 
 #[async_trait::async_trait]
@@ -243,17 +247,36 @@ impl Provider for RecordingProvider {
                 todo::save_todos(session_id, &snapshot.todos)?;
             }
         }
-        Ok(Box::pin(futures::stream::iter([
-            Ok(StreamEvent::TextDelta(
-                "A real remote model turn completed.".into(),
-            )),
-            Ok(StreamEvent::MessageEnd {
+        let mut events = Vec::new();
+        if !self.idle.is_some_and(|idle| idle(call)) {
+            let id = format!("work-{call}");
+            events.extend([
+                StreamEvent::ToolUseStart {
+                    id: id.clone(),
+                    name: "provider_owned_work".into(),
+                },
+                StreamEvent::ToolInputDelta("{}".into()),
+                StreamEvent::ToolUseEnd,
+                StreamEvent::ToolResult {
+                    tool_use_id: id,
+                    content: "done".into(),
+                    is_error: false,
+                },
+            ]);
+        }
+        events.extend([
+            StreamEvent::TextDelta("A real remote model turn completed.".into()),
+            StreamEvent::MessageEnd {
                 stop_reason: Some("end_turn".into()),
-            }),
-        ])))
+            },
+        ]);
+        Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
     }
     fn name(&self) -> &str {
         "remote-loop-test"
+    }
+    fn handles_tools_internally(&self) -> bool {
+        true
     }
     fn supports_compaction(&self) -> bool {
         false
@@ -291,6 +314,7 @@ async fn remote_campaign_continues_past_ten_unchanged_turns_until_clear() {
             calls: Arc::clone(&calls),
             progress_session: Arc::clone(&progress_session),
             progress_turns: 40,
+            idle: None,
         }),
         crate::tool::Registry::empty(),
         home.path().to_str(),
@@ -843,4 +867,113 @@ fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
         Some("todos_updated_after_interrupt")
     );
     assert!(state.poke_enabled);
+}
+
+#[test]
+fn only_tool_calls_or_results_count_as_turn_activity() {
+    let stored = |id: &str, block: ContentBlock| crate::session::StoredMessage {
+        id: id.into(),
+        role: Role::Assistant,
+        content: vec![block].into(),
+        display_role: None,
+        timestamp: None,
+        tool_duration_ms: None,
+        token_usage: None,
+    };
+    let text = stored(
+        "a",
+        ContentBlock::Text {
+            text: "Do you approve the plan?".into(),
+            cache_control: None,
+        },
+    );
+    let tool = stored(
+        "b",
+        ContentBlock::ToolUse {
+            id: "call".into(),
+            name: "bash".into(),
+            input: json!({"command": "true"}),
+            thought_signature: None,
+        },
+    );
+    let history = vec![tool.clone(), text.clone(), text];
+    assert!(messages_since_hold_no_tool_activity(&history, 1));
+    assert!(messages_since_hold_no_tool_activity(&history, 3));
+    assert!(!messages_since_hold_no_tool_activity(&history, 0));
+    // History shrank during the turn (compaction): never call that idle.
+    assert!(!messages_since_hold_no_tool_activity(&history, 4));
+}
+
+#[tokio::test]
+async fn idle_answers_to_pokes_stop_until_the_next_request() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    // Three turns move the todo list without a tool call, then the model only
+    // answers in text, as one waiting for the user's approval does.
+    let provider = RecordingProvider {
+        progress_turns: 3,
+        idle: Some(|_| true),
+        ..Default::default()
+    };
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session_id = agent.session_id().to_string();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
+    todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
+    initialize_remote_session(&session_id, true).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx.clone()).await.unwrap();
+    let expected = 3 + usize::from(MAX_IDLE_TODO_POKES);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
+    let mut stop_notices = 0;
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::Notification { message, .. } = event
+            && message == IDLE_TODO_POKES_NOTICE
+        {
+            stop_notices += 1;
+        }
+    }
+    assert_eq!(stop_notices, 1, "the user is told why poking stopped");
+    let state = read_state(&state_path(&session_id).unwrap()).unwrap();
+    assert!(state.poke_enabled, "stopping for the user is not /poke off");
+    assert_eq!(state.last_notice.as_deref(), Some(IDLE_TODO_POKES_NOTICE));
+
+    // The next request (the user's reply) gets a fresh, still bounded count.
+    run_followups(&mut agent, tx).await.unwrap();
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        expected + usize::from(MAX_IDLE_TODO_POKES)
+    );
+}
+
+#[tokio::test]
+async fn an_idle_answer_between_working_turns_keeps_poking() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let provider = RecordingProvider {
+        idle: Some(|call| call % 2 == 1),
+        ..Default::default()
+    };
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session_id = agent.session_id().to_string();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
+    todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
+    initialize_remote_session(&session_id, true).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx).await.unwrap();
+    // Work resets the count, so poking runs until the provider clears the list.
+    assert_eq!(provider.calls.load(Ordering::SeqCst), UNCHANGED_TURNS);
 }

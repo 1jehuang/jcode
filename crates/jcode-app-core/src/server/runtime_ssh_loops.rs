@@ -21,6 +21,33 @@ struct Workflow {
 
 const INTERRUPT_PAUSE_REARM_SECS: u64 = 5 * 60;
 
+/// Incomplete-todo pokes in a row the model may answer without any tool call
+/// or todo change before the daemon stops nudging for this request. Such a
+/// turn is the model saying it cannot go on without the user (a plan awaiting
+/// approval, a question), and repeating the poke only repeats the question.
+/// Productive turns reset the count, so this never limits real work. The
+/// count is per request: the next user message or server wake starts fresh.
+const MAX_IDLE_TODO_POKES: u8 = 2;
+
+const IDLE_TODO_POKES_NOTICE: &str = "⏸ Your agent answered twice without doing any work, so it is probably waiting for you. We stopped poking until your next message.";
+
+/// True when messages appended since `since` hold no tool call or result.
+/// A shorter history (compaction during the turn) is treated as activity.
+fn messages_since_hold_no_tool_activity(
+    messages: &[crate::session::StoredMessage],
+    since: usize,
+) -> bool {
+    use crate::message::ContentBlock;
+    messages.get(since..).is_some_and(|added| {
+        !added.iter().flat_map(|m| m.content.iter()).any(|block| {
+            matches!(
+                block,
+                ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+            )
+        })
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct LoopState {
@@ -685,7 +712,9 @@ pub(super) async fn run_reserved_followups(
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
     initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
-    // Actionable todos can continue indefinitely. Recheck controls and shutdown each turn.
+    // Actionable todos continue while the model works. Recheck controls and
+    // shutdown each turn, and stop once pokes only produce idle answers.
+    let mut idle_todo_pokes: u8 = 0;
     loop {
         let mut snapshot = snapshot(&session_id)?;
         if agent.graceful_shutdown_signal().is_set() {
@@ -761,6 +790,8 @@ pub(super) async fn run_reserved_followups(
             "AUTO_POKE_DECISION owner=daemon session={session_id} action=continue kind={:?}",
             followup.kind
         ));
+        let is_todo_poke = followup.kind == todo::followup::FollowUpKind::IncompleteTodos;
+        let messages_before = agent.message_count();
         // Completion gate state is committed before dispatch so it survives reloads.
         let result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
             agent,
@@ -786,6 +817,26 @@ pub(super) async fn run_reserved_followups(
             })?;
         }
         result?;
+        let idle = is_todo_poke
+            && current_todo_fp.is_some()
+            && todo_fingerprint(&session_id) == current_todo_fp
+            && messages_since_hold_no_tool_activity(agent.messages(), messages_before);
+        idle_todo_pokes = if idle {
+            idle_todo_pokes.saturating_add(1)
+        } else {
+            0
+        };
+        if idle_todo_pokes >= MAX_IDLE_TODO_POKES {
+            crate::logging::info(&format!(
+                "AUTO_POKE_DECISION owner=daemon session={session_id} action=stop reason=idle_todo_pokes count={idle_todo_pokes}"
+            ));
+            update_state(&session_id, |state| {
+                state.last_notice = Some(IDLE_TODO_POKES_NOTICE.to_owned());
+                Ok(())
+            })?;
+            publish_skip(&session_id, &event_tx, IDLE_TODO_POKES_NOTICE.to_owned());
+            return Ok(());
+        }
     }
 }
 
