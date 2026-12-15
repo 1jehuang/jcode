@@ -9,6 +9,9 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
+
 #[test]
 fn only_unambiguous_terminal_200_can_authorize_resume() {
     let id = uuid::Uuid::new_v4().to_string();
@@ -570,7 +573,9 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
         })
         .await
         .expect("invalid receipt led to a retry");
-        assert_unknown(result.unwrap_err());
+        let error = result.unwrap_err();
+        assert!(!format!("{error:#}").contains("/v1/sessions/"));
+        assert_unknown(error);
     }
 }
 

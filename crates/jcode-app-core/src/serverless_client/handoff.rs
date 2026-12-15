@@ -8,6 +8,7 @@ mod receipt;
 
 pub(super) enum Progress {
     Snapshot(LiveTurnProgress),
+    Connection(crate::message::ConnectionPhase, &'static str),
     Handoff,
 }
 pub(super) type ProgressSender = tokio::sync::mpsc::UnboundedSender<Progress>;
@@ -328,7 +329,15 @@ impl Submission<'_> {
                 .headers()
                 .get("x-jcode-turn-result")
                 .is_some_and(|v| v == "v1");
-            match read_turn_events(resp, progress, &mut observed, self.sync_missing_route()).await {
+            match read_turn_events(
+                resp,
+                progress,
+                &mut observed,
+                self.sync_missing_route(),
+                can_lookup,
+            )
+            .await
+            {
                 Ok(end) => end,
                 Err(error) if can_lookup && error.is::<std::io::Error>() => {
                     return self.lookup_result(client, progress).await;

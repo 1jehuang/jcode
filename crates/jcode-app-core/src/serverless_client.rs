@@ -511,11 +511,28 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
-                    let Progress::Snapshot(p) = p else {
-                        // Ordered behind all snapshots from the previous stream.
-                        *streamed_fwd.lock().unwrap_or_else(|e| e.into_inner()) =
-                            LiveRelay::default();
-                        continue;
+                    let p = match p {
+                        Progress::Snapshot(p) => p,
+                        Progress::Connection(phase, detail) => {
+                            // Status changes must not reset cumulative stream offsets.
+                            for event in [
+                                StreamEvent::ConnectionPhase { phase },
+                                StreamEvent::StatusDetail {
+                                    detail: detail.into(),
+                                },
+                            ] {
+                                if forward_tx.send(Ok(event)).is_err() {
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
+                        Progress::Handoff => {
+                            // Ordered behind all snapshots from the previous stream.
+                            *streamed_fwd.lock().unwrap_or_else(|e| e.into_inner()) =
+                                LiveRelay::default();
+                            continue;
+                        }
                     };
                     let events = streamed_fwd
                         .lock()
@@ -1432,6 +1449,7 @@ async fn read_turn_events(
     progress: Option<&ProgressSender>,
     observed: &mut bool,
     sync_vault: impl std::future::Future<Output = ()>,
+    can_lookup: bool,
 ) -> Result<(reqwest::StatusCode, String)> {
     use futures::TryStreamExt;
     use futures::io::{AsyncBufReadExt, BufReader};
@@ -1473,10 +1491,17 @@ async fn read_turn_events(
     let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
     loop {
         buffer.clear();
-        reader
-            .read_line(&mut buffer)
-            .await
-            .context("hosted turn outcome unknown: turn stream interrupted")?;
+        // The gateway sends a heartbeat every 15s even during long tools.
+        // A lost route can leave TCP open without delivering EOF or an error.
+        let read = reader.read_line(&mut buffer);
+        if can_lookup {
+            tokio::time::timeout(Duration::from_secs(60), read)
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+        } else {
+            read.await
+        }
+        .context("hosted turn outcome unknown: turn stream interrupted")?;
         // A close-delimited response can end mid-JSON without an I/O error.
         // Never parse a partial last line as an event or a terminal delimiter.
         let Some(line) = buffer.strip_suffix('\n') else {
