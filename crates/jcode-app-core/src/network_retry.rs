@@ -157,8 +157,42 @@ pub fn classify_message(message: &str) -> Option<String> {
 /// A gateway inference failure isn't evidence that the client's connection
 /// dropped. Replaying the submission could repeat earlier tool rounds.
 pub const HOSTED_RETRIES_EXHAUSTED: &str = "hosted inference retries exhausted";
-pub(crate) const INFERENCE_NO_REPLAY: &str = "inference already performed work";
+pub const INFERENCE_NO_REPLAY: &str = "inference already performed work";
 pub use jcode_serverless::gateway::HOSTED_NO_REPLAY;
+
+/// A receipt belongs to exactly one tool call. Check the batch before any
+/// local execution or removal of provider receipts.
+pub fn validate_tool_call_ids(calls: &[crate::message::ToolCall]) -> anyhow::Result<()> {
+    let mut ids = std::collections::HashSet::with_capacity(calls.len());
+    for call in calls {
+        anyhow::ensure!(
+            !call.id.trim().is_empty() && ids.insert(&call.id),
+            "{INFERENCE_NO_REPLAY}: empty or duplicate tool call ID"
+        );
+    }
+    Ok(())
+}
+
+/// Callback identities stay claimed for the turn, even after delivery. A
+/// dropped bridge cannot authorize local fallback or a repeat side effect.
+#[derive(Default)]
+pub struct NativeToolRequests(std::collections::HashSet<String>);
+
+impl NativeToolRequests {
+    pub fn claim(
+        &mut self,
+        id: &str,
+        sender: Option<crate::provider::NativeToolResultSender>,
+    ) -> anyhow::Result<crate::provider::NativeToolResultSender> {
+        anyhow::ensure!(
+            !id.trim().is_empty() && self.0.insert(id.to_owned()),
+            "{INFERENCE_NO_REPLAY}: empty or duplicate native tool request ID"
+        );
+        sender.filter(|tx| !tx.is_closed()).ok_or_else(|| {
+            anyhow::anyhow!("{INFERENCE_NO_REPLAY}: native tool result channel unavailable")
+        })
+    }
+}
 
 /// Provider search items are read-only citation rows. They must disappear on
 /// rollback along with draft text. Unknown native actions fail closed.
@@ -693,6 +727,18 @@ mod tests {
         let provider_only = wait_until_online_with(true, || ready(true), |_| ready(()));
         tokio::pin!(provider_only);
         poll_fn(|cx| Poll::Ready(assert!(provider_only.as_mut().poll(cx).is_pending()))).await;
+    }
+
+    #[test]
+    fn native_tool_request_must_have_a_unique_id_and_live_receiver() {
+        let mut requests = NativeToolRequests::default();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        assert!(requests.claim("", Some(tx.clone())).is_err());
+        assert!(requests.claim("no-channel", None).is_err());
+        assert!(requests.claim("once", Some(tx.clone())).is_ok());
+        assert!(requests.claim("once", Some(tx.clone())).is_err());
+        drop(rx);
+        assert!(requests.claim("closed", Some(tx)).is_err());
     }
 
     #[test]

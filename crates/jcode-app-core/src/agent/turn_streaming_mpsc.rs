@@ -3,6 +3,9 @@ use super::*;
 
 use super::streaming::StreamUsageRecorder;
 
+/// Only these tools may use local execution when an SDK supplies no receipt.
+pub const JCODE_NATIVE_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "communicate"];
+
 #[path = "tool_handoff.rs"]
 mod tool_handoff;
 use tool_handoff::{
@@ -1989,7 +1992,7 @@ mod tests;
 /// Split off the remote tool round that has finished: the assistant text and
 /// tool_use blocks whose results arrived, plus the matching tool_result
 /// message. Tools still running stay in `tool_calls`.
-pub(super) fn take_relayed_round(
+pub fn take_relayed_round(
     text: &mut String,
     tool_calls: &mut Vec<ToolCall>,
     results: &mut std::collections::HashMap<String, (String, bool)>,
