@@ -12,36 +12,59 @@ use std::sync::Arc;
 /// passes to the agent. Auth, quota and context failures go to their own handlers.
 pub(super) async fn complete(
     provider: Arc<dyn Provider>,
+    retry_rate_limits: bool,
     messages: &[Message],
     tools: &[ToolDefinition],
     system: &str,
     token: &str,
     grant: &str,
 ) -> anyhow::Result<crate::provider::EventStream> {
-    use jcode_provider_core::retry_after::{retry_after_from_error, retry_delay};
+    use jcode_provider_core::retry_after::{
+        retry_after_from_error, retry_delay, should_retry_recoverable_rate_limit,
+    };
     use jcode_provider_core::transport::{MAX_ATTEMPTS, RETRY_BASE_DELAY_MS};
 
     let mut attempt = 1;
     loop {
-        match preflight(provider.as_ref(), messages, tools, system, token, grant).await {
-            Err(error) if retryable_preflight(&error) => {
-                if attempt == MAX_ATTEMPTS {
-                    return Err(error.context(crate::network_retry::HOSTED_RETRIES_EXHAUSTED));
-                }
-                let delay =
-                    retry_delay(attempt, RETRY_BASE_DELAY_MS, retry_after_from_error(&error));
-                // Sleep in the turn future so cancellation also cancels retries.
-                tokio::time::sleep(delay).await;
-                attempt += 1;
-            }
-            result => return result,
+        let error = match preflight(provider.as_ref(), messages, tools, system, token, grant).await
+        {
+            Ok(stream) => return Ok(stream),
+            Err(error) => error,
+        };
+        let hint = retry_after_from_error(&error);
+        let transient = retryable_preflight(&error);
+        if !transient
+            && !should_retry_recoverable_rate_limit(&error.to_string(), hint, retry_rate_limits)
+        {
+            return Err(error);
         }
+        if attempt == MAX_ATTEMPTS {
+            // A persistent 429 goes back to the account router, not the
+            // transport circuit breaker. Preserve its last reset deadline.
+            return Err(if transient {
+                error.context(crate::network_retry::HOSTED_RETRIES_EXHAUSTED)
+            } else {
+                error
+            });
+        }
+        let delay = retry_delay(attempt, RETRY_BASE_DELAY_MS, hint);
+        if let Some(report) = jcode_serverless::gateway::live_event_reporter() {
+            report(jcode_serverless::gateway::LiveTurnEvent::Retrying {
+                attempt: attempt + 1,
+                max: MAX_ATTEMPTS,
+                delay_ms: delay.as_millis() as u64,
+            });
+        }
+        // Sleep in the turn future so cancellation also cancels retries.
+        tokio::time::sleep(delay).await;
+        attempt += 1;
     }
 }
 
 fn retryable_preflight(error: &anyhow::Error) -> bool {
     let message = error.to_string();
-    jcode_provider_core::transport::is_transient_provider_error(&message)
+    (message == "native provider ended before response events"
+        || jcode_provider_core::transport::is_transient_provider_error(&message))
         && (jcode_provider_core::transport::native_http_status(&message).is_some()
             || is_transport_error(error)
             || !jcode_provider_core::classify_failover_error_message(&message).should_failover())
@@ -178,7 +201,7 @@ mod tests {
         use std::sync::atomic::Ordering;
         use std::time::Duration;
         let provider = Arc::new(Throttled::default());
-        let request = complete(provider.clone(), &[], &[], "", "secret", "grant");
+        let request = complete(provider.clone(), true, &[], &[], "", "secret", "grant");
         assert!(
             tokio::time::timeout(Duration::from_secs(10), request)
                 .await
@@ -227,6 +250,7 @@ mod tests {
     async fn initial_error_after_status_remains_synchronous_and_redacted() {
         let error = match complete(
             Arc::new(Fixture(false)),
+            true,
             &[],
             &[],
             "",
@@ -250,6 +274,7 @@ mod tests {
     async fn successful_preflight_preserves_setup_and_payload_events() {
         let mut stream = complete(
             Arc::new(Fixture(true)),
+            true,
             &[],
             &[],
             "",
@@ -289,6 +314,7 @@ mod tests {
 pub(super) fn instantiate(
     provider: &str,
     model: &str,
+    allow_model_fallback: bool,
     token: &str,
     oauth: bool,
     account_id: Option<String>,
@@ -303,6 +329,7 @@ pub(super) fn instantiate(
         key,
         TenantNativeProviderSpec {
             model: model.to_owned(),
+            allow_model_fallback,
             access_token: token.to_owned(),
             oauth,
             account_id,

@@ -21,6 +21,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod byok_request;
 #[path = "serverless_runtime/conversation.rs"]
 mod conversation;
 #[path = "serverless_runtime/exact_route.rs"]
@@ -193,6 +194,7 @@ struct ByokTenantProvider {
     exact_route: std::sync::Mutex<Option<exact_route::ExactRoute>>,
     reasoning_effort: std::sync::RwLock<Option<String>>,
     allow_account_failover: std::sync::atomic::AtomicBool,
+    retry_recoverable_rate_limits: std::sync::atomic::AtomicBool,
     /// Account key of the vault route that served the latest request.
     served_account: Arc<std::sync::Mutex<Option<String>>>,
 }
@@ -200,15 +202,18 @@ struct ByokTenantProvider {
 /// Only account-specific quota/auth failures can benefit from rotating the
 /// same provider. Context-size and transport errors cannot.
 fn byok_error_should_rotate(error: &anyhow::Error) -> bool {
+    let detail = format!("{error:#}");
     if native_transport::is_transport_error(error)
-        || error
-            .to_string()
-            .starts_with(crate::network_retry::HOSTED_RETRIES_EXHAUSTED)
+        || crate::network_retry::hosted_turn_stop(&detail).is_some()
     {
         return false;
     }
-    jcode_provider_core::classify_failover_error_message(&format!("{error:#}"))
-        .should_mark_provider_unavailable()
+    if let Some(status) = jcode_provider_core::transport::native_http_status(&detail)
+        && !matches!(status, 401 | 402 | 403 | 429)
+    {
+        return false;
+    }
+    jcode_provider_core::classify_failover_error_message(&detail).should_mark_provider_unavailable()
 }
 
 fn byok_failure_cooldown(error: &anyhow::Error) -> std::time::Duration {
@@ -255,7 +260,10 @@ fn account_oauth_mode(provider: &str, account_key: &str) -> Result<bool> {
 }
 
 fn initial_auth_rejection(error: &anyhow::Error) -> bool {
-    jcode_provider_core::transport::native_http_status(&error.to_string()) == Some(401)
+    let message = error.to_string();
+    jcode_provider_core::transport::native_http_status(&message).is_some_and(|status| {
+        jcode_provider_core::transport::should_refresh_oauth(status, &message)
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -434,6 +442,7 @@ impl Provider for ByokTenantProvider {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let allow_model_fallback = exact.is_none();
         let model = exact
             .as_ref()
             .map(|route| route.model.clone())
@@ -480,50 +489,17 @@ impl Provider for ByokTenantProvider {
                 anyhow::anyhow!("exact routes require a fresh vault routing manifest")
             })?;
             let route = exact.account(&self.provider_name, manifest)?;
-            // Explicit manual accounts need not be pool members, but shared
-            // runtime cooldowns still apply to their stable account identity.
-            let mut health_route = route.clone();
-            health_route.auto_switch = true;
-            let request_started_at = routing::now_unix_ms();
-            anyhow::ensure!(
-                self.routing_state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .ready(&health_route, request_started_at),
-                "selected serverless account is cooling down"
-            );
-            let secret = self
-                .fetch_secret_slot_with(
-                    &route.slot,
+            return self
+                .complete_single_route(
+                    route,
                     revision,
-                    Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
-                    None,
+                    &model,
+                    Some(exact),
+                    messages,
+                    tools,
+                    system,
                 )
-                .await?;
-            if let Some(oauth) = exact.oauth {
-                let actual_oauth = secret.oauth;
-                anyhow::ensure!(
-                    oauth == actual_oauth,
-                    "exact route authentication type unavailable in selected account"
-                );
-            }
-            let result = self
-                .complete_with_secret(&secret, &model, messages, tools, system)
                 .await;
-            match &result {
-                Ok(_) => self.record_success(route, request_started_at)?,
-                Err(error) if byok_error_should_rotate(error) => {
-                    let observed_at = routing::now_unix_ms();
-                    let until = observed_at.saturating_add(
-                        byok_failure_cooldown(error)
-                            .as_millis()
-                            .min(u128::from(u64::MAX)) as u64,
-                    );
-                    self.record_failure(route, until, observed_at)?;
-                }
-                Err(_) => {}
-            }
-            return result;
         }
         let candidates = automatic_candidates.or_else(|| {
             manifest.and_then(|manifest| {
@@ -547,23 +523,18 @@ impl Provider for ByokTenantProvider {
                 })
                 .collect::<Vec<_>>();
             anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
-            let primary_key = primary.first().map(|route| route.account_key.clone());
-            let oauth_hint = primary
-                .first()
-                .map(|route| account_oauth_mode(&self.provider_name, &route.account_key))
-                .transpose()?;
-            let secret = self
-                .fetch_secret_slot_with(&self.provider_name, revision, oauth_hint, None)
-                .await?;
-            let result = self
-                .complete_with_secret(&secret, &model, messages, tools, system)
-                .await;
-            if result.is_ok()
-                && let Some(key) = primary_key
-            {
-                self.note_served(&key);
+            if let Some(route) = primary.first() {
+                return self
+                    .complete_single_route(route, revision, &model, None, messages, tools, system)
+                    .await;
             }
-            return result;
+            // Legacy snapshots have no stable identity for health or rotation.
+            let secret = self
+                .fetch_secret_slot_with(&self.provider_name, revision, None, None)
+                .await?;
+            return self
+                .complete_with_secret(&secret, &model, true, messages, tools, system)
+                .await;
         };
         let mut attempted = std::collections::BTreeSet::new();
         let mut last_error = None;
@@ -593,7 +564,14 @@ impl Provider for ByokTenantProvider {
                 Err(error) => return Err(last_error.unwrap_or(error)),
             };
             match self
-                .complete_with_secret(&secret, &model, messages, tools, system)
+                .complete_with_secret(
+                    &secret,
+                    &model,
+                    allow_model_fallback,
+                    messages,
+                    tools,
+                    system,
+                )
                 .await
             {
                 Ok(stream) => {
@@ -720,6 +698,11 @@ impl Provider for ByokTenantProvider {
             .store(enabled, std::sync::atomic::Ordering::Release);
     }
 
+    fn set_retry_recoverable_rate_limits(&self, enabled: bool) {
+        self.retry_recoverable_rate_limits
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         let effort = effort.trim().to_ascii_lowercase();
         let selected = if matches!(effort.as_str(), "" | "auto" | "default") {
@@ -765,104 +748,15 @@ impl Provider for ByokTenantProvider {
                     .clone(),
             ),
             reasoning_effort: std::sync::RwLock::new(self.reasoning_effort()),
+            retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(
+                self.retry_recoverable_rate_limits
+                    .load(std::sync::atomic::Ordering::Acquire),
+            ),
             allow_account_failover: std::sync::atomic::AtomicBool::new(
                 self.allow_account_failover
                     .load(std::sync::atomic::Ordering::Acquire),
             ),
         })
-    }
-}
-
-impl ByokTenantProvider {
-    async fn complete_with_secret(
-        &self,
-        credential: &TenantCredential,
-        model: &str,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &str,
-    ) -> Result<crate::provider::EventStream> {
-        let initial = self
-            .complete_native(credential, model, messages, tools, system)
-            .await;
-        let error = match initial {
-            Err(error) if credential.oauth && initial_auth_rejection(&error) => error,
-            result => return result,
-        };
-        // Native preflight returns errors only before substantive output. Once
-        // a stream is returned, neither refresh nor account failover may replay
-        // its messages/tools. Refresh tokens remain exclusively in AuthProxy.
-        let renewed = match self
-            .fetch_secret_slot_with(
-                &credential.slot,
-                credential.routing_revision,
-                Some(true),
-                Some(&credential.secret),
-            )
-            .await
-        {
-            Ok(renewed) => renewed,
-            Err(error) if error.is::<RoutingRevisionChanged>() => return Err(error),
-            Err(_) => return Err(error.context("auth proxy OAuth renewal unavailable")),
-        };
-        if renewed.secret == credential.secret {
-            return Err(error.context("auth proxy did not replace rejected credential"));
-        }
-        let redact_error = |error: anyhow::Error| {
-            native_transport::sanitized_error(error, &|message| {
-                message.replace(&credential.secret, "[REDACTED]")
-            })
-        };
-        let stream = self
-            .complete_native(&renewed, model, messages, tools, system)
-            .await
-            .map_err(redact_error)?;
-        let rejected_secret = credential.secret.clone();
-        use futures::StreamExt;
-        Ok(Box::pin(stream.map(move |event| match event {
-            Err(error) => Err(native_transport::sanitized_error(error, &|message| {
-                message.replace(&rejected_secret, "[REDACTED]")
-            })),
-            Ok(crate::message::StreamEvent::Error {
-                message,
-                retry_after_secs,
-            }) => Ok(crate::message::StreamEvent::Error {
-                message: message.replace(&rejected_secret, "[REDACTED]"),
-                retry_after_secs,
-            }),
-            event => event,
-        })))
-    }
-
-    async fn complete_native(
-        &self,
-        credential: &TenantCredential,
-        model: &str,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &str,
-    ) -> Result<crate::provider::EventStream> {
-        let provider = native_transport::instantiate(
-            &self.provider_name,
-            model,
-            &credential.secret,
-            credential.oauth,
-            credential.account_id.clone(),
-            self.native_endpoint.clone(),
-        )?;
-        if let Some(effort) = self.reasoning_effort() {
-            provider.set_reasoning_effort(&effort)?;
-        }
-        native_transport::complete(
-            provider,
-            messages,
-            tools,
-            system,
-            &credential.secret,
-            &self.grant,
-        )
-        .await
-        .map(|stream| turn_usage::observe(model, stream))
     }
 }
 
@@ -905,6 +799,7 @@ pub fn byok_provider_factory() -> ProviderFactory {
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
+            retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(false),
         }))
     })
 }
@@ -1027,6 +922,11 @@ pub async fn start_agent_gateway(
                 req.context
                     .as_ref()
                     .is_some_and(|context| context.allow_account_failover),
+            );
+            provider.set_retry_recoverable_rate_limits(
+                req.context
+                    .as_ref()
+                    .is_some_and(|c| c.retry_recoverable_rate_limits),
             );
             if let Some(effort) = req
                 .context

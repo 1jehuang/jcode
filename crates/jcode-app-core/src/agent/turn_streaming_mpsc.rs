@@ -300,9 +300,6 @@ impl Agent {
             drop(messages);
             drop(split_prompt);
 
-            // Successful API call - reset retry counter
-            context_limit_retries = 0;
-
             logging::info(&format!(
                 "API stream opened in {:.2}s",
                 api_start.elapsed().as_secs_f64()
@@ -344,10 +341,6 @@ impl Agent {
             let mut stop_reason: Option<String> = None;
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
-            // Completed remote tool rounds (assistant text + tool_use, then
-            // tool_result), kept so the local transcript matches the gateway's.
-            let mut relayed_rounds: Vec<(Vec<ContentBlock>, Vec<ContentBlock>)> = Vec::new();
-            let relays_remote = self.provider.relays_remote_agent_activity();
             let provider_name = self.provider.name().to_string();
             let store_reasoning_content =
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
@@ -435,6 +428,7 @@ impl Agent {
                         || !reasoning_content.is_empty()
                         || !provider_native_items.is_empty();
                     if !saw_message_end
+                        && !self.provider.owns_agent_loop()
                         && !executed_native_tool
                         && !has_partial_output
                         && !self.is_graceful_shutdown()
@@ -460,7 +454,13 @@ impl Agent {
                     }
                     break;
                 };
-                let event = match event {
+                let event = match self.prepare_stream_item(
+                    event,
+                    executed_native_tool || saw_message_end,
+                    &mut text_content,
+                    &mut tool_calls,
+                    &mut sdk_tool_results,
+                ) {
                     Ok(event) => event,
                     Err(e) if self.provider.owns_agent_loop() => {
                         usage_recorder.finish();
@@ -505,14 +505,21 @@ impl Agent {
                                 ));
                             }
                             retry_after_compaction = true;
+                            if !text_content.is_empty()
+                                || !tool_calls.is_empty()
+                                || !streaming_tools.is_empty()
+                                || reasoning_open
+                                || !reasoning_content.is_empty()
+                            {
+                                let _ = event_tx.send(ServerEvent::RetryRollback {
+                                    attempt: context_limit_retries + 1,
+                                    max: Self::MAX_CONTEXT_LIMIT_RETRIES + 1,
+                                });
+                            }
                             let _ = event_tx.send(self.take_recovery_compaction_event());
                             break;
                         }
-                        if !executed_native_tool
-                            && !saw_message_end
-                            && let Some(reason) =
-                                crate::network_retry::classify_network_interruption(e.as_ref())
-                        {
+                        if let Some(reason) = super::streaming::stream_interruption(&e) {
                             let has_partial_output = !text_content.is_empty()
                                 || !tool_calls.is_empty()
                                 || !streaming_tools.is_empty()
@@ -550,6 +557,7 @@ impl Agent {
                     }
                 };
 
+                executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
                     | StreamEvent::ToolUseEndFor { id } => Some(id.clone()),
@@ -706,15 +714,6 @@ impl Agent {
                                 duration_secs: None,
                             });
                         }
-                        if relays_remote
-                            && let Some(round) = take_relayed_round(
-                                &mut text_content,
-                                &mut tool_calls,
-                                &mut sdk_tool_results,
-                            )
-                        {
-                            relayed_rounds.push(round);
-                        }
                         text_content.push_str(&text);
                         if inline_output_tap {
                             self.inline_tail.set_live(&text_content);
@@ -737,15 +736,6 @@ impl Agent {
                         }
                     }
                     StreamEvent::ToolUseStart { id, name } => {
-                        if relays_remote
-                            && let Some(round) = take_relayed_round(
-                                &mut text_content,
-                                &mut tool_calls,
-                                &mut sdk_tool_results,
-                            )
-                        {
-                            relayed_rounds.push(round);
-                        }
                         if streaming_tools.contains_key(&id)
                             || tool_calls.iter().any(|tool: &ToolCall| tool.id == id)
                         {
@@ -834,7 +824,6 @@ impl Agent {
                         content,
                         is_error,
                     } => {
-                        executed_native_tool = true;
                         let tool_name = tool_id_to_name
                             .get(&tool_use_id)
                             .cloned()
@@ -1013,7 +1002,6 @@ impl Agent {
                         streaming_tools.clear();
                         tool_id_to_name.clear();
                         sdk_tool_results.clear();
-                        relayed_rounds.clear();
                         generated_image_contexts.clear();
                         reasoning_content.clear();
                         reasoning_signature.clear();
@@ -1147,95 +1135,11 @@ impl Agent {
                         self.last_upstream_provider = Some(provider.clone());
                         let _ = event_tx.send(ServerEvent::UpstreamProvider { provider });
                     }
+                    // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
                     } => {
-                        usage_recorder.finish();
-                        self.checkpoint_relay_error(&message);
-                        if self.try_auto_compact_after_context_limit(&message) {
-                            log_agent_provider_stream_lifecycle(
-                                logging::LogLevel::Warn,
-                                self,
-                                "stream_event_retry_after_compaction",
-                                api_start,
-                                vec![
-                                    ("mode", "mpsc".to_string()),
-                                    ("error", message.clone()),
-                                    (
-                                        "context_limit_retries",
-                                        (context_limit_retries + 1).to_string(),
-                                    ),
-                                ],
-                            );
-                            context_limit_retries += 1;
-                            if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                                logging::warn(
-                                    "Context-limit compaction retry limit reached; giving up",
-                                );
-                                let _ = event_tx.send(ServerEvent::TurnStopped {
-                                    reason: crate::protocol::TurnStopReason::LimitReached,
-                                    message: format!(
-                                        "Context limit exceeded after {} compaction retries",
-                                        Self::MAX_CONTEXT_LIMIT_RETRIES
-                                    ),
-                                    provider_stop_reason: None,
-                                });
-                                return Err(anyhow::anyhow!(
-                                    "Context limit exceeded after {} compaction retries",
-                                    Self::MAX_CONTEXT_LIMIT_RETRIES
-                                ));
-                            }
-                            retry_after_compaction = true;
-                            let _ = event_tx.send(self.take_recovery_compaction_event());
-                            break;
-                        }
-                        if retry_after_secs.is_none()
-                            && !executed_native_tool
-                            && !saw_message_end
-                            && let Some(reason) = crate::network_retry::classify_message(&message)
-                        {
-                            let has_partial_output = !text_content.is_empty()
-                                || !tool_calls.is_empty()
-                                || !streaming_tools.is_empty()
-                                || reasoning_open
-                                || !reasoning_content.is_empty()
-                                || !provider_native_items.is_empty();
-                            match self
-                                .wait_for_network_recovery_mpsc(
-                                    &mut network_recovery,
-                                    &reason,
-                                    &message,
-                                    false,
-                                    has_partial_output,
-                                    &event_tx,
-                                )
-                                .await
-                            {
-                                NetworkRecoveryAction::Retry => {
-                                    retry_after_network_recovery = true;
-                                    break;
-                                }
-                                NetworkRecoveryAction::Cancelled => return Ok(()),
-                                NetworkRecoveryAction::GiveUp => {}
-                            }
-                        }
-                        log_agent_provider_stream_lifecycle(
-                            logging::LogLevel::Error,
-                            self,
-                            "stream_event_error",
-                            api_start,
-                            vec![
-                                ("mode", "mpsc".to_string()),
-                                ("error", message.clone()),
-                                (
-                                    "retry_after_secs",
-                                    retry_after_secs
-                                        .map(|seconds| seconds.to_string())
-                                        .unwrap_or_else(|| "none".to_string()),
-                                ),
-                            ],
-                        );
                         return Err(StreamError::new(message, retry_after_secs).into());
                     }
                 }
@@ -1273,6 +1177,9 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
+            // Opening a stream is not success: the provider can reject the
+            // context in a later SSE error or terminate the body early.
+            context_limit_retries = 0;
             network_recovery.record_success();
 
             let api_elapsed = api_start.elapsed();
@@ -1421,18 +1328,6 @@ impl Agent {
                     provider_oauth_account_label: oauth_account_label_after_stream,
                     reasoning_effort: self.provider.reasoning_effort(),
                 });
-            }
-
-            if relays_remote {
-                if let Some(round) =
-                    take_relayed_round(&mut text_content, &mut tool_calls, &mut sdk_tool_results)
-                {
-                    relayed_rounds.push(round);
-                }
-                for (assistant, results) in relayed_rounds.drain(..) {
-                    self.add_message(Role::Assistant, assistant);
-                    self.add_message(Role::User, results);
-                }
             }
 
             // Add assistant message to history

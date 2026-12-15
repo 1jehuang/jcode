@@ -454,6 +454,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             None => selection.route,
         };
         context.allow_account_failover = selection.allow_account_failover;
+        context.retry_recoverable_rate_limits = selection.provider == "openai"
+            || (selection.provider == "anthropic"
+                && crate::config::config()
+                    .provider
+                    .anthropic_retry_recoverable_rate_limits);
         context.reasoning_effort = selection.reasoning_effort;
         let grant = match &self.grant_lifecycle {
             Some(lifecycle) => lifecycle.grant().await?,
@@ -866,126 +871,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 }
 
-/// Turns gateway live progress into local stream events, rendering the remote
-/// agent loop (text, reasoning, tool calls, tool results) like a local turn.
-#[derive(Default)]
-struct LiveRelay {
-    workers: Option<crate::serverless_todos::WorkerSnapshot>,
-    /// Text forwarded from the legacy `text` field, before any event arrived.
-    legacy_text: String,
-    /// Live events already handled.
-    events_seen: usize,
-    /// Text received through events, including text already shown via `legacy_text`.
-    event_text_len: usize,
-    /// Assistant text shown since the last tool call. The gateway's final
-    /// reply is the last assistant message, so it must extend this segment.
-    segment: String,
-    /// Whether any text was shown at all.
-    shown_any: bool,
-}
-
-impl LiveRelay {
-    fn advance(
-        &mut self,
-        p: &jcode_serverless::gateway::LiveTurnProgress,
-        local_session: &str,
-    ) -> Vec<crate::message::StreamEvent> {
-        use crate::message::StreamEvent;
-        use jcode_serverless::gateway::LiveTurnEvent as L;
-        let mut out = Vec::new();
-        if self.events_seen == 0 && p.events.is_empty() {
-            // Older gateway: only cumulative text is available.
-            if p.text.len() > self.legacy_text.len()
-                && p.text.starts_with(self.legacy_text.as_str())
-                && p.text.is_char_boundary(self.legacy_text.len())
-            {
-                let delta = p.text[self.legacy_text.len()..].to_string();
-                self.legacy_text.push_str(&delta);
-                self.push_text(delta, &mut out);
-            }
-            return out;
-        }
-        for event in p.events.iter().skip(self.events_seen) {
-            self.events_seen += 1;
-            match event.clone() {
-                L::Text { text } => {
-                    // Drop the part already shown through the legacy field.
-                    let start = self.event_text_len;
-                    self.event_text_len += text.len();
-                    let skip = self.legacy_text.len().saturating_sub(start).min(text.len());
-                    if let Some(delta) = text.get(skip..)
-                        && !delta.is_empty()
-                    {
-                        self.push_text(delta.to_string(), &mut out);
-                    }
-                }
-                L::Reasoning { text } => out.push(StreamEvent::ThinkingDelta(text)),
-                L::ReasoningDone { duration_secs } => out.push(StreamEvent::ThinkingDone {
-                    duration_secs: duration_secs.unwrap_or_default(),
-                }),
-                L::ToolStart { id, name } => {
-                    self.segment.clear();
-                    out.push(StreamEvent::ToolUseStart { id, name });
-                }
-                L::ToolInput {
-                    id: Some(id),
-                    delta,
-                } => out.push(StreamEvent::ToolInputDeltaFor { id, delta }),
-                L::ToolInput { id: None, delta } => out.push(StreamEvent::ToolInputDelta(delta)),
-                L::ToolExec { id } => out.push(StreamEvent::ToolUseEndFor { id }),
-                L::ToolDone {
-                    id,
-                    output,
-                    is_error,
-                } => out.push(StreamEvent::ToolResult {
-                    tool_use_id: id,
-                    content: output,
-                    is_error,
-                }),
-                L::Todos { payload } => {
-                    self.workers = crate::serverless_todos::apply(local_session, &payload)
-                        .unwrap_or_else(|error| {
-                            crate::logging::warn(&format!("Cannot mirror gateway todos: {error}"));
-                            None
-                        });
-                }
-                L::Interleaved {
-                    content,
-                    client_ids,
-                } => {
-                    self.segment.clear();
-                    out.push(StreamEvent::SoftInterruptRelayed {
-                        content,
-                        client_ids,
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    fn push_text(&mut self, delta: String, out: &mut Vec<crate::message::StreamEvent>) {
-        self.segment.push_str(&delta);
-        self.shown_any = true;
-        out.push(crate::message::StreamEvent::TextDelta(delta));
-    }
-
-    /// The part of the final reply not yet shown live.
-    fn final_rest(&mut self, reply: String) -> String {
-        if !self.shown_any {
-            return reply;
-        }
-        if let Some(rest) = reply.strip_prefix(self.segment.as_str()) {
-            return rest.to_string();
-        }
-        if self.segment.trim() == reply.trim() {
-            return String::new();
-        }
-        // The final reply diverged from the live text (e.g. a retry); append
-        // it rather than lose content.
-        format!("\n\n{reply}")
-    }
-}
+mod live_relay;
+use live_relay::LiveRelay;
 
 fn is_raw_ip_https(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -1561,61 +1448,91 @@ async fn send_turn_detailed(
 async fn read_turn_events(
     resp: reqwest::Response,
     progress: Option<&ProgressSender>,
+    observed: &mut bool,
 ) -> Result<(reqwest::StatusCode, String)> {
-    use futures::StreamExt;
-    let mut body = resp.bytes_stream();
-    let mut buf: Vec<u8> = Vec::new();
+    use futures::io::{AsyncBufReadExt, BufReader};
+    use futures::{StreamExt, TryStreamExt};
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Event {
+        Progress {
+            text: Option<String>,
+            #[serde(default)]
+            events: Vec<serde_json::Value>,
+            input_tokens: Option<u64>,
+            output_tokens: Option<u64>,
+        },
+        End {
+            status: String,
+            body: String,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+
+    // One data line per gateway frame. Wait for a complete blank-line
+    // delimiter (LF or CRLF) before trusting an end event or handoff token.
+    let body = resp
+        .bytes_stream()
+        .map_err(io::Error::other)
+        .into_async_read();
+    let mut lines = BufReader::new(body).lines();
+    let mut pending = None;
     let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
-    while let Some(chunk) = body.next().await {
-        let chunk = chunk.context("hosted turn outcome unknown: turn stream interrupted")?;
-        buf.extend_from_slice(&chunk);
-        while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
-            let frame: Vec<u8> = buf.drain(..end + 2).collect();
-            let frame = String::from_utf8_lossy(&frame);
-            for line in frame.lines() {
-                let Some(data) = line.strip_prefix("data:") else {
-                    continue;
-                };
-                let Ok(event) = serde_json::from_str::<serde_json::Value>(data.trim_start()) else {
-                    continue;
-                };
-                match event["type"].as_str() {
-                    Some("progress") => {
-                        if let Some(text) = event["text"].as_str() {
-                            live.text.push_str(text);
-                        }
-                        if let Some(events) = event.get("events") {
-                            // Skip unknown kinds from newer gateways, keep the rest.
-                            for item in events.as_array().into_iter().flatten() {
-                                if let Ok(item) = serde_json::from_value(item.clone()) {
-                                    live.events.push(item);
-                                }
-                            }
-                        }
-                        if let Some(n) = event["input_tokens"].as_u64() {
-                            live.input_tokens = Some(n);
-                        }
-                        if let Some(n) = event["output_tokens"].as_u64() {
-                            live.output_tokens = Some(n);
-                        }
-                        live.seq += 1;
-                        if let Some(progress) = progress {
-                            let _ = progress.send(Progress::Snapshot(live.clone()));
-                        }
-                    }
-                    Some("end") => {
-                        let status = event["status"]
-                            .as_str()
-                            .and_then(|s| s.split_whitespace().next())
-                            .and_then(|code| code.parse::<u16>().ok())
-                            .and_then(|code| reqwest::StatusCode::from_u16(code).ok())
-                            .unwrap_or(reqwest::StatusCode::BAD_GATEWAY);
-                        let body = event["body"].as_str().unwrap_or_default().to_string();
-                        return Ok((status, body));
-                    }
-                    _ => {}
+    while let Some(line) = lines.next().await {
+        let line = line.context("hosted turn outcome unknown: turn stream interrupted")?;
+        if let Some(data) = line.strip_prefix("data:") {
+            anyhow::ensure!(
+                pending.is_none(),
+                "hosted turn outcome unknown: ambiguous turn event"
+            );
+            pending = Some(
+                serde_json::from_str::<Event>(data)
+                    .context("hosted turn outcome unknown: malformed turn event")?,
+            );
+        }
+        if !line.is_empty() {
+            continue;
+        }
+        match pending.take() {
+            Some(Event::Progress {
+                text,
+                events,
+                input_tokens,
+                output_tokens,
+            }) => {
+                if let Some(text) = text {
+                    live.text.push_str(&text);
+                }
+                // Skip unknown display event kinds from newer gateways.
+                live.events.extend(
+                    events
+                        .into_iter()
+                        .filter_map(|item| serde_json::from_value(item).ok()),
+                );
+                live.input_tokens = input_tokens.or(live.input_tokens);
+                live.output_tokens = output_tokens.or(live.output_tokens);
+                live.seq += 1;
+                *observed = *observed || live.observed_work();
+                if let Some(progress) = progress {
+                    let _ = progress.send(Progress::Snapshot(live.clone()));
                 }
             }
+            Some(Event::End { status, body }) => {
+                let code = status
+                    .split_once(' ')
+                    .map_or(status.as_str(), |(code, _)| code);
+                let code = reqwest::StatusCode::from_bytes(code.as_bytes())
+                    .context("hosted turn outcome unknown: malformed turn status")?;
+                anyhow::ensure!(
+                    (status == code.as_str() || status == code.to_string())
+                        && !body.trim().is_empty(),
+                    "hosted turn outcome unknown: malformed terminal event"
+                );
+                return Ok((code, body));
+            }
+            Some(Event::Unknown) | None => {}
         }
     }
     anyhow::bail!("hosted turn outcome unknown: turn stream ended without a result")
@@ -1656,6 +1573,20 @@ fn turn_outcome(status: reqwest::StatusCode, body: String) -> Result<TurnOutcome
         }
         if let Some(notice) = notice {
             anyhow::bail!("{notice}");
+        }
+        // An intermediary 5xx or a failure to save a completed response is
+        // not a pre-connect failure. Never start another whole turn for it.
+        if status.is_server_error()
+            && crate::network_retry::hosted_turn_stop(&body).is_none()
+            && (status != reqwest::StatusCode::BAD_GATEWAY
+                || !body
+                    .trim()
+                    .starts_with("turn execution or persistence failed: "))
+        {
+            anyhow::bail!(
+                "hosted turn outcome unknown: turn failed ({status}): {}",
+                body.trim()
+            );
         }
         anyhow::bail!("turn failed ({status}): {}", body.trim());
     }
@@ -1770,6 +1701,7 @@ async fn poll_turn_progress(
     grant: &str,
     turn_id: &str,
     progress: &ProgressSender,
+    observed: &mut bool,
 ) {
     let url = format!(
         "{}/v1/sessions/{session_id}/turns/{turn_id}/progress",
@@ -1796,6 +1728,7 @@ async fn poll_turn_progress(
         };
         match snapshot {
             Some(snapshot) => {
+                *observed = *observed || snapshot.observed_work();
                 misses = 0;
                 if snapshot.seq != last_seq {
                     last_seq = snapshot.seq;
@@ -1830,6 +1763,12 @@ fn effective_turn_failure_status(status: reqwest::StatusCode, body: &str) -> req
     else {
         return status;
     };
+    if let Some(code) = jcode_provider_core::transport::native_http_status(detail)
+        && let Ok(code) = reqwest::StatusCode::from_u16(code)
+        && code.is_client_error()
+    {
+        return code;
+    }
     let Some((_, upstream)) = detail.split_once(" BYOK error (") else {
         return status;
     };

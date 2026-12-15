@@ -164,6 +164,7 @@ mod tests {
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
+                    retry_recoverable_rate_limits: false,
                     reasoning_effort: None,
                     history: Vec::new(),
                     system: None,
@@ -196,8 +197,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            checkpoint["in_flight"], false,
+            checkpoint["unfinished"], false,
             "stopped turns must not resume on runtime restart"
         );
+        assert!(checkpoint.get("pending_dispatch").is_none());
+        assert!(checkpoint.get("in_flight").is_none());
     }
 }

@@ -22,6 +22,9 @@ const MAX_SERVER_FAILOVERS: usize = 3;
 
 /// Whether `error` is the kind of failure the account router should handle.
 fn error_wants_failover(error: &str) -> bool {
+    if crate::network_retry::hosted_turn_stop(error).is_some() {
+        return false;
+    }
     if crate::provider::parse_failover_prompt_message(error).is_some() {
         return true;
     }
@@ -392,6 +395,15 @@ mod tests {
 
     #[test]
     fn usage_limits_and_router_prompts_want_failover() {
+        for marker in [
+            "hosted turn outcome unknown:",
+            crate::network_retry::HOSTED_NO_REPLAY,
+            crate::network_retry::HOSTED_RETRIES_EXHAUSTED,
+        ] {
+            assert!(!error_wants_failover(&format!(
+                "{marker} HTTP 429 Too Many Requests"
+            )));
+        }
         assert!(error_wants_failover(
             "The usage limit has been reached (usage_limit_reached)"
         ));

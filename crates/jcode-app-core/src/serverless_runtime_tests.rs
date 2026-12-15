@@ -262,6 +262,7 @@ async fn byok_mock(
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
             allow_account_failover: std::sync::atomic::AtomicBool::new(false),
+            retry_recoverable_rate_limits: std::sync::atomic::AtomicBool::new(false),
         },
         task,
     )
@@ -516,6 +517,97 @@ async fn byok_openai_exact_legacy_oauth_refreshes_same_slot_once_on_initial_401(
 }
 
 #[tokio::test]
+async fn byok_anthropic_expired_403_renews_the_pinned_slot_once() {
+    use futures::StreamExt;
+    let (provider, server) = byok_mock(vec![
+        ("get /v1/vault/routing ", 200, routing_response()),
+        ("x-jcode-provider: anthropic#2\r\n", 200, credential(PRIMARY_SECRET)),
+        (PRIMARY_SECRET, 403, r#"{"error":{"type":"authentication_error","message":"OAuth token has expired"}}"#.into()),
+        ("post /v1/vault/credential/refresh |rejected|sk-primary-regression-secret|slot|anthropic#2", 200, credential(ALTERNATE_SECRET)),
+        (ALTERNATE_SECRET, 200, r#"{"content":[{"text":"renewed"}]}"#.into()),
+    ]).await;
+    provider
+        .set_model("claude-oauth@b:claude-sonnet-4-6")
+        .unwrap();
+    let events = provider
+        .complete(&[], &[], "", None)
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::TextDelta(t)) if t == "renewed"))
+    );
+    assert_eq!(provider.serving_account_key().as_deref(), Some("claude:b"));
+}
+
+#[tokio::test]
+async fn byok_fork_retries_short_burst_before_touching_an_alternate() {
+    use futures::StreamExt;
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, openai_routing_response()),
+        (
+            "x-jcode-provider: openai\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (
+            PRIMARY_SECRET,
+            429,
+            r#"{"error":{"message":"Too many requests"},"retry_after_seconds":1}"#.into(),
+        ),
+        (PRIMARY_SECRET, 200, responses_sse("recovered")),
+    ])
+    .await;
+    provider.set_retry_recoverable_rate_limits(true);
+    let fork = provider.fork();
+    provider.set_retry_recoverable_rate_limits(false);
+    let events = fork
+        .complete(&[], &[], "", None)
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    server.await.unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::TextDelta(t)) if t == "recovered"))
+    );
+    assert_eq!(fork.serving_account_key().as_deref(), Some("openai:a"));
+}
+
+#[tokio::test]
+async fn byok_primary_without_rotation_obeys_its_previous_cooldown() {
+    let mut manifest: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
+    manifest["routing"]["failover_enabled"] = false.into();
+    let (provider, server) = byok_mock(vec![
+        ("get /v1/vault/routing ", 200, manifest.to_string()),
+        (
+            "x-jcode-provider: anthropic\r\n",
+            200,
+            credential(PRIMARY_SECRET),
+        ),
+        (PRIMARY_SECRET, 429, "rate limited".into()),
+        ("get /v1/vault/routing ", 200, manifest.to_string()),
+    ])
+    .await;
+    let first = provider.complete(&[], &[], "", None).await.err().unwrap();
+    assert!(first.to_string().contains("429"));
+    let second = provider
+        .fork()
+        .complete(&[], &[], "", None)
+        .await
+        .err()
+        .unwrap();
+    server.await.unwrap();
+    assert!(second.to_string().contains("cooling down"));
+}
+
+#[tokio::test]
 async fn byok_openai_explicit_api_identity_does_not_refresh_401() {
     let mut routing: serde_json::Value = serde_json::from_str(&openai_routing_response()).unwrap();
     routing["routing"]["failover_enabled"] = false.into();
@@ -732,6 +824,9 @@ fn byok_rotation_only_handles_account_specific_failures() {
         assert!(byok_error_should_rotate(&anyhow::anyhow!(message)));
     }
     for message in [
+        "OpenAI API error 400 Bad Request: invalid parameter rate_limit",
+        "Anthropic API error (404 Not Found): 401 unauthorized",
+        "OpenAI API error 503 Service Unavailable: quota",
         "413 context length exceeded",
         "429 context window exceeded",
         "connection reset",

@@ -254,9 +254,6 @@ impl Agent {
             drop(messages);
             drop(split_prompt);
 
-            // Successful API call - reset retry counter
-            context_limit_retries = 0;
-
             logging::info(&format!(
                 "API stream opened in {:.2}s",
                 api_start.elapsed().as_secs_f64()
@@ -307,7 +304,13 @@ impl Agent {
             let mut retry_after_network_recovery = false;
             let mut executed_native_tool = false;
             while let Some(event) = stream.next().await {
-                let event = match event {
+                let event = match self.prepare_stream_item(
+                    event,
+                    executed_native_tool || saw_message_end,
+                    &mut text_content,
+                    &mut tool_calls,
+                    &mut sdk_tool_results,
+                ) {
                     Ok(event) => event,
                     Err(e) if self.provider.owns_agent_loop() => {
                         self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
@@ -336,11 +339,7 @@ impl Agent {
                             retry_after_compaction = true;
                             break;
                         }
-                        if !executed_native_tool
-                            && !saw_message_end
-                            && let Some(reason) =
-                                crate::network_retry::classify_network_interruption(e.as_ref())
-                        {
+                        if let Some(reason) = super::streaming::stream_interruption(&e) {
                             match self
                                 .wait_for_network_recovery_blocking(
                                     &mut network_recovery,
@@ -372,6 +371,7 @@ impl Agent {
                     }
                 };
 
+                executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
                     | StreamEvent::ToolUseEndFor { id } => Some(id.clone()),
@@ -524,7 +524,6 @@ impl Agent {
                         content,
                         is_error,
                     } => {
-                        executed_native_tool = true;
                         // SDK already executed this tool, store the result
                         if trace {
                             eprintln!(
@@ -824,74 +823,11 @@ impl Agent {
                             let _ = sender.send(native_result).await;
                         }
                     }
+                    // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
                     } => {
-                        if trace {
-                            eprintln!("[trace] stream_error {}", message);
-                        }
-                        usage_recorder.finish();
-                        self.checkpoint_relay_error(&message);
-                        if self.try_auto_compact_after_context_limit(&message) {
-                            log_agent_provider_stream_lifecycle(
-                                logging::LogLevel::Warn,
-                                self,
-                                "stream_event_retry_after_compaction",
-                                api_start,
-                                vec![
-                                    ("mode", "blocking".to_string()),
-                                    ("error", message.clone()),
-                                    (
-                                        "context_limit_retries",
-                                        (context_limit_retries + 1).to_string(),
-                                    ),
-                                ],
-                            );
-                            Self::count_compaction_retry(&mut context_limit_retries)?;
-                            retry_after_compaction = true;
-                            break;
-                        }
-                        if retry_after_secs.is_none()
-                            && !executed_native_tool
-                            && !saw_message_end
-                            && let Some(reason) = crate::network_retry::classify_message(&message)
-                        {
-                            match self
-                                .wait_for_network_recovery_blocking(
-                                    &mut network_recovery,
-                                    &reason,
-                                    &message,
-                                    false,
-                                    print_output,
-                                    !text_content.is_empty(),
-                                )
-                                .await
-                            {
-                                NetworkRecoveryAction::Retry => {
-                                    retry_after_network_recovery = true;
-                                    break;
-                                }
-                                NetworkRecoveryAction::Cancelled => return Ok(final_text),
-                                NetworkRecoveryAction::GiveUp => {}
-                            }
-                        }
-                        log_agent_provider_stream_lifecycle(
-                            logging::LogLevel::Error,
-                            self,
-                            "stream_event_error",
-                            api_start,
-                            vec![
-                                ("mode", "blocking".to_string()),
-                                ("error", message.clone()),
-                                (
-                                    "retry_after_secs",
-                                    retry_after_secs
-                                        .map(|seconds| seconds.to_string())
-                                        .unwrap_or_else(|| "none".to_string()),
-                                ),
-                            ],
-                        );
                         return Err(StreamError::new(message, retry_after_secs).into());
                     }
                 }
@@ -909,6 +845,7 @@ impl Agent {
                 continue 'turn_loop;
             }
             if !retry_after_network_recovery
+                && !self.provider.owns_agent_loop()
                 && !saw_message_end
                 && !executed_native_tool
                 && !self.is_graceful_shutdown()
@@ -946,6 +883,9 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
+            // Opening a stream is not success: the provider can reject the
+            // context in a later SSE error or terminate the body early.
+            context_limit_retries = 0;
             network_recovery.record_success();
 
             let api_elapsed = api_start.elapsed();
@@ -1037,6 +977,11 @@ impl Agent {
                 cache_creation_input_tokens: usage_cache_creation,
             };
 
+            if self.provider.relays_remote_agent_activity() {
+                // Completed remote rounds were committed at their boundaries.
+                // Never store an unmatched call or execute it locally.
+                tool_calls.clear();
+            }
             let visible_text_is_empty = text_content.trim().is_empty();
 
             // Add assistant message to history. Avoid persisting whitespace-only text as a

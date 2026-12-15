@@ -96,6 +96,11 @@ impl Agent {
     }
 
     pub(super) fn record_failed_account_route(&mut self, error: &str) {
+        if self.provider.owns_agent_loop()
+            || crate::network_retry::hosted_turn_stop(error).is_some()
+        {
+            return;
+        }
         self.sync_bound_account_route();
         if !jcode_provider_core::classify_failover_error_message(error)
             .should_mark_provider_unavailable()

@@ -157,9 +157,63 @@ pub fn classify_message(message: &str) -> Option<String> {
 /// A gateway inference failure isn't evidence that the client's connection
 /// dropped. Replaying the submission could repeat earlier tool rounds.
 pub const HOSTED_RETRIES_EXHAUSTED: &str = "hosted inference retries exhausted";
+pub(crate) const INFERENCE_NO_REPLAY: &str = "inference already performed work";
+pub use jcode_serverless::gateway::HOSTED_NO_REPLAY;
+
+/// Provider search items are read-only citation rows. They must disappear on
+/// rollback along with draft text. Unknown native actions fail closed.
+pub fn stream_event_commits_work(event: &crate::message::StreamEvent) -> bool {
+    use crate::message::StreamEvent;
+    match event {
+        StreamEvent::GeneratedImage { .. }
+        | StreamEvent::NativeToolCall { .. }
+        | StreamEvent::ToolResult { .. } => true,
+        StreamEvent::ProviderNative { provider, item } => {
+            match (provider.as_str(), item["type"].as_str()) {
+                ("openai", Some("web_search_call"))
+                | ("anthropic", Some("web_search_tool_result")) => false,
+                ("anthropic", Some("server_tool_use")) => item["name"] != "web_search",
+                _ => true,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// A new submission is not a retry of the failed model request. Check these
+/// boundaries *before* interpreting a nested provider error or Retry-After.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostedTurnStop {
+    Unknown,
+    CommittedWork,
+    RetryBudget,
+    Cancelled,
+}
+
+pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("hosted turn outcome unknown:")
+        || [
+            "session already has an active turn",
+            "session already owned or unavailable",
+            "invalid or unavailable handoff",
+        ].iter().any(|reason| lower.contains(&format!("turn failed (409 conflict): {reason}")))
+    {
+        Some(HostedTurnStop::Unknown)
+    } else if lower.contains("turn failed (409 conflict): turn execution or persistence failed: turn explicitly cancelled")
+        || lower.contains("turn cancelled before remote submission") {
+        Some(HostedTurnStop::Cancelled)
+    } else if lower.contains(HOSTED_NO_REPLAY) || lower.contains(INFERENCE_NO_REPLAY) {
+        Some(HostedTurnStop::CommittedWork)
+    } else if lower.contains(HOSTED_RETRIES_EXHAUSTED) {
+        Some(HostedTurnStop::RetryBudget)
+    } else {
+        None
+    }
+}
 
 fn classify_text(text: &str) -> Option<String> {
-    if text.contains(HOSTED_RETRIES_EXHAUSTED) || is_stream_idle_timeout_message(text) {
+    if hosted_turn_stop(text).is_some() || is_stream_idle_timeout_message(text) {
         return None;
     }
 
@@ -653,6 +707,19 @@ mod tests {
         assert!(classify_message("temporary failure in name resolution").is_some());
         assert!(classify_message("network is unreachable").is_some());
         assert!(classify_message("401 unauthorized").is_none());
+    }
+
+    #[test]
+    fn gateway_completion_fence_beats_network_source_chain() {
+        for marker in [
+            "hosted turn outcome unknown:",
+            HOSTED_NO_REPLAY,
+            HOSTED_RETRIES_EXHAUSTED,
+        ] {
+            let error = anyhow::anyhow!("connection reset by peer").context(marker);
+            assert!(classify_network_interruption(error.as_ref()).is_none());
+            assert!(classify_message(&format!("{error:#}")).is_none());
+        }
     }
 
     /// Real error strings harvested from ~/.jcode/logs. Every wifi-outage

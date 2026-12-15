@@ -179,6 +179,7 @@ fn live_event(
     use crate::protocol::ServerEvent as E;
     use jcode_serverless::gateway::LiveTurnEvent as L;
     Some(match event {
+        E::RetryRollback { attempt, max } => L::RetryRollback { attempt, max },
         E::TextDelta { text } if !text.is_empty() => L::Text { text },
         E::ReasoningDelta { text } if !text.is_empty() => L::Reasoning { text },
         E::ReasoningDone { duration_secs } => L::ReasoningDone { duration_secs },
@@ -226,7 +227,7 @@ pub(super) async fn execute(
     let report = jcode_serverless::gateway::live_event_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
-    let mut drain = tokio::spawn(async move {
+    let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         let Some(report) = report else {
             while rx.recv().await.is_some() {}
             return;
@@ -262,23 +263,26 @@ pub(super) async fn execute(
             }
         }
         refresh();
-    });
+    }));
     // Move interleaves the client posts mid-turn into the agent's soft
     // interrupt queue so they land at the next safe point, as in a local turn.
-    let pump = jcode_serverless::gateway::live_interleave_taker().map(|take| {
+    // A cancelled gateway future drops its join handles without stopping
+    // their tasks. Keep the pump scoped to the turn instead of detaching it.
+    let mut pumps = tokio::task::JoinSet::new();
+    if let Some(take) = jcode_serverless::gateway::live_interleave_taker() {
         let queue = agent.soft_interrupt_queue();
         let session_id = agent.session_id().to_owned();
-        tokio::spawn(async move {
+        pumps.spawn(async move {
             let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
                 tick.tick().await;
                 enqueue_interleaves(&session_id, &queue, take());
             }
-        })
-    });
+        });
+    }
     let result = agent.continue_turn_after_failover(&lease, None, tx).await;
-    if let Some(pump) = pump {
-        pump.abort();
+    if !pumps.is_empty() {
+        pumps.shutdown().await;
         // Interleaves that arrived after the last safe point were not
         // injected. The client restores and resends those as its next turn,
         // so drop them here rather than replay them twice.
@@ -328,6 +332,7 @@ pub(super) async fn execute(
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: session.reasoning_effort.clone(),
             history: messages
                 .iter()
@@ -715,6 +720,7 @@ mod tests {
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: Vec::new(),
             system: None,
@@ -757,6 +763,7 @@ mod tests {
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: baseline.as_array().unwrap().clone(),
             system: Some("current system".into()),

@@ -76,6 +76,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: history
                 .iter()
@@ -158,7 +159,12 @@ mod tests {
             {"role":"assistant", "content":[{"type":"text", "text":"first answer"}]},
             {"role":"user", "content":[{"type":"text", "text":"second prompt"}, {"type":"image", "media_type":"image/png", "data":"current-image"}]}
         ])).unwrap();
+        let _lock = crate::storage::lock_test_env();
         let mut expected_context = prepare_turn(&messages, "native system").unwrap().1;
+        expected_context.feedback_enabled = crate::telemetry::is_enabled();
+        expected_context.retry_recoverable_rate_limits = crate::config::config()
+            .provider
+            .anthropic_retry_recoverable_rate_limits;
         expected_context.reasoning_effort = Some("high".into());
         expected_context.route = Some(jcode_serverless::gateway::TurnRoute {
             model: "claude-opus-5-5".into(),
@@ -300,6 +306,7 @@ mod tests {
                 feedback_enabled: false,
                 submitting_client_env: None,
                 allow_account_failover: false,
+                retry_recoverable_rate_limits: false,
                 reasoning_effort: turn_controls.then(|| "high".into()),
                 route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
                     model: "claude-opus-5-5".into(),

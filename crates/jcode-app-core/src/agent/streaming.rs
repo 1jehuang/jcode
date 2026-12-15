@@ -1,8 +1,71 @@
 use super::STREAM_KEEPALIVE_PONG_ID;
+use super::{Agent, Role, StreamError, StreamEvent, ToolCall};
 use crate::protocol::ServerEvent;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{self, MissedTickBehavior};
+
+impl Agent {
+    /// A provider can fail via either the stream's Result or an Error event.
+    /// Both must pass the same ownership, retry, and compaction checks.
+    pub(super) fn prepare_stream_item(
+        &mut self,
+        item: anyhow::Result<StreamEvent>,
+        committed: bool,
+        text: &mut String,
+        calls: &mut Vec<ToolCall>,
+        results: &mut std::collections::HashMap<String, (String, bool)>,
+    ) -> anyhow::Result<StreamEvent> {
+        let item = match item {
+            Ok(StreamEvent::Error {
+                message,
+                retry_after_secs,
+            }) => Err(StreamError::new(message, retry_after_secs).into()),
+            other => other,
+        };
+        // A relay stream spans many individual inferences. A rollback only
+        // replaces the latest, never any earlier completed tool work.
+        if !results.is_empty()
+            && self.provider.relays_remote_agent_activity()
+            && matches!(
+                item,
+                Err(_)
+                    | Ok(StreamEvent::TextDelta(_)
+                        | StreamEvent::ToolUseStart { .. }
+                        | StreamEvent::RetryRollback { .. }
+                        | StreamEvent::SoftInterruptRelayed { .. }
+                        | StreamEvent::MessageEnd { .. })
+            )
+            && let Some((assistant, user)) =
+                super::turn_streaming_mpsc::take_relayed_round(text, calls, results)
+        {
+            self.add_message(Role::Assistant, assistant);
+            self.add_message(Role::User, user);
+            self.persist_session_best_effort("completed remote tool round");
+        }
+        if committed && !self.provider.relays_remote_agent_activity() {
+            match item {
+                Err(error) => return Err(error.context(crate::network_retry::INFERENCE_NO_REPLAY)),
+                Ok(StreamEvent::RetryRollback { .. }) => anyhow::bail!(
+                    "{}: rejected rollback after execution",
+                    crate::network_retry::INFERENCE_NO_REPLAY
+                ),
+                _ => {}
+            }
+        }
+        item
+    }
+}
+
+pub(super) fn stream_interruption(error: &anyhow::Error) -> Option<String> {
+    if error
+        .downcast_ref::<StreamError>()
+        .is_some_and(|e| e.retry_after_secs.is_some())
+    {
+        return None;
+    }
+    crate::network_retry::classify_network_interruption(error.as_ref())
+}
 
 fn stream_keepalive_interval() -> Duration {
     if cfg!(test) {
