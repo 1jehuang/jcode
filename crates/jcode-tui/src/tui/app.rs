@@ -1118,8 +1118,6 @@ pub struct App {
     /// Todo state at the final-response handoff. Unchanged finished work must
     /// not re-enter quality gates on later turn-end or timer callbacks.
     final_response_todo_fingerprint: Option<String>,
-    /// Suggestions already reviewed, even if accepting one reopened the plan.
-    related_review: crate::todo::directions::RelatedReview,
     /// Open work for which another attached window owns continuation.
     peer_poke_fingerprint: Option<String>,
     /// Set when the current turn ended with a provider guardrail/refusal stop

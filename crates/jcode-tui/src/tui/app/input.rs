@@ -1771,14 +1771,6 @@ impl App {
                 self.pending_queued_dispatch = false;
                 return false;
             }
-            if let Some(message) = self.related_review.take_prompt(&todos, &plan, &goals) {
-                self.push_display_message(DisplayMessage::system(
-                    crate::todo::directions::REVIEW_NOTICE,
-                ));
-                self.queued_messages.push(message);
-                self.pending_queued_dispatch = true;
-                return true;
-            }
             // Cycle finished cleanly. When auto-poke is the configured default
             // it stays armed so the next batch of work is covered too; only an
             // explicit /poke off (or a circuit breaker above) disarms it.

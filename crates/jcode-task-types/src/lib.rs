@@ -571,7 +571,7 @@ pub enum IntentRelevance {
 
 impl IntentRelevance {
     pub fn actionable(self) -> bool {
-        matches!(self, Self::Requested | Self::Necessary)
+        matches!(self, Self::Requested | Self::Necessary | Self::Related)
     }
 
     pub fn as_str(self) -> &'static str {

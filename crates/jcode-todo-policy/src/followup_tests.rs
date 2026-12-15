@@ -31,83 +31,43 @@ fn kind(decision: &Decision) -> Option<FollowUpKind> {
     decision.follow_up.as_ref().map(|f| f.kind)
 }
 
-fn suggestion(name: &str) -> crate::FutureDirection {
-    crate::FutureDirection {
-        name: name.into(),
-        relevance: crate::IntentRelevance::Related,
-        promoted_in: None,
-    }
-}
-
 #[test]
-fn related_directions_offer_only_new_work_once_before_final_handoff() {
-    let mut s = snapshot(vec![todo("Build", "done"), todo("Discard", "cancelled")]);
-    s.plan.future_work = vec![
-        suggestion("build"),
-        suggestion("  Discard "),
-        suggestion("Verify readback"),
-        suggestion("VERIFY  readback"),
+fn related_directions_only_continue_as_real_pending_todos() {
+    let mut state = snapshot(vec![
+        todo("Ship", "completed"),
+        todo("Check readback", "pending"),
+    ]);
+    state.plan.future_work = vec![
         crate::FutureDirection {
-            relevance: crate::IntentRelevance::Optional,
-            ..suggestion("Polish charts")
+            name: "Check readback".into(),
+            relevance: crate::IntentRelevance::Related,
+            promoted_in: Some(1),
         },
         crate::FutureDirection {
-            promoted_in: Some(1),
-            ..suggestion("Already added")
+            name: "Old suggestion".into(),
+            relevance: crate::IntentRelevance::Related,
+            promoted_in: None,
         },
     ];
-    assert!(FollowUpPolicy::new(false).decide(&s).follow_up.is_none());
-    let mut legacy = serde_json::to_value(FollowUpPolicy::new(true)).unwrap();
-    legacy.as_object_mut().unwrap().remove("related_review");
+    let mut legacy = serde_json::json!(FollowUpPolicy::new(true));
+    legacy["related_review"] = serde_json::json!({"anchor":"Ship", "rounds":1, "seen":[]});
     let mut policy: FollowUpPolicy = serde_json::from_value(legacy).unwrap();
-    let review = policy.decide_after_turn(&s, true).follow_up.unwrap();
-    assert_eq!(review.kind, FollowUpKind::RelatedDirections);
-    assert!(is_auto_poke_message(&review.message));
-    assert_eq!(
-        crate::auto_poke_display_summary(&review.message),
-        Some(review.notice.as_str())
+    assert!(
+        !serde_json::json!(policy)
+            .as_object()
+            .unwrap()
+            .contains_key("related_review")
     );
-    let body = crate::unwrap_auto_poke_reminder(&review.message);
-    assert!(body.contains("todo tool's add"));
+    let poke = policy.decide_after_turn(&state, true).follow_up.unwrap();
+    assert_eq!(poke.kind, FollowUpKind::IncompleteTodos);
+    assert!(poke.message.contains("Check readback"));
+    assert!(!poke.message.contains("Old suggestion"));
+    state.todos[1].status = "completed".into();
+    assert!(policy.decide_after_turn(&state, true).follow_up.is_none());
     assert_eq!(
-        body.lines().skip(1).collect::<Vec<_>>(),
-        ["- [related] \"Verify readback\""]
-    );
-    let mut restored: FollowUpPolicy = serde_json::from_value(serde_json::json!(policy)).unwrap();
-    s.plan.future_work.reverse();
-    s.plan.title = Some("Updated title".into());
-    assert_eq!(
-        kind(&restored.decide(&s)),
+        kind(&FollowUpPolicy::new(true).decide(&state)),
         Some(FollowUpKind::FinalResponse)
     );
-    assert!(restored.decide(&s).follow_up.is_none());
-    s.plan.future_work.push(suggestion("Check target"));
-    let next = restored.decide(&s).follow_up.unwrap();
-    assert!(next.message.contains("Check target") && !next.message.contains("Verify readback"));
-    assert!(restored.decide_after_turn(&s, true).follow_up.is_none());
-}
-
-#[test]
-fn related_directions_deliver_each_name_once_across_batches_and_reload() {
-    let mut state = snapshot(vec![todo("Ship", "completed")]);
-    state.plan.future_work = (0..=crate::GATE_NAMED_TODO_LIMIT)
-        .map(|i| suggestion(&format!("Check {i}")))
-        .collect();
-    let mut policy = FollowUpPolicy::new(true);
-    let first = policy.decide_after_turn(&state, true).follow_up.unwrap();
-    assert_eq!(first.kind, FollowUpKind::RelatedDirections);
-    assert_eq!(
-        first.message.matches("- [related]").count(),
-        crate::GATE_NAMED_TODO_LIMIT
-    );
-    let last = &state.plan.future_work.last().unwrap().name;
-    assert!(!first.message.contains(last));
-    let mut restored: FollowUpPolicy = serde_json::from_value(serde_json::json!(policy)).unwrap();
-    let next = restored.decide_after_turn(&state, true).follow_up.unwrap();
-    assert_eq!(next.kind, FollowUpKind::RelatedDirections);
-    assert_eq!(next.message.matches("- [related]").count(), 1);
-    assert!(next.message.contains(last));
-    assert!(restored.decide_after_turn(&state, true).follow_up.is_none());
 }
 
 #[test]
@@ -118,61 +78,6 @@ fn original_related_review_remains_a_synthetic_reminder() {
     assert_eq!(
         crate::auto_poke_display_summary(&old),
         Some(crate::directions::REVIEW_NOTICE)
-    );
-}
-
-#[test]
-fn related_directions_wait_for_open_work_and_do_not_override_stops() {
-    let mut s = snapshot(vec![todo("Finish", "pending")]);
-    s.plan.future_work.push(suggestion("Follow up"));
-    let mut policy = FollowUpPolicy::new(true);
-    assert_eq!(
-        kind(&policy.decide(&s)),
-        Some(FollowUpKind::IncompleteTodos)
-    );
-    s.todos[0].status = "completed".into();
-    s.goals.push(TodoGoal {
-        delivery_state: Some(DeliveryState::Undelivered),
-        ..Default::default()
-    });
-    assert_eq!(kind(&policy.decide(&s)), Some(FollowUpKind::Ownership));
-    assert!(policy.decide(&s).follow_up.is_none());
-    s.goals[0].cannot_complete = Some("No target available".into());
-    assert!(policy.decide_after_turn(&s, true).follow_up.is_none());
-    s.goals.clear();
-    assert_eq!(
-        kind(&policy.decide(&s)),
-        Some(FollowUpKind::RelatedDirections)
-    );
-}
-
-#[test]
-fn related_directions_bound_rewordings_and_reset_for_replacement_plan() {
-    use crate::directions::MAX_EXPANSIONS;
-    let mut policy = FollowUpPolicy::new(true);
-    let mut s = snapshot(vec![todo("First", "completed")]);
-    for n in 0..MAX_EXPANSIONS {
-        s.plan.future_work.push(suggestion(&format!("Check {n}")));
-        assert_eq!(
-            kind(&policy.decide_after_turn(&s, true)),
-            Some(FollowUpKind::RelatedDirections)
-        );
-    }
-    s.plan.future_work.push(suggestion("Another check"));
-    assert!(policy.decide_after_turn(&s, true).follow_up.is_none());
-    s.todos = vec![todo("Replacement", "completed")];
-    s.plan.future_work = vec![suggestion("Check 0")];
-    assert_eq!(
-        kind(&policy.decide(&s)),
-        Some(FollowUpKind::RelatedDirections)
-    );
-    s.plan.future_work[0].promoted_in = Some(MAX_EXPANSIONS);
-    s.plan.future_work.push(suggestion("After limit"));
-    assert!(
-        FollowUpPolicy::new(true)
-            .decide_after_turn(&s, true)
-            .follow_up
-            .is_none()
     );
 }
 

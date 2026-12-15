@@ -422,7 +422,7 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
 }
 
 #[tokio::test]
-async fn related_directions_dispatch_one_model_turn_and_survive_daemon_reload() {
+async fn legacy_related_directions_do_not_dispatch_a_review_across_daemon_reload() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
     let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
@@ -444,19 +444,17 @@ async fn related_directions_dispatch_one_model_turn_and_survive_daemon_reload() 
     });
     todo::save_todos(&session, &s.todos).unwrap();
     todo::save_plan(&session, &s.plan).unwrap();
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, _rx) = mpsc::unbounded_channel();
     initialize_remote_session(&session, true).unwrap();
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    assert!(
-        matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message == todo::directions::REVIEW_NOTICE)
-    );
-    // Changing an assessment clears the final-response latch, not the review.
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    // A changed assessment resets the final-response latch, but must not
+    // turn a historical direction into a fresh model request.
     s.plan.title = Some("Updated".into());
     todo::save_plan(&session, &s.plan).unwrap();
     initialize_remote_session(&session, true).unwrap();
     run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

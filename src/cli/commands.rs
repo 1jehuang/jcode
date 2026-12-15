@@ -2522,13 +2522,12 @@ async fn wait_for_cold_cache_mcp_tools(registry: &crate::tool::Registry) {
 }
 
 mod todo_followup;
-use crate::todo::directions::{REVIEW_NOTICE, RelatedReview};
 use todo_followup::{
     RunAutoPokeFollowUp, build_run_auto_poke_follow_up_from_todos, prepare_run_todo_follow_up,
     run_actionable_poke_message, run_blocked_notice, run_cannot_complete_notice,
     run_command_auto_poke_enabled, run_command_auto_poke_limit_reached,
     run_command_auto_poke_max_turns, run_goals, run_todos, run_user_auth_notice,
-    take_run_gate_digest_if_turn_ended, take_run_related_review,
+    take_run_gate_digest_if_turn_ended,
 };
 #[cfg(test)]
 use todo_followup::{run_actionable_todos, take_run_gate_digest};
@@ -2543,7 +2542,6 @@ async fn run_single_message_command_plain_with_auto_poke(
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
-    let mut related_review = RelatedReview::default();
     loop {
         agent
             .run_once_with_attachments(&next_message, std::mem::take(&mut prompt.attachments))
@@ -2656,18 +2654,7 @@ async fn run_single_message_command_plain_with_auto_poke(
                 next_message = message;
                 eprintln!("{count} incomplete todo(s). Auto-poke continuing.");
             }
-            None => {
-                let Some(message) = take_run_related_review(
-                    &mut related_review,
-                    agent.session_id(),
-                    &todos,
-                    run_command_auto_poke_limit_reached(turns_completed, max_turns),
-                ) else {
-                    break;
-                };
-                eprintln!("{REVIEW_NOTICE}");
-                next_message = message;
-            }
+            None => break,
         }
     }
     Ok(())
@@ -2684,7 +2671,6 @@ async fn run_single_message_command_capture_with_auto_poke(
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
-    let mut related_review = RelatedReview::default();
     loop {
         outputs.push(
             agent
@@ -2799,18 +2785,7 @@ async fn run_single_message_command_capture_with_auto_poke(
                 next_message = message;
                 eprintln!("{count} incomplete todo(s). Auto-poke continuing.");
             }
-            None => {
-                let Some(message) = take_run_related_review(
-                    &mut related_review,
-                    agent.session_id(),
-                    &todos,
-                    run_command_auto_poke_limit_reached(turns_completed, max_turns),
-                ) else {
-                    break;
-                };
-                eprintln!("{REVIEW_NOTICE}");
-                next_message = message;
-            }
+            None => break,
         }
     }
     Ok(outputs.join("\n\n"))
@@ -2858,7 +2833,6 @@ async fn run_single_message_command_ndjson(
     let mut confidence_spike_challenged = false;
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
-    let mut related_review = RelatedReview::default();
     loop {
         let turn_result = {
             let mut run_future = std::pin::pin!(agent.run_once_streaming_mpsc(
@@ -3060,25 +3034,7 @@ async fn run_single_message_command_ndjson(
                     }),
                 )?;
             }
-            None => {
-                let Some(message) = take_run_related_review(
-                    &mut related_review,
-                    &session_id,
-                    &todos,
-                    run_command_auto_poke_limit_reached(turns_completed, max_turns),
-                ) else {
-                    break;
-                };
-                write_json_line(
-                    &mut stdout,
-                    &serde_json::json!({
-                        "type": "auto_poke_related_directions",
-                        "session_id": session_id,
-                        "message": REVIEW_NOTICE,
-                    }),
-                )?;
-                next_message = message;
-            }
+            None => break,
         }
     }
 

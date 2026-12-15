@@ -431,21 +431,6 @@ fn run_review_context(
     Some((plan, goals))
 }
 
-/// Only take a direction prompt when no higher-priority continuation won.
-/// This review is independent of the opt-in quality checks.
-pub(super) fn take_run_related_review(
-    review: &mut crate::todo::directions::RelatedReview,
-    session_id: &str,
-    todos: &[crate::todo::TodoItem],
-    turn_limit_reached: bool,
-) -> Option<String> {
-    if turn_limit_reached || todos.is_empty() {
-        return None;
-    }
-    let (plan, goals) = run_review_context(session_id)?;
-    review.take_prompt(todos, &plan, &goals)
-}
-
 /// Consume the observation log only once the turn has actually ended.
 ///
 /// `take_run_gate_digest` clears the log, so calling it while todos are still

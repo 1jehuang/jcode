@@ -2,18 +2,6 @@
 
 use super::*;
 
-pub(super) fn restore_related_review(
-    input: &serde_json::Value,
-) -> crate::todo::directions::RelatedReview {
-    let Some(review) = input.get("related_review") else {
-        return Default::default();
-    };
-    serde_json::from_value(review.clone()).unwrap_or_else(|error| {
-        crate::logging::warn(&format!("Cannot restore todo review state: {error}"));
-        Default::default()
-    })
-}
-
 impl App {
     pub(in super::super) fn save_input_for_reload(&self, session_id: &str) {
         let resume_prompt = self.rate_limit_pending_message.as_ref().filter(|pending| {
@@ -48,7 +36,6 @@ impl App {
             && !self.todo_confidence_spike_challenged
             && self.last_todo_ownership_fingerprint.is_none()
             && self.final_response_todo_fingerprint.is_none()
-            && self.related_review.is_empty()
             && self.peer_poke_fingerprint.is_none()
         {
             // Nothing to save, but a stale file from an earlier run could
@@ -172,7 +159,6 @@ impl App {
                 "todo_confidence_spike_challenged": self.todo_confidence_spike_challenged,
                 "last_todo_ownership_fingerprint": self.last_todo_ownership_fingerprint,
                 "final_response_todo_fingerprint": self.final_response_todo_fingerprint,
-                "related_review": self.related_review,
                 "peer_poke_fingerprint": self.peer_poke_fingerprint,
             });
             let _ = std::fs::write(&path, data.to_string());

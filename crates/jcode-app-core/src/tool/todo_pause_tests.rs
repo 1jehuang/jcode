@@ -39,7 +39,7 @@ fn item(extra: Value) -> Value {
 }
 
 #[tokio::test]
-async fn completion_requires_review_and_only_promotes_in_scope_directions() {
+async fn completion_automatically_queues_all_non_optional_directions() {
     let _lock = crate::storage::lock_test_env();
     let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
@@ -81,15 +81,20 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     assert!(output.output.contains("Continue now"));
     assert!(output.output.contains("[requested] Check readback"));
     assert!(output.output.contains("[necessary] Verify handoff"));
+    assert!(output.output.contains(&format!("[related] {logs}")));
+    assert!(output.output.contains(&format!("[related] {metrics}")));
     let reminder = output.output.to_ascii_lowercase();
     assert!(reminder.contains("balance") && reminder.contains("swarm workers"));
+    assert!(!reminder.contains("todo tool's add"));
     let todos = load_todos(SESSION).unwrap();
-    assert_eq!(todos.len(), 3);
+    assert_eq!(todos.len(), 5);
     assert!(
         todos[1..]
             .iter()
             .all(|t| t.status == "pending" && t.stage == Some(2))
     );
+    assert_eq!(todos[3].content, logs);
+    assert_eq!(todos[4].content, metrics);
     let mut policy = crate::todo::FollowUpPolicy::new(true);
     let mut snapshot = crate::todo::TodoSnapshot {
         todos,
@@ -99,54 +104,7 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     let poke = policy.decide_after_turn(&snapshot, true).follow_up.unwrap();
     assert_eq!(poke.kind, crate::todo::FollowUpKind::IncompleteTodos);
     assert!(poke.message.contains("Check readback") && poke.message.contains("Verify handoff"));
-    assert!(!poke.message.contains("Polish charts"));
-    tool.execute(
-        json!({"update":[{"name":"Check readback", "status":"completed"}]}),
-        context(),
-    )
-    .await
-    .unwrap();
-    tool.execute(json!({"update":[{"name":"Verify handoff", "status":"completed"}],
-        "plan":{"title":"Release"},"future_work":[{"name":"CHECK  readback", "relevance":"necessary"}]}), context()).await.unwrap();
-    snapshot.todos = load_todos(SESSION).unwrap();
-    snapshot.plan = load_plan(SESSION).unwrap();
-    assert_eq!(snapshot.todos.len(), 3);
     assert_eq!(snapshot.plan.future_work.len(), 5);
-    let review = policy.decide_after_turn(&snapshot, true).follow_up.unwrap();
-    assert_eq!(review.kind, crate::todo::FollowUpKind::RelatedDirections);
-    let prompt = review.message.to_ascii_lowercase();
-    for instruction in [
-        "todo tool's add",
-        "every",
-        "complete",
-        "balance",
-        "swarm workers",
-    ] {
-        assert!(
-            prompt.contains(instruction),
-            "missing {instruction}: {prompt}"
-        );
-    }
-    assert!(review.message.contains(logs) && review.message.contains(metrics));
-    assert!(!review.message.contains("Polish charts"));
-    // The model finds both checks in scope and adds them by name in parallel lanes.
-    tool.execute(
-        json!({"add":[{
-            "name":logs, "phase":3, "lane":"logs",
-            "priority":"high", "status":"pending", "confidence":"plausible"
-        }, {
-            "name":metrics, "phase":3, "lane":"metrics",
-            "priority":"high", "status":"pending", "confidence":"plausible"
-        }]}),
-        context(),
-    )
-    .await
-    .unwrap();
-    snapshot.todos = load_todos(SESSION).unwrap();
-    snapshot.plan = load_plan(SESSION).unwrap();
-    assert_eq!(snapshot.todos.len(), 5);
-    let poke = policy.decide(&snapshot).follow_up.unwrap();
-    assert_eq!(poke.kind, crate::todo::FollowUpKind::IncompleteTodos);
     for name in [logs, metrics] {
         assert!(poke.message.contains(name));
         let direction = snapshot
@@ -156,15 +114,28 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
             .find(|d| d.name == name)
             .unwrap();
         assert_eq!(direction.relevance, crate::todo::IntentRelevance::Related);
-        assert_eq!(direction.promoted_in, Some(2));
+        assert_eq!(direction.promoted_in, Some(1));
     }
     assert!(!poke.message.contains("Polish charts"));
     let directions = snapshot.plan.future_work;
+    // No intermediate add call. The remaining work is already on the checklist.
+    tool.execute(
+        json!({"update":[
+            {"name":"Check readback", "status":"completed"},
+            {"name":"Verify handoff", "status":"completed"}
+        ]}),
+        context(),
+    )
+    .await
+    .unwrap();
     tool.execute(
         json!({"update":[
             {"name":logs, "status":"completed"},
             {"name":metrics, "status":"completed"}
-        ], "future_work":[]}),
+        ], "plan":{"title":"Release"}, "future_work":[
+            {"name":"CHECK  readback", "relevance":"necessary"},
+            {"name":"REVIEW rollout  logs", "relevance":"related"}
+        ]}),
         context(),
     )
     .await

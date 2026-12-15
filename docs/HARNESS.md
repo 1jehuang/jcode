@@ -228,25 +228,26 @@ When a write completes the last open todo, include `future_work` in **that same 
   "update": [{"name": "Implement the change", "status": "completed"}],
   "future_work": [
     {"name": "Verify readback on the requested target", "relevance": "necessary"},
+    {"name": "Check the target logs for readback errors", "relevance": "related"},
     {"name": "Compare other platforms", "relevance": "optional"}
   ]
 }
 ```
 
-The completed transcript shows **Future directions** below the lane rows. The default theme uses a cyan heading and colors each relevance label by urgency:
+The completed transcript shows **Future directions** below the lane rows. The default theme uses a plain cyan heading, blue item text and relevance labels colored by urgency:
 
 | Relevance | Default color | Follow-through |
 | --- | --- | --- |
 | `requested` | Red | The user explicitly asked for it. Jcode automatically adds a pending todo in a new phase. |
 | `necessary` | Orange | The work is essential to deliver the request. Jcode automatically adds it as a pending todo. |
-| `related` | Yellow | The model checks scope before adding work. Jcode does not assign it automatically. |
+| `related` | Yellow | Authorized work that directly advances the request. Jcode automatically adds it as a pending todo. |
 | `optional` | Green | A nice-to-have stays a note, even after the other directions are completed. |
 
-The todo tool tells the model to start `requested` and `necessary` work immediately. With auto-poke enabled, once existing work and higher-priority checks finish, Jcode asks the model to review new `related` directions against the original request. Use the todo tool's `add` field with the original names for **every** unfinished, authorized action that directly advances the request, then complete those todos. Skip duplicates and new scope. Unchanged suggestions do not trigger another review. Auto-poke settings and turn limits still apply.
+Jcode adds all three actionable kinds to the same next phase during the completion write. Do not send a separate `add` call. In the example, both readback checks are already pending when the tool returns. The platform comparison stays a note. Changing auto-poke settings affects whether an unfinished checklist triggers another turn, not whether the todos are created.
 
-Both reminders call for balanced workloads across the coordinator and swarm workers. Split independent work into lanes of comparable effort, not necessarily equal item counts. Keep dependent steps in order.
+Complete and verify the new todos. Split independent work between the coordinator and swarm workers in lanes of comparable effort, not necessarily equal item counts. Keep dependent steps in order.
 
-Each direction's symbol shows status separately: `↳` for work added to the checklist, `·` for suggestions and `!` for in-scope work held back by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
+Each direction's dot shows status separately: `●` for work added to the checklist, `○` for optional notes and `◌` for unqueued work, such as a direction held by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
 
 ## Cancelling a todo
 

@@ -1,10 +1,10 @@
 //! Review the outcome when the checklist closes, before committing the write.
 use super::*;
 use crate::todo::directions::{MAX_EXPANSIONS, WORK_BALANCE, key};
-use crate::todo::{
-    ConfidenceState, FutureDirection, IntentRelevance, is_incomplete_todo, todo_status_is_completed,
-};
+use crate::todo::{ConfidenceState, FutureDirection, is_incomplete_todo, todo_status_is_completed};
 use std::collections::HashSet;
+
+pub(super) const GUIDANCE: &str = "Required when completing the last todo. List concrete next steps against the original request ([] if none). Requested, necessary and related items automatically become pending todos. Use related only for authorized work that directly advances the request. Optional stays a note.";
 
 pub(super) fn review(
     previous: &[TodoItem],
@@ -17,29 +17,6 @@ pub(super) fn review(
     if !todos.iter().any(|t| prior.contains_key(&t.id)) {
         // Clearing or replacing an entire plan starts a new review history.
         plan.future_work.clear();
-    }
-    let round = plan
-        .future_work
-        .iter()
-        .filter_map(|d| d.promoted_in)
-        .max()
-        .unwrap_or(0);
-    // A scope review can result in a normal `add` write. Keep the original
-    // relevance badge, and count accepted suggestions in the same budget.
-    if !plan.future_work.is_empty() && round < MAX_EXPANSIONS {
-        let added: HashSet<_> = todos
-            .iter()
-            .filter(|t| !prior.contains_key(&t.id))
-            .map(|t| key(&t.content))
-            .collect();
-        for direction in &mut plan.future_work {
-            if direction.relevance == IntentRelevance::Related
-                && direction.promoted_in.is_none()
-                && added.contains(&key(&direction.name))
-            {
-                direction.promoted_in = Some(round + 1);
-            }
-        }
     }
     let finished = todos.iter().any(|t| todo_status_is_completed(&t.status))
         && !todos.iter().any(is_incomplete_todo);
@@ -57,7 +34,7 @@ pub(super) fn review(
                     .is_none_or(|old| !todo_status_is_completed(&old.status))
         }) {
             bail!(
-                "Retry the completion with future_work: [{{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}}]. Compare remaining work to the original request. Requested/necessary become pending automatically. Add and complete all in-scope related work. Optional stays a note. Use [] if none remain."
+                "Retry the completion with future_work: [{{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}}]. {GUIDANCE}"
             );
         }
         return Ok(None);
@@ -66,6 +43,12 @@ pub(super) fn review(
         return Ok(None);
     }
 
+    let round = plan
+        .future_work
+        .iter()
+        .filter_map(|d| d.promoted_in)
+        .max()
+        .unwrap_or(0);
     let stage = todos
         .iter()
         .filter_map(|t| t.stage)
@@ -155,13 +138,53 @@ pub(super) fn review(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::todo::IntentRelevance;
 
     fn direction(index: u8) -> FutureDirection {
         FutureDirection {
             name: format!("Check {index}"),
-            relevance: crate::todo::IntentRelevance::Necessary,
+            relevance: IntentRelevance::Related,
             promoted_in: Some(99), // model input cannot control the budget
         }
+    }
+
+    #[test]
+    fn related_batch_is_queued_in_full_before_any_follow_up() {
+        let mut plan = TodoPlan::default();
+        let mut todos = vec![TodoItem {
+            id: "initial".into(),
+            content: "Bootstrap".into(),
+            status: "completed".into(),
+            stage: Some(3),
+            ..Default::default()
+        }];
+        let previous = todos.clone();
+        let mut batch: Vec<_> = (0..8).map(direction).collect();
+        batch.push(FutureDirection {
+            relevance: IntentRelevance::Optional,
+            ..direction(8)
+        });
+        review(&previous, &mut todos, &mut plan, &[], Some(batch.clone())).unwrap();
+        assert_eq!(todos.len(), 9);
+        for (task, entry) in todos[1..].iter().zip(&plan.future_work) {
+            assert_eq!(task.content, entry.name);
+            assert_eq!(task.stage, Some(4));
+            assert_eq!(task.status, "pending");
+            assert_eq!(entry.promoted_in, Some(1));
+        }
+        assert_eq!(plan.future_work.len(), 9);
+        assert_eq!(plan.future_work[8].promoted_in, None);
+        let previous = todos.clone();
+        for task in &mut todos {
+            task.status = "completed".into();
+        }
+        assert!(
+            review(&previous, &mut todos, &mut plan, &[], Some(batch))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(todos.len(), 9);
+        assert_eq!(plan.future_work.len(), 9);
     }
 
     #[test]

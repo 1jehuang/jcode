@@ -13,7 +13,7 @@ fn user_texts(session: &crate::session::Session) -> impl Iterator<Item = &str> {
 }
 
 #[tokio::test]
-async fn run_related_directions_review_once_in_all_output_modes() {
+async fn run_legacy_related_directions_do_not_add_turns_in_all_output_modes() {
     let _guard = crate::storage::lock_test_env();
     let _saved = SavedEnv::capture(&[
         "JCODE_HOME",
@@ -37,9 +37,8 @@ async fn run_related_directions_review_once_in_all_output_modes() {
         }],
         ..Default::default()
     };
-    let review = RelatedReview::default()
-        .take_prompt(&todos, &plan, &[])
-        .unwrap();
+    let pending = [test_todo("ship", "pending", "high", None, None)];
+    let incomplete = crate::todo::build_auto_poke_message(1);
     let undelivered = [run_delivery_goal("ship")];
     let delivery = crate::todo::undelivered_goal_message(&todos, &undelivered).unwrap();
     let blocked = [crate::todo::TodoGoal {
@@ -47,14 +46,15 @@ async fn run_related_directions_review_once_in_all_output_modes() {
         ..Default::default()
     }];
 
-    // TestProvider leaves the plan unchanged. A generous turn cap must not
-    // cause the same suggestion to be reviewed a second time.
-    for (enabled, max_turns, goals, expected) in [
-        ("1", "4", &[][..], Some(review.as_str())),
-        ("0", "4", &[][..], None),
-        ("1", "1", &[][..], None),
-        ("1", "4", &undelivered[..], Some(delivery.as_str())),
-        ("1", "4", &blocked[..], None),
+    // A legacy unpromoted direction must not buy a turn. Real open work and
+    // undelivered goals still get their usual continuations.
+    for (enabled, max_turns, todos, goals, expected) in [
+        ("1", "4", &todos, &[][..], None),
+        ("0", "4", &todos, &[][..], None),
+        ("1", "1", &todos, &[][..], None),
+        ("1", "4", &todos, &undelivered[..], Some(delivery.as_str())),
+        ("1", "4", &todos, &blocked[..], None),
+        ("1", "2", &pending, &[][..], Some(incomplete.as_str())),
     ] {
         crate::env::set_var("JCODE_RUN_AUTO_POKE", enabled);
         crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", max_turns);
@@ -62,7 +62,7 @@ async fn run_related_directions_review_once_in_all_output_modes() {
             let provider: Arc<dyn Provider> = Arc::new(TestProvider);
             let registry = Registry::new(provider.clone()).await;
             let mut agent = crate::agent::Agent::new(provider.clone(), registry);
-            crate::todo::save_todos(agent.session_id(), &todos).unwrap();
+            crate::todo::save_todos(agent.session_id(), todos).unwrap();
             crate::todo::save_plan(agent.session_id(), &plan).unwrap();
             crate::todo::save_goals(agent.session_id(), goals).unwrap();
             run_single_message_with_agent(
@@ -76,6 +76,18 @@ async fn run_related_directions_review_once_in_all_output_modes() {
             .unwrap();
 
             let session = crate::session::Session::load(agent.session_id()).unwrap();
+            // Count TestProvider replies even if a retired prompt is no longer
+            // recognized by the auto-poke classifier.
+            let turns = session
+                .messages
+                .iter()
+                .filter(|message| message.role == crate::message::Role::Assistant)
+                .count();
+            assert_eq!(
+                turns,
+                1 + expected.as_slice().len(),
+                "{mode}, enabled={enabled}, max_turns={max_turns}, goals={goals:?}"
+            );
             let pokes: Vec<_> = user_texts(&session)
                 .filter(|text| crate::todo::is_auto_poke_message(text))
                 .collect();
