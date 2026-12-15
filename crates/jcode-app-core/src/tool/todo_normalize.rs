@@ -35,7 +35,7 @@ pub(super) fn normalize_todo_input(mut input: Value) -> Value {
             }
         }
     }
-    for key in ["todos", "goals"] {
+    for key in ["todos", "goals", "future_work"] {
         let Some(entries) = obj.get_mut(key) else {
             continue;
         };
