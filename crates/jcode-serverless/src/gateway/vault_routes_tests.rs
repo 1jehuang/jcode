@@ -7,7 +7,7 @@ fn context(root: &std::path::Path, tenant: &str) -> TenantContext {
     TenantContext::remote(
         TenantId::remote(tenant).unwrap(),
         root,
-        "http://unused".into(),
+        "http://unused",
         SecretString::new("fixture"),
     )
     .unwrap()
@@ -153,5 +153,126 @@ async fn abandoned_bridge_expires_and_legacy_primary_requires_no_writes() -> Res
     drop(ctx);
     assert!(begin_import(writer.store(), &replacement).await?.is_some());
     assert!(markers(writer.store())?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn competing_sign_in_preserves_active_turn_across_two_gateways() -> Result<()> {
+    use crate::auth_proxy::{AuthProxyServer, GRANT_HEADER, TenantGrantSigner, TenantSecretVault};
+    use crate::gateway::{GatewayHandlers, ServerlessGateway, TurnExecutor, TurnResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+    let dir = tempfile::tempdir()?;
+    let signer = TenantGrantSigner::new(SecretString::new("isolated-signer"));
+    let vault = TenantSecretVault::new();
+    let bind = "127.0.0.1:0".parse()?;
+    let proxy =
+        AuthProxyServer::start(bind, "127.0.0.1:1".parse()?, signer.clone(), vault.clone()).await?;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor: TurnExecutor = {
+        let (entered, release, calls) = (entered.clone(), release.clone(), calls.clone());
+        let vault = vault.clone();
+        Arc::new(move |ctx, _, _| {
+            let (entered, release, vault) = (entered.clone(), release.clone(), vault.clone());
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let tenant = ctx.tenant_id().as_key();
+                let policy = vault.routing_snapshot(tenant);
+                let route: VaultAccountRoute =
+                    serde_json::from_value(policy["routing"]["routes"][0].clone())?;
+                assert_eq!(route.account_key, "openai:active");
+                ctx.vault_routes().read().await?.reserve(Some(&route))?;
+                entered.notify_one();
+                release.notified().await;
+                let updated = vault.routing_snapshot(tenant);
+                assert_eq!(
+                    updated["routing"]["routes"][1]["account_key"],
+                    route.account_key
+                );
+                assert_eq!(vault.get(tenant, "openai#2").unwrap().expose(), "rotated");
+                Ok(TurnResult {
+                    usage: None,
+                    response: "finished once".into(),
+                    context: None,
+                    served_account: Some(route.account_key),
+                })
+            })
+        })
+    };
+    let start = |executor| {
+        ServerlessGateway::start_with_handlers(
+            bind,
+            dir.path().into(),
+            format!("http://{}", proxy.addr()),
+            signer.clone(),
+            GatewayHandlers {
+                account_verifier: Some(Arc::new(|token| {
+                    Box::pin(async move {
+                        ensure!(token == "fixture", "unknown account");
+                        TenantId::remote("owner")
+                    })
+                })),
+                turn_executor: executor,
+                ..Default::default()
+            },
+        )
+    };
+    let old = start(Some(executor)).await?;
+    let new = start(None).await?;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let exchange = |request: &AuthExchangeRequest| {
+        http.post(format!("http://{}/v1/auth/exchange", new.addr()))
+            .json(&json!({
+                "account_token": request.account_token,
+                "provider": request.provider,
+                "credentials": request.credentials,
+                "routing": request.routing,
+            }))
+            .send()
+    };
+    let initial = snapshot(&["active", "unneeded"]);
+    let grant: serde_json::Value = exchange(&initial).await?.error_for_status()?.json().await?;
+    let before = vault.routing_snapshot("owner");
+    let turn = tokio::spawn(
+        http.post(format!("http://{}/v1/sessions/demo/turn", old.addr()))
+            .header(GRANT_HEADER, grant["grant"].as_str().unwrap())
+            .json(&json!({"provider":"openai","prompt":"once"}))
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), entered.notified()).await?;
+    let partial = snapshot(&["another"]);
+    let mut legacy = partial.clone();
+    legacy.routing = None;
+    for candidate in [&partial, &legacy, &snapshot(&["active", "active"])] {
+        let conflict = exchange(candidate).await?;
+        assert_eq!(conflict.status(), 409);
+        let text = conflict.text().await?;
+        assert!(text.contains("No credentials changed"));
+        assert!(!text.contains("fixture") && !text.contains("openai:") && !text.contains("grant"));
+        assert_eq!(vault.routing_snapshot("owner"), before);
+        assert_eq!(
+            vault.get("owner", "openai").unwrap().expose(),
+            "fixture-key-0"
+        );
+    }
+    legacy.credentials.clear();
+    assert_eq!(exchange(&legacy).await?.status(), 200);
+    assert_eq!(vault.routing_snapshot("owner"), before);
+    let mut reorder = snapshot(&["another", "active"]);
+    reorder
+        .credentials
+        .insert("openai#2".into(), "rotated".into());
+    assert_eq!(exchange(&reorder).await?.status(), 200);
+    release.notify_one();
+    let response = turn.await??.error_for_status()?.text().await?;
+    assert!(response.contains("finished once"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(exchange(&partial).await?.status(), 200);
+    assert!(vault.get("owner", "openai#2").is_none());
     Ok(())
 }
