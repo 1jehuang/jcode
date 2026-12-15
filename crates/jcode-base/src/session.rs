@@ -1020,7 +1020,11 @@ impl Session {
     /// it owns the in-flight request, duplicating the parent's work. The
     /// notice is wrapped in `<system-reminder>` so it stays out of the visible
     /// transcript while still reaching the model on the next turn.
-    pub(crate) fn append_fork_notice(&mut self, parent_session_id: &str, parent_display_name: &str) {
+    pub(crate) fn append_fork_notice(
+        &mut self,
+        parent_session_id: &str,
+        parent_display_name: &str,
+    ) {
         let text = format!(
             "<system-reminder>\nThis session was forked (split) from session {parent} ({parent_id}) by the user. \
 The full conversation above is inherited from that session, but the original agent in {parent} \
