@@ -148,6 +148,8 @@ export interface ConnectOptions {
   clientName?: string;
   /** Enable only when this client renders user_response tool calls inline. */
   supportsUserResponse?: boolean;
+  /** Opt in only with a sandbox for untrusted inline_html documents. */
+  supportsInlineHtml?: boolean;
   /** Supply a custom transport instead of dialing a Unix socket. */
   transport?: Transport;
   /** Milliseconds before a request without a reply rejects. 0 disables. */
@@ -335,6 +337,7 @@ export class JcodeClient extends EventEmitter {
       client: clientName,
       supports_tool_output_delta: true,
       supports_user_response: options.supportsUserResponse ?? false,
+      supports_inline_html: options.supportsInlineHtml ?? false,
     });
     if (frame.ev !== "hello_ok") {
       client.close();
