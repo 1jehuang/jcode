@@ -99,7 +99,7 @@ async fn malformed_unknown_wrong_kind_and_truncated_frames_fail_all_waiters() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn hook_timeout_and_dropped_probe_cancel_only_their_own_requests() {
     let session = "transport::hook-timeout";
     let (client, mut peer) = attach(session).await;
@@ -107,7 +107,11 @@ async fn hook_timeout_and_dropped_probe_cancel_only_their_own_requests() {
     let Frame::RunHook { id, .. } = read(&mut peer).await else {
         panic!()
     };
+    // Pool acquisition can wait for a different test's runtime. Only advance
+    // virtual time once our RPC is on the wire, never across that shared lock.
+    tokio::time::pause();
     let error = hook.await.unwrap().unwrap_err();
+    tokio::time::resume();
     assert!(format!("{error:#}").contains("deadline"));
     assert_eq!(client.pending_count(), 0);
     assert!(matches!(read(&mut peer).await,Frame::Cancel {id:cancel} if id == cancel));
