@@ -2489,10 +2489,8 @@ pub(crate) fn inline_image_expand_target_from_screen(column: u16, row: u16) -> O
     snapshot.inline_image_id_for_label_line(point.abs_line)
 }
 
-/// If a screen click landed on a collapsed/expanded swarm notification's
-/// `▸ expand` / `▾ collapse` badge, return the transcript message index so the
-/// caller can toggle that notification. Only clicks on the trailing badge
-/// token count, so the tldr text itself stays selectable.
+/// Return the transcript message index only for clicks on the trailing toggle
+/// badge. The summary and the empty cells after the badge stay selectable.
 pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<usize> {
     let point = copy_point_from_screen(column, row)?;
     if point.pane != crate::tui::CopySelectionPane::Chat {
@@ -2505,18 +2503,19 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
     };
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
     let trimmed = text.trim_end();
-    let badge_start = [
+    let badge_columns = [
         messages::SWARM_EXPAND_BADGE,
         messages::SWARM_COLLAPSE_BADGE,
         messages::SWARM_DIFF_EXPAND_BADGE,
         messages::SWARM_DIFF_COLLAPSE_BADGE,
     ]
-    .iter()
+    .into_iter()
     .find_map(|badge| {
         let prefix = trimmed.strip_suffix(badge)?;
-        Some(line_display_width(prefix))
+        let start = line_display_width(prefix);
+        Some(start..start + line_display_width(badge))
     })?;
-    if point.column < badge_start {
+    if !badge_columns.contains(&point.column) {
         return None;
     }
     prepared.message_index_at_line(point.abs_line)
