@@ -979,6 +979,7 @@ fn gemini_http_retry_delay(
     // Onboarding mutates account state. Do not replay it automatically when a
     // server error cannot tell us whether the first request completed.
     if attempt >= MAX_HTTP_RETRIES
+        || jcode_provider_core::recovery::turn_stop(body).is_some()
         || !matches!(
             method,
             "generateContent" | "streamGenerateContent" | "loadCodeAssist" | "interactions"

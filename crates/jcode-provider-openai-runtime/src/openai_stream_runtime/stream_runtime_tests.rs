@@ -234,6 +234,17 @@ fn rate_limit_is_retryable() {
 }
 
 #[test]
+fn terminal_cause_beats_model_denial_and_transport_fallback() {
+    let reason =
+        "tool outcome unknown: model unavailable, falling back from websockets to https transport";
+    assert!(!is_retryable_error(reason));
+    assert_eq!(
+        classify_unavailable_model_error(StatusCode::FORBIDDEN, reason),
+        None
+    );
+}
+
+#[test]
 fn auth_errors_remain_non_retryable() {
     assert!(!is_retryable_error("401 unauthorized"));
     assert!(!is_retryable_error("invalid api key"));

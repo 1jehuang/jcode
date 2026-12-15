@@ -84,7 +84,9 @@ pub(super) async fn run_stream_with_retries(
                 next_retry_delay.take(),
             )
             .min(retry_backoff_cap);
-            tokio::time::sleep(delay).await;
+            if !jcode_provider_core::attempt_tracker::wait_to_retry(&tx, delay).await {
+                return;
+            }
             jcode_base::logging::info(&format!(
                 "Retrying API request using {} (attempt {}/{})",
                 auth.label(),
@@ -139,7 +141,12 @@ pub(super) async fn run_stream_with_retries(
                 return;
             }
             Err(e) => {
-                let saw_output = attempt_guard.finish().await;
+                let Some(saw_output) = attempt_guard
+                    .finish_checked(&tx, Some(&format!("{e:#}")))
+                    .await
+                else {
+                    return;
+                };
                 // Full anyhow chain ({:#}) so a `.context(...)`-wrapped transport
                 // cause (e.g. TLS BadRecordMac) is visible to the classifier.
                 if retryable_stream_failure(&e) && attempt + 1 < max_retries {

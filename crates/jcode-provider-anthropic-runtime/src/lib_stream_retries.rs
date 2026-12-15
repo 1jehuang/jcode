@@ -104,7 +104,7 @@ pub(super) async fn run_stream_with_retries(
 
     let mut retry_http1 = false;
     for attempt in 0..TRANSPORT_MAX_RETRIES {
-        if direct_transport.tenant && tx.is_closed() {
+        if tx.is_closed() {
             return;
         }
         if attempt > 0 && !direct_transport.tenant {
@@ -122,7 +122,9 @@ pub(super) async fn run_stream_with_retries(
                     },
                 }))
                 .await;
-            tokio::time::sleep(delay).await;
+            if !jcode_provider_core::attempt_tracker::wait_to_retry(&tx, delay).await {
+                return;
+            }
             jcode_base::logging::info(&format!(
                 "Retrying Anthropic API request (attempt {}/{})",
                 attempt + 1,
@@ -196,7 +198,12 @@ pub(super) async fn run_stream_with_retries(
                 return; // Success
             }
             Err(e) => {
-                let saw_output = attempt_guard.finish().await;
+                let Some(saw_output) = attempt_guard
+                    .finish_checked(&tx, Some(&format!("{e:#}")))
+                    .await
+                else {
+                    return;
+                };
                 // Tenant preflight owns all transport, auth and account retries.
                 // Only request-shape corrections are local. Never replay an
                 // accepted request, even if the stream has not yet emitted text.

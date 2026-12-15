@@ -37,6 +37,9 @@ pub(super) fn should_retry_recoverable_rate_limit(
 
 /// Check if an error is transient and should be retried
 pub(super) fn is_retryable_error(error_str: &str) -> bool {
+    if jcode_provider_core::recovery::turn_stop(error_str).is_some() {
+        return false;
+    }
     jcode_provider_core::transport::is_transient_provider_error(error_str)
         // Rate limiting (429)
         || error_str.contains("429 too many requests")
@@ -343,6 +346,15 @@ mod transport_retry_tests {
     const ROAM_ERROR: &str = "failed to send request to anthropic api: error sending request for url \
         (https://api.anthropic.com/v1/messages?beta=true): client error (sendrequest): http2 error: \
         stream error received: unspecific protocol error detected";
+
+    #[test]
+    fn terminal_receipt_wins_over_rate_limit_words() {
+        assert!(!should_retry_transient(
+            "inference already performed work: rate limit",
+            0,
+            Duration::ZERO
+        ));
+    }
 
     #[test]
     fn transport_faults_outlast_the_default_budget() {

@@ -238,6 +238,20 @@ fn test_auto_default_prefers_copilot_when_zero_premium_mode_enabled() {
 }
 
 #[test]
+fn nested_terminal_cause_blocks_account_rotation_and_usage_reset() {
+    for cause in [
+        jcode_provider_core::recovery::INFERENCE_NO_REPLAY,
+        jcode_tool_types::UnknownToolOutcome::MARKER,
+    ] {
+        let error = anyhow::anyhow!(cause).context("429 Too Many Requests: quota exhausted");
+        assert_eq!(
+            MultiProvider::classify_failover_error(&error),
+            FailoverDecision::None
+        );
+    }
+}
+
+#[test]
 fn test_should_failover_on_403_forbidden() {
     let err = anyhow::anyhow!(
         "Copilot token exchange failed (HTTP 403 Forbidden): not accessible by integration"

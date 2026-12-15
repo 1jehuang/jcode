@@ -892,6 +892,7 @@ fn http_retry_policy_does_not_replay_onboarding_or_persistent_quota_errors() {
     use reqwest::StatusCode;
     for body in [
         "daily quota exceeded",
+        "tool outcome unknown: rate limit",
         "GenerateRequestsPerDay",
         "billing disabled",
         "INSUFFICIENT_QUOTA",

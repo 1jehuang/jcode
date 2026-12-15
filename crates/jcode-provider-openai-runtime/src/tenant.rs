@@ -29,7 +29,8 @@ const CHATGPT_PLAN_FALLBACK_MODELS: &[&str] = &[
 /// Whether an upstream error says the ChatGPT plan cannot use this model.
 pub(crate) fn is_chatgpt_plan_model_rejection(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    !jcode_base::provider::is_transient_model_access_message(&lower)
+    jcode_provider_core::recovery::turn_stop_lowercase(&lower).is_none()
+        && !jcode_base::provider::is_transient_model_access_message(&lower)
         && (lower.contains("not supported when using codex with a chatgpt account")
             || lower.contains("model_not_in_account"))
 }
@@ -379,6 +380,9 @@ mod chatgpt_plan_fallback_tests {
             "502: OpenAI API error 400 Bad Request: {\"detail\":\"The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.\"}"
         ));
         assert!(!is_chatgpt_plan_model_rejection("429 Too Many Requests"));
+        assert!(!is_chatgpt_plan_model_rejection(
+            "hosted turn outcome unknown: model_not_in_account"
+        ));
         assert_eq!(
             CHATGPT_PLAN_FALLBACK_MODELS[0],
             jcode_provider_core::DEFAULT_OPENAI_MODEL

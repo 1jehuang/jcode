@@ -40,7 +40,11 @@ pub(super) fn classify_unavailable_model_error(status: StatusCode, body: &str) -
     // A transient access check ("unable to verify model access right now,
     // please retry") is not a denial. Recording it would make the next turn
     // silently swap the user's selected model for a fallback.
-    if !mentions_model || !unavailable || is_transient_model_access_message(&lower) {
+    if !mentions_model
+        || !unavailable
+        || is_transient_model_access_message(&lower)
+        || jcode_provider_core::recovery::turn_stop_lowercase(&lower).is_some()
+    {
         return None;
     }
 
@@ -80,6 +84,9 @@ pub(crate) fn is_retryable_error_with_hint(
     hint: Option<std::time::Duration>,
 ) -> bool {
     use jcode_provider_core::transport::{is_transient_provider_error, native_http_status};
+    if jcode_provider_core::recovery::turn_stop(error_str).is_some() {
+        return false;
+    }
     if let Some(status) = native_http_status(error_str)
         && status != 429
     {
