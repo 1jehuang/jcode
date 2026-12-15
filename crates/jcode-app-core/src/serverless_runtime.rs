@@ -1115,9 +1115,15 @@ pub async fn start_agent_gateway(
             let (result, mut usage) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
-                TURN_HUB.scope(
-                    (swarms, submitting_env.clone()),
-                    conversation::execute(&mut agent, Some(swarm_endpoint)),
+                crate::message::video::SUBMITTER.scope(
+                    Arc::new(remote_exec::RemoteVideoReader {
+                        scoped_session_id: scoped.clone(),
+                        submitting_client_env: submitting_env.clone(),
+                    }),
+                    TURN_HUB.scope(
+                        (swarms, submitting_env.clone()),
+                        conversation::execute(&mut agent, Some(swarm_endpoint)),
+                    ),
                 ),
             )
             .await;

@@ -86,22 +86,8 @@ pub(crate) async fn infer(
     callbacks: &Callbacks,
 ) -> Result<EventStream> {
     anyhow::ensure!(!binding.trim().is_empty(), "missing inference binding");
-    let client = {
-        let envs = SESSION_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-        let mut matching = envs
-            .get(session_id)
-            .into_iter()
-            .flat_map(|entry| entry.envs.values())
-            .filter(|slot| slot.online())
-            .filter_map(|slot| slot.client.as_ref())
-            .filter(|client| client.client_env.as_deref() == Some(client_env));
-        let client = matching
-            .next()
-            .cloned()
-            .context("no attached inference worker for session")?;
-        anyhow::ensure!(matching.next().is_none(), "ambiguous submitting worker");
-        client
-    };
+    let client = submitting_worker(session_id, client_env)?
+        .context("no attached inference worker for session")?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let callbacks = callbacks.clone();
     // Capture the request before the first poll. Dropping an unused stream

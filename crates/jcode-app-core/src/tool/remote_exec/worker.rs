@@ -5,7 +5,7 @@ use super::*;
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
 ///
-/// This unbound command transport does not accept inference requests.
+/// This unbound command transport cannot handle inference or video requests.
 pub async fn run_worker<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -89,7 +89,7 @@ async fn execute_backgroundable(
     result
 }
 
-async fn run_worker_bound<R, W>(
+pub(super) async fn run_worker_bound<R, W>(
     reader: R,
     writer: W,
     set_global_worker_mode: bool,
@@ -155,12 +155,18 @@ where
                 tool_call_id,
                 working_dir,
             } => {
+                let video_bound = working_dir.is_none()
+                    && binding
+                        .as_ref()
+                        .is_some_and(|(bound, _)| bound == &session_id);
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
                 let results = results.clone();
                 let registry = registry.clone();
                 let task = tasks.spawn(async move {
-                    let outcome = if ROUTED.contains(&name.as_str()) {
+                    let outcome = if name == video::METHOD {
+                        video::sample_on_worker(video_bound, input).await
+                    } else if ROUTED.contains(&name.as_str()) {
                         let ctx = ToolContext {
                             session_id,
                             message_id,
@@ -244,7 +250,9 @@ where
                                 "worker native callbacks require an upgraded gateway"
                             );
                         }
-                        let stream = provider.complete(&messages, &tools, &system, None).await?;
+                        let outbound =
+                            crate::message::video::for_provider(&messages, provider.as_ref())?;
+                        let stream = provider.complete(&outbound, &tools, &system, None).await?;
                         callbacks
                             .forward(id, provider.as_ref(), callback_v1, stream, &results)
                             .await
