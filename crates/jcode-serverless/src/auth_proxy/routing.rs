@@ -197,6 +197,8 @@ impl TenantSecretVault {
         serde_json::json!({
             "routing": state.routing.get(tenant),
             "routing_revision": state.revisions.get(tenant).copied().unwrap_or(0),
+            // Authenticated proxy response, never a flag supplied by a client.
+            "oauth_reorder_v1": true,
         })
     }
 
@@ -229,13 +231,26 @@ pub(super) fn validate_manifest(
     manifest: &VaultRoutingManifest,
     credentials: &HashMap<String, String>,
 ) -> Result<()> {
-    anyhow::ensure!(
-        manifest.version == 1,
-        "unsupported vault routing policy version"
-    );
+    validate_routes(manifest)?;
     anyhow::ensure!(
         manifest.routes.len() == credentials.len(),
         "routing snapshot must describe every credential"
+    );
+    for route in &manifest.routes {
+        anyhow::ensure!(
+            credentials
+                .get(&route.slot)
+                .is_some_and(|s| !s.trim().is_empty()),
+            "routing credential missing"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_routes(manifest: &VaultRoutingManifest) -> Result<()> {
+    anyhow::ensure!(
+        manifest.version == 1,
+        "unsupported vault routing policy version"
     );
     let mut slots = std::collections::HashSet::new();
     for route in &manifest.routes {
@@ -243,12 +258,6 @@ pub(super) fn validate_manifest(
         anyhow::ensure!(
             !route.account_key.trim().is_empty(),
             "missing routing identity"
-        );
-        anyhow::ensure!(
-            credentials
-                .get(&route.slot)
-                .is_some_and(|s| !s.trim().is_empty()),
-            "routing credential missing"
         );
         anyhow::ensure!(
             route.slot.split('#').next() == Some(route.provider.as_str()),
@@ -319,6 +328,7 @@ mod tests {
         assert!(!policy.contains("routing-test-canary"));
         let policy: serde_json::Value =
             serde_json::from_str(policy.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(policy["oauth_reorder_v1"], true);
         let credential = request(
             proxy.addr(),
             Some(grant.expose()),

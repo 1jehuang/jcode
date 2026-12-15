@@ -7,8 +7,8 @@ use crate::TenantStore;
 use anyhow::{Result, ensure};
 use jcode_provider_core::VaultAccountRoute;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -206,27 +206,29 @@ fn markers(store: &TenantStore) -> Result<Vec<String>> {
     Ok(names)
 }
 
+/// Only the private proxy knows which slots can safely move. Retain the same
+/// exclusive gate from the marker scan through the proxy's final receipt.
+pub(super) struct ImportGuard<'a> {
+    _gate: File,
+    pub(super) live_oauth: Vec<&'a VaultAccountRoute>,
+}
+
 /// `None` means the snapshot would remove or alias a live identity. Do not
 /// merge stale credentials or grant consent. Leave the old vault intact.
-pub(super) async fn begin_import(
+pub(super) async fn begin_import<'a>(
     store: &TenantStore,
-    request: &AuthExchangeRequest,
-) -> Result<Option<File>> {
+    request: &'a AuthExchangeRequest,
+) -> Result<Option<ImportGuard<'a>>> {
     let guard = gate(store, true).await?;
-    let mut identities = HashMap::new();
-    if let Some(manifest) = &request.routing {
-        for route in &manifest.routes {
-            *identities.entry(identity(route)).or_insert(0usize) += 1;
-        }
-    }
+    let mut live = HashSet::new();
     for name in markers(store)? {
         let path = format!("{DIRECTORY}/{name}");
         if name.strip_prefix("pending-").is_some_and(is_digest) {
             let bridge: Bridge = serde_json::from_slice(&store.read_scoped(&path)?)?;
             if bridge.expires < now_unix_s() {
                 store.remove_scoped(path)?;
-            } else if bridge.keys.iter().any(|k| identities.get(k) != Some(&1)) {
-                return Ok(None);
+            } else {
+                live.extend(bridge.keys);
             }
             continue;
         }
@@ -238,19 +240,39 @@ pub(super) async fn begin_import(
             name == LEGACY || is_digest(&name),
             "invalid vault route marker"
         );
-        if identities.get(&name) == Some(&1) {
-            continue;
-        }
         let file = store.scoped_lock_file(&path)?;
         match file.try_lock() {
-            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::WouldBlock) => {
+                live.insert(name);
+            }
             Err(TryLockError::Error(error)) => return Err(error.into()),
             // The gate excludes new readers until after import, so unlinking
             // an unused marker cannot split a lock across different inodes.
             Ok(()) => store.remove_scoped(path)?,
         }
     }
-    Ok(Some(guard))
+    let mut identities = HashMap::new();
+    if let Some(manifest) = &request.routing {
+        for route in &manifest.routes {
+            identities
+                .entry(identity(route))
+                .and_modify(|r| *r = None)
+                .or_insert(Some(route));
+        }
+    }
+    let mut live_oauth = Vec::new();
+    for key in live {
+        let Some(Some(route)) = identities.remove(&key) else {
+            return Ok(None);
+        };
+        if request.oauth_credentials.contains_key(&route.slot) {
+            live_oauth.push(route);
+        }
+    }
+    Ok(Some(ImportGuard {
+        _gate: guard,
+        live_oauth,
+    }))
 }
 
 #[cfg(test)]

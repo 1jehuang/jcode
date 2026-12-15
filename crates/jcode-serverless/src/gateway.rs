@@ -182,11 +182,11 @@ pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
 mod capabilities;
 pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1,
-    CAP_JARVIS_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1,
-    CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
-    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
-    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
-    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_OUTPUT_CHUNK_V1,
+    CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
+    CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
+    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -1078,8 +1078,7 @@ async fn handle_request(
                     b"Could not verify active hosted accounts. No credentials changed.",
                 ).await,
             };
-            let published = vault_exchange::publish(proxy_addr, &grant, &req).await;
-            drop(import);
+            let published = vault_exchange::publish(proxy_addr, &grant, &req, import).await;
             stored_providers = match published {
                 Ok(providers) => providers,
                 Err(error) => {
@@ -1087,7 +1086,7 @@ async fn handle_request(
                     onboarding::record_event(&store, "vault_import_failed", None, &message);
                     return respond(
                         &mut stream,
-                        "502 Bad Gateway",
+                        error.status(),
                         "text/plain",
                         message.as_bytes(),
                     )

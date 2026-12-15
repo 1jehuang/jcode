@@ -6,6 +6,8 @@ pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
 pub const CAP_WORKER_CALLBACKS_V1: &str = "worker_callbacks.v1";
 /// Credential-bearing sign-ins preserve identities backing active native turns.
 pub const CAP_LIVE_VAULT_ROUTES_V1: &str = "vault.live_routes.v1";
+/// The gateway refuses active OAuth moves that the private proxy cannot preserve.
+pub const CAP_LIVE_OAUTH_V1: &str = "vault.live_oauth.v1";
 pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
 /// Exact model and saved-account pins are honored rather than silently dropped.
 pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
@@ -35,6 +37,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,
     CAP_LIVE_VAULT_ROUTES_V1,
+    CAP_LIVE_OAUTH_V1,
     CAP_WORKER_INFERENCE_V1,
     CAP_WORKER_CALLBACKS_V1,
     CAP_EXACT_ROUTE_V1,
