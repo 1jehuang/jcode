@@ -3,6 +3,32 @@ use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks
 use std::sync::Arc;
 
 #[tokio::test]
+async fn receipt_fixture_accepts_lookup_after_abandoned_progress_connections() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(TcpStream::connect(addr).await.unwrap());
+        let send = |endpoint: &'static str| async move {
+            let mut client = TcpStream::connect(addr).await.unwrap();
+            let request = format!(
+                "GET /v1/sessions/s/turns/t/{endpoint} HTTP/1.1\r\n{GRANT_HEADER}: grant\r\n\r\n"
+            );
+            client.write_all(request.as_bytes()).await.unwrap();
+            client
+        };
+        let _poll = send("progress").await;
+        let result = send("result").await;
+        let lookup = next_lookup(&listener, "s", "t").await;
+        assert_eq!(
+            lookup.get_ref().peer_addr().unwrap(),
+            result.local_addr().unwrap()
+        );
+    })
+    .await
+    .expect("the queued result GET was not accepted");
+}
+
+#[tokio::test]
 async fn offline_result_checks_do_not_exhaust_the_online_budget() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
