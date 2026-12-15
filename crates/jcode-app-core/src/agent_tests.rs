@@ -8,6 +8,9 @@ use async_trait::async_trait;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "agent_tests/native_agent_route.rs"]
+mod native_agent_route;
+
 #[path = "agent_tests/cache_session_affinity.rs"]
 mod cache_session_affinity;
 
@@ -77,7 +80,7 @@ async fn saved_account_restore_mismatch_blocks_model_turn() {
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -174,7 +177,7 @@ async fn mpsc_preserves_signatures_and_never_rebinds_to_provider_session_id() {
         }
     }
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = Arc::new(SignatureSessionProvider::default());
@@ -546,7 +549,19 @@ async fn context_limit_recovery_announces_measured_token_counts() {
         );
     }
 
-    assert!(agent.try_auto_compact_after_context_limit("maximum context length exceeded"));
+    let transcript = serde_json::to_value(&agent.session.messages).unwrap();
+    agent.provider_session_id = Some("stale-resume".into());
+    agent.session.provider_session_id = agent.provider_session_id.clone();
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 429: token limit exceeded"));
+    assert!(!agent.try_auto_compact_after_context_limit("HTTP 413: body length limit exceeded"));
+    assert_eq!(agent.provider_session_id.as_deref(), Some("stale-resume"));
+    assert!(agent.try_auto_compact_after_context_limit("context_length_exceeded"));
+    assert_eq!(
+        serde_json::to_value(&agent.session.messages).unwrap(),
+        transcript
+    );
+    assert!(agent.provider_session_id.is_none());
+    assert!(agent.session.provider_session_id.is_none());
     match agent.take_recovery_compaction_event() {
         ServerEvent::Compaction {
             trigger,
@@ -713,6 +728,39 @@ async fn file_activity_interrupt_keeps_typed_identity_without_model_prefix() {
         matches!(&events[0], ServerEvent::SoftInterruptInjected { content: text, display_role: Some(role), .. }
         if text == content && role == "file_activity")
     );
+}
+
+#[tokio::test]
+async fn jarvis_voice_provenance_survives_history_without_marking_typed_lookalikes() {
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = Agent::new(provider, registry);
+    let content = r#"{"trigger":"hello","background_transcript":[]}"#;
+    for source in [SoftInterruptSource::JarvisUser, SoftInterruptSource::User] {
+        agent.queue_soft_interrupt(content.into(), vec![], false, source);
+    }
+    let events = Agent::build_soft_interrupt_events(agent.inject_soft_interrupts(), "D", None);
+    assert_eq!(events.len(), 2);
+    for (event, expected) in events.iter().zip([Some("jarvis_user"), None]) {
+        assert!(
+            matches!(event, ServerEvent::SoftInterruptInjected { content: text, display_role, .. }
+            if text == content && display_role.as_deref() == expected)
+        );
+    }
+    let stored = &agent.session.messages[agent.session.messages.len() - 2..];
+    for msg in stored {
+        assert!(matches!(msg.role, Role::User));
+        assert!(matches!(&msg.content[0], ContentBlock::Text { text, .. } if text == content));
+    }
+    let restored = serde_json::from_slice(&serde_json::to_vec(&agent.session).unwrap()).unwrap();
+    let history = crate::session::render_messages(&restored);
+    let rows: Vec<_> = history
+        .iter()
+        .filter(|row| row.content == content)
+        .map(|row| row.role.as_str())
+        .collect();
+    assert_eq!(rows, ["jarvis_user", "user"]);
 }
 
 #[tokio::test]
@@ -1310,11 +1358,11 @@ async fn new_agent_registers_active_pid_and_clear_swaps_it() {
 #[tokio::test]
 async fn gmail_is_exposed_by_default_and_can_be_explicitly_disabled() {
     let _guard = crate::storage::lock_test_env();
-    let prev_home = std::env::var_os("JCODE_HOME");
-    let prev_tools = std::env::var_os("JCODE_TOOLS");
-    let prev_disabled_tools = std::env::var_os("JCODE_DISABLED_TOOLS");
-    let prev_tool_profile = std::env::var_os("JCODE_TOOL_PROFILE");
-    let prev_disable_base_tools = std::env::var_os("JCODE_DISABLE_BASE_TOOLS");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_tools = jcode_env::var_os("JCODE_TOOLS");
+    let prev_disabled_tools = jcode_env::var_os("JCODE_DISABLED_TOOLS");
+    let prev_tool_profile = jcode_env::var_os("JCODE_TOOL_PROFILE");
+    let prev_disable_base_tools = jcode_env::var_os("JCODE_DISABLE_BASE_TOOLS");
     let temp_home = tempfile::TempDir::new().expect("temp home");
 
     crate::env::set_var("JCODE_HOME", temp_home.path());
@@ -1654,7 +1702,7 @@ async fn build_memory_prompt_nonblocking_defers_pending_memory_during_tool_loop(
         }
     }
     let home = tempfile::tempdir().expect("isolated memory home");
-    let _restore = RestoreMemoryHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreMemoryHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     crate::memory::clear_all_pending_memory();
@@ -1726,7 +1774,7 @@ async fn build_memory_prompt_nonblocking_defers_pending_memory_during_tool_loop(
 #[tokio::test]
 async fn memory_injection_message_defaults_to_ephemeral_history() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
+    let previous = jcode_env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
     crate::env::set_var("JCODE_PERSIST_MEMORY_INJECTIONS", "false");
     crate::config::invalidate_config_cache();
 
@@ -1759,7 +1807,7 @@ async fn memory_injection_message_defaults_to_ephemeral_history() {
 #[tokio::test]
 async fn memory_injection_message_can_persist_to_history() {
     let _guard = crate::storage::lock_test_env();
-    let previous = std::env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
+    let previous = jcode_env::var_os("JCODE_PERSIST_MEMORY_INJECTIONS");
     crate::env::set_var("JCODE_PERSIST_MEMORY_INJECTIONS", "true");
     crate::config::invalidate_config_cache();
 
@@ -1798,7 +1846,7 @@ async fn memory_injection_message_can_persist_to_history() {
 async fn mark_closed_persists_soft_interrupts_for_restore_after_reload() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -2504,6 +2552,33 @@ fn guardrail_notice_for_transient_empty_does_not_blame_content_filter() {
 }
 
 #[tokio::test]
+async fn queued_jarvis_input_preempts_empty_post_tool_retry() {
+    let _guard = crate::storage::lock_test_env();
+    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
+    let registry = Registry::new(provider.clone()).await;
+    let mut agent = Agent::new(provider, registry);
+    agent.queue_soft_interrupt(
+        "still speaking".into(),
+        vec![],
+        false,
+        SoftInterruptSource::JarvisUser,
+    );
+    let mut attempts = 0;
+    assert!(
+        !agent
+            .maybe_retry_streaming_empty_post_tool_response(true, true, None, &mut attempts)
+            .unwrap()
+    );
+    assert_eq!(attempts, 0);
+    assert_eq!(agent.inject_soft_interrupts().len(), 1);
+    assert!(
+        agent
+            .maybe_retry_streaming_empty_post_tool_response(true, true, None, &mut attempts)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
 async fn empty_post_tool_response_is_retried_in_shared_helper() {
     let _guard = crate::storage::lock_test_env();
     let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -2665,6 +2740,9 @@ async fn stranded_tool_use_stop_continues_instead_of_ending_the_turn() {
 #[path = "agent_tests/system_prompt_reminder.rs"]
 mod system_prompt_reminder;
 
+#[path = "agent_tests/network_disconnect_recovery.rs"]
+mod network_disconnect_recovery;
+
 #[derive(Clone, Default)]
 struct FableGuardrailProvider {
     calls: Arc<std::sync::Mutex<usize>>,
@@ -2766,40 +2844,6 @@ async fn fable_guardrail_reconsideration_recovers_the_streaming_turn() {
     );
 }
 
-#[tokio::test]
-async fn sdk_custom_compile_remote_schema_survives_locked_refresh() {
-    let _lock = crate::storage::lock_test_env();
-    let provider: Arc<dyn Provider> = Arc::new(SignatureSessionProvider::default());
-    let registry = Registry::new(provider.clone()).await;
-    let mut agent = Agent::new(provider, registry);
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    crate::tool::sdk::configure(
-        agent.session_id(),
-        "cache-owner",
-        crate::protocol::SessionToolConfig {
-            enabled: Some(vec![]),
-            disabled: vec![],
-            system_prompt_append: None,
-            custom: vec![crate::protocol::SessionToolDefinition {
-                name: "compile_remote".into(),
-                description: "SDK override".into(),
-                parameters: serde_json::json!({"type":"object", "additionalProperties":false}),
-            }],
-        },
-        tx,
-    )
-    .unwrap();
-    for _ in 0..2 {
-        let definitions = agent.tool_definitions().await;
-        assert_eq!(definitions.len(), 1);
-        assert_eq!(definitions[0].description, "SDK override");
-        assert_eq!(
-            definitions[0].input_schema,
-            serde_json::json!({"type":"object", "additionalProperties":false})
-        );
-    }
-}
-
 #[test]
 fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
     let _lock = crate::storage::lock_test_env();
@@ -2813,7 +2857,7 @@ fn system_prompt_override_restores_and_does_not_leak_across_sessions() {
             }
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     for prompt in ["custom system prompt", ""] {
         let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
@@ -2923,72 +2967,6 @@ fn passive_screen_context_is_dynamic_session_local_and_never_transcribed() {
     );
 }
 
-#[test]
-fn sdk_system_prompt_append_is_session_local_static_and_cleared() {
-    let _lock = crate::storage::lock_test_env();
-    let provider: Arc<dyn Provider> = Arc::new(NativeAutoCompactionProvider);
-    let mut agent = Agent::new(provider.clone(), Registry::empty());
-    let other = Agent::new(provider, Registry::empty());
-    let baseline = agent.build_system_prompt_split(None);
-    let other_baseline = other.build_system_prompt_split(None).static_part;
-    let id = agent.session_id().to_owned();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let suffix = "Unique SDK session instructions";
-    let configure = || {
-        crate::tool::sdk::configure(
-            &id,
-            "prompt-agent-owner",
-            crate::protocol::SessionToolConfig {
-                system_prompt_append: Some(suffix.into()),
-                ..Default::default()
-            },
-            tx.clone(),
-        )
-        .unwrap();
-    };
-    configure();
-    for _ in 0..3 {
-        let split = agent.build_system_prompt_split(None);
-        assert_eq!(
-            split.static_part,
-            format!("{}\n\n{suffix}", baseline.static_part)
-        );
-        assert_eq!(split.static_part.matches(suffix).count(), 1);
-        assert_eq!(split.dynamic_part, baseline.dynamic_part);
-    }
-    assert_eq!(
-        other.build_system_prompt_split(None).static_part,
-        other_baseline
-    );
-    assert!(agent.session.system_prompt.is_none());
-    assert!(
-        !serde_json::to_string(&agent.session)
-            .unwrap()
-            .contains(suffix)
-    );
-    agent.session.system_prompt = Some("Explicit override".into());
-    let split = agent.build_system_prompt_split(Some("do not add memory to override"));
-    assert_eq!(split.static_part, format!("Explicit override\n\n{suffix}"));
-    assert!(split.dynamic_part.is_empty());
-    agent.session.system_prompt = Some(String::new());
-    assert_eq!(agent.build_system_prompt_split(None).static_part, suffix);
-    agent.session.system_prompt = None;
-    crate::tool::sdk::configure(&id, "prompt-agent-owner", Default::default(), tx.clone()).unwrap();
-    assert_eq!(
-        agent.build_system_prompt_split(None).static_part,
-        baseline.static_part
-    );
-    configure();
-    drop(crate::tool::sdk::ConnectionGuard(
-        "prompt-agent-owner".into(),
-    ));
-    assert!(crate::tool::sdk::config(&id).is_none());
-    assert_eq!(
-        agent.build_system_prompt_split(None).static_part,
-        baseline.static_part
-    );
-}
-
 /// Test provider advertising provider-native deferred tool loading.
 /// Provider whose deferred-loading capability can flip, like a mid-session
 /// switch between Claude and a non-native route.
@@ -3049,7 +3027,7 @@ fn skill_installed_mid_session_keeps_system_prompt_stable_and_is_announced_once(
             }
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
 
     let project = tempfile::tempdir().unwrap();
@@ -3134,137 +3112,29 @@ async fn cancelled_turn_leaves_soft_interrupt_queued() {
     assert_eq!(agent.soft_interrupt_count(), 0);
 }
 
-/// Provider that only has the Claude OAuth credential: any request pinned to
-/// the API-key route fails exactly like the real runtime does.
-#[derive(Clone, Default)]
-struct OAuthOnlyClaudeProvider {
-    model: Arc<std::sync::Mutex<String>>,
-    set_model_requests: Arc<std::sync::Mutex<Vec<String>>>,
-}
-
-#[async_trait]
-impl Provider for OAuthOnlyClaudeProvider {
-    async fn complete(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolDefinition],
-        _system: &str,
-        _resume_session_id: Option<&str>,
-    ) -> Result<EventStream> {
-        unreachable!("OAuthOnlyClaudeProvider does not complete requests")
-    }
-
-    fn name(&self) -> &str {
-        "Claude"
-    }
-
-    fn model(&self) -> String {
-        self.model.lock().unwrap().clone()
-    }
-
-    fn set_model(&self, request: &str) -> Result<()> {
-        self.set_model_requests
-            .lock()
-            .unwrap()
-            .push(request.to_string());
-        if request.starts_with("claude-api:") {
-            anyhow::bail!("No Anthropic API key found");
-        }
-        let model = request
-            .split_once(':')
-            .map(|(_, model)| model)
-            .unwrap_or(request);
-        *self.model.lock().unwrap() = model.to_string();
-        Ok(())
-    }
-
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(self.clone())
-    }
-}
-
-/// A session created while the deployment used an Anthropic API key, resumed
-/// after it moved to Claude OAuth, must come back on OAuth and persist that
-/// route. Before the fix the restore failed, the stale `provider_key` stayed
-/// on disk, and every swarm worker inheriting it died with
-/// "No Anthropic API key found".
-#[tokio::test]
-async fn resume_heals_stale_credential_route_after_credential_type_change() {
-    let _guard = crate::storage::lock_test_env();
-    struct RestoreEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
-    impl Drop for RestoreEnv {
-        fn drop(&mut self) {
-            for (key, value) in &self.0 {
-                match value {
-                    Some(value) => crate::env::set_var(key, value),
-                    None => crate::env::remove_var(key),
-                }
-            }
-            crate::config::Config::invalidate_cache();
-        }
-    }
-    let _restore = RestoreEnv(
-        ["JCODE_HOME", "JCODE_RUNTIME_PROVIDER"]
-            .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
-            .collect(),
-    );
-    let home = tempfile::tempdir().unwrap();
-    crate::env::set_var("JCODE_HOME", home.path());
-    crate::env::set_var("JCODE_RUNTIME_PROVIDER", "claude");
-    crate::config::Config::invalidate_cache();
-
-    let mut stale = crate::session::Session::create_with_id(
-        "session_stale_api_key_route".to_string(),
-        None,
-        None,
-    );
-    stale.model = Some("claude-sonnet-5".to_string());
-    stale.provider_key = Some("anthropic-api".to_string());
-    stale.route_api_method = None;
-    stale.save_prepared().expect("persist stale session");
-
-    let provider = Arc::new(OAuthOnlyClaudeProvider::default());
-    let provider_dyn: Arc<dyn Provider> = provider.clone();
-    let registry = Registry::new(provider_dyn.clone()).await;
-    let mut agent = Agent::new(provider_dyn, registry);
-    agent
-        .restore_session("session_stale_api_key_route")
-        .expect("restore stale session");
-
-    assert_eq!(
-        provider.set_model_requests.lock().unwrap().as_slice(),
-        [
-            "claude-api:claude-sonnet-5",
-            "claude-api:claude-sonnet-5",
-            "claude-oauth:claude-sonnet-5"
-        ],
-        "restore tries the persisted route (plus the auth-refresh retry), then the runtime's"
-    );
-    assert_eq!(agent.provider_model(), "claude-sonnet-5");
-    assert_eq!(
-        agent.session_provider_key().as_deref(),
-        Some("claude-oauth")
-    );
-    assert_eq!(
-        agent.session_route_api_method().as_deref(),
-        Some("claude-oauth")
-    );
-
-    // What a swarm spawn reads when the coordinator is mid-turn.
-    let persisted = crate::session::Session::load("session_stale_api_key_route").unwrap();
-    assert_eq!(persisted.provider_key.as_deref(), Some("claude-oauth"));
-    assert_eq!(persisted.route_api_method.as_deref(), Some("claude-oauth"));
-    assert_eq!(
-        crate::provider::MultiProvider::model_switch_request_for_session_route(
-            "claude-sonnet-5",
-            persisted.provider_key.as_deref(),
-            persisted.route_api_method.as_deref(),
-        ),
-        "claude-oauth:claude-sonnet-5",
-        "workers inheriting the healed session must target the live credential"
-    );
-}
+#[path = "agent_tests_credential_route_tests.rs"]
+mod credential_route_tests;
 
 #[path = "agent_tests_additional_tests.rs"]
 mod additional_working_directory_moves_preserve_first_active_session_origin;
+
+#[path = "agent_tests/sdk_prompt_tests.rs"]
+mod sdk_prompt_tests;
+
+#[tokio::test]
+async fn inline_html_is_eager_only_for_issuing_client_even_with_locked_tools() {
+    use crate::tool::inline_html::{ISSUER, NAME};
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = agent_with_fake_mcp_surface(crate::config::McpToolsMode::Auto, 0).await;
+    for (issuer, expected) in [
+        (None, false),
+        (Some(agent.session.id.clone()), true),
+        (None, false),
+        (Some("other-session".to_owned()), false),
+    ] {
+        let tools = ISSUER.scope(issuer, agent.tool_definitions()).await;
+        let previews: Vec<_> = tools.iter().filter(|t| t.name == NAME).collect();
+        assert_eq!(previews.len(), usize::from(expected));
+        assert!(previews.iter().all(|t| !t.defer_loading));
+    }
+}

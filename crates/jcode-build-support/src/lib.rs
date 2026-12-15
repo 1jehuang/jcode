@@ -1,17 +1,24 @@
+#![deny(unsafe_code)]
+mod linux_prerelease;
 mod paths;
 mod platform_support;
 mod source_state;
 mod storage_helpers;
 mod version_gc;
 
+pub use linux_prerelease::{
+    LinuxReleaseStatus, dispatch_linux_prerelease, linux_prerelease_candidate,
+    linux_release_status_path, read_linux_release_status, read_linux_release_status_from,
+};
 pub use paths::{
     SELFDEV_CARGO_PROFILE, binary_name, binary_stem, client_update_candidate,
     current_binary_build_time_string, current_binary_built_at, find_dev_binary,
-    find_repo_in_ancestors, get_repo_dir, is_jcode_repo, launcher_binary_path, launcher_dir,
-    preferred_reload_candidate, release_binary_path, resolve_binary_payload, run_selfdev_build,
-    selfdev_binary_path, selfdev_build_command, selfdev_build_command_for_target,
-    shared_server_update_candidate, update_launcher_symlink_to_current,
-    update_launcher_symlink_to_stable, version_matches_installed_channel,
+    find_repo_in_ancestors, get_repo_dir, is_dynamic_loader_path, is_jcode_repo,
+    launcher_binary_path, launcher_dir, preferred_reload_candidate, release_binary_path,
+    resolve_binary_payload, run_selfdev_build, selfdev_binary_path, selfdev_build_command,
+    selfdev_build_command_for_target, shared_server_update_candidate,
+    update_launcher_symlink_to_current, update_launcher_symlink_to_stable,
+    version_matches_installed_channel,
 };
 pub use source_state::{
     current_build_info, current_git_diff, current_git_hash, current_git_hash_full,
@@ -38,7 +45,6 @@ use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
@@ -259,7 +265,7 @@ pub fn write_current_dev_binary_source_metadata(
 }
 
 fn read_binary_version_report(binary: &Path) -> Result<BinaryVersionReport> {
-    let output = Command::new(binary)
+    let output = jcode_env::command(binary)
         .args(["version", "--json"])
         .env("JCODE_NON_INTERACTIVE", "1")
         .output()?;
@@ -319,7 +325,7 @@ fn validate_binary_version_matches_source_report(
 }
 
 fn dirty_status_paths(repo_dir: &Path) -> Result<Vec<(PathBuf, bool)>> {
-    let output = Command::new("git")
+    let output = jcode_env::command("git")
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
         .current_dir(repo_dir)
         .output()?;
@@ -561,7 +567,7 @@ pub fn smoke_test_server_binary(binary: &Path) -> Result<()> {
     let stderr_path = temp.path().join("jcode-smoke.stderr.log");
     let stderr = File::create(&stderr_path)?;
 
-    let mut child = Command::new(binary)
+    let mut child = jcode_env::command(binary)
         .arg("serve")
         .arg("--socket")
         .arg(&socket_path)
@@ -871,9 +877,33 @@ pub fn repair_stale_shared_server_channel() -> Result<SharedServerRepair> {
 fn is_release_channel_marker(marker: &str) -> bool {
     let marker = marker.trim();
     let marker = marker.strip_prefix('v').unwrap_or(marker);
-    marker.starts_with("main-")
-        || marker
-            .split('.')
+    if marker.starts_with("main-") {
+        return true;
+    }
+    if let Some(rest) = marker.strip_prefix("selfdev-")
+        && let Some((platform, sha)) = rest.split_once('-')
+    {
+        return !platform.is_empty()
+            && platform
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && sha.len() == 40
+            && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    }
+    let core = marker.split_once('-').map_or(marker, |(base, _)| base);
+    let mut parts = core.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let Some(patch) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none()
+        && [major, minor, patch]
+            .into_iter()
             .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit()))
 }
 

@@ -211,7 +211,12 @@ async fn search_cancellation_background_reload_stops_linked_search() {
     let manager =
         crate::background::BackgroundTaskManager::with_output_dir(output_dir.path().to_path_buf());
     manager.adopt("agentgrep", "reload-search", handle).await;
-    assert_eq!(manager.abort_live_tasks_for_reload().await, 1);
+    assert_eq!(
+        manager
+            .abort_live_tasks_for_reload_with_grace(std::time::Duration::ZERO)
+            .await,
+        1
+    );
     assert_search_stopped(stopped).await;
 }
 

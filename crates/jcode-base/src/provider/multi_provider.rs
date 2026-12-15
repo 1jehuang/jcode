@@ -13,6 +13,10 @@ impl MultiProvider {
             "claude" | "claude-oauth" | "claude-api" | "anthropic-api" | "anthropic-api-key" => {
                 "claude"
             }
+            "https" => "antigravity",
+            "code-assist-oauth" => "gemini",
+            "jcode-subscription" => "jcode",
+            "grok-build" | "grok-build-acp" => "grok-build",
             other => other,
         };
         if !models::is_agent_model_for_failover(model, provider) {
@@ -48,6 +52,10 @@ impl MultiProvider {
             match method {
                 "openai-api" | "openai-api-key" => "openai-api".to_owned(),
                 "claude-api" | "anthropic-api" | "anthropic-api-key" => "anthropic-api".to_owned(),
+                "https" => "antigravity".to_owned(),
+                "code-assist-oauth" => "gemini".to_owned(),
+                "jcode-subscription" => "jcode".to_owned(),
+                "grok-build" | "grok-build-acp" => "grok-build".to_owned(),
                 // Unqualified OAuth routes do not identify a billing account.
                 "openai" | "claude" | "openai-oauth" | "claude-oauth" => return false,
                 other => other.to_owned(),
@@ -110,6 +118,17 @@ impl MultiProvider {
         chars: usize,
         tokens: usize,
     ) -> Option<ProviderFailoverPrompt> {
+        self.pool_prompt_before_priority(from, reason, chars, tokens, None)
+    }
+
+    pub(super) fn pool_prompt_before_priority(
+        &self,
+        from: ActiveProvider,
+        reason: String,
+        chars: usize,
+        tokens: usize,
+        cutoff: Option<u32>,
+    ) -> Option<ProviderFailoverPrompt> {
         let from_provider = Self::provider_key(from);
         let from_label = self.selected_account_for_provider(from).or_else(|| {
             self.provider_uses_oauth_accounts(from)
@@ -169,7 +188,14 @@ impl MultiProvider {
                         crate::auth::account_pool::account_key(from_provider, Some(&label)),
                         from,
                         spec,
-                        format!("{} ({label})", Self::provider_label(from)),
+                        format!(
+                            "{} ({})",
+                            Self::provider_label(from),
+                            crate::auth::account_store::provider_account_name(
+                                Self::provider_key(from),
+                                &label
+                            )
+                        ),
                     ));
                 }
             }
@@ -221,7 +247,16 @@ impl MultiProvider {
                 ),
             };
             let display = label
-                .map(|label| format!("{} ({label})", Self::provider_label(target_provider)))
+                .map(|label| {
+                    format!(
+                        "{} ({})",
+                        Self::provider_label(target_provider),
+                        crate::auth::account_store::provider_account_name(
+                            Self::provider_key(target_provider),
+                            label
+                        )
+                    )
+                })
                 .unwrap_or_else(|| {
                     if target_key.ends_with("-api") {
                         format!("{} API key", Self::provider_label(target_provider))
@@ -237,16 +272,12 @@ impl MultiProvider {
                 keys.push((key.clone(), true));
             }
         }
-        let pool = crate::auth::account_pool::AccountPool::load();
-        let mut order = pool.partition(&keys).0;
-        if let Some(position) = order.iter().position(|key| *key == source_key) {
-            order.rotate_left(position + 1);
-        }
-        order.sort_by_cached_key(|key| pool.priority(key));
+        // Reconsider recovered accounts ahead of the failed source before metered routes.
+        let order = pool.partition(&keys).0;
         let configured_model = crate::config::Config::load().provider.default_model;
         let target = order
             .into_iter()
-            .filter(|key| *key != source_key)
+            .filter(|key| *key != source_key && cutoff.is_none_or(|tier| pool.priority(key) < tier))
             .find_map(|key| {
                 let group: Vec<_> = candidates
                     .iter()
@@ -271,18 +302,6 @@ impl MultiProvider {
                 {
                     return Some(*preferred);
                 }
-                if let Some(best) = group
-                    .iter()
-                    .filter(|candidate| {
-                        jcode_provider_core::model_generation_rank(candidate_model(candidate))
-                            != usize::MAX
-                    })
-                    .min_by_key(|candidate| {
-                        jcode_provider_core::model_generation_rank(candidate_model(candidate))
-                    })
-                {
-                    return Some(*best);
-                }
                 let models: Vec<&str> = group
                     .iter()
                     .map(|candidate| candidate_model(candidate))
@@ -296,6 +315,18 @@ impl MultiProvider {
                 {
                     return Some(*flagship);
                 }
+                if let Some(best) = group
+                    .iter()
+                    .filter(|candidate| {
+                        jcode_provider_core::model_generation_rank(candidate_model(candidate))
+                            != usize::MAX
+                    })
+                    .min_by_key(|candidate| {
+                        jcode_provider_core::model_generation_rank(candidate_model(candidate))
+                    })
+                {
+                    return Some(*best);
+                }
                 // Capacity is eligibility, not quality. Never pick an unknown
                 // model by maximum context, catalog position or lexical order.
                 None
@@ -304,7 +335,11 @@ impl MultiProvider {
         prompt.target_route = Some(target.2.clone());
         prompt.to_label = target.3.clone();
         if let Some(label) = from_label {
-            prompt.from_label = format!("{} ({label})", Self::provider_label(from));
+            prompt.from_label = format!(
+                "{} ({})",
+                Self::provider_label(from),
+                crate::auth::account_store::provider_account_name(Self::provider_key(from), &label)
+            );
         }
         Some(prompt)
     }
@@ -480,7 +515,7 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         (now - 60_000, "saved-account-fresh-refresh", true),
     ] {
         crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
-            label: "claude-otter".into(),
+            label: "claude-1".into(),
             access: "saved-access".into(),
             refresh: refresh.into(),
             expires,
@@ -490,7 +525,7 @@ fn claude_saved_account_readiness_uses_live_access_or_usable_refresh() {
         })
         .unwrap();
         assert_eq!(
-            saved_account_can_serve_model("claude", "claude-otter", "claude-sonnet-4-6"),
+            saved_account_can_serve_model("claude", "claude-1", "claude-sonnet-4-6"),
             expected
         );
     }

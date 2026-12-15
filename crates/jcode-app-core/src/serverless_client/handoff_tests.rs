@@ -1,0 +1,810 @@
+use super::*;
+use crate::message::{Message, StreamEvent};
+use crate::provider::Provider;
+use futures::StreamExt;
+use jcode_serverless::gateway::{
+    CAPABILITIES_HEADER, CLIENT_ENV_HEADER, SUPERSEDE_STALE_TURN_HEADER, TURN_ID_HEADER,
+};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+#[path = "receipt_tests.rs"]
+mod receipt_tests;
+
+#[test]
+fn only_unambiguous_terminal_200_can_authorize_resume() {
+    let id = uuid::Uuid::new_v4().to_string();
+    let token = json!({"handoff":id}).to_string();
+    assert!(TurnOutcome::parse(StatusCode::ACCEPTED, &token).is_err());
+    for body in [
+        r#"{"handoff":"invalid"}"#.to_owned(),
+        json!({"handoff":id,"response":"ambiguous"}).to_string(),
+        format!(r#"{{"handoff":"{id}","handoff":"{id}"}}"#),
+        r#"{"response":"first","response":"second"}"#.to_owned(),
+        r#"{"response":"ok","handoff":null}"#.to_owned(),
+        r#"["response",null]"#.to_owned(),
+        "{}".to_owned(),
+    ] {
+        assert!(TurnOutcome::parse(StatusCode::OK, &body).is_err());
+    }
+}
+
+async fn next_request(listener: &TcpListener) -> (BufReader<TcpStream>, String) {
+    loop {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            if socket.read_line(&mut headers).await.unwrap_or_default() == 0 {
+                break;
+            }
+        }
+        if headers.starts_with("POST ") || headers.starts_with("GET /health ") {
+            return (socket, headers);
+        }
+        // Progress polling races the response headers and may be abandoned.
+        assert!(headers.is_empty() || headers.contains("/progress "));
+    }
+}
+
+fn header<'a>(headers: &'a str, name: &str) -> &'a str {
+    headers
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .unwrap()
+        .1
+}
+
+async fn reply(socket: &mut BufReader<TcpStream>, mime: &str, body: &str) {
+    socket.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+}
+
+/// Read the full request before simulating loss. A second POST would hang
+/// this test because only the first connection receives a response.
+async fn after_submission(response: &[u8]) -> Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let server = async {
+        let (mut socket, headers) = next_request(&listener).await;
+        assert!(headers.starts_with("POST /v1/sessions/delivery/turn "));
+        assert_eq!(
+            header(&headers, CAPABILITIES_HEADER),
+            "turns.v1,turns.recovery.v1"
+        );
+        let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+        socket.read_exact(&mut body).await.unwrap();
+        socket.get_mut().write_all(response).await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let ((), result) = tokio::join!(
+            server,
+            send_turn(&gateway, "delivery", "grant", "anthropic", "hello")
+        );
+        result
+    })
+    .await
+    .expect("unexpected second turn submission")
+}
+
+async fn sse(body: &str) -> Result<String> {
+    after_submission(format!("HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream; charset=utf-8\r\nConnection: close\r\n\r\n{body}").as_bytes()).await
+}
+
+fn assert_unknown(error: anyhow::Error) {
+    assert!(
+        error
+            .to_string()
+            .starts_with("hosted turn outcome unknown:"),
+        "{error:#}"
+    );
+    assert!(!is_missing_vault_account(&error));
+    assert!(
+        crate::network_retry::classify_network_interruption(error.as_ref()).is_none(),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn only_connection_failure_before_submission_is_recoverable() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let error = send_turn(&gateway, "not-sent", "grant", "anthropic", "hello")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().starts_with("failed to connect to"));
+    assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_some());
+
+    for response in [
+        b"".as_slice(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 512\r\n\r\n{\"response\":\"incomplete\"}",
+        b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 512\r\n\r\nretry after 5 seconds",
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"response\":\"\xff\"}",
+        b"HTTP/1.1 202 Accepted\r\nConnection: close\r\n\r\n{\"response\":\"pending\"}",
+        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /duplicate\r\nContent-Length: 0\r\n\r\n",
+    ] {
+        assert_unknown(after_submission(response).await.unwrap_err());
+    }
+}
+
+#[tokio::test]
+async fn malformed_or_unterminated_sse_cannot_authorize_recovery() {
+    let end = json!({"type":"end", "status":"200 OK", "body":r#"{"response":"done"}"#});
+    assert_eq!(
+        sse(&format!(": keepalive\r\n\r\ndata: {end}\r\n\r\n"))
+            .await
+            .unwrap(),
+        "done"
+    );
+    for frame in [
+        format!("data: {end}\n"),
+        format!("data: {end}\ndata: {end}\n\n"),
+        format!("data: {{broken\n\ndata: {end}\n\n"),
+        "data: {\"type\":\"end\",\"status\":\"429 Too Many Requests\"}\n\n".into(),
+        "data: {\"type\":\"end\",\"body\":\"connection reset by peer\"}\n\n".into(),
+        "data: {\"type\":\"end\",\"status\":\"200 OK\",\"status\":\"429\",\"body\":\"rate limited\"}\n\n".into(),
+        "data: {\"type\":\"end\",\"status\":\"+429\",\"body\":\"rate limited\"}\n\n".into(),
+        "data: {\"type\":\"progress\",\"text\":\"hello\"}\n\n".into(),
+    ] {
+        assert_unknown(sse(&frame).await.unwrap_err());
+    }
+}
+
+#[tokio::test]
+async fn late_vault_conflict_cannot_replay_earlier_tools() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _env = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+    let end = json!({"type":"end", "status":"409 Conflict", "body":"turn execution or persistence failed: selected serverless account is not in the uploaded vault"});
+    let tool = json!({"type":"progress", "events":[{"kind":"tool_exec","id":"t"}]});
+    assert_unknown(
+        sse(&format!("data: {tool}\n\ndata: {end}\n\n"))
+            .await
+            .unwrap_err(),
+    );
+    for event in [json!({"kind":"tool_exec"}), json!({"kind":"future_action"})] {
+        let unknown = json!({"type":"progress", "events":[event]});
+        assert_unknown(
+            sse(&format!("data: {unknown}\n\ndata: {end}\n\n"))
+                .await
+                .unwrap_err(),
+        );
+    }
+    let setup = json!({"type":"progress", "events":[{"kind":"todos","payload":"{}"}]});
+    assert!(is_missing_vault_account(
+        &sse(&format!("data: {setup}\n\ndata: {end}\n\n"))
+            .await
+            .unwrap_err()
+    ));
+}
+
+#[test]
+fn legacy_worker_loss_is_unsafe_even_before_visible_progress() {
+    let (prompt, context) = conversation::prepare_turn(&[Message::user("hello")], "").unwrap();
+    let mut request = TurnRequest {
+        provider: "worker".into(),
+        plan_title: None,
+        prompt,
+        context: Some(context),
+    };
+    let failure = |request: &TurnRequest, status, body: &str| {
+        finish(request, status, body.into(), false).err().unwrap()
+    };
+    assert_unknown(failure(
+        &request,
+        StatusCode::BAD_GATEWAY,
+        "turn execution or persistence failed: inference worker disconnected",
+    ));
+    let limited = "turn execution or persistence failed: 429 Too Many Requests";
+    assert!(
+        failure(&request, StatusCode::TOO_MANY_REQUESTS, limited)
+            .to_string()
+            .starts_with("turn failed (429")
+    );
+    request.context.as_mut().unwrap().worker_owns_loop = true;
+    assert_unknown(failure(&request, StatusCode::TOO_MANY_REQUESTS, limited));
+    let admission = failure(&request, StatusCode::TOO_MANY_REQUESTS, "too many turns");
+    assert!(admission.to_string().starts_with("turn failed (429"));
+}
+
+#[tokio::test]
+async fn standalone_turn_cannot_resume_even_on_a_valid_token() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let server = async {
+        let (mut socket, headers) = next_request(&listener).await;
+        assert!(!headers.contains("x-jcode-handoff"));
+        reply(
+            &mut socket,
+            "application/json",
+            &json!({"handoff":uuid::Uuid::new_v4().to_string()}).to_string(),
+        )
+        .await;
+    };
+    let ((), result) = tokio::join!(
+        server,
+        send_turn(&gateway, "standalone", "grant", "anthropic", "hello")
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("unsolicited handoff")
+    );
+}
+
+#[tokio::test]
+async fn native_turn_reattaches_across_json_and_sse_handoffs() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider = ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: format!("http://{}", listener.local_addr().unwrap()),
+        grant: "grant".to_string(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
+        served_account: Default::default(),
+        interrupts: Default::default(),
+        execution: exec_worker::ExecutionWorker::new(std::env::current_dir().unwrap()),
+    };
+    provider.set_session_id("rolling_session");
+    let server = async {
+        let mut previous = None;
+        let mut original = Vec::new();
+        let mut id = String::new();
+        let mut token = String::new();
+        for stage in 0..3 {
+            let (mut worker, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("POST /v1/sessions/rolling_session/worker "));
+            assert_eq!(
+                header(&headers, CLIENT_ENV_HEADER),
+                provider.execution.client_env.to_string()
+            );
+            assert_eq!(header(&headers, GRANT_HEADER), "grant");
+            worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
+            if let Some(mut old) = previous.replace(worker) {
+                assert_eq!(old.read_line(&mut String::new()).await.unwrap(), 0);
+            }
+            if stage == 0 {
+                let (mut health, headers) = next_request(&listener).await;
+                assert!(headers.starts_with("GET /health "));
+                reply(
+                    &mut health,
+                    "application/json",
+                    r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#,
+                )
+                .await;
+            }
+            let (mut socket, headers) = next_request(&listener).await;
+            assert_eq!(header(&headers, "x-jcode-handoff"), "v1");
+            assert_eq!(
+                header(&headers, CAPABILITIES_HEADER),
+                "turns.v1,turns.recovery.v1"
+            );
+            assert_eq!(header(&headers, GRANT_HEADER), "grant");
+            let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+            socket.read_exact(&mut body).await.unwrap();
+            if stage == 0 {
+                assert!(headers.starts_with("POST /v1/sessions/rolling_session/turn "));
+                assert!(!headers.contains("x-jcode-resume"));
+                original = body;
+                id = header(&headers, TURN_ID_HEADER).to_owned();
+            } else {
+                assert!(headers.starts_with("POST /v1/sessions/rolling_session/resume "));
+                assert_eq!(header(&headers, "x-jcode-resume"), token);
+                assert_eq!(header(&headers, TURN_ID_HEADER), id);
+                assert!(!headers.contains(SUPERSEDE_STALE_TURN_HEADER));
+                assert_eq!(body, original);
+            }
+            token = uuid::Uuid::new_v4().to_string();
+            let handoff = json!({"handoff":token}).to_string();
+            if stage == 0 {
+                reply(&mut socket, "application/json", &handoff).await;
+            } else {
+                let (text, body) = if stage == 1 {
+                    ("before", handoff)
+                } else {
+                    (
+                        "after",
+                        json!({"response":"after!","served_account":"claude:test"}).to_string(),
+                    )
+                };
+                let progress = json!({"type":"progress","events":[{"kind":"text","text":text}]});
+                let end = json!({"type":"end","status":"200 OK","body":body});
+                reply(
+                    &mut socket,
+                    "text/event-stream",
+                    &format!("data: {progress}\n\ndata: {end}\n\n"),
+                )
+                .await;
+            }
+        }
+    };
+    let client = async {
+        let mut stream = provider
+            .complete(&[Message::user("hello")], &[], "", None)
+            .await
+            .unwrap();
+        for expected in ["before", "after", "!"] {
+            assert!(
+                matches!(stream.next().await.unwrap().unwrap(),StreamEvent::TextDelta(text) if text == expected)
+            );
+        }
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::MessageEnd { .. }
+        ));
+        assert_eq!(
+            provider.served_account.lock().unwrap().as_deref(),
+            Some("claude:test")
+        );
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(server, client);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn stop_during_handoff_prevents_continuation_submission() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway = format!("http://{}", listener.local_addr().unwrap());
+    let session = "rolling_cancel_session";
+    let id = uuid::Uuid::new_v4().to_string();
+    let turn = Submission {
+        gateway_url: &gateway,
+        session_id: session,
+        grant: "grant",
+        turn_id: &id,
+        request: TurnRequest {
+            plan_title: None,
+            provider: "anthropic".into(),
+            prompt: "hello".into(),
+            context: None,
+        },
+        native: None,
+        vault_sync: Default::default(),
+        supersede_stale: false,
+        cancel: cancellation::register(
+            &build_client(&gateway, None).unwrap(),
+            &gateway,
+            session,
+            "grant",
+            &id,
+        ),
+    };
+    crate::turn_cancel_registry::remote::fire(session);
+    let token = uuid::Uuid::new_v4().to_string();
+    let result = turn.attempt(Some(&token)).await;
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cancelled before remote submission")
+    );
+    let (mut cancel, headers) =
+        tokio::time::timeout(Duration::from_secs(5), next_request(&listener))
+            .await
+            .unwrap();
+    assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turns/{id}/cancel ")));
+    assert_eq!(header(&headers, GRANT_HEADER), "grant");
+    reply(&mut cancel, "application/json", "{}").await;
+}
+
+async fn sever_stream(listener: &TcpListener, session: &str) -> String {
+    let (mut socket, headers) = next_request(listener).await;
+    assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
+    let id = header(&headers, TURN_ID_HEADER);
+    let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+    socket.read_exact(&mut body).await.unwrap();
+    socket.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\nContent-Length: 9999\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
+    id.to_owned()
+}
+
+async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufReader<TcpStream> {
+    let turn = format!("GET /v1/sessions/{session}/turns/{id}");
+    loop {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut headers = String::new();
+        // The POST response cancels its progress poll. It can leave a TCP
+        // connection with no request, or a progress GET ahead of the lookup.
+        if socket.read_line(&mut headers).await.unwrap() == 0 {
+            continue;
+        }
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(socket.read_line(&mut headers).await.unwrap() > 0);
+        }
+        assert_eq!(header(&headers, GRANT_HEADER), "grant");
+        if headers.starts_with(&format!("{turn}/progress ")) {
+            continue;
+        }
+        assert!(headers.starts_with(&format!("{turn}/result ")));
+        return socket;
+    }
+}
+
+#[tokio::test]
+async fn broken_stream_recovers_only_matching_reply_without_reposting() {
+    for matching in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let id = sever_stream(&listener, "delivery").await;
+            for pending in [true, false] {
+                let mut socket = next_lookup(&listener, "delivery", &id).await;
+                if pending {
+                    socket.get_mut().write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+                } else {
+                    let result = json!({"session_id":"delivery", "turn_id": if matching {id.as_str()} else {"other"}, "response":"hello"});
+                    reply(&mut socket, "application/json", &result.to_string()).await;
+                }
+            }
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_secs(8), async {
+            tokio::join!(
+                server,
+                send_turn(&gateway, "delivery", "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .unwrap();
+        if matching {
+            assert_eq!(result.unwrap(), "hello");
+        } else {
+            assert_unknown(result.unwrap_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn explicit_stop_wakes_pending_receipt_get_and_cancels_once() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for (session, response) in [
+        ("lookup-headers", ""),
+        (
+            "lookup-body",
+            "HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{",
+        ),
+        (
+            "lookup-delay",
+            "HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let id = sever_stream(&listener, session).await;
+            let mut lookup = next_lookup(&listener, session, &id).await;
+            lookup
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            crate::turn_cancel_registry::remote::fire(session);
+            crate::turn_cancel_registry::remote::fire(session);
+            let (mut cancel, headers) = next_request(&listener).await;
+            assert!(
+                headers.starts_with(&format!("POST /v1/sessions/{session}/turns/{id}/cancel "))
+            );
+            assert_eq!(header(&headers, GRANT_HEADER), "grant");
+            reply(&mut cancel, "application/json", "{}").await;
+            // Keep a stalled GET open until the client has observed Stop.
+            lookup
+        };
+        let (_held, result) = tokio::time::timeout(Duration::from_millis(1500), async {
+            tokio::join!(
+                server,
+                send_turn(&url, session, "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .expect("Stop waited for polling backoff or HTTP timeout");
+        let error = result.unwrap_err();
+        assert_eq!(turn_stop(&format!("{error:#}")), Some(TurnStop::Cancelled));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_account() {
+    let session = "receipt-body-retry";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = async {
+        let id = sever_stream(&listener, session).await;
+        let mut first = next_lookup(&listener, session, &id).await;
+        first
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{")
+            .await
+            .unwrap();
+        drop(first);
+        let mut second = next_lookup(&listener, session, &id).await;
+        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work"});
+        reply(&mut second, "application/json", &body.to_string()).await;
+    };
+    let ((), result) = tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::join!(
+            server,
+            send_turn_detailed(&url, session, "grant", "anthropic", "hello", None, None)
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        result.unwrap(),
+        ("hello".to_owned(), Some("work".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn unverifiable_receipts_end_lookup_without_another_request() {
+    let session = "invalid-receipt";
+    for template in [
+        r#"{"session_id":"other","turn_id":"ID","response":"wrong session"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response":"two"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","handoff":"ID"}"#,
+        r#"["invalid-receipt","ID","array",null]"#,
+        r#"{"handoff":"ID"}"#,
+        "not JSON",
+        "404",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let id = sever_stream(&listener, session).await;
+            let mut lookup = next_lookup(&listener, session, &id).await;
+            if template == "404" {
+                lookup
+                    .get_mut()
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+            } else {
+                reply(
+                    &mut lookup,
+                    "application/json",
+                    &template.replace("ID", &id),
+                )
+                .await;
+            }
+        };
+        let ((), result) = tokio::time::timeout(Duration::from_millis(1500), async {
+            tokio::join!(
+                server,
+                send_turn(&url, session, "grant", "anthropic", "hello")
+            )
+        })
+        .await
+        .expect("invalid receipt led to a retry");
+        let error = result.unwrap_err();
+        assert!(!format!("{error:#}").contains("/v1/sessions/"));
+        assert_unknown(error);
+    }
+}
+
+#[tokio::test]
+async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Result<()> {
+    use jcode_serverless::auth_proxy::{AuthProxyServer, TenantGrantSigner, TenantSecretVault};
+    use jcode_serverless::gateway::{
+        GatewayHandlers, LiveVaultSync, ServerlessGateway, TurnResult,
+    };
+    use jcode_serverless::{SecretString, TenantId};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _token = jcode_env::EnvVarGuard::set("JCODE_API_KEY", "test-account-only");
+    let label = crate::auth::codex::upsert_account_from_tokens(
+        &crate::auth::codex::primary_account_label(),
+        "fixture-oauth",
+        "fixture-refresh",
+        None,
+        Some(9_999_999_999_999),
+    )?;
+    let key = format!("openai:{label}");
+    let _keys = jcode_env::EnvVarGuard::set(SERVERLESS_VAULT_KEYS_ENV, &key);
+    let signer = TenantGrantSigner::new(SecretString::new("sync-test"));
+    let tenant = TenantId::remote("sync-tenant")?;
+    let vault = TenantSecretVault::new();
+    let proxy = AuthProxyServer::start(
+        "127.0.0.1:0".parse()?,
+        "127.0.0.1:1".parse()?,
+        signer.clone(),
+        vault.clone(),
+    )
+    .await?;
+    let grant = signer.issue(&tenant, "openai", 600);
+    let root = tempfile::tempdir()?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let attempts = calls.clone();
+    let observed = vault.clone();
+    let expected = key.clone();
+    let gateway = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse()?,
+        root.path().into(),
+        format!("http://{}", proxy.addr()),
+        signer,
+        GatewayHandlers {
+            account_verifier: Some(Arc::new(|token| {
+                Box::pin(async move {
+                    anyhow::ensure!(token == "test-account-only", "invalid token");
+                    TenantId::remote("sync-tenant")
+                })
+            })),
+            worker_attach: Some(Arc::new(|_, _, mut socket, _, _, _| {
+                Box::pin(async move {
+                    let _ = socket.read_u8().await;
+                })
+            })),
+            turn_executor: Some(Arc::new(move |ctx, _, req| {
+                let observed = observed.clone();
+                let expected = expected.clone();
+                assert_eq!(attempts.fetch_add(1, Ordering::SeqCst), 0);
+                Box::pin(async move {
+                    // A scheduled worker may start before the first text/tool event.
+                    let signal = LiveVaultSync::capture();
+                    assert!(!signal.request());
+                    tokio::spawn(async move {
+                        signal.worker_dispatched();
+                        assert!(signal.request());
+                        assert!(signal.request());
+                    })
+                    .await?;
+                    let owner = ctx.tenant_id().as_key();
+                    while observed.routing_snapshot(owner)["routing_revision"] == 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    assert_eq!(
+                        observed.routing_snapshot(owner)["routing"]["routes"][0]["account_key"],
+                        expected
+                    );
+                    Ok(TurnResult {
+                        response: "continued".into(),
+                        served_account: Some(expected),
+                        context: req.context,
+                        usage: None,
+                    })
+                })
+            })),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let provider = ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: format!("http://{}", gateway.addr()),
+        grant: grant.expose().into(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
+        served_account: Default::default(),
+        interrupts: Default::default(),
+        execution: exec_worker::ExecutionWorker::new(sandbox.root().to_owned()),
+    };
+    provider.set_session_id("repair-test");
+    provider.set_model(&format!("openai-oauth@{label}:gpt-future-2077"))?;
+    let (_, context) = conversation::prepare_turn(&[Message::user("one turn")], "")?;
+    let wrong = reupload_local_vault(
+        &provider.gateway_url,
+        "openai",
+        Some((&context, "other:openai:0.sig")),
+    )
+    .await
+    .unwrap_err();
+    assert!(wrong.to_string().contains("account changed"));
+    assert_eq!(
+        vault.routing_snapshot(tenant.as_key())["routing_revision"],
+        0
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut stream = provider
+            .complete(&[Message::user("one turn")], &[], "", None)
+            .await?;
+        let mut reply = String::new();
+        while let Some(event) = stream.next().await {
+            if let StreamEvent::TextDelta(text) = event? {
+                reply.push_str(&text);
+            }
+        }
+        assert_eq!(reply, "continued");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        vault.routing_snapshot(tenant.as_key())["routing_revision"],
+        1
+    );
+    assert_eq!(provider.serving_account_key().as_ref(), Some(&key));
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_terminal_frame_recovers_from_real_gateway_transcript() {
+    use jcode_serverless::auth_proxy::TenantGrantSigner;
+    use jcode_serverless::gateway::{GatewayHandlers, ServerlessGateway, TurnResult};
+    use jcode_serverless::{SecretString, TenantId};
+    use std::sync::Arc;
+    let root = tempfile::tempdir().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("recovery-test"));
+    let grant = signer.issue(
+        &TenantId::remote("recovery-tenant").unwrap(),
+        "anthropic",
+        60,
+    );
+    let gateway = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse().unwrap(),
+        root.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        GatewayHandlers {
+            turn_executor: Some(Arc::new(|_, _, _| {
+                Box::pin(async {
+                    Ok(TurnResult {
+                        response: "persisted answer".into(),
+                        served_account: Some("claude:work".into()),
+                        context: None,
+                        usage: None,
+                    })
+                })
+            })),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", proxy.local_addr().unwrap());
+    let sever = async {
+        let (mut downstream, headers) = next_request(&proxy).await;
+        let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+        downstream.read_exact(&mut body).await.unwrap();
+        let mut upstream = TcpStream::connect(gateway.addr()).await.unwrap();
+        upstream.write_all(headers.as_bytes()).await.unwrap();
+        upstream.write_all(&body).await.unwrap();
+        let mut wire = String::new();
+        upstream.read_to_string(&mut wire).await.unwrap();
+        let (head, events) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(events.contains("persisted answer"), "{events}");
+        // Cut the terminal event mid-JSON after the server has committed the turn.
+        downstream
+            .get_mut()
+            .write_all(format!("{head}\r\n\r\ndata: {{\"ty").as_bytes())
+            .await
+            .unwrap();
+        drop(downstream);
+        let (mut lookup, _) = proxy.accept().await.unwrap();
+        let mut method = [0; 4];
+        lookup.read_exact(&mut method).await.unwrap();
+        assert_eq!(&method, b"GET ");
+        let mut upstream = TcpStream::connect(gateway.addr()).await.unwrap();
+        upstream.write_all(&method).await.unwrap();
+        tokio::io::copy_bidirectional(&mut lookup, &mut upstream)
+            .await
+            .unwrap();
+    };
+    let ((), result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            sever,
+            send_turn(
+                &url,
+                "recover-lost-end",
+                grant.expose(),
+                "anthropic",
+                "hello"
+            )
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap(), "persisted answer");
+}

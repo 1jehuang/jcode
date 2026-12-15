@@ -80,25 +80,6 @@ pub(super) fn swarm_is_self_or_ancestor(
             .any(|candidate| candidate == ancestor)
 }
 
-/// Members spawned by `session_id`, directly or transitively.
-pub(super) fn swarm_descendants(
-    members: &HashMap<String, SwarmMember>,
-    session_id: &str,
-) -> Vec<String> {
-    let mut descendants: Vec<String> = members
-        .keys()
-        .filter(|candidate| {
-            candidate.as_str() != session_id
-                && swarm_ancestors(members, candidate)
-                    .iter()
-                    .any(|ancestor| ancestor == session_id)
-        })
-        .cloned()
-        .collect();
-    descendants.sort();
-    descendants
-}
-
 /// Fire the cancel signal of every turn `session_id` is currently running.
 /// Returns how many were fired.
 ///
@@ -118,65 +99,6 @@ pub(super) fn cancel_active_turns(session_id: &str) -> usize {
     }
     signals.len()
 }
-
-/// Stop the running turns of every worker `session_id` spawned (workers run
-/// their own server-side turns, so cancelling only the coordinator left them
-/// spending tokens). Idle workers are left alone. Returns the stopped ids.
-pub(super) async fn cancel_spawned_descendant_turns(
-    session_id: &str,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    event_history: Option<&Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>>,
-    event_counter: Option<&Arc<std::sync::atomic::AtomicU64>>,
-    swarm_event_tx: Option<&broadcast::Sender<SwarmEvent>>,
-) -> Vec<String> {
-    let descendants = swarm_descendants(&*swarm_members.read().await, session_id);
-    let mut stopped = Vec::new();
-    for descendant in descendants {
-        let signals = crate::turn_cancel_registry::active_turn_signals(&descendant);
-        if signals.is_empty() {
-            continue;
-        }
-        for signal in &signals {
-            signal.fire();
-        }
-        // Workers usually have no attached client; the status update below
-        // is what the coordinator's swarm view shows.
-        fanout_session_event(
-            swarm_members,
-            &descendant,
-            ServerEvent::TurnStopped {
-                reason: crate::protocol::TurnStopReason::Interrupted,
-                message: format!("Stopped because its coordinator {session_id} was interrupted."),
-                provider_stop_reason: None,
-            },
-        )
-        .await;
-        update_member_status(
-            &descendant,
-            "stopped",
-            Some("coordinator interrupted".to_string()),
-            swarm_members,
-            swarms_by_id,
-            event_history,
-            event_counter,
-            swarm_event_tx,
-        )
-        .await;
-        stopped.push(descendant);
-    }
-    if !stopped.is_empty() {
-        let names = stopped.join(",");
-        crate::logging::info(&format!(
-            "SWARM_CASCADE_CANCEL coordinator={session_id} stopped={names}"
-        ));
-    }
-    stopped
-}
-
-#[cfg(test)]
-#[path = "swarm_cascade_tests.rs"]
-mod swarm_cascade_tests;
 
 const DEFAULT_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD: usize = 2;
 const DEFAULT_SWARM_STATUS_DEBOUNCE_MS: u64 = 75;
@@ -210,7 +132,7 @@ fn swarm_status_debounce_member_threshold() -> usize {
     static CACHED: OnceLock<AtomicUsize> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
+            let configured = jcode_env::var("JCODE_SWARM_STATUS_DEBOUNCE_MEMBER_THRESHOLD")
                 .ok()
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .filter(|value| *value > 0)
@@ -224,7 +146,7 @@ fn swarm_status_debounce_ms() -> u64 {
     static CACHED: OnceLock<AtomicU64> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let configured = std::env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
+            let configured = jcode_env::var("JCODE_SWARM_STATUS_DEBOUNCE_MS")
                 .ok()
                 .and_then(|value| value.trim().parse::<u64>().ok())
                 .filter(|value| *value > 0)
@@ -235,7 +157,7 @@ fn swarm_status_debounce_ms() -> u64 {
 }
 
 fn configured_positive_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .filter(|value| *value > 0)
@@ -348,7 +270,7 @@ pub(super) fn member_status_is_dead(status: &str) -> bool {
 const DEFAULT_SWARM_IDLE_WORKER_REAP_SECS: u64 = 30 * 60;
 
 pub(super) fn swarm_idle_worker_reap_after() -> Option<Duration> {
-    let secs = std::env::var("JCODE_SWARM_IDLE_WORKER_REAP_SECS")
+    let secs = jcode_env::var("JCODE_SWARM_IDLE_WORKER_REAP_SECS")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_SWARM_IDLE_WORKER_REAP_SECS);
@@ -1920,16 +1842,21 @@ pub(super) async fn run_swarm_task(
     prompt: &str,
 ) -> Result<String> {
     let started = Instant::now();
-    let (provider, registry, session_id, working_dir, coordinator_model, provider_key, route) = {
+    let (provider, registry, session_id, working_dir, selection) = {
         let agent = agent.lock().await;
+        let provider = agent.provider_fork();
+        let selection = super::comm_session::SwarmSpawnSelection {
+            model: Some(agent.provider_model()),
+            provider_key: agent.session_provider_key(),
+            route_api_method: agent.session_route_api_method(),
+            allow_account_failover: provider.automatic_account_failover(),
+        };
         (
-            agent.provider_fork(),
+            provider,
             agent.registry(),
-            agent.session_id().to_string(),
+            agent.session_id().to_owned(),
             agent.working_dir().map(PathBuf::from),
-            agent.provider_model(),
-            agent.session_provider_key(),
-            agent.session_route_api_method(),
+            selection,
         )
     };
     let parent_session_id = session_id.clone();
@@ -1938,12 +1865,7 @@ pub(super) async fn run_swarm_task(
         Some(format!("{} (@{} swarm)", description, subagent_type)),
     );
     let child_session_id = session.id.clone();
-    session.model = Some(coordinator_model);
-    // Inherit the coordinator's exact auth identity so the forked worker keeps
-    // the same provider/auth route (OAuth vs API, openai-compatible profile)
-    // instead of silently falling back to the config default on persistence.
-    session.provider_key = provider_key;
-    session.route_api_method = route;
+    selection.apply_to(&mut session);
     if let Some(dir) = working_dir {
         session.working_dir = Some(dir.display().to_string());
     }

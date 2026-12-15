@@ -14,10 +14,11 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     // and per-test overrides can re-register a different stub.
     register_test_external_runtimes();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     let prev_subscription =
-        std::env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
+        jcode_env::var_os(crate::subscription_catalog::JCODE_SUBSCRIPTION_ACTIVE_ENV);
     let mut profile_env_keys = vec![
+        "JCODE_ANTIGRAVITY_CLI",
         "OPENROUTER_API_KEY",
         "DEEPSEEK_API_KEY",
         "KIMI_API_KEY",
@@ -56,12 +57,13 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
     }
     let saved_profile_env = profile_env_keys
         .into_iter()
-        .map(|key| (key, std::env::var_os(key)))
+        .map(|key| (key, jcode_env::var_os(key)))
         .collect::<Vec<_>>();
     crate::env::set_var("JCODE_HOME", temp.path());
     for (key, _) in &saved_profile_env {
         crate::env::remove_var(key);
     }
+    crate::env::set_var("JCODE_ANTIGRAVITY_CLI", temp.path().join("missing-agy"));
     crate::subscription_catalog::clear_runtime_env();
     crate::auth::claude::set_active_account_override(None);
     crate::auth::codex::set_active_account_override(None);
@@ -127,7 +129,7 @@ fn openai_compatible_profile_catalog_cache_is_stale_at_soft_refresh_boundary() {
 }
 
 fn with_env_var<T>(key: &str, value: &str, f: impl FnOnce() -> T) -> T {
-    let prev = std::env::var_os(key);
+    let prev = jcode_env::var_os(key);
     crate::env::set_var(key, value);
     let result = f();
     if let Some(prev) = prev {
@@ -161,7 +163,7 @@ fn save_test_openai_compatible_login_config(default_model: &str) {
 }
 
 fn save_test_openrouter_model_cache(namespace: &str, source_api_base: &str, model_ids: &[&str]) {
-    let jcode_home = std::env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
+    let jcode_home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
     let cache_dir = std::path::PathBuf::from(jcode_home).join("cache");
     std::fs::create_dir_all(&cache_dir).expect("create model cache dir");
     let cache = jcode_provider_openrouter::DiskCache {
@@ -1206,71 +1208,4 @@ include!("tests/fallback_failover.rs");
 include!("tests/account_failover.rs");
 include!("tests/catalog_subscription.rs");
 
-#[test]
-fn jcode_subscription_model_prefix_parses_explicit_specs() {
-    assert_eq!(
-        super::jcode_subscription_model_prefix("jcode:gpt-5.5"),
-        Some("gpt-5.5")
-    );
-    assert_eq!(
-        super::jcode_subscription_model_prefix("jcode-subscription: gpt-5.5 "),
-        Some("gpt-5.5")
-    );
-    assert_eq!(super::jcode_subscription_model_prefix("jcode:"), None);
-    assert_eq!(super::jcode_subscription_model_prefix("gpt-5.5"), None);
-    assert_eq!(
-        super::jcode_subscription_model_prefix("openai:gpt-5.5"),
-        None
-    );
-}
-
-/// A session persisted on one credential (e.g. `claude-api:`) must not stay
-/// pinned to it after the deployment moved to the other credential. The
-/// runtime pin wins; with no pin, the bare provider prefix lets auto mode pick.
-#[test]
-fn stale_credential_route_fallback_follows_runtime_pin_or_drops_to_auto() {
-    with_clean_provider_test_env(|| {
-        // Runtime pinned to Claude OAuth, session persisted on the API key.
-        crate::env::set_var("JCODE_RUNTIME_PROVIDER", "claude");
-        let (request, healed) = stale_credential_route_fallback("claude-api:claude-sonnet-5")
-            .expect("stale API-key pin must fall back to the runtime's OAuth route");
-        assert_eq!(request, "claude-oauth:claude-sonnet-5");
-        assert_eq!(healed.provider_key.as_deref(), Some("claude-oauth"));
-        assert_eq!(healed.route_api_method.as_deref(), Some("claude-oauth"));
-        assert_eq!(healed.stale_request, "claude-api:claude-sonnet-5");
-
-        // The reverse move: runtime on the API key, session persisted on OAuth.
-        crate::env::set_var("JCODE_RUNTIME_PROVIDER", "claude-api");
-        let (request, healed) = stale_credential_route_fallback("claude-oauth:claude-sonnet-5")
-            .expect("stale OAuth pin must fall back to the runtime's API-key route");
-        assert_eq!(request, "claude-api:claude-sonnet-5");
-        assert_eq!(healed.provider_key.as_deref(), Some("claude-api"));
-        assert_eq!(
-            healed.route_api_method.as_deref(),
-            Some("anthropic-api-key")
-        );
-
-        // The runtime pins the very credential that failed: that is a real
-        // auth failure, not a stale session, so there is nothing to fall back to.
-        assert!(stale_credential_route_fallback("claude-api:claude-sonnet-5").is_none());
-
-        // A runtime pin for the *other* provider says nothing about this one:
-        // drop to auto mode.
-        crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-api");
-        let (request, healed) = stale_credential_route_fallback("claude-api:claude-sonnet-5")
-            .expect("unpinned provider falls back to auto mode");
-        assert_eq!(request, "claude:claude-sonnet-5");
-        assert_eq!(healed.provider_key.as_deref(), Some("claude"));
-        assert_eq!(healed.route_api_method, None);
-
-        crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
-        let (request, _) = stale_credential_route_fallback("openai-oauth:gpt-5.5")
-            .expect("no runtime pin falls back to auto mode");
-        assert_eq!(request, "openai:gpt-5.5");
-
-        // Requests that pin no credential have nothing to recover.
-        assert!(stale_credential_route_fallback("claude:claude-sonnet-5").is_none());
-        assert!(stale_credential_route_fallback("claude-sonnet-5").is_none());
-        assert!(stale_credential_route_fallback("openrouter:z-ai/glm-5.2@Novita").is_none());
-    });
-}
+mod route_identity;

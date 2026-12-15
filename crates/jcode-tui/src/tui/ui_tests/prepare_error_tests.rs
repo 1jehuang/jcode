@@ -50,3 +50,31 @@ fn cloud_failure_reason_is_visible_in_rendered_chat() {
         assert!(rendered.contains("session first."), "{rendered}");
     }
 }
+
+#[test]
+fn account_router_is_inline_only_on_marked_turn_error() {
+    for marked in [true, false] {
+        let mut notice = DisplayMessage::error("Failed turn");
+        notice.title = marked.then(|| "Account router".to_string());
+        let state = TestState {
+            display_messages: vec![notice],
+            ..Default::default()
+        };
+        let rendered = prepare::prepare_messages(&state, 55, 40)
+            .materialize_all_lines()
+            .iter()
+            .map(extract_line_text)
+            .collect::<Vec<_>>();
+        let err = rendered
+            .iter()
+            .position(|line| line.contains("✗ Failed turn"))
+            .unwrap();
+        assert_eq!(
+            rendered[err + 1..]
+                .iter()
+                .filter(|row| row.contains("Account router"))
+                .count(),
+            usize::from(marked)
+        );
+    }
+}

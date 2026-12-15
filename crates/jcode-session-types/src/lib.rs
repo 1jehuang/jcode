@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 use chrono::{DateTime, Utc};
 use jcode_message_types::{ContentBlock, Message, Role, SharedContent, ToolCall};
 use serde::{Deserialize, Serialize};
@@ -285,9 +286,25 @@ pub struct StoredMessage {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StoredDisplayRole {
+    JarvisUser,
     System,
     BackgroundTask,
     FileActivity,
+}
+
+impl StoredMessage {
+    /// Explicit notification roles exclude a message from user-turn accounting.
+    /// Jarvis provenance affects presentation only, never the conversation role.
+    pub fn has_context_display_role(&self) -> bool {
+        matches!(
+            self.display_role,
+            Some(
+                StoredDisplayRole::System
+                    | StoredDisplayRole::BackgroundTask
+                    | StoredDisplayRole::FileActivity
+            )
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -302,6 +319,11 @@ pub struct StoredTokenUsage {
     pub cache_read_input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_creation_input_tokens: Option<u64>,
+    /// Wall-clock time for the provider request that produced this usage,
+    /// in milliseconds. Raw input for throughput calculations; absent for
+    /// older records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_elapsed_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

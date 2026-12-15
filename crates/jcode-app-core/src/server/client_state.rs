@@ -1,9 +1,7 @@
-use super::ClientConnectionInfo;
-use super::SessionAgents;
-use super::server_has_newer_binary;
+use super::{ClientConnectionInfo, SessionAgents, server_has_newer_binary};
 use crate::agent::Agent;
 use crate::bus::Bus;
-use crate::message::{ContentBlock, Role};
+use crate::message::ContentBlock;
 use crate::protocol::{
     HistoryMessage, ServerEvent, SessionActivitySnapshot, TokenUsageTotals, encode_event,
 };
@@ -451,7 +449,8 @@ pub(super) fn recent_history_window(
         })
         .sum::<usize>();
     let is_prompt = |message: &&HistoryMessage| {
-        message.role == "user" && !crate::session::is_attached_image_label_text(&message.content)
+        matches!(message.role.as_str(), "user" | "jarvis_user")
+            && !crate::session::is_attached_image_label_text(&message.content)
     };
     let excluded_prompts = messages[..start].iter().filter(is_prompt).count();
     let hidden_user_prompts = archived_prompts + excluded_prompts;
@@ -704,27 +703,18 @@ fn infer_persisted_session_interrupted_by_reload(session_id: &str) -> bool {
 
 fn session_interrupted_by_reload(session: &Session) -> bool {
     let session_id = session.id.as_str();
-    let last_is_user = session
-        .messages
-        .last()
-        .map(|message| message.role == Role::User)
-        .unwrap_or(false);
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
-    let pending_turn = last_is_user
-        || session
-            .messages
-            .last()
-            .is_some_and(super::client_session::last_message_has_pending_tool);
+    let pending_turn =
+        super::client_session::pending_at_reload(session_id, session.messages.last());
     let interrupted = matches!(session.status, SessionStatus::Crashed { .. })
         || (matches!(session.status, SessionStatus::Active) && pending_turn && marker_active)
         || (matches!(session.status, SessionStatus::Closed) && pending_turn && marker_active)
         || persisted_session_has_reload_interruption_marker(session);
 
     crate::logging::info(&format!(
-        "history_reload_recovery_snapshot: fallback inspect session={} status={} last_is_user={} pending_turn={} marker_active={} interrupted={}",
+        "history_reload_recovery_snapshot: fallback inspect session={} status={} pending_turn={} marker_active={} interrupted={}",
         session_id,
         session.status.display(),
-        last_is_user,
         pending_turn,
         marker_active,
         interrupted

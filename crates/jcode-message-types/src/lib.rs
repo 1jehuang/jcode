@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;
@@ -22,7 +23,7 @@ pub struct ToolCall {
 mod tool_prompt_size;
 
 /// Tool definition advertised to model providers.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
     /// Prompt-visible text sent to the model by provider adapters.
@@ -195,6 +196,12 @@ pub enum ContentBlock {
         media_type: String,
         data: String,
     },
+    /// An original video, not an image or a path on the submitting machine.
+    /// The data is standard base64, without a data URL prefix.
+    Video {
+        media_type: String,
+        data: String,
+    },
     /// Hidden OpenAI Responses compaction item used to preserve native
     /// compaction state across turns/saves when jcode explicitly triggers it.
     OpenAICompaction {
@@ -224,6 +231,18 @@ pub enum ContentBlock {
     },
 }
 
+impl ContentBlock {
+    /// The legacy `images` field on the wire carries MIME-tagged attachments.
+    /// Split them here, before any thumbnailing or image normalization.
+    pub fn attachment(media_type: String, data: String) -> Self {
+        if media_type.starts_with("video/") {
+            Self::Video { media_type, data }
+        } else {
+            Self::Image { media_type, data }
+        }
+    }
+}
+
 impl Message {
     pub fn user(text: &str) -> Self {
         Self {
@@ -241,7 +260,7 @@ impl Message {
     pub fn user_with_images(text: &str, images: Vec<(String, String)>) -> Self {
         let mut content: Vec<ContentBlock> = images
             .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+            .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
             .collect();
         content.push(ContentBlock::Text {
             text: text.to_string(),
@@ -597,7 +616,7 @@ fn is_fresh_user_text_message(message: &Message) -> bool {
                     saw_user_text = true;
                 }
             }
-            ContentBlock::Image { .. } => {}
+            ContentBlock::Image { .. } | ContentBlock::Video { .. } => {}
             _ => return false,
         }
     }
@@ -772,7 +791,7 @@ pub struct InputShellResult {
 }
 
 /// Connection phase for status bar transparency.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConnectionPhase {
     /// Refreshing OAuth token
     Authenticating,
@@ -804,10 +823,15 @@ impl std::fmt::Display for ConnectionPhase {
 }
 
 /// Streaming event from provider.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
     /// Text content delta
     TextDelta(String),
+    /// A queued user message was injected into a remote agent loop mid-turn.
+    SoftInterruptRelayed {
+        content: String,
+        client_ids: Vec<String>,
+    },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.
     TextSuffixReplace { old_text: String, new_text: String },
@@ -866,8 +890,8 @@ pub enum StreamEvent {
     /// about to retry the same request from the top. Consumers must discard
     /// any partial output accumulated for the current attempt (text, tool
     /// calls, reasoning) so the replayed stream renders cleanly instead of
-    /// duplicating. Safe for jcode HTTP providers because tools only execute
-    /// after the stream completes, so a partial attempt has no side effects.
+    /// duplicating. Only uncommitted drafts may roll back. Generated files,
+    /// native actions and tool receipts cannot be discarded or replayed.
     RetryRollback { attempt: u32, max: u32 },
     /// Token usage update
     TokenUsage {
@@ -1132,89 +1156,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tool_use_block_tests {
-    use super::*;
-
-    /// A Gemini-3 tool call's `thought_signature` must survive the trip from the
-    /// live stream into the stored assistant message.
-    ///
-    /// Regression: the turn loops each hand-built `ContentBlock::ToolUse` and
-    /// three of the four copies hardcoded `thought_signature: None`. The stream
-    /// captured the signature correctly, but it was dropped the moment the
-    /// assistant message was persisted, so the *next* request replayed a
-    /// fully-unsigned history and the backend rejected it with HTTP 400
-    /// `Function call is missing a thought_signature in functionCall parts`.
-    /// Reported as a failure on the second message of a Gemini session.
-    #[test]
-    fn to_tool_use_block_preserves_thought_signature() {
-        let call = ToolCall {
-            id: "toolu_1".to_string(),
-            name: "websearch".to_string(),
-            input: serde_json::json!({"query": "water testing"}),
-            intent: None,
-            thought_signature: Some("SIG_ABC".to_string()),
-        };
-
-        match call.to_tool_use_block() {
-            ContentBlock::ToolUse {
-                id,
-                name,
-                thought_signature,
-                ..
-            } => {
-                assert_eq!(id, "toolu_1");
-                assert_eq!(name, "websearch");
-                assert_eq!(
-                    thought_signature.as_deref(),
-                    Some("SIG_ABC"),
-                    "signature must be carried onto the stored block"
-                );
-            }
-            other => panic!("expected ToolUse, got {other:?}"),
-        }
-    }
-
-    /// The signature must also survive session serialization, otherwise a
-    /// resumed session replays unsigned calls and hits the same 400.
-    #[test]
-    fn thought_signature_round_trips_through_session_json() {
-        let block = ToolCall {
-            id: "toolu_2".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({"command": "ls"}),
-            intent: None,
-            thought_signature: Some("SIG_PERSIST".to_string()),
-        }
-        .to_tool_use_block();
-
-        let json = serde_json::to_string(&block).expect("serialize");
-        let restored: ContentBlock = serde_json::from_str(&json).expect("deserialize");
-
-        match restored {
-            ContentBlock::ToolUse {
-                thought_signature, ..
-            } => assert_eq!(thought_signature.as_deref(), Some("SIG_PERSIST")),
-            other => panic!("expected ToolUse, got {other:?}"),
-        }
-    }
-
-    /// Providers that do not use signatures must stay clean: no empty-string
-    /// signature, and the field omitted from serialized sessions.
-    #[test]
-    fn absent_signature_stays_absent() {
-        let block = ToolCall {
-            id: "toolu_3".to_string(),
-            name: "read".to_string(),
-            input: serde_json::json!({}),
-            intent: None,
-            thought_signature: None,
-        }
-        .to_tool_use_block();
-
-        let json = serde_json::to_string(&block).expect("serialize");
-        assert!(
-            !json.contains("thought_signature"),
-            "absent signature must be omitted, got {json}"
-        );
-    }
-}
+#[path = "tool_use_block_tests.rs"]
+mod tool_use_block_tests;

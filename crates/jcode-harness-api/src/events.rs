@@ -121,6 +121,12 @@ pub enum ApiEvent {
         call_id: String,
         name: String,
     },
+    /// Prefix of a large tool result. Append in order by call_id, followed by ToolDone.output.
+    ToolOutputDelta {
+        session_id: String,
+        call_id: String,
+        delta: String,
+    },
     ToolDone {
         session_id: String,
         call_id: String,
@@ -158,7 +164,9 @@ pub enum ApiEvent {
     /// reads and writes separately, while OpenAI includes cache reads in input.
     TokenUsage {
         session_id: String,
+        #[serde(alias = "input_tokens")]
         input: u64,
+        #[serde(alias = "output_tokens")]
         output: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
@@ -195,6 +203,13 @@ pub enum ApiEvent {
         message: String,
     },
 
+    /// Startup discovery settled, including failures. Counts only live tools.
+    McpReady {
+        session_id: String,
+        tool_count: usize,
+        failed_servers: Vec<String>,
+    },
+
     /// An abnormal stop, never emitted for natural completion. This precedes
     /// TurnDone (and Error for failures). Render as status, not assistant text.
     /// Transport loss alone does not establish a Crash.
@@ -209,6 +224,11 @@ pub enum ApiEvent {
     /// The turn finished; the agent is idle.
     TurnDone {
         session_id: String,
+        /// Absent on legacy bridges. False for all abnormal stops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        success: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<crate::TurnStopReason>,
         /// Soft interrupts still queued and not seen by this turn. Present only
         /// when nonzero and the bridge advertises `soft_interrupt_ids`.
         #[serde(default, skip_serializing_if = "Option::is_none")]

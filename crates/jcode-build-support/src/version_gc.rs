@@ -34,7 +34,7 @@ pub struct VersionPruneReport {
 }
 
 fn keep_recent_from_env() -> Option<usize> {
-    let keep = std::env::var(KEEP_VERSIONS_ENV)
+    let keep = jcode_env::var(KEEP_VERSIONS_ENV)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .unwrap_or(DEFAULT_KEEP_RECENT_VERSIONS);
@@ -158,7 +158,7 @@ fn prune_due(dir: &Path) -> bool {
 }
 
 fn mark_pruned(dir: &Path) {
-    let _ = std::fs::write(dir.join(PRUNE_MARKER), b"");
+    let _ = std::fs::write(dir.join(PRUNE_MARKER), b"1");
 }
 
 /// Core of [`prune_old_versions`], parameterized for unit tests.

@@ -17,6 +17,8 @@ concurrency:
 
 env:
   JCODE_CI: "1"
+  # Actions does not allow the secrets context in step conditions.
+  JCODE_CI_HAS_JUSTRUST: ${{ secrets.JUSTRUST_API_KEY != '' }}
   # CI builds without the local parallel-frontend rustc wrapper from
   # .cargo/config.toml (a POSIX shell script; see scripts/rustc-parallel-frontend).
   CARGO_BUILD_RUSTC_WRAPPER: ""
@@ -42,6 +44,10 @@ jobs:
           key: quality-ubuntu
           cache-all-crates: "true"
 
+      - name: Install hosted justrust client
+        if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}
+        run: bash scripts/install_justrust_hosted_ci.sh
+
       - name: Check module declarations resolve
         # A `mod x;` with no file makes rustfmt fail with "Error writing files:
         # failed to resolve mod", which reads like a formatting problem and hides
@@ -57,11 +63,15 @@ jobs:
 
       - name: Check all targets and all features
         if: ${{ !cancelled() }}
-        run: cargo check --locked --all-targets --all-features
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh check --locked --all-targets --all-features
 
       - name: Run clippy with warnings denied
         if: ${{ !cancelled() }}
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Enforce Cargo.lock is up to date
         if: ${{ !cancelled() }}
@@ -100,6 +110,11 @@ jobs:
         shell: bash
         run: python3 scripts/check_panic_budget.py
 
+      - name: Enforce unsafe-outside-jcode-sys ratchet
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: python3 scripts/check_unsafe_budget.py
+
       - name: Enforce swallowed-error usage ratchet
         if: ${{ !cancelled() }}
         shell: bash
@@ -113,7 +128,9 @@ jobs:
       - name: Enforce Rust and TypeScript SDK surface parity
         if: ${{ !cancelled() }}
         shell: bash
-        run: cargo test --locked -p jcode-sdk parity -- --nocapture
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: bash scripts/justrust_ci_run.sh test --locked -p jcode-sdk parity -- --nocapture
 
       - name: Enforce wildcard re-export ratchet
         if: ${{ !cancelled() }}
@@ -142,24 +159,72 @@ jobs:
           python3 tests/test_ci_workflow_guards.py
           python3 tests/test_install_justrust_ci.py
           python3 tests/test_install_justrust_hosted_ci.py
+          python3 tests/test_justrust_ci_run.py
+          python3 tests/test_publish_linux_release_direct.py
           python3 tests/test_public_release_builds.py
           python3 tests/test_release_ci.py
           python3 scripts/test_safety_budgets.py
           python3 tests/test_bash_platform_guards.py
           python3 scripts/test_quick_release.py
           python3 scripts/test_preview_release.py
+          python3 tests/test_selfdev_linux_workflow.py
+          python3 scripts/test_generate_release_notes.py
+          python3 scripts/test_selfdev_release_highlights.py
+          python3 scripts/test_refresh_selfdev_discord.py
           python3 scripts/test_reconcile_preview_release.py
           python3 tests/test_preview_linux_hosted.py
           python3 tests/test_package_preview_linux_hosted.py
           python3 tests/test_verify_public_release.py
           python3 tests/test_watch_release_run.py
-          bash -n scripts/install_justrust_ci.sh scripts/build_linux_compat.sh scripts/quick-release.sh
+          bash -n scripts/install_justrust_ci.sh scripts/build_linux_compat.sh scripts/quick-release.sh scripts/generate_release_notes.sh
+
+      - name: Test Rust release image composer
+        run: cargo test --locked -p jcode-compose
 
       - name: Compile release automation scripts
-        run: python3 -m py_compile scripts/post_discord_release.py scripts/test_post_discord_release.py
+        run: python3 -m py_compile scripts/post_discord_release.py scripts/test_post_discord_release.py scripts/remote_release.py
+
+  # The optimized binary is not an input to the debug test suite. In run
+  # 49455778072 it took 24 minutes before tests could even start. Keep it a
+  # mandatory, independent exact-SHA gate (scripts/check_release_ci.py).
+  linux-release:
+    name: Linux Release Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+          components: rust-src
+
+      - name: Install hosted justrust client
+        if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}
+        run: bash scripts/install_justrust_hosted_ci.sh
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ env.JCODE_CI_HAS_JUSTRUST != 'true' }}
+        with:
+          key: linux-release-stablepin
+
+      - name: Build Linux release
+        shell: bash
+        env:
+          JCODE_API_KEY: ${{ secrets.JUSTRUST_API_KEY }}
+        run: |
+          RUSTC="$(rustup which rustc)"
+          export RUSTC
+          bash scripts/justrust_ci_run.sh build --locked --release --target x86_64-unknown-linux-gnu
 
   build:
     name: Build & Test (${{ matrix.os }})
+    # Keep *all* debug tests on their native runner. Hosted precompilation
+    # cannot populate the local target directory used by later test steps.
     runs-on: ${{ matrix.os }}
     # 35 minutes covers a normal push (~12 min with a warm Swatinem cache) but
     # not a *rerun*, where the cache is cold: three consecutive reruns of a
@@ -190,6 +255,14 @@ jobs:
             target: aarch64-apple-darwin
 
     steps:
+      # The Linux debug target dir now outgrows the stock runner disk
+      # (ENOSPC while compiling). Drop preinstalled SDKs we never use.
+      - name: Free runner disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
       - uses: actions/checkout@v4
         with:
           submodules: recursive
@@ -216,18 +289,17 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mold
-
-      - name: Build
-        shell: bash
-        run: |
           mkdir -p .cargo
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            cat > .cargo/config.toml << 'EOF'
+          cat > .cargo/config.toml << 'EOF'
           [target.x86_64-unknown-linux-gnu]
           linker = "clang"
           rustflags = ["-C", "link-arg=-fuse-ld=mold"]
           EOF
-          fi
+
+      - name: Build macOS release
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
           # NOTE: intentionally NOT exporting RUSTC_WRAPPER=sccache here. Only this
           # step used sccache while the later `cargo test --no-run` steps did not,
           # so sccache emitted rlibs/rmetas stamped `<unknown rustc version>` that
@@ -255,6 +327,17 @@ jobs:
           python3 .github/scripts/run_with_timeout.py 600 \
             "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
             -p jcode-app-core --lib retention_readiness -- --nocapture
+
+      - name: Check shared hosted agent and reverse-worker isolation
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 .github/scripts/run_with_timeout.py 600 \
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-app-core --lib serverless
+          python3 .github/scripts/run_with_timeout.py 600 \
+            "$(rustup which cargo)" test --locked --target ${{ matrix.target }} \
+            -p jcode-base --lib -- serverless_external_store serverless_wait_ignores_foreign_progress
 
       - name: Run secret-input pty cohort (all platforms with a pty)
         if: runner.os != 'Windows'

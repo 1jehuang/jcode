@@ -456,6 +456,7 @@ impl App {
         };
         self.push_display_message(DisplayMessage::system(message));
         if redeemed {
+            crate::tui::ui::prepare::invalidate_header_prep_cache();
             self.push_usage_loading_card();
             self.usage_reset.refresh_usage = true;
         }

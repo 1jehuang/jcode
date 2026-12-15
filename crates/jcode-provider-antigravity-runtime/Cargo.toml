@@ -2,16 +2,16 @@
 name = "jcode-provider-antigravity-runtime"
 version = "0.1.0"
 edition = "2024"
-description = "Antigravity provider runtime (Google Cloud Code multiplexed Gemini/Claude backend) for jcode, kept downstream of jcode-base so provider edits do not rebuild the app spine"
+description = "Official Antigravity CLI ACP agent runtime for jcode"
 
 [lib]
 name = "jcode_provider_antigravity_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 async-trait = "0.1"
-chrono = { version = "0.4", features = ["serde"] }
 # default-features = false: the top-level binary decides heavy optional base
 # features (embeddings/bedrock). Runtime crates must not re-enable them via
 # feature unification, or --no-default-features release targets (e.g. Windows
@@ -20,15 +20,12 @@ jcode-base = { path = "../jcode-base", default-features = false }
 jcode-message-types = { path = "../jcode-message-types" }
 jcode-provider-antigravity = { path = "../jcode-provider-antigravity" }
 jcode-provider-core = { path = "../jcode-provider-core" }
-jcode-provider-gemini = { path = "../jcode-provider-gemini" }
-jcode-schema-dialect = { path = "../jcode-schema-dialect" }
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "charset", "http2", "system-proxy", "rustls-tls", "rustls-tls-native-roots"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "time", "rt"] }
+tokio = { version = "1", features = ["sync", "time", "rt", "process", "io-util", "macros"] }
 tokio-stream = "0.1"
-uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-# The migrated antigravity tests use jcode-base's test-env sandbox.
-jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tempfile = "3"
+
+[lints]
+workspace = true

@@ -102,7 +102,7 @@ impl App {
         )
     }
 
-    pub(super) fn build_turn_footer(&self, duration: Option<f32>) -> Option<String> {
+    pub(super) fn build_turn_footer(&mut self, duration: Option<f32>) -> Option<String> {
         if self.streaming.streaming_usage_call_reset_pending {
             return duration
                 .map(|secs| Message::format_duration((secs.max(0.0) * 1000.0).round() as u64));
@@ -127,6 +127,15 @@ impl App {
             self.streaming.streaming_cache_creation_tokens,
         ) {
             parts.push(cache);
+        }
+
+        if (self.streaming.streaming_input_tokens > 0
+            || self.streaming.streaming_output_tokens > 0
+            || self.streaming.streaming_cache_read_tokens.unwrap_or(0) > 0
+            || self.streaming.streaming_cache_creation_tokens.unwrap_or(0) > 0)
+            && let Some(cost) = self.response_api_value()
+        {
+            parts.push(format!("≈${cost:.4} at API rates"));
         }
 
         if parts.is_empty() {
@@ -478,20 +487,17 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        if let Some((stashed, stashed_cursor)) = self.stashed_input.take() {
-            let current_input = std::mem::replace(&mut self.input, stashed);
-            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed_cursor);
-            if current_input.is_empty() {
-                self.set_status_notice("📋 Input restored from stash");
-            } else {
-                self.stashed_input = Some((current_input, current_cursor));
-                self.set_status_notice("📋 Swapped input with stash");
-            }
-        } else if !self.input.is_empty() {
-            let input = std::mem::take(&mut self.input);
-            let cursor = std::mem::replace(&mut self.cursor_pos, 0);
-            self.stashed_input = Some((input, cursor));
-            self.set_status_notice("📋 Input stashed");
-        }
+        let stash = !self.input.is_empty();
+        let (mut draft, notice) = match (self.stashed_input.take(), stash) {
+            (None, false) => return,
+            (Some(draft), false) => (draft, "📋 Input restored from stash"),
+            (Some(draft), true) => (draft, "📋 Swapped input with stash"),
+            (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
+        };
+        draft.swap(self);
+        self.stashed_input = stash.then_some(draft);
+        self.reset_tab_completion();
+        self.sync_model_picker_preview_from_input();
+        self.set_status_notice(notice);
     }
 }

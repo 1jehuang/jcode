@@ -14,6 +14,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) custom_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) system_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tool_allowlist: Option<Vec<String>>,
     pub(super) updated_at: DateTime<Utc>,
     pub(super) compaction: Option<std::sync::Arc<StoredCompactionState>>,
     /// Compaction state can be several MB (OpenAI encrypted context). When it
@@ -33,6 +35,8 @@ pub(super) struct SessionJournalMeta {
     /// from a new entry explicitly clearing the route to `None`.
     #[serde(default)]
     pub(super) route_api_method_present: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) allow_account_failover: bool,
     pub(super) model: Option<String>,
     #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
@@ -46,6 +50,8 @@ pub(super) struct SessionJournalMeta {
     pub(super) autojudge_enabled: Option<bool>,
     pub(super) is_canary: bool,
     pub(super) testing_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) runtime: Option<String>,
     pub(super) working_dir: Option<String>,
     #[serde(default)]
     pub(super) original_working_dir: Option<String>,
@@ -105,8 +111,10 @@ pub(super) fn metadata_requires_snapshot(
         || prev.title != current.title
         || prev.custom_title != current.custom_title
         || prev.system_prompt != current.system_prompt
+        || prev.tool_allowlist != current.tool_allowlist
         || prev.provider_key != current.provider_key
         || prev.route_api_method != current.route_api_method
+        || prev.allow_account_failover != current.allow_account_failover
         || prev.reasoning_effort != current.reasoning_effort
         || prev.context_cap != current.context_cap
         || prev.subagent_model != current.subagent_model
@@ -116,6 +124,7 @@ pub(super) fn metadata_requires_snapshot(
         || prev.autojudge_enabled != current.autojudge_enabled
         || prev.is_canary != current.is_canary
         || prev.testing_build != current.testing_build
+        || prev.runtime != current.runtime
         || prev.working_dir != current.working_dir
         || prev.original_working_dir != current.original_working_dir
         || prev.short_name != current.short_name

@@ -10,17 +10,21 @@ pub(in crate::tui::app) fn handle_server_event(
     // Local capability registration is control traffic, even when a turn is
     // active. Process its acknowledgment before the scoped-turn terminal fence.
     if let ServerEvent::Ack { id } = &event
-        && remote.finish_local_tools_request(*id, true)
+        && let Some(jarvis) = remote.finish_local_tools_request(*id, true)
     {
-        if crate::tui::jarvis::enabled() {
+        if jarvis && crate::tui::jarvis::enabled() {
             app.set_status_notice("Jarvis voice replies ready");
             return true;
         }
         return false;
     }
     if let ServerEvent::Error { id, message, .. } = &event
-        && remote.finish_local_tools_request(*id, false)
+        && let Some(jarvis) = remote.finish_local_tools_request(*id, false)
     {
+        // Do not spin on a rejected registration (e.g. another owner).
+        if jarvis && crate::tui::jarvis::enabled() {
+            app.disable_jarvis();
+        }
         app.push_display_message(DisplayMessage::error(format!(
             "Local tool registration failed: {message}. Voice replies are not ready."
         )));
@@ -116,6 +120,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 | ServerEvent::TextDelta { .. }
                 | ServerEvent::TextReplace { .. }
                 | ServerEvent::TextSuffixReplace { .. }
+                | ServerEvent::RetryRollback { .. }
                 | ServerEvent::ReasoningDelta { .. }
                 | ServerEvent::ReasoningDone { .. }
                 | ServerEvent::ToolStart { .. }
@@ -238,4 +243,45 @@ pub(super) fn should_defer_history_for_runtime_identity_with_allow(
         Some(false) => false,
         None => false,
     }
+}
+
+// These gateway rejections require a different route or a later attempt, not
+// another copy of the same prompt. Keep structured failover offers separate.
+pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
+    let (_, failure) = message.split_once("turn failed (")?;
+    let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
+    match detail.trim() {
+        "selected serverless account is cooling down" => Some(
+            "Jcode received your message, but this account is temporarily unavailable. Wait for it to recover or choose another account with /model.",
+        ),
+        "selected serverless account has exhausted its usage quota" => Some(
+            "Jcode received your message, but this account is out of quota. Check /account for the reset or choose another account with /model.",
+        ),
+        detail
+            if detail.starts_with("OpenAI API error 400 ")
+                && detail.contains("not supported when using Codex with a ChatGPT account") =>
+        {
+            Some(
+                "Jcode received your message, but this ChatGPT account cannot use the selected model. Choose a supported model with /model.",
+            )
+        }
+        _ => None,
+    }
+}
+
+fn allow_runtime_identity_mismatch() -> bool {
+    jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
+}
+
+pub(super) fn should_defer_history_for_runtime_identity(
+    server_has_update: Option<bool>,
+    server_version: Option<&str>,
+) -> bool {
+    let client_detected_stale =
+        server_release_is_older_than_client(server_version, &client_release_version());
+    should_defer_history_for_runtime_identity_with_allow(
+        server_has_update,
+        client_detected_stale,
+        allow_runtime_identity_mismatch(),
+    )
 }

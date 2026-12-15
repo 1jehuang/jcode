@@ -10,8 +10,8 @@ impl LatexCommandEnv {
     fn new() -> Self {
         let lock = crate::storage::lock_test_env();
         let temp = tempfile::tempdir().unwrap();
-        let home = std::env::var_os("JCODE_HOME");
-        let latex = std::env::var_os("JCODE_LATEX_RENDERING");
+        let home = jcode_env::var_os("JCODE_HOME");
+        let latex = jcode_env::var_os("JCODE_LATEX_RENDERING");
         crate::env::set_var("JCODE_HOME", temp.path());
         crate::env::remove_var("JCODE_LATEX_RENDERING");
         crate::config::Config::invalidate_cache();

@@ -5,7 +5,11 @@ use std::sync::Mutex;
 type InputLog = Arc<Mutex<Vec<Value>>>;
 
 #[derive(Clone)]
-struct ChannelProvider(Arc<Mutex<Option<tokio_mpsc::Receiver<Result<StreamEvent>>>>>);
+struct ChannelProvider(
+    Arc<Mutex<Option<tokio_mpsc::Receiver<Result<StreamEvent>>>>>,
+    Option<crate::provider::NativeToolResultSender>,
+    bool,
+);
 
 #[async_trait]
 impl Provider for ChannelProvider {
@@ -26,6 +30,12 @@ impl Provider for ChannelProvider {
                 }),
             ])))
         }
+    }
+    fn native_result_sender(&self) -> Option<crate::provider::NativeToolResultSender> {
+        self.1.clone()
+    }
+    fn handles_tools_internally(&self) -> bool {
+        self.2
     }
     fn name(&self) -> &str {
         "keyed-stream-test"
@@ -57,8 +67,18 @@ impl crate::tool::Tool for CaptureTool {
 }
 
 async fn setup() -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
+    setup_with(None, false).await
+}
+
+#[path = "tool_receipts.rs"]
+mod receipts;
+
+async fn setup_with(
+    sender: Option<crate::provider::NativeToolResultSender>,
+    sdk: bool,
+) -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
     let (tx, rx) = tokio_mpsc::channel(32);
-    let provider = Arc::new(ChannelProvider(Arc::new(Mutex::new(Some(rx)))));
+    let provider = Arc::new(ChannelProvider(Arc::new(Mutex::new(Some(rx))), sender, sdk));
     let log = Arc::new(Mutex::new(Vec::new()));
     let registry = Registry::empty();
     registry
@@ -112,6 +132,73 @@ async fn next_tool_event(rx: &mut tokio_mpsc::UnboundedReceiver<ServerEvent>) ->
     })
     .await
     .expect("tool event must arrive without more provider output")
+}
+
+#[tokio::test(start_paused = true)]
+async fn swarm_parallelism_reminder_reaches_model_and_client_after_tool_result() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        check_swarm_parallelism_delivery(streaming).await;
+    }
+}
+
+async fn check_swarm_parallelism_delivery(streaming: bool) {
+    let (mut agent, provider_tx, _) = setup().await;
+    agent
+        .registry
+        .register(
+            "swarm".into(),
+            Arc::new(crate::tool::CommunicateTool::new()),
+        )
+        .await;
+    let lease = agent.claim_server_turn().unwrap();
+    lease.swarm_nudge.watch(|| Some(0));
+    tokio::time::advance(Duration::from_secs(300)).await;
+    for event in [start("probe"), delta("probe", "{}"), end("probe"), finish()] {
+        provider_tx.send(Ok(event)).await.unwrap();
+    }
+    drop(provider_tx);
+    let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+    if streaming {
+        agent
+            .continue_turn_after_failover(&lease, None, tx)
+            .await
+            .unwrap();
+    } else {
+        agent.run_turn_observed(&lease, false, None).await.unwrap();
+    }
+    let reminder = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
+    let mut done = false;
+    let mut injections = 0;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            ServerEvent::ToolDone { .. } => done = true,
+            ServerEvent::SoftInterruptInjected {
+                content,
+                display_role,
+                point,
+                ..
+            } if content == reminder => {
+                assert!(done);
+                assert_eq!(point, "D");
+                assert_eq!(display_role.as_deref(), Some("system"));
+                injections += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(injections, usize::from(streaming));
+    let (messages, _) = agent.messages_for_provider();
+    let index = messages
+        .iter()
+        .position(|m| message_text(m) == reminder)
+        .unwrap();
+    assert_eq!(messages[index].role, Role::User);
+    assert!(matches!(
+        messages[index - 1].content[0],
+        ContentBlock::ToolResult { .. }
+    ));
+    assert_eq!(message_text(&messages[index + 1]), "done");
 }
 
 #[tokio::test]

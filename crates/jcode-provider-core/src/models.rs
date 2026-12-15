@@ -69,6 +69,7 @@ pub const ALL_OPENAI_MODELS: &[&str] = &[
     // auto-promoter only accepts bare numeric ids and would skip the suffix.
     // GPT-6.1 Sol (2026-10-16): latest generation and the default.
     DEFAULT_OPENAI_MODEL,
+    "gpt-6.3-astra",
     "gpt-6-astra",
     "gpt-5.6-sol",
     "gpt-5.6-pro",
@@ -187,6 +188,7 @@ fn copilot_context_limit_for_model(model: &str) -> usize {
         m if m.starts_with("gemini-2.0-flash") => 1_000_000,
         m if m.starts_with("gemini-2.5") => 1_000_000,
         m if m.starts_with("gemini-3") => 1_000_000,
+        m if m.starts_with("gemini-4") => 1_000_000,
         _ => 128_000,
     }
 }
@@ -336,6 +338,7 @@ pub fn context_limit_for_model_with_provider_and_cache(
     if model.starts_with("gemini-2.0-flash")
         || model.starts_with("gemini-2.5")
         || model.starts_with("gemini-3")
+        || model.starts_with("gemini-4")
     {
         return Some(1_000_000);
     }

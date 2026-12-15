@@ -1,3 +1,6 @@
+#[path = "state_ui_display_stats.rs"]
+mod display_stats;
+
 #[path = "state_ui_count_format.rs"]
 mod count_format;
 use super::state_ui_storage::infer_spawned_session_startup_hints;
@@ -9,13 +12,16 @@ use crate::tui::ui::tools_ui;
 use crate::tui::{TuiState, backend};
 use count_format::*;
 
+#[derive(Default)]
 pub(super) struct RestoredReloadInput {
     pub input: String,
     pub cursor: usize,
     pub pending_images: Vec<(String, String)>,
     pub submit_on_restore: bool,
     pub queued_messages: Vec<String>,
+    pub queued_images: Vec<(String, String)>,
     pub queued_commands: Vec<String>,
+    pub queued_command_attachments: Vec<Vec<(String, String)>>,
     pub hidden_queued_system_messages: Vec<String>,
     pub startup_status_notice: Option<String>,
     pub startup_display_message: Option<(String, String)>,
@@ -32,50 +38,10 @@ pub(super) struct RestoredReloadInput {
     pub todo_confidence_spike_challenged: bool,
     pub last_todo_ownership_fingerprint: Option<String>,
     pub final_response_todo_fingerprint: Option<String>,
-    pub last_auto_poke_fingerprint: Option<String>,
-    pub auto_poke_attempts: u8,
+    pub peer_poke_fingerprint: Option<String>,
 }
 
 impl App {
-    /// Publish attachments immediately, without waiting for a history refresh.
-    /// The user prompt must already have been echoed into the transcript.
-    pub(super) fn publish_user_image_previews(&mut self, images: &[(String, String)]) {
-        let Some(ordinal) = self
-            .display_messages
-            .iter()
-            .filter(|message| {
-                message.effective_role() == "user"
-                    && !crate::session::is_attached_image_label_text(&message.content)
-            })
-            .count()
-            .checked_sub(1)
-        else {
-            return;
-        };
-        let anchor = Some(crate::session::RenderedImageAnchor::UserPrompt { ordinal });
-        let previews = images
-            .iter()
-            .filter(|(media_type, data)| {
-                !media_type.is_empty()
-                    && !data.is_empty()
-                    && !self.remote_side_pane_images.iter().any(|existing| {
-                        existing.anchor == anchor
-                            && existing.media_type == *media_type
-                            && existing.data == *data
-                    })
-            })
-            .map(|(media_type, data)| crate::session::RenderedImage {
-                media_type: media_type.clone(),
-                data: data.clone(),
-                label: None,
-                source: crate::session::RenderedImageSource::UserInput,
-                anchor: anchor.clone(),
-                history_message_index: None,
-            })
-            .collect();
-        self.append_live_inline_images(previews);
-    }
-
     pub(super) fn append_live_inline_images(
         &mut self,
         images: Vec<crate::session::RenderedImage>,
@@ -87,62 +53,6 @@ impl App {
         self.invalidate_side_pane_images_signature();
         self.update_pinned_images_auto_hide();
         true
-    }
-
-    fn recompute_display_message_stats(&mut self) {
-        self.display_edit_line_counts = self.display_messages.iter().fold((0, 0), |counts, msg| {
-            let (added, removed) = super::terminal_title::edit_line_counts(msg);
-            (counts.0 + added, counts.1 + removed)
-        });
-        self.display_user_message_count = self
-            .display_messages
-            .iter()
-            .filter(|message| message.effective_role() == "user")
-            .count();
-        self.display_edit_tool_message_count = self
-            .display_messages
-            .iter()
-            .filter(|message| Self::display_message_is_edit_tool(message))
-            .count();
-    }
-
-    /// Whether a single display message counts as an edit-tool message for the
-    /// incrementally-maintained `display_edit_tool_message_count`.
-    fn display_message_is_edit_tool(message: &DisplayMessage) -> bool {
-        message
-            .tool_data
-            .as_ref()
-            .map(|tool| tools_ui::is_edit_tool_name(&tool.name))
-            .unwrap_or(false)
-    }
-
-    /// Fold a single message into the cached display-message counters with the
-    /// given sign (+1 when added, -1 when removed). This keeps the counters
-    /// O(1) per mutation instead of rescanning the whole transcript via
-    /// `recompute_display_message_stats`, which made appending M messages one at
-    /// a time cumulatively O(M^2).
-    pub(super) fn adjust_display_message_stats(&mut self, message: &DisplayMessage, added: bool) {
-        let counts = super::terminal_title::edit_line_counts(message);
-        let update = |total: usize, count: usize| {
-            if added {
-                total.saturating_add(count)
-            } else {
-                total.saturating_sub(count)
-            }
-        };
-        self.display_edit_line_counts = (
-            update(self.display_edit_line_counts.0, counts.0),
-            update(self.display_edit_line_counts.1, counts.1),
-        );
-        let delta: isize = if added { 1 } else { -1 };
-        if message.effective_role() == "user" {
-            self.display_user_message_count =
-                (self.display_user_message_count as isize + delta).max(0) as usize;
-        }
-        if Self::display_message_is_edit_tool(message) {
-            self.display_edit_tool_message_count =
-                (self.display_edit_tool_message_count as isize + delta).max(0) as usize;
-        }
     }
 
     pub(super) fn active_client_session_id(&self) -> Option<&str> {
@@ -177,6 +87,20 @@ impl App {
         }
     }
 
+    /// Record this client PID's active session without overwriting the global
+    /// last-focused session marker (safe for unfocused background clients).
+    pub(super) fn note_client_session_only(&self) {
+        if crate::tui::is_ssh_remote() {
+            return;
+        }
+        let Some(session_id) = self.active_client_session_id() else {
+            return;
+        };
+        if let Err(error) = crate::client_focus::remember_current_client_session(session_id) {
+            crate::logging::debug(&format!("Could not record active client session: {error}"));
+        }
+    }
+
     pub(super) fn note_client_interaction(&mut self) {
         self.wake_idle_hibernation();
         // Every key/mouse/paste event routes through here, which makes this the
@@ -196,8 +120,11 @@ impl App {
         }
         if !self.client_focused {
             self.set_client_focused(true);
-        }
-        if !crate::perf::tui_policy().enable_focus_change {
+        } else {
+            // Keep the last-focused session file aligned with active input
+            // (debounced by CLIENT_FOCUS_RECORD_DEBOUNCE) so a missed
+            // FocusGained or external write cannot break push-to-talk routing
+            // until the user focuses away and returns.
             self.note_client_focus(false);
         }
     }
@@ -279,6 +206,8 @@ impl App {
     /// conditions, minus the purely decorative idle donut (gated off when unfocused).
     pub(crate) fn unfocused_redraw_warranted(&self) -> bool {
         crate::tui::periodic_redraw_required(self)
+            || self.voice_input.is_some()
+            || self.external_voice.is_some()
     }
 
     pub fn display_messages(&self) -> &[DisplayMessage] {
@@ -348,7 +277,9 @@ impl App {
                 "split_view_enabled": false,
                 "todos_view_enabled": false,
             });
-            let _ = std::fs::write(&path, data.to_string());
+            if let Err(error) = std::fs::write(&path, data.to_string()) {
+                crate::logging::warn(&format!("Could not save reload input: {error}"));
+            }
         }
     }
 
@@ -367,7 +298,11 @@ impl App {
             return None;
         }
         let data = std::fs::read_to_string(&path).ok()?;
-        let _ = std::fs::remove_file(&path);
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn(&format!("Could not remove restored input file: {error}"));
+        }
 
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) {
             let input = value
@@ -405,16 +340,38 @@ impl App {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let queued_commands = value
-                .get("queued_commands")
-                .and_then(|v| v.as_array())
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(|s| s.to_string()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let mut queued_commands = Vec::new();
+            let mut queued_command_attachments = Vec::new();
+            if let Some(commands) = value.get("queued_commands").and_then(|v| v.as_array()) {
+                let payloads = match value.get("queued_command_attachments") {
+                    None => None,
+                    Some(serde_json::Value::Array(slots)) => Some(slots),
+                    Some(_) => {
+                        crate::logging::warn("Invalid queued command attachment list");
+                        None
+                    }
+                };
+                // Pair by original slot so a malformed command cannot shift
+                // its attachments onto the next valid command.
+                for (index, command) in commands.iter().enumerate() {
+                    let Some(text) = command.as_str() else {
+                        continue;
+                    };
+                    let attachments = match payloads.and_then(|items| items.get(index)) {
+                        None => Vec::new(), // Legacy snapshots have no attachment slots.
+                        Some(items) => {
+                            serde::Deserialize::deserialize(items).unwrap_or_else(|error| {
+                                crate::logging::warn(&format!(
+                                    "Cannot restore attachments for queued command {index}: {error}"
+                                ));
+                                Vec::new()
+                            })
+                        }
+                    };
+                    queued_commands.push(text.to_owned());
+                    queued_command_attachments.push(attachments);
+                }
+            }
             let hidden_queued_system_messages = value
                 .get("hidden_queued_system_messages")
                 .and_then(|v| v.as_array())
@@ -472,6 +429,10 @@ impl App {
                 .get("rate_limit_pending_message")
                 .and_then(|pending| pending.as_object())
                 .map(|pending| super::PendingRemoteMessage {
+                    jarvis_voice: pending
+                        .get("jarvis_voice")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
                     content: pending
                         .get("content")
                         .and_then(|v| v.as_str())
@@ -552,7 +513,19 @@ impl App {
                 pending_images,
                 submit_on_restore,
                 queued_messages,
+                queued_images: match value.get("queued_images") {
+                    None => Vec::new(),
+                    Some(images) => {
+                        serde_json::from_value(images.clone()).unwrap_or_else(|error| {
+                            crate::logging::warn(&format!(
+                                "Cannot restore queued image list: {error}"
+                            ));
+                            Vec::new()
+                        })
+                    }
+                },
                 queued_commands,
+                queued_command_attachments,
                 hidden_queued_system_messages,
                 startup_status_notice,
                 startup_display_message,
@@ -571,15 +544,10 @@ impl App {
                     .get("final_response_todo_fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
-                last_auto_poke_fingerprint: value
-                    .get("last_auto_poke_fingerprint")
+                peer_poke_fingerprint: value
+                    .get("peer_poke_fingerprint")
                     .and_then(|v| v.as_str())
                     .map(str::to_owned),
-                auto_poke_attempts: value
-                    .get("auto_poke_attempts")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0)
-                    .min(u8::MAX as u64) as u8,
                 last_todo_ownership_fingerprint: value
                     .get("last_todo_ownership_fingerprint")
                     .and_then(|v| v.as_str())
@@ -593,28 +561,7 @@ impl App {
         Some(RestoredReloadInput {
             input: input.to_string(),
             cursor,
-            pending_images: Vec::new(),
-            submit_on_restore: false,
-            queued_messages: Vec::new(),
-            queued_commands: Vec::new(),
-            hidden_queued_system_messages: Vec::new(),
-            startup_status_notice: None,
-            startup_display_message: None,
-            interleave_message: None,
-            pending_soft_interrupts: Vec::new(),
-            pending_soft_interrupt_resend: None,
-            rate_limit_pending_message: None,
-            rate_limit_reset: None,
-            observe_mode_enabled: false,
-            observe_page_markdown: String::new(),
-            observe_page_updated_at_ms: 0,
-            split_view_enabled: false,
-            todos_view_enabled: false,
-            todo_confidence_spike_challenged: false,
-            last_todo_ownership_fingerprint: None,
-            final_response_todo_fingerprint: None,
-            last_auto_poke_fingerprint: None,
-            auto_poke_attempts: 0,
+            ..Default::default()
         })
     }
 
@@ -969,8 +916,16 @@ impl App {
                 let (_, writer) = stream.into_split();
                 let mut writer = writer;
 
-                let snapshot_json =
-                    serde_json::to_string(&initial_snapshot).unwrap_or_default() + "\n";
+                let mut snapshot_json = match serde_json::to_string(&initial_snapshot) {
+                    Ok(json) => json,
+                    Err(error) => {
+                        crate::logging::warn(&format!(
+                            "Cannot encode initial debug snapshot: {error}"
+                        ));
+                        continue;
+                    }
+                };
+                snapshot_json.push('\n');
                 if writer.write_all(snapshot_json.as_bytes()).await.is_ok() {
                     clients.lock().await.push(writer);
                 }
@@ -1657,109 +1612,9 @@ fn format_cache_stats(app: &App) -> String {
     lines.join("\n")
 }
 
-/// Build the `/skills` report: currently loaded skills (marking the active one)
-/// plus the curated list of jcode-endorsed skills (marking which are installed).
-fn build_skills_report(app: &App) -> String {
-    let mut out = String::new();
-
-    let active = app.active_skill().map(|s| s.to_string());
-
-    // Loaded skills. In remote mode we only have names; locally we have full
-    // skill metadata (description + path).
-    out.push_str("Loaded skills\n");
-    if app.is_remote && !app.remote_skills.is_empty() {
-        let mut names = app.remote_skills.clone();
-        names.sort();
-        for name in &names {
-            let marker = if active.as_deref() == Some(name.as_str()) {
-                " (active)"
-            } else {
-                ""
-            };
-            out.push_str(&format!("- /{}{}\n", name, marker));
-        }
-    } else {
-        let snapshot = app.current_skills_snapshot();
-        let mut skills = snapshot.list();
-        skills.sort_by(|a, b| a.name.cmp(&b.name));
-        if skills.is_empty() {
-            out.push_str(
-                "- none loaded\n  Add skills under ~/.jcode/skills/<name>/SKILL.md or ./.jcode/skills/<name>/SKILL.md\n",
-            );
-        } else {
-            for skill in skills {
-                let marker = if active.as_deref() == Some(skill.name.as_str()) {
-                    " (active)"
-                } else {
-                    ""
-                };
-                out.push_str(&format!("- /{}{}\n", skill.name, marker));
-                out.push_str(&format!("    {}\n", skill.description));
-                out.push_str(&format!("    path: {}\n", skill.path.display()));
-            }
-        }
-    }
-
-    // Endorsed skills, marking which are installed. Build the installed set in a
-    // remote-aware way (the inherent `available_skills()` ignores remote skills).
-    let installed: std::collections::HashSet<String> =
-        if app.is_remote && !app.remote_skills.is_empty() {
-            app.remote_skills.iter().cloned().collect()
-        } else {
-            app.current_skills_snapshot()
-                .list()
-                .iter()
-                .map(|s| s.name.clone())
-                .collect()
-        };
-    out.push_str("\nEndorsed skills (recommended by jcode)\n");
-    // Group by category, preserving first-seen category order.
-    let mut category_order: Vec<&str> = Vec::new();
-    for endorsed in crate::skill::endorsed_skills() {
-        if !category_order.contains(&endorsed.category) {
-            category_order.push(endorsed.category);
-        }
-    }
-    for category in category_order {
-        let installed_in_category = crate::skill::endorsed_skills()
-            .iter()
-            .filter(|e| e.category == category && installed.contains(e.name))
-            .count();
-        let total_in_category = crate::skill::endorsed_skills()
-            .iter()
-            .filter(|e| e.category == category)
-            .count();
-        out.push_str(&format!(
-            "\n  {} ({}/{} installed)\n",
-            category, installed_in_category, total_in_category
-        ));
-        for endorsed in crate::skill::endorsed_skills()
-            .iter()
-            .filter(|e| e.category == category)
-        {
-            let is_installed = installed.contains(endorsed.name);
-            let status = if is_installed {
-                "installed"
-            } else {
-                "not installed"
-            };
-            out.push_str(&format!("  - /{} [{}]\n", endorsed.name, status));
-            out.push_str(&format!("      {}\n", endorsed.description));
-            out.push_str(&format!("      source: {}\n", endorsed.source));
-            if !is_installed && let Some(install) = endorsed.install {
-                out.push_str(&format!("      install: {}\n", install));
-            }
-        }
-    }
-
-    out.push_str("\nActivate a skill by typing its slash command (e.g. /optimization).\n");
-    out.push_str("Manage skills with the skill_manage tool (list/load/read/reload).\n");
-    out.push_str(
-        "NVIDIA CUDA-X skills come from the official catalog at https://github.com/NVIDIA/skills.\n",
-    );
-
-    out.trim_end().to_string()
-}
+#[path = "state_ui_skills_report.rs"]
+mod skills_report;
+use skills_report::build_skills_report;
 
 pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed == "/skills" {
@@ -1771,6 +1626,54 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             DisplayMessage::system(build_skills_report(app)).with_title("Skills"),
         );
         app.set_status_notice("Skills");
+        return true;
+    }
+
+    if trimmed == "/id" {
+        use crate::tui::TuiState;
+
+        let client_name = TuiState::session_display_name(app)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unnamed".to_string());
+        let session_id = TuiState::current_session_id(app)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        let server_name = if app.is_remote {
+            TuiState::server_display_name(app).unwrap_or_else(|| "connected server".to_string())
+        } else {
+            "local (in-process)".to_string()
+        };
+        let mode = if crate::tui::is_ssh_remote() {
+            "ssh-remote"
+        } else if app.is_remote {
+            "remote/shared-server"
+        } else {
+            "local/in-process"
+        };
+        let client_version = jcode_build_meta::version();
+
+        let mut clipboard_text = format!(
+            "client: {client_name}\nsession_id: {session_id}\nserver: {server_name}\nmode: {mode}\nclient_version: {client_version}"
+        );
+        if app.is_remote
+            && let Some(server_version) = app.remote_server_version.as_deref()
+        {
+            clipboard_text.push_str(&format!("\nserver_version: {server_version}"));
+        }
+
+        let copied = super::helpers::copy_to_clipboard(&clipboard_text);
+        let content = if copied {
+            format!("{clipboard_text}\n(copied to clipboard)")
+        } else {
+            clipboard_text
+        };
+
+        app.push_display_message(DisplayMessage::system(content).with_title("Identity"));
+        app.set_status_notice(if copied {
+            "Copied ID info to clipboard"
+        } else {
+            "Session ID info"
+        });
         return true;
     }
 

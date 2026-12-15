@@ -59,7 +59,7 @@ fn auth_state_label(state: crate::auth::AuthState) -> &'static str {
 /// "openai-compatible" for a profile the user named explicitly is what made
 /// #712 so hard to diagnose.
 fn probe_display_name(provider: crate::provider_catalog::LoginProviderDescriptor) -> String {
-    if let Ok(profile) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+    if let Ok(profile) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         && !profile.trim().is_empty()
         && provider.id == "openai-compatible"
     {
@@ -200,32 +200,11 @@ async fn probe_gemini_auth(report: &mut AuthTestProviderReport) {
 }
 
 async fn probe_antigravity_auth(report: &mut AuthTestProviderReport) {
-    if push_result_step(
-        report,
-        "credential_probe",
-        crate::auth::antigravity::load_tokens(),
-        |tokens| {
-            format!(
-                "Loaded Antigravity OAuth tokens{} (expires_at={}).",
-                auth_email_suffix(tokens.email.as_deref()),
-                tokens.expires_at
-            )
-        },
-    )
-    .is_some()
-    {
-        push_result_step(
-            report,
-            "refresh_probe",
-            crate::auth::antigravity::load_or_refresh_tokens().await,
-            |tokens| {
-                format!(
-                    "Antigravity token load/refresh succeeded (expires_at={}).",
-                    tokens.expires_at
-                )
-            },
-        );
-    }
+    let path = crate::auth::antigravity::official_cli_path();
+    report.push_step("official_cli_probe", path.is_some(), match path {
+        Some(path) => format!("Official Antigravity CLI found: {}. Authentication is managed by `agy acp --login`; no private API probe was performed.", path.display()),
+        None => "Install the official `agy` CLI or set JCODE_ANTIGRAVITY_CLI, then run `agy acp --login`.".to_string(),
+    });
 }
 
 async fn probe_google_auth(report: &mut AuthTestProviderReport) {

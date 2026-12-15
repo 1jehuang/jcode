@@ -34,7 +34,12 @@ impl ResponseOutput {
     }
 
     pub(super) fn has_final_response(&self) -> bool {
-        self.has_text && !self.has_tools && self.ended_normally
+        self.has_completed_text() && !self.has_tools
+    }
+
+    // A single serverless response can include both tool progress and the final answer.
+    pub(super) fn has_completed_text(&self) -> bool {
+        self.has_text && self.ended_normally
     }
 }
 
@@ -52,6 +57,7 @@ mod tests {
             output.text("Done.");
             assert!(output.has_final_response());
             output.tool();
+            assert!(output.has_completed_text());
             assert!(!output.has_final_response());
             output.text("Commentary after a tool call");
             assert!(!output.has_final_response());

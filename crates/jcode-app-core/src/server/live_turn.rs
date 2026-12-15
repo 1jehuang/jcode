@@ -253,7 +253,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
                 }
                 crate::logging::error(&format!(
                     "Server-initiated turn failed for live session {}: {}",
-                    session_id, error
+                    session_id, message
                 ));
                 update_member_status_with_report(
                     &session_id,
@@ -438,7 +438,7 @@ mod durable_error_tests {
                 }
             }
         }
-        let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+        let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", home.path());
         let provider = Arc::new(FailingProvider::default());
         let mut agent = Agent::new(provider.clone(), Registry::empty());

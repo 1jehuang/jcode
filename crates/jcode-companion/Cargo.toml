@@ -12,7 +12,9 @@ name = "jcode_companion"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 jcode-base = { path = "../jcode-base", default-features = false }
+jcode-build-support = { path = "../jcode-build-support" }
 jcode-desktop-open = { path = "../jcode-desktop-open" }
 jcode-transport = { path = "../jcode-transport" }
 jcode-voice = { path = "../jcode-voice" }
@@ -25,8 +27,11 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 async-io = "2.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_SystemServices"] }
+jcode-sys = { path = "../jcode-sys" }
 
 [dev-dependencies]
 jcode-base = { path = "../jcode-base", default-features = false, features = ["test-support"] }
 tempfile = "3"
+
+[lints]
+workspace = true

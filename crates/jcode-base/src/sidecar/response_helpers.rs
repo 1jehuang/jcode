@@ -69,7 +69,11 @@ pub(super) fn classify_openai_model_unavailable(status: StatusCode, body: &str) 
         || lower.contains("unsupported model")
         || lower.contains("invalid model");
 
-    if !mentions_model || !unavailable {
+    // A transient access check ("unable to verify model access right now,
+    // please retry") is not a denial. Recording it would make the next turn
+    // silently swap the user's selected model for a fallback.
+    use crate::provider::is_transient_model_access_message;
+    if !mentions_model || !unavailable || is_transient_model_access_message(&lower) {
         return None;
     }
 

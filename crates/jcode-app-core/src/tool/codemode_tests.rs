@@ -1,6 +1,7 @@
 use super::*;
 use crate::tool::Registry;
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn description_is_compact_and_preserves_execution_contract() {
@@ -28,7 +29,8 @@ fn description_is_compact_and_preserves_execution_contract() {
     assert!(description.len() <= 750);
 }
 
-struct JsonTool;
+#[derive(Default)]
+struct JsonTool(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Tool for JsonTool {
@@ -45,11 +47,40 @@ impl Tool for JsonTool {
     }
 
     async fn execute(&self, input: Value, _ctx: ToolContext) -> Result<ToolOutput> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        if input["lost"] == true {
+            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
+        }
         let id = input["id"].as_i64().unwrap_or_default();
         Ok(ToolOutput::new(
             json!({ "id": id, "square": id * id }).to_string(),
         ))
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caught_javascript_error_cannot_hide_lost_dispatch() {
+    let registry = registry().await;
+    let counter = Arc::new(JsonTool::default());
+    registry.register("lookup".into(), counter.clone()).await;
+    let error = registry
+        .execute(
+            "codemode",
+            json!({"code": r#"
+                try { await tools.lookup({lost:true}); } catch (_) {}
+                try { await tools.lookup({id:2}); } catch (_) {}
+                return 'done';
+            "#}),
+            ctx("codemode-lost-receipt"),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error.is::<crate::tool::remote_exec::UnknownToolOutcome>(),
+        "{error:#}"
+    );
+    assert_eq!(counter.0.load(Ordering::SeqCst), 1);
 }
 
 struct TextTool;
@@ -90,7 +121,7 @@ fn ctx(session: &str) -> ToolContext {
 async fn registry() -> Registry {
     let registry = Registry::empty();
     let mut tools = registry.tools.write().await;
-    tools.insert("lookup".to_string(), Arc::new(JsonTool));
+    tools.insert("lookup".to_string(), Arc::new(JsonTool::default()));
     tools.insert("shout".to_string(), Arc::new(TextTool));
     tools.insert(
         "codemode".to_string(),

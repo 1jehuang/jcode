@@ -11,18 +11,20 @@
 pub const WAIT_ENV: &str = "JCODE_HIBERNATE_WAIT";
 
 pub fn is_invocation() -> bool {
-    std::env::var_os(WAIT_ENV).is_some()
+    jcode_env::var_os(WAIT_ENV).is_some()
 }
 
 /// Build the waiter command for `session_id` from the current invocation.
 pub fn waiter_command(session_id: &str) -> std::io::Result<std::process::Command> {
     let exe = std::env::current_exe()?;
-    let mut cmd = std::process::Command::new(exe);
+    let mut cmd = jcode_env::command(exe);
     if jcode_selfdev_types::client_selfdev_requested() {
         cmd.arg("self-dev");
     }
     cmd.arg("--resume")
         .arg(session_id)
+        .arg(crate::serverless_client::reexec_runtime_arg())
+        .args(crate::tui::jarvis::reexec_args())
         .env(WAIT_ENV, "1")
         .env("JCODE_RESUMING", "1")
         .current_dir(std::env::current_dir()?);
@@ -35,7 +37,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut args = std::env::args_os();
     let exe = std::env::current_exe()?;
     let _argv0 = args.next();
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = jcode_env::command(&exe);
     cmd.args(args)
         .env_remove(WAIT_ENV)
         .env("JCODE_RELOAD_FAST_START", "1");
@@ -65,26 +67,46 @@ fn wait_for_input() {
     {
         let mut byte = [0u8; 1];
         loop {
-            let read = unsafe { libc::read(0, byte.as_mut_ptr().cast(), 1) };
-            if read != 0
-                && !(read < 0
-                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted)
-            {
-                break;
-            }
-            if read == 0 {
+            match jcode_sys::read(std::io::stdin(), &mut byte) {
                 // stdin closed (terminal went away): nothing to resume into.
-                std::process::exit(0);
+                Ok(0) => std::process::exit(0),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
             }
         }
         // Drop the rest of an escape sequence so it is not typed into the draft.
         std::thread::sleep(std::time::Duration::from_millis(30));
-        unsafe {
-            libc::tcflush(0, libc::TCIFLUSH);
+        if let Err(error) = jcode_sys::tcflush_input(std::io::stdin()) {
+            crate::logging::debug(&format!(
+                "Could not drain terminal input after wake: {error}"
+            ));
         }
     }
     #[cfg(not(unix))]
     {
         let _ = crossterm::event::read();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hibernate_waiter_preserves_runtime_mode() {
+        let command = super::waiter_command("hibernate-session").unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--resume", "hibernate-session"])
+        );
+        assert!(
+            args.iter()
+                .any(|arg| arg == crate::serverless_client::reexec_runtime_arg())
+        );
+        assert!(command.get_envs().any(|(key, value)| {
+            key == super::WAIT_ENV && value == Some(std::ffi::OsStr::new("1"))
+        }));
     }
 }

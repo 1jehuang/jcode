@@ -121,6 +121,7 @@ fn test_handle_background_task_completed_adds_delivery_transcript_card() {
 fn test_local_stalled_background_injection_adds_transcript_entry() {
     let mut app = create_test_app();
     let event = BusEvent::BackgroundTaskStalled(crate::bus::BackgroundTaskStalled {
+        elapsed_review: false,
         task_id: "stalled-delivery".to_string(),
         tool_name: "bash".to_string(),
         display_name: None,
@@ -369,7 +370,7 @@ fn test_streaming_tokens() {
 
 #[test]
 fn test_build_turn_footer_uses_compact_duration_labels() {
-    let app = create_test_app();
+    let mut app = create_test_app();
 
     assert_eq!(
         app.build_turn_footer(Some(316.1)),

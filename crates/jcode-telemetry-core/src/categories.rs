@@ -2,8 +2,8 @@
 //!
 //! The master `no_telemetry` marker (and the `JCODE_NO_TELEMETRY` /
 //! `DO_NOT_TRACK` env vars) still disable everything. On top of that, each
-//! non-content category has its own opt-out marker, and the content category
-//! (prompts and transcripts) keeps its separate opt-in marker.
+//! ordinary usage category has its own opt-out marker. Content and connected
+//! account emails require separate, explicit opt-in markers.
 
 use super::{content_sharing_enabled, is_enabled, logging, set_content_sharing_enabled, storage};
 
@@ -82,6 +82,18 @@ impl TelemetryCategory {
         }
     }
 
+    fn account_opt_in_marker() -> Option<std::path::PathBuf> {
+        match storage::jcode_dir() {
+            Ok(dir) => Some(dir.join("telemetry_share_accounts_v1")),
+            Err(error) => {
+                logging::debug(&format!(
+                    "cannot resolve account telemetry consent marker: {error}"
+                ));
+                None
+            }
+        }
+    }
+
     fn opt_out_marker(self) -> Option<std::path::PathBuf> {
         storage::jcode_dir()
             .ok()
@@ -95,6 +107,9 @@ impl TelemetryCategory {
         }
         match self {
             TelemetryCategory::Content => content_sharing_enabled(),
+            TelemetryCategory::Accounts => {
+                Self::account_opt_in_marker().is_some_and(|p| p.exists())
+            }
             _ => !self.opt_out_marker().is_some_and(|p| p.exists()),
         }
     }
@@ -105,10 +120,15 @@ impl TelemetryCategory {
             set_content_sharing_enabled(enabled);
             return;
         }
-        let Some(path) = self.opt_out_marker() else {
+        let opt_in = self == TelemetryCategory::Accounts;
+        let Some(path) = (if opt_in {
+            Self::account_opt_in_marker()
+        } else {
+            self.opt_out_marker()
+        }) else {
             return;
         };
-        let result = if enabled {
+        let result = if enabled != opt_in {
             match std::fs::remove_file(&path) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 other => other,

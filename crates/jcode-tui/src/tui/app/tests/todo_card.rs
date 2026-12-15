@@ -1,154 +1,6 @@
 // Tests for the inline chat todo card (`/todos` command + todo-card hotkey).
 
-#[test]
-fn ssh_pinned_todos_arrive_before_history_and_survive_it() {
-    if super::commands_dispatch::ssh_test_runs_in_child(
-        "ssh_pinned_todos_arrive_before_history_and_survive_it",
-    ) {
-        return;
-    }
-    let _env_lock = crate::storage::lock_test_env();
-    let _render_lock = crate::tui::ui::render_state_test_lock();
-    let _pin = PinTodosEnvGuard::enable();
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_session_id = None;
-    app.resume_session_id = Some("remote-early-todos".into());
-    app.onboarding_flow = None;
-    app.onboarding_startup_checked = true;
-    crate::todo::save_todos(
-        "remote-early-todos",
-        &[pinned_band_todo(
-            "local",
-            "Unrelated local todo must not leak",
-            "pending",
-        )],
-    )
-    .unwrap();
-    app.refresh_pinned_todos_now();
-    assert!(app.pinned_todos_payload_ref().is_none());
-    let payload = serde_json::json!({
-        "todos": [pinned_band_todo("remote", "Authoritative early remote task", "pending")],
-        "plan": {}, "goals": []
-    })
-    .to_string();
-    app.receive_remote_todos("wrong-remote-session".into(), payload.clone());
-    assert!(app.remote_todos_payload.is_none());
-    let started = std::time::Instant::now();
-    app.receive_remote_todos("remote-early-todos".into(), payload);
-    assert!(
-        app.remote_session_id.is_none(),
-        "todo snapshot must not claim the connection's session"
-    );
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-    let text = render_and_snap(&app, &mut terminal);
-    assert!(text.contains("Authoritative early remote task"), "{text}");
-    assert!(!text.contains("Unrelated local todo"), "{text}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
-    eprintln!(
-        "authoritative pre-History todo rendered in {:?}",
-        started.elapsed()
-    );
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let _runtime_guard = runtime.enter();
-    let mut remote = crate::tui::backend::RemoteConnection::dummy();
-    let history = serde_json::from_value(serde_json::json!({
-        "type": "history", "id": 1, "session_id": "remote-early-todos",
-        "messages": [], "mcp_servers": [], "skills": [], "all_sessions": []
-    }))
-    .unwrap();
-    app.handle_server_event(history, &mut remote);
-    assert!(app.remote_todos_payload.is_some());
-    assert!(
-        app.pinned_todos_payload_ref()
-            .unwrap()
-            .contains("Authoritative early remote task")
-    );
-    // An old payload must still be rejected after the session is established.
-    app.receive_remote_todos("wrong-remote-session".into(), "{}".into());
-    assert!(
-        app.pinned_todos_payload_ref()
-            .unwrap()
-            .contains("Authoritative early remote task")
-    );
-    crate::todo::save_todos("remote-early-todos", &[]).unwrap();
-}
-
-#[test]
-fn ssh_todos_command_renders_remote_card() {
-    if super::commands_dispatch::ssh_test_runs_in_child("ssh_todos_command_renders_remote_card") {
-        return;
-    }
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_session_id = Some("remote-render-test".into());
-    assert!(super::commands_dispatch::dispatch_local_command(
-        &mut app, "/todos"
-    ));
-    assert!(app.remote_todos_refresh_due());
-    assert!(
-        !app.remote_todos_refresh_due(),
-        "refresh requests are throttled"
-    );
-    app.receive_remote_todos("remote-render-test".into(), serde_json::json!({
-        "todos": [{"id":"remote-task", "content":"Cloud todo visible", "priority":"high", "status":"pending"}],
-        "plan": {}, "goals": []
-    }).to_string());
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, &app))
-        .unwrap();
-    let text: String = terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect();
-    assert!(text.contains("Cloud todo visible"), "{text}");
-    assert!(!text.contains("unavailable in SSH"), "{text}");
-}
-
-#[test]
-fn remote_todos_render_and_refresh_without_reading_local_todos() {
-    let mut app = create_test_app();
-    app.is_remote = true;
-    app.remote_session_id = Some("cloud-todos-test".into());
-    let payload = |status: &str| {
-        serde_json::json!({
-        "todos": [{"id":"cloud-only", "content":"Remote task", "priority":"high", "status":status}],
-        "plan": {}, "goals": []
-    }).to_string()
-    };
-    app.receive_remote_todos("cloud-todos-test".into(), payload("pending"));
-    app.toggle_todo_card();
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(card.content.contains("Remote task"));
-    app.receive_remote_todos("cloud-todos-test".into(), payload("completed"));
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(card.content.contains("completed"));
-    app.set_todos_view_enabled(true, true);
-    assert!(app.todos_view_markdown.contains("Remote task"));
-
-    // Late replies and cached state from the old session must not leak.
-    app.remote_session_id = Some("another-cloud-session".into());
-    app.receive_remote_todos("cloud-todos-test".into(), payload("pending"));
-    app.refresh_todo_card_if_needed();
-    let card = app
-        .display_messages
-        .iter()
-        .find(|m| m.role == "todos")
-        .unwrap();
-    assert!(!card.content.contains("Remote task"));
-}
+include!("todo_card_remote.rs");
 
 #[test]
 fn todos_command_requires_a_token_boundary() {
@@ -244,7 +96,7 @@ fn refresh_todo_card_updates_content_when_todos_change() {
         status: status.to_string(),
         priority: "high".to_string(),
         group: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(70)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
         waiting_reason: None,
@@ -295,7 +147,7 @@ fn refresh_todo_card_updates_content_when_goal_scores_change() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
         waiting_reason: None,
@@ -306,22 +158,22 @@ fn refresh_todo_card_updates_content_when_goal_scores_change() {
         stage: None,
         details: None,
     }];
-    let goal = |score| crate::todo::TodoGoal {
+    let goal = |state| crate::todo::TodoGoal {
         group: None,
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(score)),
+        closed_feedback_loop: Some(state),
         feedback_loop: Some("inspect the frame".to_string()),
-        delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(90)),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     };
 
     let plan = crate::todo::TodoPlan {
         user_intention: Some("keep the plan state visible".to_string()),
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(95)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Partial),
         ..Default::default()
     };
 
     crate::todo::save_todos(&session_id, &todos).unwrap();
-    crate::todo::save_goals(&session_id, &[goal(70)]).unwrap();
+    crate::todo::save_goals(&session_id, &[goal(crate::todo::FeedbackLoopState::Usable)]).unwrap();
     crate::todo::save_plan(&session_id, &plan).unwrap();
     app.toggle_todo_card();
     let card = app
@@ -335,7 +187,7 @@ fn refresh_todo_card_updates_content_when_goal_scores_change() {
             .contains("\"understands_user_intent\":\"partial\"")
     );
 
-    crate::todo::save_goals(&session_id, &[goal(95)]).unwrap();
+    crate::todo::save_goals(&session_id, &[goal(crate::todo::FeedbackLoopState::Strong)]).unwrap();
     assert!(app.refresh_todo_card_if_needed());
     let card = app
         .display_messages
@@ -359,7 +211,7 @@ fn pinned_band_todo(id: &str, content: &str, status: &str) -> crate::todo::TodoI
         status: status.to_string(),
         priority: "high".to_string(),
         group: None,
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
         waiting_reason: None,

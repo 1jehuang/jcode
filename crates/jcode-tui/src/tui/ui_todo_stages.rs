@@ -16,7 +16,27 @@
 use super::*;
 #[path = "ui_todo_stages_stage_lines.rs"]
 mod stage_lines;
+pub(crate) use stage_lines::push_ordered_stage_lines;
+#[cfg(test)]
 pub(crate) use stage_lines::push_stage_lines;
+
+pub(super) fn work_rank(items: &[&crate::todo::TodoItem], agents: &[TodoCardAgent]) -> u8 {
+    let statuses = lane_item_statuses(items, agents);
+    if statuses
+        .iter()
+        .any(|(s, live)| *live && *s == "in_progress")
+        || lane_live_agent(items, agents).is_some()
+    {
+        0
+    } else if statuses
+        .iter()
+        .any(|(s, _)| matches!(*s, "in_progress" | "self_in_progress"))
+    {
+        1
+    } else {
+        2
+    }
+}
 
 use unicode_width::UnicodeWidthStr;
 
@@ -24,6 +44,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TodoCardAgent {
     pub session_id: String,
+    #[serde(skip)]
+    pub(crate) gateway_icon: Option<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<crate::protocol::SwarmLiveStatus>,
     /// Global swarm navigation digit, assigned by session id in display order.
@@ -91,6 +113,7 @@ impl TodoCardAgent {
         .filter(|text| !text.is_empty());
         Self {
             session_id: member.session_id.clone(),
+            gateway_icon: None,
             live_status: member.runtime.live_status.clone(),
             shortcut: None,
             name: member.friendly_name.clone(),
@@ -108,10 +131,17 @@ impl TodoCardAgent {
                 member
                     .todo_items
                     .iter()
+                    .filter(|item| !crate::todo::todo_status_is_cancelled(&item.status))
                     .map(|item| item.status.clone())
                     .collect()
             } else {
-                member.runtime.todo_statuses.clone()
+                member
+                    .runtime
+                    .todo_statuses
+                    .iter()
+                    .filter(|status| !crate::todo::todo_status_is_cancelled(status))
+                    .cloned()
+                    .collect()
             },
         }
     }
@@ -125,6 +155,9 @@ impl TodoCardAgent {
     }
 
     fn icon(&self) -> String {
+        if let Some(icon) = self.gateway_icon {
+            return icon.to_string();
+        }
         let name = self
             .name
             .as_deref()
@@ -135,6 +168,39 @@ impl TodoCardAgent {
                 .and_then(|name| name.chars().next())
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "◆".to_string()),
+        }
+    }
+}
+
+/// Gateway UUIDs have no animal name. Allocate in plan order (before activity
+/// sorting), so a worker keeps its icon when live member data disappears.
+pub(super) fn assign_gateway_icons(
+    todos: &[crate::todo::TodoItem],
+    agents: &mut Vec<TodoCardAgent>,
+) {
+    const ICONS: &str = "🦊🐼🦉🐙🐢🦋🐬🐝🐧🐸🦁🐳🐞🐰🐯🐨🦄🦀🐌🐶🐱🐘🦒🐮🐥🐟🐲🐍🦇🐺🐴🦔";
+    let mut icons = ICONS.chars().cycle();
+    let mut seen = std::collections::HashSet::new();
+    for id in todos.iter().filter_map(|todo| todo.assigned_to.as_deref()) {
+        if !id.starts_with("gateway-swarm:::") || !seen.insert(id) {
+            continue;
+        }
+        let icon = icons.next();
+        if let Some(agent) = agents.iter_mut().find(|agent| agent.session_id == id) {
+            if !agent
+                .name
+                .as_deref()
+                .is_some_and(|name| crate::id::session_icon(name) != "💫")
+            {
+                agent.gateway_icon = icon;
+            }
+        } else {
+            // A display-only owner, not evidence of running work.
+            agents.push(TodoCardAgent {
+                session_id: id.into(),
+                gateway_icon: icon,
+                ..Default::default()
+            });
         }
     }
 }
@@ -211,7 +277,8 @@ pub(crate) fn agent_roster_spans(
                 })
         });
         let status = agent.map(|agent| agent.status.as_str()).unwrap_or("");
-        let finished = matches!(status, "completed" | "done" | "stopped")
+        let finished = (!assigned.starts_with("gateway-swarm:::")
+            && matches!(status, "completed" | "done" | "stopped"))
             || (!owns_open_work && !matches!(status, "failed" | "crashed"));
         if finished {
             done.push(Span::raw(icon));
@@ -359,9 +426,10 @@ pub(crate) fn animate_lane_spinners(lines: &mut [Line<'static>]) {
 
 /// Header pips labelled per phase: `phase 1 ●●●  phase 2 ●○  phase 3 ○○`.
 ///
-/// Narrower widths fall back to `1 ●●●  2 ●○`, then per-phase counts
-/// (`1 ✓  2 1/2`), then plain proportional pips. A list without stages
-/// produces the same pips as before.
+/// Narrower widths fall back to `1 ●●●  2 ●○`, then proportionally compressed
+/// per-phase pips that preserve each phase's status ratio, and finally plain
+/// proportional pips if even one pip per phase cannot fit. A list without
+/// stages produces the same pips as before.
 pub(crate) fn push_stage_pips(
     spans: &mut Vec<Span<'static>>,
     todos: &[&crate::todo::TodoItem],
@@ -374,7 +442,7 @@ pub(crate) fn push_stage_pips(
     let stages = ordered_layout(todos);
     let current = current_stage(&stages, todos);
     let label_style = |index: usize| phase_style(index, current);
-    let variant = |prefix: &str, counts: bool| -> Vec<Span<'static>> {
+    let exact_variant = |prefix: &str| -> Vec<Span<'static>> {
         let mut out = Vec::new();
         for (index, stage) in stages.iter().enumerate() {
             if index > 0 {
@@ -387,45 +455,91 @@ pub(crate) fn push_stage_pips(
             if !label.is_empty() {
                 out.push(Span::styled(label, label_style(index)));
             }
-            if counts {
-                if stage
-                    .item_indices()
-                    .any(|i| crate::todo::todo_requires_user_auth(todos[i]))
-                {
-                    out.push(status_pip_span("requires_user_auth"));
-                    continue;
-                }
-                let total = stage.len();
-                let done = stage.item_indices().filter(|&i| is_done(todos[i])).count();
-                if done == total {
-                    out.push(Span::styled("✓", Style::default().fg(rgb(100, 180, 100))));
-                } else {
-                    let color = if Some(index) == current {
-                        asap_color()
-                    } else {
-                        rgb(120, 120, 135)
-                    };
-                    out.push(Span::styled(
-                        format!("{done}/{total}"),
-                        Style::default().fg(color),
-                    ));
-                }
-            } else {
-                out.extend(stage.item_indices().map(|i| pip_span(todos[i])));
-            }
+            out.extend(stage.item_indices().map(|i| pip_span(todos[i])));
         }
         out
     };
-    for candidate in [
-        variant("phase ", false),
-        variant("", false),
-        variant("", true),
-    ] {
+    for candidate in [exact_variant("phase "), exact_variant("")] {
         if width_of(&candidate) <= max_width {
             spans.extend(candidate);
             return;
         }
     }
+
+    // Proportionally compress pips per stage so each stage keeps its status
+    // ratio in dots instead of collapsing to done/total numbers.
+    let labels: Vec<String> = stages
+        .iter()
+        .map(|stage| match stage.number {
+            Some(n) => format!("{n} "),
+            None => String::new(),
+        })
+        .collect();
+    let fixed_width: usize =
+        labels.iter().map(|l| l.width()).sum::<usize>() + stages.len().saturating_sub(1) * 2;
+    let pip_budget = max_width.saturating_sub(fixed_width);
+    let non_empty = stages.iter().filter(|s| !s.is_empty()).count();
+    if non_empty > 0 && pip_budget >= non_empty {
+        let total_items: usize = stages.iter().map(|s| s.len()).sum();
+        let target = pip_budget.min(total_items);
+        let mut alloc: Vec<usize> = stages
+            .iter()
+            .map(|stage| {
+                if stage.is_empty() {
+                    0
+                } else {
+                    (((stage.len() as f64 / total_items as f64) * target as f64).round() as usize)
+                        .clamp(1, stage.len())
+                }
+            })
+            .collect();
+        let mut sum: usize = alloc.iter().sum();
+        while sum > target {
+            if let Some((idx, _)) = alloc
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| **a > 1)
+                .max_by_key(|(_, a)| **a)
+            {
+                alloc[idx] -= 1;
+                sum -= 1;
+            } else {
+                break;
+            }
+        }
+        while sum < target {
+            if let Some((idx, _)) = stages
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| alloc[*i] < s.len())
+                .max_by_key(|(i, s)| s.len() - alloc[*i])
+            {
+                alloc[idx] += 1;
+                sum += 1;
+            } else {
+                break;
+            }
+        }
+        let mut out = Vec::new();
+        for (index, stage) in stages.iter().enumerate() {
+            if index > 0 {
+                out.push(Span::raw("  "));
+            }
+            if !labels[index].is_empty() {
+                out.push(Span::styled(labels[index].clone(), label_style(index)));
+            }
+            push_todo_status_pips(
+                &mut out,
+                stage.item_indices().map(|i| todos[i]),
+                alloc[index],
+            );
+        }
+        if width_of(&out) <= max_width {
+            spans.extend(out);
+            return;
+        }
+    }
+
     push_todo_status_pips(spans, todos.iter().copied(), max_width);
 }
 
@@ -547,6 +661,15 @@ fn lane_name_spans(
             name.push(Span::raw(" "));
         }
         name.extend(chip);
+        // During startup the worker can be running before it picks a task.
+        // Animate the owner, leaving all pending task dots untouched.
+        if !lane_todos
+            .iter()
+            .any(|todo| todo_pip_status(todo) == "in_progress")
+            && lane_live_agent(lane_todos, agents).is_some_and(|agent| agent.live_status.is_none())
+        {
+            name.push(Span::styled(LIVE_DOT_SENTINEL, style));
+        }
     }
     name
 }
@@ -614,7 +737,14 @@ fn lane_live_agent<'a>(
 ) -> Option<&'a TodoCardAgent> {
     lane_todos
         .iter()
-        .filter(|todo| todo.status == "in_progress")
+        .filter(|todo| {
+            todo_pip_status(todo) == "in_progress"
+                || (todo_pip_status(todo) == "pending"
+                    && todo
+                        .assigned_to
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("gateway-swarm:::")))
+        })
         .filter_map(|todo| todo.assigned_to.as_deref())
         .filter_map(|assigned| agents.iter().find(|agent| agent.matches(assigned)))
         .find(|agent| is_live_status(&agent.status))
@@ -694,7 +824,15 @@ fn lane_note_spans(
         return vec![Span::styled(note, Style::default().fg(rgb(225, 165, 90)))];
     }
     let Some(agent) = lane_live_agent(lane_todos, agents) else {
-        return Vec::new();
+        // Gateway exit can precede the coordinator closing its own task.
+        return assigned
+            .iter()
+            .filter(|agent| {
+                agent.session_id.starts_with("gateway-swarm:::")
+                    && matches!(agent.status.as_str(), "completed" | "stopped")
+            })
+            .find_map(|agent| agent.activity.clone())
+            .map_or_else(Vec::new, |note| vec![Span::styled(note, meta)]);
     };
     let mut spans = Vec::new();
     if let Some(activity) = agent
@@ -938,7 +1076,8 @@ fn push_lane_status_lines_inner(
         else {
             continue;
         };
-        if agent.live_status.is_none() && todo.status != "in_progress" {
+        if agent.live_status.is_none() && (agent.status.is_empty() || todo.status != "in_progress")
+        {
             continue;
         }
         if fold_waiting && todo_wait_note(todo, agents).is_some() {

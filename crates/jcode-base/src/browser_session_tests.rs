@@ -16,7 +16,7 @@ fn browser_session_liveness_checks_pid_and_listener() {
     );
 
     // Reap a real child to obtain a dead PID without assuming a platform PID limit.
-    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let mut child = jcode_env::command("true").spawn().unwrap();
     let dead_pid = child.id();
     child.wait().unwrap();
     std::fs::write(&pid, dead_pid.to_string()).unwrap();
@@ -43,7 +43,7 @@ fn browser_session_liveness_checks_pid_and_listener() {
 #[test]
 fn browser_session_paths_follow_bridge_runtime_directory() {
     let _guard = crate::storage::lock_test_env();
-    let expected = std::env::var_os("XDG_RUNTIME_DIR")
+    let expected = jcode_env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     assert_eq!(

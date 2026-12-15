@@ -1,5 +1,14 @@
 use super::*;
 
+// A client request ID is not a turn identity: clients can reuse it after cancel.
+pub(super) type ProcessingCompletion = (
+    u64,
+    Result<()>,
+    Option<String>,
+    tokio::task::Id,
+    Option<crate::agent::TurnPublicationPin>,
+);
+
 /// Retire finished turns before interpreting a request against client-local state.
 /// The task publishes completion before its terminal event, and never waits on
 /// this actor. Joining it also closes the cross-thread gap between those sends:
@@ -195,6 +204,8 @@ pub(super) async fn start_processing_message(
     swarm: &SwarmStatusRefs<'_>,
 ) {
     let ProcessingMessage {
+        inline_html,
+        jarvis_voice,
         id,
         content,
         images,
@@ -275,7 +286,7 @@ pub(super) async fn start_processing_message(
         system_reminder = None;
     }
     if !agent_guard.set_remote_active_skill(active_skill.clone()) {
-        let skill_name = active_skill.as_deref().unwrap_or_default();
+        let skill_name = active_skill.as_deref().unwrap_or("");
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!("Skill '{skill_name}' is not installed on the server"),
@@ -356,14 +367,18 @@ pub(super) async fn start_processing_message(
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let result = match std::panic::AssertUnwindSafe(crate::hooks::with_client_terminal_env(
             client_terminal_env,
-            super::super::turn_failover::process_reserved_message_with_server_failover(
-                agent,
-                &turn_lease,
-                &content,
-                images,
-                system_reminder,
-                event_tx,
-                server_failover,
+            crate::tool::inline_html::ISSUER.scope(
+                inline_html.then(|| push_session_id.clone()),
+                super::super::turn_failover::process_reserved_message_with_server_failover(
+                    agent,
+                    &turn_lease,
+                    &content,
+                    images,
+                    system_reminder,
+                    event_tx,
+                    server_failover,
+                    jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
+                ),
             ),
         ))
         .catch_unwind()
@@ -396,6 +411,9 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
+        let _ = tx.send(ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
+        });
         let (completion_report, push_body, push_title, push_dir) = {
             let agent = report_agent.lock().await;
             (
@@ -538,18 +556,7 @@ pub(super) async fn cancel_processing_message(
         .as_deref()
         .unwrap_or(session_control.session_id.as_str())
         .to_string();
-    // Stopping a session also stops the workers it spawned. This runs first
-    // and on every path, including the idle one: a coordinator waiting on
-    // `await_members` has no running turn of its own while its workers do.
-    super::super::swarm::cancel_spawned_descendant_turns(
-        &session_control.session_id,
-        swarm.members,
-        swarm.swarms_by_id,
-        Some(swarm.event_history),
-        Some(swarm.event_counter),
-        Some(swarm.event_tx),
-    )
-    .await;
+    // Cancel only the addressed session. Workers have independent turns.
     crate::logging::info(&format!(
         "SERVER_INTERRUPT_CANCEL_RECEIVED request_id={:?} session={} control_session={} client_processing={} message_id={:?} has_task={} decoded_age_ms={:?}",
         request_id,
@@ -753,16 +760,22 @@ pub(super) async fn try_available_models_snapshot(agent: &Arc<Mutex<Agent>>) -> 
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn queue_soft_interrupt(
     id: u64,
     content: String,
     images: Vec<(String, String)>,
     urgent: bool,
+    jarvis_voice: bool,
     client_id: Option<String>,
     session_control: &SessionControlHandle,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    let source = SoftInterruptSource::User;
+    let source = if jarvis_voice {
+        SoftInterruptSource::JarvisUser
+    } else {
+        SoftInterruptSource::User
+    };
     let content_bytes = content.len();
     let content_chars = content.chars().count();
     crate::logging::info(&format!(
@@ -777,6 +790,9 @@ pub(super) fn queue_soft_interrupt(
     ));
     let queued =
         session_control.queue_soft_interrupt_with_id(content, images, urgent, source, client_id);
+    if queued {
+        crate::wait_registry::notify_user_input(&session_control.session_id);
+    }
     let ack_queued = client_event_tx.send(ServerEvent::Ack { id }).is_ok();
     crate::logging::info(&format!(
         "SERVER_SOFT_INTERRUPT_QUEUE_RESULT id={} session={} queued={} ack_queued={}",

@@ -32,14 +32,18 @@ use super::SessionAgents;
 type ChannelSubscriptions = Arc<RwLock<HashMap<String, HashMap<String, HashSet<String>>>>>;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
-/// An assistant tool request is persisted before execution. If it is still the
-/// last message after restart, execution never persisted a result.
-pub(super) fn last_message_has_pending_tool(session: &crate::session::StoredMessage) -> bool {
-    session.role == crate::message::Role::Assistant
-        && session
+pub(super) fn pending_at_reload(id: &str, last: Option<&crate::session::StoredMessage>) -> bool {
+    let Some(m) = last else { return false };
+    match m.role {
+        crate::message::Role::User => {
+            !m.has_context_display_role() && !super::runtime_upgrade::checkpointed_user_tail(id, m)
+        }
+        // A tool request at the tail never persisted its result.
+        crate::message::Role::Assistant => m
             .content
             .iter()
-            .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
+            .any(|b| matches!(b, ContentBlock::ToolUse { .. })),
+    }
 }
 
 pub(super) fn session_was_interrupted_by_reload(agent: &Agent) -> bool {
@@ -69,17 +73,8 @@ pub(super) fn restored_session_was_interrupted(
     previous_status: &crate::session::SessionStatus,
     agent: &Agent,
 ) -> bool {
-    let last_is_user = agent
-        .last_message_role()
-        .as_ref()
-        .map(|role| *role == crate::message::Role::User)
-        .unwrap_or(false);
     let last_is_reload_interrupted = session_was_interrupted_by_reload(agent);
-    let pending_turn = last_is_user
-        || agent
-            .messages()
-            .last()
-            .is_some_and(last_message_has_pending_tool);
+    let pending_turn = pending_at_reload(session_id, agent.messages().last());
     let closed_pending_turn_during_reload =
         matches!(previous_status, crate::session::SessionStatus::Closed)
             && pending_turn
@@ -520,7 +515,7 @@ fn apply_or_defer_subscribe_working_dir(
     working_dir: &str,
     session_id: &str,
 ) {
-    let home = dirs::home_dir();
+    let home = jcode_env::home_dir();
     if let Ok(mut agent_guard) = agent.try_lock() {
         match subscribe_working_dir_replacement(
             agent_guard.working_dir(),
@@ -680,7 +675,11 @@ pub(super) async fn handle_subscribe(
                 .try_lock()
                 .ok()
                 .and_then(|guard| guard.working_dir().map(str::to_string));
-            effective_subscribe_working_dir(current.as_deref(), dir, dirs::home_dir().as_deref())
+            effective_subscribe_working_dir(
+                current.as_deref(),
+                dir,
+                jcode_env::home_dir().as_deref(),
+            )
         };
         let new_path = PathBuf::from(&bound_dir);
         let mut old_swarm_id: Option<String> = None;
@@ -866,7 +865,7 @@ pub(super) async fn handle_subscribe(
                 Some(PathBuf::from(effective_subscribe_working_dir(
                     current.as_deref(),
                     dir,
-                    dirs::home_dir().as_deref(),
+                    jcode_env::home_dir().as_deref(),
                 )))
             }
             None => agent
@@ -963,25 +962,9 @@ pub(super) async fn handle_subscribe(
     prewarm_idle_agent(agent);
 }
 
-fn prewarm_idle_agent(agent: &Arc<Mutex<Agent>>) -> bool {
-    // Poll local preparation once, without holding the agent across a yield.
-    // If a registry/provider lock would wait, abandon this optional attempt.
-    // Only the provider's network task can outlive this call.
-    let Ok(guard) = agent.try_lock() else {
-        return false;
-    };
-    guard.prewarm_provider().now_or_never().is_some()
-}
-
-async fn subscribe_should_mark_ready(
-    client_session_id: &str,
-    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
-) -> bool {
-    let members = swarm_members.read().await;
-    members
-        .get(client_session_id)
-        .is_none_or(|member| member.status != "running")
-}
+#[path = "subscription_readiness.rs"]
+mod subscription_readiness;
+use subscription_readiness::{prewarm_idle_agent, subscribe_should_mark_ready};
 
 /// Outcome of moving a temporary connection member onto a resumed session id.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

@@ -413,10 +413,13 @@ fn successful_reload_notice_hides_internal_directive() {
             assert_eq!(lines.len(), 1);
             assert!(lines[0].width() <= width as usize);
             if width >= 80 {
-                assert_eq!(
-                    extract_line_text(&lines[0]).trim(),
+                let text = extract_line_text(&lines[0]);
+                let expected = if content.contains("Build: ") {
+                    "Reload complete. Resuming your task. Build old → new"
+                } else {
                     "Reload complete. Resuming your task."
-                );
+                };
+                assert_eq!(text.trim(), expected);
             }
         }
         assert_eq!(msg.content, content);
@@ -840,8 +843,8 @@ fn render_system_message_centered_mode_left_aligns_with_padding() {
 #[test]
 fn render_system_message_uses_width_stable_titles_on_kitty() {
     let _guard = system_glyph_env_lock();
-    let prev_term_program = std::env::var("TERM_PROGRAM").ok();
-    let prev_term = std::env::var("TERM").ok();
+    let prev_term_program = jcode_env::var("TERM_PROGRAM").ok();
+    let prev_term = jcode_env::var("TERM").ok();
     crate::env::set_var("TERM_PROGRAM", "kitty");
     crate::env::set_var("TERM", "xterm-kitty");
 
@@ -940,6 +943,27 @@ fn render_background_task_failure_without_diagnostic_is_honest() {
         .join("\n");
     assert!(plain.contains("✗ bash · took 7.1s"), "{plain}");
     assert!(plain.contains("╰─exit 1 · no diagnostic captured"));
+}
+
+#[test]
+fn selfdev_build_status_uses_one_tool_row() {
+    for (status, label) in [
+        ("running", "◌ selfdev build · running"),
+        ("↻ superseded", "↻ selfdev build · superseded"),
+    ] {
+        let msg = DisplayMessage::background_task(format!(
+            "**Background task** `bg123` · `selfdev-build` · {status} · 84.0s · exit 0\n\n```text\ncompiler output\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"bg123\"`"
+        ));
+        for width in [20, 80] {
+            let lines =
+                render_background_task_message(&msg, width, crate::config::DiffDisplayMode::Off);
+            assert_eq!(lines.len(), 1);
+            assert!(lines[0].width() <= width as usize);
+            if width == 80 {
+                assert!(lines[0].to_string().contains(label));
+            }
+        }
+    }
 }
 
 #[test]
@@ -1424,9 +1448,9 @@ fn render_todos_message_shows_grouped_card_with_status_glyphs() {
             status: status.to_string(),
             priority: "high".to_string(),
             group: group.map(str::to_string),
-            confidence: Some(crate::todo::ConfidenceState::from_legacy_score(80)),
+            confidence: Some(crate::todo::ConfidenceState::Plausible),
             completion_confidence: (status == "completed")
-                .then_some(crate::todo::ConfidenceState::from_legacy_score(95)),
+                .then_some(crate::todo::ConfidenceState::Plausible),
             confidence_history: Vec::new(),
             waiting_reason: None,
             requires_user_auth: None,
@@ -1511,30 +1535,30 @@ fn render_todos_message_shows_goal_scores_without_verbose_feedback() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("todo rendering".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(85)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         waiting_reason: None,
         requires_user_auth: None,
         waiting_on: Vec::new(),
         confidence_history: vec![
-            crate::todo::ConfidenceState::from_legacy_score(80),
-            crate::todo::ConfidenceState::from_legacy_score(85),
+            crate::todo::ConfidenceState::Plausible,
+            crate::todo::ConfidenceState::Plausible,
         ],
         blocked_by: Vec::new(),
         assigned_to: None,
     }];
     let goals = vec![crate::todo::TodoGoal {
         group: Some("todo rendering".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(95)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: Some("Inspect a debug frame".to_string()),
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-        delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(90)),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let plan = crate::todo::TodoPlan {
         user_intention: Some("Keep the agent aligned with the user's request".to_string()),
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(98)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
         ..Default::default()
     };
     let msg = DisplayMessage::todos(
@@ -1548,7 +1572,7 @@ fn render_todos_message_shows_goal_scores_without_verbose_feedback() {
         .join("\n");
 
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
-    assert!(!plain.contains("Delivery "), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(!plain.contains("Relevance representative"), "{plain}");
     assert!(!plain.contains("Coverage main_paths"), "{plain}");
     // Only the plan-level assessment renders above the groups.
@@ -1662,7 +1686,7 @@ fn render_todos_message_uses_readable_semantic_colors() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("todo rendering".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(85)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
         waiting_reason: None,
@@ -1675,13 +1699,13 @@ fn render_todos_message_uses_readable_semantic_colors() {
     }];
     let goals = vec![crate::todo::TodoGoal {
         group: Some("todo rendering".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(95)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: None,
         ..Default::default()
     }];
     let plan = crate::todo::TodoPlan {
         user_intention: Some("Readable metadata".to_string()),
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(98)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
         ..Default::default()
     };
     let msg = DisplayMessage::todos(
@@ -1722,7 +1746,7 @@ fn finished_chat_todo_cards_show_lane_names_and_dots_without_changing_saved_data
                 todos.to_string()
             } else {
                 serde_json::json!({"todos":todos,
-                    "plan":{"user_intention":"Verbose intention", "understands_user_intent":"complete"},
+                    "plan":{"user_intention":"Verbose intention", "understands_user_intent":"clear"},
                     "goals":[{"closed_feedback_loop":"strong", "feedback_loop":"Verbose evidence"}]
                 }).to_string()
             };
@@ -1809,10 +1833,6 @@ fn render_todos_message_color_codes_every_intent_state() {
             todo_warning_color(),
         ),
         (crate::todo::IntentUnderstanding::Clear, todo_score_color()),
-        (
-            crate::todo::IntentUnderstanding::Complete,
-            todo_score_color(),
-        ),
     ];
 
     for (state, expected_color) in cases {
@@ -1844,6 +1864,69 @@ fn render_todos_message_color_codes_every_intent_state() {
 }
 
 #[test]
+fn render_todos_message_shows_delivery_state_under_intent() {
+    let msg = DisplayMessage::todos(
+        serde_json::json!({
+            "todos": [{
+                "id": "1",
+                "content": "Ship delivery state",
+                "status": "in_progress",
+                "priority": "high",
+                "group": "ui"
+            }],
+            "plan": {
+                "user_intention": "Show delivery state under intent",
+                "understands_user_intent": "clear",
+            },
+            "goals": [
+                {"group": "ui", "delivery_state": "delivered", "verification_state": "checked_in_isolation"},
+                {"group": "tests", "delivery_state": "partially_delivered", "verification_state": "checked_end_to_end"}
+            ],
+        })
+        .to_string(),
+    );
+    let lines = render_todos_message(&msg, 80, crate::config::DiffDisplayMode::Off);
+    let text_lines: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect();
+    let intent_idx = text_lines
+        .iter()
+        .position(|line| line.contains("Intent clear: Show delivery state under intent"))
+        .expect("intent line should render");
+    assert!(
+        text_lines
+            .get(intent_idx + 1)
+            .is_some_and(|line| line.contains("Delivery partially_delivered")),
+        "delivery state should render immediately under intent (using lowest goal state): {text_lines:?}"
+    );
+    assert!(!text_lines.iter().any(|line| line.contains("Verification")));
+    let pinned = render_pinned_todos_message(&msg, 80, crate::config::DiffDisplayMode::Off);
+    let pinned = pinned
+        .iter()
+        .map(extract_line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(pinned.contains("Delivery partially_delivered"), "{pinned}");
+    assert!(!pinned.contains("Verification"), "{pinned}");
+    for narrow in [16u16, 20, 28] {
+        let narrow_lines = render_todos_message(&msg, narrow, crate::config::DiffDisplayMode::Off);
+        for line in &narrow_lines {
+            assert!(
+                line.width() <= narrow as usize,
+                "row exceeded width {narrow}: {:?}",
+                line
+            );
+        }
+    }
+}
+
+#[test]
 fn render_todos_message_collapses_passing_quality_gates() {
     let todos = vec![crate::todo::TodoItem {
         lane_after: None,
@@ -1870,7 +1953,7 @@ fn render_todos_message_collapses_passing_quality_gates() {
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::AcceptanceAligned),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::EdgeAndIntegrationPaths),
         feedback_loop_traceability: Some(crate::todo::FeedbackLoopTraceability::Complete),
-        delivery_state: Some(crate::todo::DeliveryState::OutcomeDelivered),
+        delivery_state: Some(crate::todo::DeliveryState::Delivered),
         ..Default::default()
     }];
     let msg =
@@ -1885,7 +1968,7 @@ fn render_todos_message_collapses_passing_quality_gates() {
         .join("\n");
 
     assert!(plain.contains("✓ All quality gates passing"), "{plain}");
-    assert!(!plain.contains("Delivery "), "{plain}");
+    assert!(plain.contains("Delivery delivered"), "{plain}");
     assert!(!plain.contains("Closed feedback loop closed"), "{plain}");
     assert!(!plain.contains("Relevance acceptance_aligned"), "{plain}");
     assert!(
@@ -1901,6 +1984,30 @@ fn render_todos_message_collapses_passing_quality_gates() {
 }
 
 #[test]
+fn pinned_completed_todos_color_delivery_independently_of_verification() {
+    for (delivery, expected) in [
+        ("undelivered", todo_failure_color()),
+        ("partially_delivered", todo_warning_color()),
+        ("delivered", todo_score_color()),
+    ] {
+        let msg = DisplayMessage::todos(serde_json::json!({
+            "todos": [{"id": "1", "content": "Finish task", "status": "completed", "priority": "high"}],
+            "goals": [{"delivery_state": delivery, "verification_state": "checked_end_to_end"}],
+        }).to_string());
+        let lines = render_pinned_todos_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+        let color = |value: &str| {
+            lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .find(|s| s.content.as_ref() == value)
+                .and_then(|s| s.style.fg)
+        };
+        assert_eq!(color(delivery), Some(expected));
+        assert_eq!(color("checked_end_to_end"), None);
+    }
+}
+
+#[test]
 fn render_todos_message_wraps_goal_scores_at_narrow_widths() {
     let todos = vec![crate::todo::TodoItem {
         lane_after: None,
@@ -1910,7 +2017,7 @@ fn render_todos_message_wraps_goal_scores_at_narrow_widths() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("todo rendering".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(85)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
         waiting_reason: None,
@@ -1923,9 +2030,9 @@ fn render_todos_message_wraps_goal_scores_at_narrow_widths() {
     }];
     let goals = vec![crate::todo::TodoGoal {
         group: Some("todo rendering".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(95)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: None,
-        delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(90)),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let msg =
@@ -1939,7 +2046,7 @@ fn render_todos_message_wraps_goal_scores_at_narrow_widths() {
         .join("\n");
 
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
-    assert!(!plain.contains("Delivery "), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(
         lines.iter().all(|line| line.width() <= 38),
         "card exceeded its 38-column content budget: {plain}"
@@ -1956,7 +2063,7 @@ fn render_todos_message_packs_multiple_goal_gates_per_row() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("todo rendering".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(85)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         confidence_history: Vec::new(),
         waiting_reason: None,
@@ -1972,7 +2079,7 @@ fn render_todos_message_packs_multiple_goal_gates_per_row() {
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Usable),
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
-        delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let msg =
@@ -2030,23 +2137,23 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("todo rendering".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(92)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         completion_confidence: None,
         waiting_reason: None,
         requires_user_auth: None,
         waiting_on: Vec::new(),
         confidence_history: vec![
-            crate::todo::ConfidenceState::from_legacy_score(85),
-            crate::todo::ConfidenceState::from_legacy_score(92),
+            crate::todo::ConfidenceState::Plausible,
+            crate::todo::ConfidenceState::Plausible,
         ],
         blocked_by: Vec::new(),
         assigned_to: None,
     }];
     let goals = vec![crate::todo::TodoGoal {
         group: Some("todo rendering".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(95)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: Some("Inspect the rendered frame".to_string()),
-        delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(92)),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let content = format!(
@@ -2081,7 +2188,7 @@ fn render_todo_tool_result_uses_borderless_card_with_goal_scores() {
     assert!(plain.contains("Closed feedback loop strong"), "{plain}");
     assert!(plain.contains("Relevance missing"), "{plain}");
     assert!(plain.contains("Coverage missing"), "{plain}");
-    assert!(!plain.contains("Delivery "), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(plain.contains("● Render the todo result"), "{plain}");
     assert!(!plain.contains("(high)"), "{plain}");
     assert!(
@@ -2102,19 +2209,19 @@ fn render_todo_quality_gate_retry_shows_only_changed_goal_fields() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("todo rendering".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(92)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         ..Default::default()
     }];
     let before = crate::todo::TodoGoal {
         group: Some("todo rendering".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(90)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
         feedback_loop: Some("Inspect one frame".to_string()),
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Indirect),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::Narrow),
         ..Default::default()
     };
     let after = crate::todo::TodoGoal {
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(98)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
         feedback_loop: Some(
             "Render before and after fixtures and assert unchanged fields are absent".to_string(),
         ),
@@ -2193,7 +2300,7 @@ fn render_goal_update_size_is_bounded_when_narrative_evidence_is_long() {
     let goal = crate::todo::TodoGoal {
         group: Some("compact assessment".to_string()),
         closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
-        delivery_state: Some(crate::todo::DeliveryState::Integrated),
+        delivery_state: Some(crate::todo::DeliveryState::Undelivered),
         autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
         iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
         feedback_loop: Some(long_text.clone()),
@@ -2233,16 +2340,16 @@ fn render_todo_plan_update_card_shows_only_changed_intent_fields() {
         content: "Render the entire unchanged todo plan".to_string(),
         status: "in_progress".to_string(),
         priority: "high".to_string(),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(92)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         ..Default::default()
     }];
     let before = crate::todo::TodoPlan {
         user_intention: Some("Ship the plan-level intent gate".to_string()),
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(80)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Partial),
         ..Default::default()
     };
     let after = crate::todo::TodoPlan {
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(97)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
         ..before.clone()
     };
     let update = crate::todo::TodoPlanChange {
@@ -2339,7 +2446,7 @@ fn unbiased_visual_prompt_retry_renders_complete_feedback_change() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("pelican-bike-animation".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(90)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         ..Default::default()
     }];
     let render = |goal: crate::todo::TodoGoal,
@@ -2348,7 +2455,7 @@ fn unbiased_visual_prompt_retry_renders_complete_feedback_change() {
                   tool_data: Option<crate::message::ToolCall>| {
         let plan = crate::todo::TodoPlan {
             user_intention: Some(intention.to_string()),
-            understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(96)),
+            understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
             ..Default::default()
         };
         let mut content = format!(
@@ -2379,7 +2486,7 @@ fn unbiased_visual_prompt_retry_renders_complete_feedback_change() {
     let initial = render(
         crate::todo::TodoGoal {
             group: Some("pelican-bike-animation".to_string()),
-            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(90)),
+            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Strong),
             feedback_loop: Some(INITIAL_FEEDBACK.to_string()),
             ..Default::default()
         },
@@ -2402,7 +2509,7 @@ fn unbiased_visual_prompt_retry_renders_complete_feedback_change() {
     let revised = render(
         crate::todo::TodoGoal {
             group: Some("pelican-bike-animation".to_string()),
-            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(98)),
+            closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
             feedback_loop: Some(REVISED_FEEDBACK.to_string()),
             ..Default::default()
         },
@@ -2442,19 +2549,19 @@ fn visually_appealing_prompt_batched_retry_renders_complete_todo_card() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("pelican-bike".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(95)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         ..Default::default()
     }];
     let goals = vec![crate::todo::TodoGoal {
         group: Some("pelican-bike".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(98)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
         feedback_loop: Some(FEEDBACK.to_string()),
         feedback_loop_traceability: Some(crate::todo::FeedbackLoopTraceability::Complete),
         ..Default::default()
     }];
     let plan = crate::todo::TodoPlan {
         user_intention: Some(OBJECTIVE.to_string()),
-        understands_user_intent: Some(crate::todo::IntentUnderstanding::from_legacy_score(97)),
+        understands_user_intent: Some(crate::todo::IntentUnderstanding::Clear),
         ..Default::default()
     };
     let todo_output = format!(
@@ -2541,17 +2648,17 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
         status: "in_progress".to_string(),
         priority: "high".to_string(),
         group: Some("ship outcome".to_string()),
-        confidence: Some(crate::todo::ConfidenceState::from_legacy_score(95)),
+        confidence: Some(crate::todo::ConfidenceState::Plausible),
         ..Default::default()
     }];
     let goals = vec![crate::todo::TodoGoal {
         group: Some("ship outcome".to_string()),
-        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(100)),
+        closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
         feedback_loop: Some("Run the complete workflow".to_string()),
         feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
         feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
         feedback_loop_traceability: Some(crate::todo::FeedbackLoopTraceability::Complete),
-        delivery_state: Some(crate::todo::DeliveryState::from_legacy_score(80)),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
         ..Default::default()
     }];
     let content = format!(
@@ -2584,7 +2691,7 @@ fn render_ownership_gated_todo_result_keeps_the_full_card() {
     assert!(plain.contains("ship outcome  ●"), "{plain}");
     assert!(plain.contains("Deliver the complete workflow"), "{plain}");
     assert!(plain.contains("✓ All quality gates passing"), "{plain}");
-    assert!(!plain.contains("Delivery "), "{plain}");
+    assert!(plain.contains("Delivery partially_delivered"), "{plain}");
     assert!(!plain.contains("todo 1 items"), "{plain}");
 }
 
@@ -3446,264 +3553,19 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
     }
 }
 
-#[test]
-fn render_tool_message_hides_bash_output() {
-    let msg = DisplayMessage {
-        role: "tool".to_string(),
-        content: "<class 'zip'>\n[('p', 'b'), ('a', 'a'), ('l', 'l'), ('e', 'e')]".to_string(),
-        tool_calls: Vec::new(),
-        duration_secs: None,
-        title: None,
-        tool_data: Some(crate::message::ToolCall {
-            id: "call_bash_output".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({
-                "command": "python3 -c \"s='pale'; t='bale'; print(type(zip(s,t))); print(list(zip(s,t)))\""
-            }),
-            intent: None,
-            thought_signature: None,
-        }),
-    };
-
-    let lines = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off);
-    let rendered = lines.iter().map(extract_line_text).collect::<Vec<_>>();
-
-    assert!(!rendered.iter().any(|line| line.contains("<class 'zip'>")));
-    assert!(!rendered.iter().any(|line| line.contains("[('p', 'b')")));
-}
-
-#[test]
-fn render_tool_message_shows_bash_output_when_enabled() {
-    crate::tui::ui::tools_ui::tests_show_bash_output_override::set(true);
-    let msg = DisplayMessage {
-        role: "tool".to_string(),
-        content: "one\ntwo\nthree\nfour".to_string(),
-        tool_calls: Vec::new(),
-        duration_secs: None,
-        title: None,
-        tool_data: Some(crate::message::ToolCall {
-            id: "call_bash_output_enabled".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({"command": "printf output"}),
-            intent: Some("Print output".to_string()),
-            thought_signature: None,
-        }),
-    };
-
-    let rendered = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off)
-        .iter()
-        .map(extract_line_text)
-        .collect::<Vec<_>>();
-
-    assert_eq!(rendered.len(), 4);
-    assert!(!rendered.iter().any(|line| line.trim() == "one"));
-    assert!(rendered.iter().any(|line| line.trim() == "two"));
-    assert!(rendered.iter().any(|line| line.trim() == "four"));
-    crate::tui::ui::tools_ui::tests_show_bash_output_override::set(false);
-}
-
 include!("gmail_drafts_tests.rs");
-
-#[test]
-fn render_batch_tool_message_shows_flat_and_nested_subcall_intents() {
-    crate::tui::ui::tools_ui::tests_tool_call_details_override::set(true);
-    let msg = DisplayMessage {
-        role: "tool".to_string(),
-        content: "--- [1] read ---\nflat output\n\n--- [2] read ---\nnested output\n\nCompleted: 2 succeeded, 0 failed".to_string(),
-        tool_calls: Vec::new(),
-        duration_secs: None,
-        title: None,
-        tool_data: Some(crate::message::ToolCall {
-            id: "call_batch_intents".to_string(),
-            name: "batch".to_string(),
-            input: serde_json::json!({
-                "tool_calls": [
-                    {
-                        "tool": "read",
-                        "intent": "Inspect flat batch input",
-                        "file_path": "src/flat.rs"
-                    },
-                    {
-                        "tool": "read",
-                        "parameters": {
-                            "intent": "Inspect nested batch input",
-                            "file_path": "src/nested.rs"
-                        }
-                    }
-                ]
-            }),
-            intent: None,
-            thought_signature: None,
-        }),
-    };
-
-    let plain = render_tool_message(&msg, 120, crate::config::DiffDisplayMode::Off)
-        .iter()
-        .map(extract_line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    assert!(
-        plain.contains("read · Inspect flat batch input ·"),
-        "{plain}"
-    );
-    assert!(
-        plain.contains("read · Inspect nested batch input ·"),
-        "{plain}"
-    );
-    assert!(plain.contains("flat.rs"), "{plain}");
-    assert!(plain.contains("nested.rs"), "{plain}");
-    crate::tui::ui::tools_ui::tests_tool_call_details_override::set(false);
-}
-
-#[path = "discovery_tests.rs"]
-mod discovery_cards;
 
 #[path = "tool_render_tests.rs"]
 mod tool_render;
 
-fn provider_card_message() -> DisplayMessage {
-    let mut msg = DisplayMessage::usage(
-        "*%\t91\n= 5-hour window\t34%\t2h 6m\n= 7-day Opus window\t91%\t4d 2h\n\n+ Session resets\t1 available\n: Account\tje***@gmail.com\n- Run `/usage claude` for this account only."
-            .to_string(),
-    );
-    msg.title = Some("Anthropic (Claude)".into());
-    msg
-}
-
-#[test]
-fn provider_card_never_overflows_and_keeps_a_straight_frame() {
-    let msg = provider_card_message();
-    for width in 0..=160u16 {
-        let lines = render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
-        assert_eq!(lines.is_empty(), width == 0, "width {width}");
-        for line in &lines {
-            assert!(
-                line.width() <= usize::from(width),
-                "width {width}: {line:?}"
-            );
-        }
-        let text: Vec<_> = lines.iter().map(extract_line_text).collect();
-        if text.first().is_some_and(|row| row.starts_with('╭')) {
-            assert!(
-                lines.iter().all(|line| line.width() == lines[0].width()),
-                "width {width}: {text:#?}"
-            );
-            assert!(text.last().unwrap().starts_with('╰'), "width {width}");
-        }
-    }
-    // Wide terminals cap the card instead of stretching it.
-    let render = |width| render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
-    assert_eq!(render(100), render(200));
-    assert_eq!(render(200)[0].width(), 64);
-}
-
-#[test]
-fn provider_card_aligns_gauge_and_detail_columns() {
-    let msg = provider_card_message();
-    let lines = render_usage_message(&msg, 100, crate::config::DiffDisplayMode::Off);
-    let text: Vec<_> = lines.iter().map(extract_line_text).collect();
-    assert!(text[0].contains("Anthropic (Claude)"), "{text:#?}");
-    let gauges: Vec<_> = text.iter().filter(|row| row.contains('▰')).collect();
-    assert_eq!(gauges.len(), 2, "{text:#?}");
-    let column = |row: &str, needle: &str| row[..row.find(needle).unwrap()].width();
-    // Bars, percentages and countdowns each start in one column.
-    assert_eq!(column(gauges[0], "▰"), column(gauges[1], "▰"));
-    assert_eq!(column(gauges[0], "%"), column(gauges[1], "%"));
-    assert_eq!(column(gauges[0], "↻"), column(gauges[1], "↻"));
-    // Detail values line up with the bars.
-    let account = text
-        .iter()
-        .find(|row| row.contains("je***@gmail.com"))
-        .unwrap();
-    assert_eq!(column(account, "je***"), column(gauges[0], "▰"));
-    // Notes drop the backticks and keep the command readable.
-    assert!(
-        text.iter().any(|row| row.contains("Run /usage claude")),
-        "{text:#?}"
-    );
-    assert!(text.iter().all(|row| !row.contains('`')));
-}
-
-#[test]
-fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
-    let msg = provider_card_message();
-    let lines = render_usage_message(&msg, 38, crate::config::DiffDisplayMode::Off);
-    let text: Vec<_> = lines.iter().map(extract_line_text).collect();
-    // Brand stays in the border, the dim qualifier gives way to the status.
-    assert!(
-        text[0].contains("Anthropic") && text[0].contains('●'),
-        "{text:#?}"
-    );
-    for expected in [
-        "5-hour window",
-        "2h 6m",
-        "4d 2h",
-        "Session resets",
-        "1 available",
-    ] {
-        assert!(
-            text.iter().any(|row| row.contains(expected)),
-            "missing {expected}: {text:#?}"
-        );
-    }
-    let gauges = text.iter().filter(|row| row.contains('▰')).count();
-    assert_eq!(gauges, 2, "{text:#?}");
-    // Every framed width keeps whole gauge labels and countdowns: they wrap,
-    // they are never clipped with an ellipsis.
-    for width in 22..=80u16 {
-        let lines = render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
-        let body: String = lines[1..]
-            .iter()
-            .map(extract_line_text)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let body = without_whitespace(&body).replace('│', "");
-        for expected in ["5-hourwindow", "7-dayOpuswindow", "↻2h6m", "↻4d2h"] {
-            assert!(
-                body.contains(expected),
-                "width {width}: missing {expected}: {body}"
-            );
-        }
-        assert!(!body.contains('…'), "width {width}: {body}");
-        // The status pill stays visible, in the border or as the first row.
-        let header: String = lines[..2].iter().map(extract_line_text).collect();
-        assert!(header.contains('●'), "width {width}: {header}");
-    }
-}
-
-#[test]
-fn provider_card_status_uses_shared_limit_colors() {
-    use crate::tui::info_widget::usage_limit_color;
-    let display_used = crate::config::config().display.usage_display_used();
-    let status_span = |content: &str, title: &str| {
-        let mut msg = DisplayMessage::usage(content.to_string());
-        msg.title = Some(title.into());
-        render_usage_message(&msg, 100, crate::config::DiffDisplayMode::Off)[0]
-            .spans
-            .iter()
-            .find(|span| span.content.starts_with('●') || span.content.starts_with('◌'))
-            .map(|span| span.style.fg)
-            .unwrap()
-    };
-    assert_eq!(status_span("*%\t91", "A"), Some(usage_limit_color(9)));
-    assert_eq!(status_span("*%\t10", "A"), Some(usage_limit_color(90)));
-    assert_eq!(
-        status_span("*crit\terror\n! boom", "A"),
-        Some(usage_limit_color(0))
-    );
-    let wording = render_usage_message(
-        &provider_card_message(),
-        100,
-        crate::config::DiffDisplayMode::Off,
-    );
-    let header = extract_line_text(&wording[0]);
-    if display_used {
-        assert!(header.contains("91% used"), "{header}");
-    } else {
-        assert!(header.contains("9% left"), "{header}");
-    }
-}
+#[path = "provider_card_tests.rs"]
+mod provider_card_tests;
 
 #[path = "tests_additional_tests.rs"]
 mod additional_pinned_dependency_label_uses_available_width_and_palette;
+
+#[path = "tests_tool_output_visibility.rs"]
+mod tool_output_visibility;
+
+#[path = "system_notice_tests.rs"]
+mod system_notices;

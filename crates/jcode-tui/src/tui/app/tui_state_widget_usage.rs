@@ -2,8 +2,135 @@
 
 use super::*;
 
+pub(super) fn remote_oauth_widget_usage_for_route(
+    provider: crate::tui::info_widget::UsageProvider,
+    route_api_method: Option<&str>,
+    server_label: Option<&str>,
+    quota_rejected: bool,
+    output_tps: Option<f32>,
+    lookup: impl FnOnce(&str) -> Option<crate::usage::AccountUsageSnapshot>,
+) -> crate::tui::info_widget::UsageInfo {
+    let snapshot = remote_oauth_account_label(server_label, route_api_method).and_then(lookup);
+    remote_oauth_widget_usage(provider, snapshot.as_ref(), quota_rejected, output_tps)
+}
+
+pub(super) fn remote_oauth_widget_usage(
+    provider: crate::tui::info_widget::UsageProvider,
+    snapshot: Option<&crate::usage::AccountUsageSnapshot>,
+    quota_rejected: bool,
+    output_tps: Option<f32>,
+) -> crate::tui::info_widget::UsageInfo {
+    use crate::tui::info_widget::UsageInfo;
+    let Some(snapshot) = snapshot else {
+        return UsageInfo {
+            provider,
+            output_tps,
+            limit_reached: quota_rejected,
+            ..Default::default()
+        };
+    };
+    // Older daemons report one unattributed reset. Only use it for a single window.
+    let legacy_reset = (snapshot.five_hour_ratio.is_some() != snapshot.seven_day_ratio.is_some())
+        .then_some(snapshot.resets_at.as_ref())
+        .flatten();
+    UsageInfo {
+        provider,
+        account_hint: snapshot
+            .email
+            .as_deref()
+            .map(crate::tui::app::helpers::mask_email),
+        primary_limit_label: snapshot.five_hour_ratio.and(snapshot.primary_label.clone()),
+        five_hour: snapshot.five_hour_ratio.unwrap_or(0.0),
+        five_hour_resets_at: snapshot
+            .five_hour_ratio
+            .and(snapshot.five_hour_resets_at.as_ref().or(legacy_reset))
+            .cloned(),
+        secondary_limit_label: snapshot
+            .seven_day_ratio
+            .and(snapshot.secondary_label.clone()),
+        seven_day: snapshot.seven_day_ratio.unwrap_or(0.0),
+        seven_day_resets_at: snapshot
+            .seven_day_ratio
+            .and(snapshot.seven_day_resets_at.as_ref().or(legacy_reset))
+            .cloned(),
+        output_tps,
+        limit_reached: quota_rejected,
+        available: snapshot.error.is_none()
+            && (snapshot.five_hour_ratio.is_some() || snapshot.seven_day_ratio.is_some()),
+        ..Default::default()
+    }
+}
+
 impl App {
-    pub(super) fn widget_usage_info_inner(
+    /// Masked email of the OAuth account this session's requests use. Comes
+    /// from the session's own credential, never the global active login.
+    fn widget_account_hint(&self, provider: WidgetProviderKind) -> Option<String> {
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        let email = if self.is_remote {
+            self.remote_provider_oauth_email
+                .as_ref()
+                .map(|email| email.as_str().to_string())
+        } else if provider == WidgetProviderKind::OpenAI {
+            // Same lookup the local OpenAI usage path already performs.
+            self.openai_widget_account_email()
+        } else {
+            None
+        };
+        email
+            .filter(|email| !email.trim().is_empty())
+            .map(|email| crate::tui::app::helpers::mask_email(&email))
+    }
+
+    pub(super) fn widget_usage_info(
+        &self,
+        route: WidgetRouteInfo,
+        auth_method: crate::tui::info_widget::AuthMethod,
+    ) -> Option<crate::tui::info_widget::UsageInfo> {
+        let mut info = self.widget_usage_info_inner(route, auth_method)?;
+        if self.is_remote && !self.is_replay && !info.available && !info.limit_reached {
+            use crate::tui::info_widget::UsageProvider;
+            let provider = match info.provider {
+                UsageProvider::OpenAI => Some("openai"),
+                UsageProvider::Anthropic => Some("claude"),
+                _ => None,
+            };
+            if let Some(provider) = provider
+                && let Some(label) = remote_oauth_account_label(
+                    self.remote_provider_oauth_account_label.as_deref(),
+                    self.session.route_api_method.as_deref(),
+                )
+                && let Some(snapshot) = crate::tui::ui::header::startup_limits::for_overview(
+                    provider,
+                    label,
+                    self.remote_provider_oauth_email
+                        .as_ref()
+                        .map(|email| email.as_str()),
+                )
+            {
+                info = remote_oauth_widget_usage(
+                    info.provider,
+                    Some(&snapshot),
+                    false,
+                    info.output_tps,
+                );
+                info.account_hint = Some("cached".into());
+                return Some(info);
+            }
+        }
+        if matches!(
+            info.provider,
+            crate::tui::info_widget::UsageProvider::OpenAI
+                | crate::tui::info_widget::UsageProvider::Anthropic
+        ) && let Some(hint) = self.widget_account_hint(route.provider)
+        {
+            info.account_hint = Some(hint);
+        }
+        Some(info)
+    }
+
+    fn widget_usage_info_inner(
         &self,
         route: WidgetRouteInfo,
         auth_method: crate::tui::info_widget::AuthMethod,
@@ -51,6 +178,34 @@ impl App {
             available: true,
             account_hint: None,
         };
+
+        // A serverless wrapper can fail over without changing the local active
+        // login. Resolve usage only for its served (or explicitly pinned) label.
+        if !route.is_remote && self.provider.name() == "serverless" {
+            use crate::tui::info_widget::{AuthMethod, UsageProvider};
+            use crate::usage::MultiAccountProviderKind;
+            let (provider, kind) = match auth_method {
+                AuthMethod::AnthropicOAuth => (
+                    UsageProvider::Anthropic,
+                    MultiAccountProviderKind::Anthropic,
+                ),
+                AuthMethod::OpenAIOAuth => {
+                    (UsageProvider::OpenAI, MultiAccountProviderKind::OpenAI)
+                }
+                AuthMethod::AnthropicApiKey | AuthMethod::OpenAIApiKey => {
+                    return Some(cost_based_usage());
+                }
+                _ => return None,
+            };
+            return Some(remote_oauth_widget_usage_for_route(
+                provider,
+                None,
+                self.provider.serving_oauth_account_label().as_deref(),
+                provider == UsageProvider::OpenAI && self.usage_reset.openai_quota_rejected,
+                output_tps,
+                |label| crate::usage::cached_account_usage_status_snapshot(kind, label),
+            ));
+        }
 
         match route.provider {
             WidgetProviderKind::Copilot => Some(crate::tui::info_widget::UsageInfo {

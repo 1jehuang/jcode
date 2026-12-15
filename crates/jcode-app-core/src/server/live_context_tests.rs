@@ -46,7 +46,7 @@ async fn silent_stall_and_await_wakes_publish_idle_and_queued_context_entries() 
             crate::config::Config::invalidate_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let mut agent = Agent::new(Arc::new(WakeProvider), Registry::empty());
@@ -112,6 +112,7 @@ async fn silent_stall_and_await_wakes_publish_idle_and_queued_context_entries() 
                 event.notification
             } else {
                 let event = crate::bus::BackgroundTaskStalled {
+                    elapsed_review: false,
                     task_id: "quiet-task".into(),
                     tool_name: "bash".into(),
                     display_name: None,

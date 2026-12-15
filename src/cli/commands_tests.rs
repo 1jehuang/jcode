@@ -11,33 +11,16 @@ use std::sync::Arc;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-#[test]
-fn run_auto_poke_default_skips_quality_reviews_but_keeps_unfinished_work() {
-    let mut spiked = test_todo(
-        "a",
-        "completed",
-        "high",
-        Some(ConfidenceState::Speculative),
-        Some(ConfidenceState::Verified),
-    );
-    spiked.confidence_history = vec![ConfidenceState::Speculative, ConfidenceState::Verified];
-    for todo in [spiked, test_todo("b", "completed", "high", None, None)] {
-        assert!(
-            build_run_auto_poke_follow_up_from_todos(
-                false,
-                &[todo],
-                false,
-                Some("stale digest".into())
-            )
-            .is_none()
-        );
+fn run_delivery_goal(group: &str) -> crate::todo::TodoGoal {
+    crate::todo::TodoGoal {
+        group: Some(group.into()),
+        delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+        ..Default::default()
     }
-    let open = test_todo("open", "pending", "high", None, None);
-    assert!(matches!(
-        build_run_auto_poke_follow_up_from_todos(false, &[open], false, None),
-        Some(RunAutoPokeFollowUp::Incomplete { .. })
-    ));
 }
+
+#[path = "commands/tests/delivery_followup.rs"]
+mod delivery_followup;
 
 #[test]
 fn run_report_names_local_profile_instead_of_openrouter_slot() {
@@ -131,7 +114,7 @@ fn configured_auth_test_targets_only_include_configured_supported_providers() {
     // from `OPENROUTER_API_KEY` (or `openrouter.env`). Setting it here is what
     // makes the expectation below independent of whoever runs the test having
     // a key exported.
-    let saved_openrouter_key = std::env::var("OPENROUTER_API_KEY").ok();
+    let saved_openrouter_key = jcode_env::var("OPENROUTER_API_KEY").ok();
     crate::env::set_var("OPENROUTER_API_KEY", "test-key");
 
     let status = AuthStatus {
@@ -842,7 +825,7 @@ fn run_auto_poke_prefers_incomplete_todos_over_the_gate_digest() {
 #[test]
 fn open_todos_do_not_consume_the_pending_gate_digest() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "run-gate-digest-open-todos";
@@ -917,7 +900,7 @@ fn open_todos_do_not_consume_the_pending_gate_digest() {
 #[test]
 fn take_run_gate_digest_consumes_the_log_and_respects_delivery() {
     let _guard = crate::storage::lock_test_env();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     let dir = tempfile::TempDir::new().expect("tempdir");
     crate::env::set_var("JCODE_HOME", dir.path());
     let session = "run-gate-digest";
@@ -1318,6 +1301,15 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
 
 #[tokio::test]
 async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
+    check_followup_dispatch_all_modes(false).await;
+}
+
+#[tokio::test]
+async fn run_delivery_pokes_once_for_goal_without_items_in_all_output_modes() {
+    check_followup_dispatch_all_modes(true).await;
+}
+
+async fn check_followup_dispatch_all_modes(goal_only: bool) {
     let _guard = crate::storage::lock_test_env();
     let _saved = SavedEnv::capture(&[
         "JCODE_HOME",
@@ -1334,18 +1326,22 @@ async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
             let provider: Arc<dyn Provider> = Arc::new(TestProvider);
             let registry = Registry::new(provider.clone()).await;
             let mut agent = crate::agent::Agent::new(provider.clone(), registry);
-            crate::todo::save_todos(
-                agent.session_id(),
-                &[test_todo("open", "pending", "high", None, None)],
-            )
-            .unwrap();
+            if goal_only {
+                crate::todo::save_goals(agent.session_id(), &[run_delivery_goal("ship")]).unwrap();
+            } else {
+                crate::todo::save_todos(
+                    agent.session_id(),
+                    &[test_todo("open", "pending", "high", None, None)],
+                )
+                .unwrap();
+            }
             // Exercise the actual CLI output dispatcher, not only the local
             // loop helpers. Daemon-owned continuation must not accidentally
             // disable this standalone Agent's follow-ups in any output mode.
             run_single_message_with_agent(
                 &mut agent,
                 provider,
-                "go",
+                "go".into(),
                 mode == "capture",
                 mode == "ndjson",
             )
@@ -1367,102 +1363,19 @@ async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
                 .count();
             assert_eq!(
                 followups,
-                if enabled { 3 } else { 0 },
-                "{mode}, enabled={enabled}"
+                match (enabled, goal_only) {
+                    (false, _) => 0,
+                    (true, true) => 1,
+                    (true, false) => 3,
+                },
+                "{mode}, enabled={enabled}, goal_only={goal_only}"
             );
         }
     }
 }
 
-#[tokio::test]
-async fn run_dependency_resumes_same_session_in_all_output_modes() {
-    let _guard = crate::storage::lock_test_env();
-    let _saved = SavedEnv::capture(&[
-        "JCODE_HOME",
-        "JCODE_RUN_AUTO_POKE",
-        "JCODE_RUN_AUTO_POKE_MAX_TURNS",
-    ]);
-    let temp = tempfile::tempdir().unwrap();
-    crate::env::set_var("JCODE_HOME", temp.path());
-    crate::env::set_var("JCODE_RUN_AUTO_POKE", "1");
-    crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "2");
-    for (mode, json, ndjson) in [
-        ("plain", false, false),
-        ("capture", true, false),
-        ("ndjson", false, true),
-    ] {
-        let provider: Arc<dyn Provider> = Arc::new(TestProvider);
-        let registry = Registry::new(provider.clone()).await;
-        let mut agent = crate::agent::Agent::new(provider.clone(), registry);
-        let session_id = agent.session_id().to_string();
-        let (finish, wait) = tokio::sync::oneshot::channel();
-        let task = crate::background::global()
-            .spawn_with_notify("test", None, &session_id, true, true, |path| async move {
-                let _ = wait.await;
-                tokio::fs::write(path, "CLI completion output sentinel").await?;
-                Ok(crate::background::TaskResult::completed(Some(0)))
-            })
-            .await;
-        crate::todo::save_todos(&session_id, &[dependency_todo("waiting", &[&task.task_id])])
-            .unwrap();
-        {
-            let mut run = std::pin::pin!(run_single_message_with_agent(
-                &mut agent, provider, "go", json, ndjson
-            ));
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                loop {
-                    tokio::select! {
-                        result = &mut run => panic!("{mode} finished before dependency completion: {result:?}"),
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
-                    }
-                    if !crate::background::global()
-                        .status(&task.task_id)
-                        .await
-                        .unwrap()
-                        .wake
-                    {
-                        break;
-                    }
-                }
-            })
-            .await
-            .expect("CLI must take continuation ownership while dependency is running");
-            finish.send(()).unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(5), &mut run)
-                .await
-                .unwrap()
-                .unwrap();
-        }
-        let session = crate::session::Session::load(&session_id).unwrap();
-        let inputs: Vec<_> = session
-            .messages
-            .iter()
-            .filter(|message| message.role == crate::message::Role::User)
-            .flat_map(|message| message.content.iter())
-            .filter_map(|block| match block {
-                crate::message::ContentBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        // Session/runtime context may also be persisted as user-role content.
-        // Count our continuations, not those unrelated injected reminders.
-        let completions: Vec<_> = inputs
-            .iter()
-            .filter(|text| text.contains("[auto] Background dependency"))
-            .collect();
-        assert_eq!(completions.len(), 1, "{mode} must resume exactly once");
-        assert!(
-            completions[0].contains("CLI completion output sentinel"),
-            "{mode}"
-        );
-        assert!(
-            !inputs
-                .iter()
-                .any(|text| crate::todo::is_auto_poke_message(text)),
-            "{mode} must not spend an incomplete retry or completion gate on the wait"
-        );
-    }
-}
+#[path = "commands/tests/run_output_modes.rs"]
+mod run_output_modes;
 
 #[tokio::test]
 async fn one_shot_output_modes_close_sessions_and_clear_active_pid_markers() {
@@ -1489,7 +1402,7 @@ async fn one_shot_output_modes_close_sessions_and_clear_active_pid_markers() {
         run_single_message_with_agent(
             &mut agent,
             provider,
-            "Return the test response.",
+            "Return the test response.".into(),
             emit_json,
             emit_ndjson,
         )
@@ -1549,7 +1462,7 @@ async fn resumed_one_shot_closes_the_restored_session() {
     run_single_message_with_agent(
         &mut resumed,
         provider,
-        "Finish the resumed one-shot session.",
+        "Finish the resumed one-shot session.".into(),
         true,
         false,
     )
@@ -1594,7 +1507,7 @@ async fn one_shot_cleanup_preserves_the_original_command_error() {
         let error = match run_single_message_with_agent(
             &mut agent,
             provider,
-            "Fail this run.",
+            "Fail this run.".into(),
             emit_json,
             emit_ndjson,
         )
@@ -1635,7 +1548,7 @@ impl SavedEnv {
         Self {
             vars: keys
                 .iter()
-                .map(|key| (key.to_string(), std::env::var(key).ok()))
+                .map(|key| (key.to_string(), jcode_env::var(key).ok()))
                 .collect(),
         }
     }
@@ -1657,6 +1570,10 @@ struct TestProvider;
 
 #[async_trait]
 impl Provider for TestProvider {
+    fn supports_video_input(&self) -> bool {
+        true
+    }
+
     async fn complete(
         &self,
         _messages: &[Message],

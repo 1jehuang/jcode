@@ -1,6 +1,9 @@
 use super::*;
 use anyhow::{Result, anyhow};
 
+#[path = "initial_context.rs"]
+mod initial_context;
+
 #[test]
 fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist() {
     let mut session = Session::create_with_id(
@@ -21,6 +24,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             output_tokens: 10,
             cache_read_input_tokens: None,
             cache_creation_input_tokens: None,
+            request_elapsed_ms: None,
         }),
     );
     session.add_message_ext(
@@ -36,6 +40,7 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
             output_tokens: 20,
             cache_read_input_tokens: Some(150),
             cache_creation_input_tokens: Some(25),
+            request_elapsed_ms: None,
         }),
     );
 
@@ -46,208 +51,6 @@ fn token_usage_totals_counts_cache_reported_inputs_only_when_cache_fields_exist(
     assert_eq!(totals.cache_reported_input_tokens, 200);
     assert_eq!(totals.cache_read_input_tokens, 150);
     assert_eq!(totals.cache_creation_input_tokens, 25);
-}
-
-#[test]
-fn initial_session_context_is_persisted_once_and_not_overwritten() {
-    let mut session = Session::create_with_id(
-        "session_context_test".to_string(),
-        None,
-        Some("Session context".to_string()),
-    );
-
-    assert!(session.ensure_initial_session_context_message());
-    assert_eq!(session.messages.len(), 1);
-    let first = session.messages[0].content_preview();
-    assert!(first.contains("# Session Context"));
-    assert!(first.contains("OS:"));
-    assert_eq!(
-        session.messages[0].display_role,
-        Some(StoredDisplayRole::System)
-    );
-
-    assert!(!session.ensure_initial_session_context_message());
-    assert_eq!(session.messages.len(), 1);
-
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::Text {
-            text: "hello".to_string(),
-            cache_control: None,
-        }],
-    );
-    assert!(!session.ensure_initial_session_context_message());
-    assert_eq!(session.messages.len(), 2);
-}
-
-#[test]
-#[allow(clippy::redundant_closure_call)]
-fn initial_session_context_preserves_explicitly_bound_cwd_when_inserted() -> Result<()> {
-    let _env_lock = lock_env();
-    let original_cwd = std::env::current_dir().map_err(|e| anyhow!(e))?;
-    let first_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-first-")
-        .tempdir()
-        .map_err(|e| anyhow!(e))?;
-    let second_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-second-")
-        .tempdir()
-        .map_err(|e| anyhow!(e))?;
-
-    std::env::set_current_dir(first_dir.path()).map_err(|e| anyhow!(e))?;
-    let mut session = Session::create_with_id(
-        "session_context_cwd_refresh_test".to_string(),
-        None,
-        Some("Session context cwd refresh".to_string()),
-    );
-    assert_eq!(
-        session.working_dir.as_deref(),
-        Some(first_dir.path().to_str().unwrap())
-    );
-
-    std::env::set_current_dir(second_dir.path()).map_err(|e| anyhow!(e))?;
-    let result: std::result::Result<(), anyhow::Error> = (|| {
-        assert!(session.ensure_initial_session_context_message());
-        let first = session.messages[0].content_preview();
-        assert!(
-            first.contains(&format!(
-                "Working directory: {}",
-                first_dir.path().display()
-            )),
-            "session context should preserve the bound cwd, got: {first}"
-        );
-        assert_eq!(
-            session.working_dir.as_deref(),
-            Some(first_dir.path().to_str().unwrap())
-        );
-        Ok(())
-    })();
-    std::env::set_current_dir(original_cwd).map_err(|e| anyhow!(e))?;
-    result?;
-
-    Ok(())
-}
-
-#[test]
-#[allow(clippy::redundant_closure_call)]
-fn initial_session_context_can_refresh_before_real_conversation() -> Result<()> {
-    let _env_lock = lock_env();
-    let original_cwd = std::env::current_dir().map_err(|e| anyhow!(e))?;
-    let first_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-stale-")
-        .tempdir()
-        .map_err(|e| anyhow!(e))?;
-    let second_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-real-")
-        .tempdir()
-        .map_err(|e| anyhow!(e))?;
-
-    std::env::set_current_dir(first_dir.path()).map_err(|e| anyhow!(e))?;
-    let result: std::result::Result<(), anyhow::Error> = (|| {
-        let mut session = Session::create_with_id(
-            "session_context_remote_cwd_refresh_test".to_string(),
-            None,
-            Some("Remote cwd refresh".to_string()),
-        );
-        assert!(session.ensure_initial_session_context_message());
-        assert!(session.messages[0].content_preview().contains(&format!(
-            "Working directory: {}",
-            first_dir.path().display()
-        )));
-
-        session.working_dir = Some(second_dir.path().display().to_string());
-        assert!(session.refresh_initial_session_context_message());
-        let refreshed = session.messages[0].content_preview();
-        assert!(
-            refreshed.contains(&format!(
-                "Working directory: {}",
-                second_dir.path().display()
-            )),
-            "session context should refresh to subscribed cwd, got: {refreshed}"
-        );
-        assert!(!refreshed.contains(&format!(
-            "Working directory: {}",
-            first_dir.path().display()
-        )));
-        Ok(())
-    })();
-    std::env::set_current_dir(original_cwd).map_err(|e| anyhow!(e))?;
-    result?;
-
-    Ok(())
-}
-
-#[test]
-#[allow(clippy::redundant_closure_call)]
-fn initial_session_context_does_not_refresh_after_real_conversation() -> Result<()> {
-    let _env_lock = lock_env();
-    let original_cwd = std::env::current_dir().map_err(|e| anyhow!(e))?;
-    let first_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-original-")
-        .tempdir()
-        .map_err(|e| anyhow!(e))?;
-    let second_dir = tempfile::Builder::new()
-        .prefix("jcode-session-context-late-")
-        .tempdir()
-        .map_err(|e| anyhow!(e))?;
-
-    std::env::set_current_dir(first_dir.path()).map_err(|e| anyhow!(e))?;
-    let result: std::result::Result<(), anyhow::Error> = (|| {
-        let mut session = Session::create_with_id(
-            "session_context_late_cwd_refresh_test".to_string(),
-            None,
-            Some("Late cwd refresh".to_string()),
-        );
-        assert!(session.ensure_initial_session_context_message());
-        session.add_message(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: "hello".to_string(),
-                cache_control: None,
-            }],
-        );
-
-        session.working_dir = Some(second_dir.path().display().to_string());
-        assert!(!session.refresh_initial_session_context_message());
-        let original = session.messages[0].content_preview();
-        assert!(original.contains(&format!(
-            "Working directory: {}",
-            first_dir.path().display()
-        )));
-        assert!(!original.contains(&format!(
-            "Working directory: {}",
-            second_dir.path().display()
-        )));
-        Ok(())
-    })();
-    std::env::set_current_dir(original_cwd).map_err(|e| anyhow!(e))?;
-    result?;
-
-    Ok(())
-}
-
-#[test]
-fn existing_non_empty_session_does_not_get_retroactive_session_context() {
-    let mut session = Session::create_with_id(
-        "session_context_existing_test".to_string(),
-        None,
-        Some("Existing".to_string()),
-    );
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::Text {
-            text: "already started".to_string(),
-            cache_control: None,
-        }],
-    );
-
-    assert!(!session.ensure_initial_session_context_message());
-    assert_eq!(session.messages.len(), 1);
-    assert!(
-        !session.messages[0]
-            .content_preview()
-            .contains("# Session Context")
-    );
 }
 
 #[test]
@@ -522,6 +325,56 @@ fn untouched_session_is_not_persisted_until_real_conversation_starts() -> Result
     );
     session.save()?;
     assert!(session_path(id)?.exists());
+    Ok(())
+}
+
+#[test]
+fn save_fork_inherits_independent_todo_state() -> Result<()> {
+    use crate::todo::*;
+    let _env_lock = lock_env();
+    let temp_home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let parent = Session::create(None, None);
+    let item = TodoItem {
+        content: "Finish verification".into(),
+        status: "in_progress".into(),
+        waiting_on: vec!["parent-task".into()],
+        assigned_to: Some("parent-worker".into()),
+        ..Default::default()
+    };
+    save_todos(&parent.id, std::slice::from_ref(&item))?;
+    save_plan(
+        &parent.id,
+        &TodoPlan {
+            title: Some("Verify".into()),
+            ..Default::default()
+        },
+    )?;
+    save_goals(
+        &parent.id,
+        &[TodoGoal {
+            group: Some("checks".into()),
+            ..Default::default()
+        }],
+    )?;
+    update_todo_review_cycle(&parent.id, &[], std::slice::from_ref(&item))?;
+    let mut child = Session::create(Some(parent.id.clone()), None);
+    child.save_fork(&parent.id, parent.display_name())?;
+    for ((_, source), (_, dest)) in fork_sidecars(&parent.id)?
+        .into_iter()
+        .zip(fork_sidecars(&child.id)?)
+    {
+        if source.exists() {
+            assert_eq!(std::fs::read(source)?, std::fs::read(dest)?);
+        }
+    }
+    let todos = load_todos(&child.id)?;
+    assert_eq!(todos[0].content, item.content);
+    assert_eq!(todos[0].status, item.status);
+    assert!(todos[0].waiting_on.is_empty());
+    assert!(todos[0].assigned_to.is_none());
+    save_todos(&child.id, &[])?;
+    assert_eq!(load_todos(&parent.id)?[0].waiting_on, item.waiting_on);
     Ok(())
 }
 
@@ -1257,177 +1110,8 @@ fn test_corrupt_journal_heals_via_checkpoint_on_next_save() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn test_redacted_for_export_redacts_tool_result_and_tool_input() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redact_persist_test".to_string(),
-        None,
-        Some("redaction test".to_string()),
-    );
-
-    session.add_message(
-        Role::User,
-        vec![ContentBlock::ToolResult {
-            tool_use_id: "tool_1".to_string(),
-            content: "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
-            is_error: None,
-        }],
-    );
-
-    session.add_message(
-        Role::Assistant,
-        vec![ContentBlock::ToolUse {
-            id: "tool_2".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({
-                "command": "echo ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
-                "api_key": "short-secret-value",
-                "source": "fn add(a: i32, b: i32) -> i32 { a + b }"
-            }),
-            thought_signature: None,
-        }],
-    );
-
-    let persisted = session.redacted_for_export();
-
-    let first_content = &persisted.messages[0].content[0];
-    let ContentBlock::ToolResult { content, .. } = first_content else {
-        return Err(anyhow!("expected tool result block"));
-    };
-    assert!(content.contains("OPENROUTER_API_KEY=[REDACTED_SECRET]"));
-    assert!(!content.contains("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789"));
-
-    let second_content = &persisted.messages[1].content[0];
-    let ContentBlock::ToolUse { input, .. } = second_content else {
-        return Err(anyhow!("expected tool use block"));
-    };
-    let input_str = input.to_string();
-    assert!(input_str.contains("[REDACTED_SECRET]"));
-    assert!(!input_str.contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"));
-    assert!(!input_str.contains("short-secret-value"));
-    assert!(input_str.contains("fn add(a: i32, b: i32)"));
-    Ok(())
-}
-
-#[test]
-fn test_redacted_for_export_redacts_provider_native_items_only_in_copy() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redact_native_test".to_string(),
-        None,
-        Some("redaction test".to_string()),
-    );
-    let item = serde_json::json!({
-        "type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search",
-        "input": {"query": "why does ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123 fail"}
-    });
-    session.add_message(
-        Role::Assistant,
-        vec![ContentBlock::ProviderNative {
-            provider: "anthropic".to_string(),
-            item: item.clone(),
-        }],
-    );
-
-    let persisted = session.redacted_for_export();
-    let ContentBlock::ProviderNative { item: exported, .. } = &persisted.messages[0].content[0]
-    else {
-        return Err(anyhow!("expected provider-native block"));
-    };
-    assert!(
-        !exported
-            .to_string()
-            .contains("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123")
-    );
-    // The live session keeps the item verbatim for replay.
-    let ContentBlock::ProviderNative { item: stored, .. } = &session.messages[0].content[0] else {
-        return Err(anyhow!("expected provider-native block"));
-    };
-    assert_eq!(stored, &item);
-    Ok(())
-}
-
-#[test]
-fn test_redacted_for_export_redacts_replay_events() -> Result<()> {
-    let mut session = Session::create_with_id(
-        "session_redacted_replay_events_test".to_string(),
-        None,
-        Some("redacted replay events".to_string()),
-    );
-
-    session.record_replay_display_message(
-        "swarm",
-        Some("DM from fox".to_string()),
-        "OPENROUTER_API_KEY=sk-or-v1-secret-value",
-    );
-    session.record_swarm_status_event(vec![crate::protocol::SwarmMemberStatus {
-        session_id: "session_fox".to_string(),
-        friendly_name: Some("fox".to_string()),
-        status: "running".to_string(),
-        detail: Some("ANTHROPIC_API_KEY=sk-ant-secret-value".to_string()),
-        role: Some("agent".to_string()),
-        is_headless: None,
-        live_attachments: None,
-        status_age_secs: None,
-        output_tail: None,
-        report_back_to_session_id: None,
-        todo_progress: None,
-        todo_items: Vec::new(),
-        task_label: None,
-        runtime: crate::protocol::SwarmMemberRuntime::default(),
-    }]);
-    session.record_swarm_plan_event(
-        "swarm_test".to_string(),
-        1,
-        vec![crate::plan::PlanItem {
-            content: "OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789".to_string(),
-            status: "pending".to_string(),
-            priority: "high".to_string(),
-            id: "task-1".to_string(),
-            subsystem: None,
-            file_scope: Vec::new(),
-            blocked_by: vec![],
-            assigned_to: None,
-        }],
-        vec![],
-        Some("ANTHROPIC_API_KEY=sk-ant-secret-value".to_string()),
-    );
-
-    let redacted = session.redacted_for_export();
-    assert_eq!(redacted.replay_events.len(), 3);
-
-    let StoredReplayEventKind::DisplayMessage { content, .. } = &redacted.replay_events[0].kind
-    else {
-        return Err(anyhow!("expected display message replay event"));
-    };
-    assert!(content.contains("OPENROUTER_API_KEY=[REDACTED_SECRET]"));
-    assert!(!content.contains("sk-or-v1-secret-value"));
-
-    let StoredReplayEventKind::SwarmStatus { members } = &redacted.replay_events[1].kind else {
-        return Err(anyhow!("expected swarm status replay event"));
-    };
-    let detail = members[0].detail.as_deref().unwrap_or_default();
-    assert!(detail.contains("ANTHROPIC_API_KEY=[REDACTED_SECRET]"));
-    assert!(!detail.contains("sk-ant-secret-value"));
-
-    let StoredReplayEventKind::SwarmPlan { items, reason, .. } = &redacted.replay_events[2].kind
-    else {
-        return Err(anyhow!("expected swarm plan replay event"));
-    };
-    assert!(
-        items[0]
-            .content
-            .contains("OPENROUTER_API_KEY=[REDACTED_SECRET]")
-    );
-    assert!(
-        !items[0]
-            .content
-            .contains("sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789")
-    );
-    let reason = reason.as_deref().unwrap_or_default();
-    assert!(reason.contains("ANTHROPIC_API_KEY=[REDACTED_SECRET]"));
-    assert!(!reason.contains("sk-ant-secret-value"));
-    Ok(())
-}
+#[path = "export_redaction.rs"]
+mod export_redaction;
 
 #[test]
 fn test_summarize_tool_calls_includes_tool_only_assistant_messages() {
@@ -2388,7 +2072,7 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
     {
         let _streaming = StreamingGuard::new("session_power");
 
-        let output = std::process::Command::new("pmset")
+        let output = jcode_env::command("pmset")
             .args(["-g", "assertions"])
             .output()
             .expect("pmset -g assertions should run on macOS");
@@ -2400,7 +2084,7 @@ fn streaming_guard_creates_visible_macos_sleep_assertion() {
         );
     }
 
-    let output = std::process::Command::new("pmset")
+    let output = jcode_env::command("pmset")
         .args(["-g", "assertions"])
         .output()
         .expect("pmset -g assertions should run on macOS");
@@ -2723,6 +2407,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             output_tokens: 100,
             cache_read_input_tokens: Some(6_000),
             cache_creation_input_tokens: Some(2_000),
+            request_elapsed_ms: Some(1_234),
         },
         // Anthropic uncached input: read and write are disjoint.
         StoredTokenUsage {
@@ -2731,11 +2416,13 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
             output_tokens: 100,
             cache_read_input_tokens: Some(7_000),
             cache_creation_input_tokens: Some(2_000),
+            request_elapsed_ms: Some(1_234),
         },
     ] {
         let json = serde_json::to_string(&usage).unwrap();
         let restored: StoredTokenUsage = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.prompt_tokens, Some(10_000));
+        assert_eq!(restored.request_elapsed_ms, Some(1_234));
         session.add_message_ext(Role::Assistant, vec![], None, Some(restored));
     }
     let totals = session.token_usage_totals();
@@ -2745,6 +2432,7 @@ fn cache_prompt_totals_preserve_mixed_provider_accounting_and_legacy_unknown() {
     assert_eq!(totals.cache_creation_input_tokens, 4_000);
     let legacy: StoredTokenUsage = serde_json::from_str(r#"{"input_tokens":10000,"output_tokens":100,"cache_read_input_tokens":6000,"cache_creation_input_tokens":2000}"#).unwrap();
     assert_eq!(legacy.prompt_tokens, None);
+    assert_eq!(legacy.request_elapsed_ms, None);
     session.add_message_ext(Role::Assistant, vec![], None, Some(legacy));
     assert_eq!(session.token_usage_totals().cache_prompt_tokens, None);
     assert_eq!(session.token_usage_totals().cache_read_input_tokens, 19_000);
@@ -3013,6 +2701,20 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
     session.save()?;
     let path = storage_paths::session_path(session_id)?;
     let before = std::fs::read(&path)?;
+    // Selecting the very same account manually changes only its policy. It
+    // must still write a journal entry, and old sessions must default to exact.
+    for automatic in [false, true, false] {
+        session.allow_account_failover = automatic;
+        session.save()?;
+        for loaded in [
+            Session::load(session_id)?,
+            Session::load_startup_stub(session_id)?,
+            Session::load_for_remote_startup(session_id)?,
+        ] {
+            assert_eq!(loaded.allow_account_failover, automatic);
+            assert_eq!(loaded.route_api_method, session.route_api_method);
+        }
+    }
     for route in [Some("account:second"), Some("account:third"), None] {
         session.route_api_method = route.map(str::to_string);
         session.save()?;
@@ -3214,7 +2916,7 @@ fn legacy_journal_entries_with_inline_compaction_still_load() -> Result<()> {
 #[test]
 #[ignore]
 fn write_compaction_elision_compat_fixture() -> Result<()> {
-    let Some(home) = std::env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
+    let Some(home) = jcode_env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
         return Ok(());
     };
     let _env_lock = lock_env();
@@ -3247,7 +2949,7 @@ fn write_compaction_elision_compat_fixture() -> Result<()> {
 #[test]
 #[ignore]
 fn read_compaction_elision_compat_fixture() -> Result<()> {
-    let Some(home) = std::env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
+    let Some(home) = jcode_env::var_os("JCODE_COMPAT_FIXTURE_HOME") else {
         return Ok(());
     };
     let _env_lock = lock_env();
@@ -3273,3 +2975,45 @@ mod memory_profile;
 
 #[path = "cases_additional_tests.rs"]
 mod additional_test_session_exists_roundtrip;
+
+#[test]
+fn hosted_handoff_rebuilds_provider_history_before_first_append() -> Result<()> {
+    let mut session = Session::create_with_id("handoff".into(), None, None);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "Read the file".into(),
+            cache_control: None,
+        }],
+    );
+    session.add_message(
+        Role::Assistant,
+        vec![ContentBlock::ToolUse {
+            id: "call_1".into(),
+            name: "read".into(),
+            input: serde_json::json!({"file_path": "README.md"}),
+            thought_signature: None,
+        }],
+    );
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "call_1".into(),
+            content: "Hello".into(),
+            is_error: None,
+        }],
+    );
+
+    // Gateway handoff resumes directly from JSON, without a disk load or new user message.
+    let mut resumed: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;
+    assert_eq!(resumed.provider_messages().len(), 3);
+    assert_eq!(
+        serde_json::to_value(resumed.provider_messages())?,
+        serde_json::to_value(session.messages_for_provider_uncached())?
+    );
+    assert_eq!(
+        resumed.provider_message_prefix_hashes(),
+        session.provider_message_prefix_hashes()
+    );
+    Ok(())
+}

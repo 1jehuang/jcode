@@ -1,5 +1,6 @@
 use super::response_recovery::MalformedToolCallInfo;
 use super::streaming::StreamUsageRecorder;
+use super::turn_streaming_mpsc::NetworkRecoveryAction;
 use super::*;
 use crate::{terminal_eprintln as eprintln, terminal_print as print, terminal_println as println};
 
@@ -9,9 +10,23 @@ mod provider_prewarm;
 #[path = "turn_loop_policy.rs"]
 mod turn_loop_policy;
 
+#[path = "turn_network_recovery_blocking.rs"]
+mod turn_network_recovery_blocking;
+
 impl Agent {
-    /// Run turns until no more tool calls
+    #[cfg(test)]
     pub(super) async fn run_turn(&mut self, print_output: bool) -> Result<String> {
+        self.run_turn_observed(&self.claim_server_turn()?, print_output, None)
+            .await
+    }
+
+    /// Run turns until no more tool calls.
+    pub(super) async fn run_turn_observed(
+        &mut self,
+        lease: &TurnLease,
+        print_output: bool,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.ensure_session_lease()?;
@@ -28,6 +43,7 @@ impl Agent {
             self.graceful_shutdown.clone(),
         );
         let mut final_text = String::new();
+        let mut preview_shown = false;
         let trace = trace_enabled();
         let mut context_limit_retries = 0u32;
         let mut incomplete_continuations = 0u32;
@@ -38,8 +54,11 @@ impl Agent {
         let mut turn_tool_calls = 0usize;
         let mut todo_nudge_sent = false;
         let mut consecutive_malformed_tool_rounds = 0u32;
+        let mut receipts = super::streaming::ToolReceipts::default();
+        let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
-        loop {
+        'turn_loop: loop {
+            self.ensure_creation_policy_provider()?;
             // Do not start another provider request once a cancel has been
             // observed; the loop is re-entered by several recovery paths
             // (issue #732, regression of #428).
@@ -60,41 +79,60 @@ impl Agent {
                     repaired
                 ));
             }
-            // Start provider transport setup before deriving and potentially
-            // compacting the request history. This is the first point where the
-            // stable request settings are available.
-            let mut tools = self.tool_definitions().await;
-            let mut split_prompt = self.build_system_prompt_split(None);
-            self.provider
-                .prewarm(&tools, &split_prompt.static_part)
-                .await;
-            let (messages, compaction_event) = self.messages_for_provider();
-            if let Some(event) = compaction_event {
-                // Reset cache tracker and tool lock on compaction since the message history changes
-                self.cache_tracker.reset();
-                self.kv_cache_monitor.reset();
-                self.locked_tools = None;
-                if print_output {
-                    let tokens_str = event
-                        .pre_tokens
-                        .map(|t| format!(" ({} tokens)", t))
-                        .unwrap_or_default();
-                    crate::terminal_println!(
-                        "📦 Context compacted ({}){}",
-                        event.trigger,
-                        tokens_str
-                    );
+            self.bind_provider_workspace();
+            let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
+                (
+                    Vec::new(),
+                    self.native_agent_system_prompt(),
+                    self.native_agent_messages(),
+                )
+            } else {
+                // Start provider transport setup before deriving and potentially
+                // compacting the request history. This is the first point where the
+                // stable request settings are available.
+                let mut tools = self.tool_definitions().await;
+                let mut split_prompt = self.build_system_prompt_split(None);
+                self.provider
+                    .prewarm(&tools, &split_prompt.static_part)
+                    .await;
+                let (messages, compaction_event) = self.messages_for_provider();
+                if let Some(event) = compaction_event {
+                    // Reset cache tracker and tool lock on compaction since the message history changes
+                    self.cache_tracker.reset();
+                    self.kv_cache_monitor.reset();
+                    self.locked_tools = None;
+                    if print_output {
+                        let tokens_str = event
+                            .pre_tokens
+                            .map(|t| format!(" ({} tokens)", t))
+                            .unwrap_or_default();
+                        crate::terminal_println!(
+                            "📦 Context compacted ({}){}",
+                            event.trigger,
+                            tokens_str
+                        );
+                    }
+                    // Compaction clears the tool lock, so rebuild the foreground
+                    // request metadata rather than relying on the pre-compaction snapshot.
+                    tools = self.tool_definitions().await;
+                    split_prompt = self.build_system_prompt_split(None);
                 }
-                // Compaction clears the tool lock, so rebuild the foreground
-                // request metadata rather than relying on the pre-compaction snapshot.
-                tools = self.tool_definitions().await;
-                split_prompt = self.build_system_prompt_split(None);
-            }
 
+                (tools, split_prompt, messages)
+            };
+
+            if self.provider.owns_agent_loop() && messages.is_empty() {
+                break;
+            }
+            let messages =
+                crate::message::video::request_snapshot(messages, self.provider.as_ref())?;
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
-            let memory_pending =
-                self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None);
+            let memory_pending = if self.provider.owns_agent_loop() {
+                None
+            } else {
+                self.build_memory_prompt_nonblocking_shared(std::sync::Arc::clone(&messages), None)
+            };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
@@ -144,8 +182,7 @@ impl Agent {
             // shows the upgrade prompt instead of silently degrading.
             // Agents without memory (auth smoke tests, headless probes) leave
             // the notice for a user-facing session.
-            if let Some(notice) = self
-                .memory_enabled
+            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
             {
@@ -159,6 +196,9 @@ impl Agent {
                 tools.len()
             ));
             let api_start = Instant::now();
+            if let Some(status) = status {
+                status.request();
+            }
 
             // Publish status for TUI to show during Task execution
             Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
@@ -167,42 +207,63 @@ impl Agent {
                 model: Some(self.provider.model()),
             }));
 
-            let stamped = crate::config::config()
-                .features
-                .message_timestamps
-                .then(|| Message::with_timestamps(&messages_with_memory));
+            let stamped = (crate::config::config().features.message_timestamps
+                && !self.provider.owns_agent_loop())
+            .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             self.last_status_detail = None;
             self.provider.set_session_id(&self.session.id);
-            let completion = self
-                .provider
-                .complete_split(
+            self.provider
+                .set_soft_interrupt_queue(self.soft_interrupt_queue());
+            let completion = tokio::select! {
+                biased;
+                _ = self.graceful_shutdown.notified() => break 'turn_loop,
+                result = self.provider.complete_split(
                     send_messages,
                     &tools,
                     &split_prompt.static_part,
                     &split_prompt.dynamic_part,
                     self.provider_session_id.as_deref(),
-                )
-                .await;
+                ) => result,
+            };
             self.sync_bound_account_route();
             let mut stream = match completion {
                 Ok(stream) => stream,
+                Err(e) if self.provider.owns_agent_loop() => {
+                    self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                    return Err(e);
+                }
+                Err(e) if self.provider.handles_tools_internally() => {
+                    return Err(e.context(crate::network_retry::INFERENCE_NO_REPLAY));
+                }
                 Err(e) => {
-                    self.record_failed_account_route(&e.to_string());
-                    if self.try_auto_compact_after_context_limit(&e.to_string()) {
-                        context_limit_retries += 1;
-                        if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                            logging::warn(
-                                "Context-limit compaction retry limit reached; giving up",
-                            );
-                            return Err(anyhow::anyhow!(
-                                "Context limit exceeded after {} compaction retries",
-                                Self::MAX_CONTEXT_LIMIT_RETRIES
-                            ));
-                        }
-                        continue;
+                    let err_chain = crate::util::format_error_chain(&e);
+                    if self.try_auto_compact_after_context_limit(&err_chain) {
+                        self.record_failed_account_route(&err_chain);
+                        Self::count_compaction_retry(&mut context_limit_retries)?;
+                        continue 'turn_loop;
                     }
+                    if let Some(reason) =
+                        crate::network_retry::classify_network_interruption(e.as_ref())
+                    {
+                        match self
+                            .wait_for_network_recovery_blocking(
+                                &mut network_recovery,
+                                &reason,
+                                &err_chain,
+                                false,
+                                print_output,
+                                false,
+                            )
+                            .await
+                        {
+                            NetworkRecoveryAction::Retry => continue 'turn_loop,
+                            NetworkRecoveryAction::Cancelled => return Ok(final_text),
+                            NetworkRecoveryAction::GiveUp => {}
+                        }
+                    }
+                    self.record_failed_account_route(&err_chain);
                     return Err(e);
                 }
             };
@@ -214,9 +275,6 @@ impl Agent {
             drop(memory_pending);
             drop(messages);
             drop(split_prompt);
-
-            // Successful API call - reset retry counter
-            context_limit_retries = 0;
 
             logging::info(&format!(
                 "API stream opened in {:.2}s",
@@ -254,7 +312,6 @@ impl Agent {
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
             let mut reasoning_content = String::new();
             let mut reasoning_signature = String::new();
-            let mut openai_reasoning_items: Vec<ContentBlock> = Vec::new();
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
@@ -265,14 +322,30 @@ impl Agent {
             let mut openai_native_compaction: Option<(String, usize)> = None;
 
             let mut retry_after_compaction = false;
-            while let Some(event) = stream.next().await {
-                let event = match event {
+            let mut retry_after_network_recovery = false;
+            let mut executed_native_tool = false;
+            while let Some(event) = tokio::select! {
+                biased;
+                _ = self.graceful_shutdown.notified() => None,
+                event = stream.next() => event,
+            } {
+                let event = match self.prepare_stream_item(
+                    event,
+                    executed_native_tool || saw_message_end,
+                    &mut text_content,
+                    &mut tool_calls,
+                    &mut sdk_tool_results,
+                ) {
                     Ok(event) => event,
+                    Err(e) if self.provider.owns_agent_loop() => {
+                        self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                        return Err(e);
+                    }
                     Err(e) => {
-                        let err_str = e.to_string();
-                        self.record_failed_account_route(&err_str);
+                        let err_str = crate::util::format_error_chain(&e);
                         usage_recorder.finish();
                         if self.try_auto_compact_after_context_limit(&err_str) {
+                            self.record_failed_account_route(&err_str);
                             log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
                                 self,
@@ -287,19 +360,31 @@ impl Agent {
                                     ),
                                 ],
                             );
-                            context_limit_retries += 1;
-                            if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                                logging::warn(
-                                    "Context-limit compaction retry limit reached; giving up",
-                                );
-                                return Err(anyhow::anyhow!(
-                                    "Context limit exceeded after {} compaction retries",
-                                    Self::MAX_CONTEXT_LIMIT_RETRIES
-                                ));
-                            }
+                            Self::count_compaction_retry(&mut context_limit_retries)?;
                             retry_after_compaction = true;
                             break;
                         }
+                        if let Some(reason) = super::streaming::stream_interruption(&e) {
+                            match self
+                                .wait_for_network_recovery_blocking(
+                                    &mut network_recovery,
+                                    &reason,
+                                    &err_str,
+                                    false,
+                                    print_output,
+                                    !text_content.is_empty(),
+                                )
+                                .await
+                            {
+                                NetworkRecoveryAction::Retry => {
+                                    retry_after_network_recovery = true;
+                                    break;
+                                }
+                                NetworkRecoveryAction::Cancelled => return Ok(final_text),
+                                NetworkRecoveryAction::GiveUp => {}
+                            }
+                        }
+                        self.record_failed_account_route(&err_str);
                         log_agent_provider_stream_lifecycle(
                             logging::LogLevel::Error,
                             self,
@@ -311,6 +396,11 @@ impl Agent {
                     }
                 };
 
+                receipts.observe(&event, saw_message_end)?;
+                if let Some(status) = status {
+                    status.observe(&event);
+                }
+                executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
                     | StreamEvent::ToolUseEndFor { id } => Some(id.clone()),
@@ -366,11 +456,18 @@ impl Agent {
                         }
                     }
                     StreamEvent::ToolUseStart { id, name } => {
-                        if streaming_tools.contains_key(&id)
-                            || tool_calls.iter().any(|tool: &ToolCall| tool.id == id)
+                        if streaming_tools
+                            .get(&id)
+                            .is_some_and(|(tc, _)| tc.name == name)
                         {
                             continue;
                         }
+                        anyhow::ensure!(
+                            !streaming_tools.contains_key(&id)
+                                && !tool_calls.iter().any(|tool: &ToolCall| tool.id == id),
+                            "{}: duplicate tool ID",
+                            crate::network_retry::INFERENCE_NO_REPLAY
+                        );
                         if trace {
                             eprintln!("\n[trace] tool_use_start name={} id={}", name, id);
                         }
@@ -473,6 +570,11 @@ impl Agent {
                             );
                         }
                         sdk_tool_results.insert(tool_use_id, (content, is_error));
+                        self.checkpoint_receipts(
+                            &mut text_content,
+                            &mut tool_calls,
+                            &mut sdk_tool_results,
+                        )?;
                     }
                     StreamEvent::GeneratedImage {
                         id,
@@ -573,12 +675,30 @@ impl Agent {
                         crate::telemetry::record_connection_type(&connection);
                         self.last_connection_type = Some(connection);
                     }
+                    StreamEvent::SoftInterruptRelayed {
+                        content,
+                        client_ids,
+                    } => {
+                        if print_output
+                            && let Some(summary) = crate::todo::auto_poke_display_summary(&content)
+                        {
+                            eprintln!("{summary}");
+                        }
+                        let _ = self.record_relayed_soft_interrupt(content, client_ids);
+                    }
                     StreamEvent::ConnectionPhase { phase } => {
                         if trace {
                             eprintln!("[trace] connection_phase={}", phase);
                         }
                     }
                     StreamEvent::StatusDetail { detail } => {
+                        if print_output
+                            && !preview_shown
+                            && detail == crate::message::video::PREVIEW
+                        {
+                            eprintln!("{detail}");
+                            preview_shown = true;
+                        }
                         if trace {
                             eprintln!("[trace] status_detail={}", detail);
                         }
@@ -624,7 +744,6 @@ impl Agent {
                         generated_image_contexts.clear();
                         reasoning_content.clear();
                         reasoning_signature.clear();
-                        openai_reasoning_items.clear();
                         provider_native_items.clear();
                         openai_native_compaction = None;
                         saw_message_end = false;
@@ -657,8 +776,7 @@ impl Agent {
                         if reason.is_some() {
                             stop_reason = reason;
                         }
-                        // Don't break yet - wait for SessionId which comes after MessageEnd
-                        // (but stream close will also end the loop for providers without SessionId)
+                        // A provider may still send accounting and tool receipts.
                     }
                     StreamEvent::SessionId(sid) => {
                         if trace {
@@ -666,10 +784,6 @@ impl Agent {
                         }
                         self.provider_session_id = Some(sid.clone());
                         self.session.provider_session_id = Some(sid);
-                        // We've received session_id, can exit the loop now
-                        if saw_message_end {
-                            break;
-                        }
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         // Log upstream provider for local trace output
@@ -685,12 +799,13 @@ impl Agent {
                         status,
                     } => {
                         if store_reasoning_content {
-                            openai_reasoning_items.push(ContentBlock::OpenAIReasoning {
+                            provider_native_items.push_openai_reasoning(
+                                text_content.len(),
                                 id,
                                 summary,
                                 encrypted_content,
                                 status,
-                            });
+                            );
                         }
                     }
                     StreamEvent::Compaction {
@@ -718,94 +833,20 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
-                        // Execute native tool and send result back to SDK bridge
-                        if trace {
-                            eprintln!(
-                                "[trace] native_tool_call request_id={} tool={}",
-                                request_id, tool_name
-                            );
-                        }
-                        let ctx = ToolContext {
-                            session_id: self.session.id.clone(),
-                            message_id: self.session.id.clone(),
-                            tool_call_id: request_id.clone(),
-                            working_dir: self.working_dir().map(PathBuf::from),
-                            stdin_request_tx: self.stdin_request_tx.clone(),
-                            graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
-                            execution_mode: ToolExecutionMode::AgentTurn,
-                        };
-                        crate::telemetry::record_tool_call();
-                        let tool_result = super::turn_streaming_mpsc::execute_with_background(
-                            self.registry.clone(),
-                            tool_name.clone(),
-                            ToolCall::normalize_input_to_object(input),
-                            ctx,
-                        )
-                        .await;
-                        if tool_result.is_err() {
-                            crate::telemetry::record_tool_failure();
-                        }
-                        let native_result = match tool_result {
-                            Ok(output) => NativeToolResult::success(request_id, output.output),
-                            Err(e) => NativeToolResult::error(request_id, e.to_string()),
-                        };
-                        // Send result back to SDK bridge
-                        if let Some(sender) = self.provider.native_result_sender() {
-                            let _ = sender.send(native_result).await;
-                        }
+                        anyhow::ensure!(
+                            !streaming_tools.contains_key(&request_id)
+                                && !tool_calls.iter().any(|tc| tc.id == request_id),
+                            "{}: native call duplicates a drafted tool",
+                            crate::network_retry::INFERENCE_NO_REPLAY
+                        );
+                        self.run_native_callback(&mut receipts, request_id, tool_name, input)
+                            .await?;
                     }
+                    // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
                     } => {
-                        if trace {
-                            eprintln!("[trace] stream_error {}", message);
-                        }
-                        usage_recorder.finish();
-                        if self.try_auto_compact_after_context_limit(&message) {
-                            log_agent_provider_stream_lifecycle(
-                                logging::LogLevel::Warn,
-                                self,
-                                "stream_event_retry_after_compaction",
-                                api_start,
-                                vec![
-                                    ("mode", "blocking".to_string()),
-                                    ("error", message.clone()),
-                                    (
-                                        "context_limit_retries",
-                                        (context_limit_retries + 1).to_string(),
-                                    ),
-                                ],
-                            );
-                            context_limit_retries += 1;
-                            if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                                logging::warn(
-                                    "Context-limit compaction retry limit reached; giving up",
-                                );
-                                return Err(anyhow::anyhow!(
-                                    "Context limit exceeded after {} compaction retries",
-                                    Self::MAX_CONTEXT_LIMIT_RETRIES
-                                ));
-                            }
-                            retry_after_compaction = true;
-                            break;
-                        }
-                        log_agent_provider_stream_lifecycle(
-                            logging::LogLevel::Error,
-                            self,
-                            "stream_event_error",
-                            api_start,
-                            vec![
-                                ("mode", "blocking".to_string()),
-                                ("error", message.clone()),
-                                (
-                                    "retry_after_secs",
-                                    retry_after_secs
-                                        .map(|seconds| seconds.to_string())
-                                        .unwrap_or_else(|| "none".to_string()),
-                                ),
-                            ],
-                        );
                         return Err(StreamError::new(message, retry_after_secs).into());
                     }
                 }
@@ -820,8 +861,58 @@ impl Agent {
                     api_start,
                     vec![("mode", "blocking".to_string())],
                 );
-                continue;
+                continue 'turn_loop;
             }
+            if !retry_after_network_recovery
+                && !self.provider.owns_agent_loop()
+                && !saw_message_end
+                && !executed_native_tool
+                && !self.is_graceful_shutdown()
+                && !self.provider.handles_tools_internally()
+            {
+                match self
+                    .wait_for_network_recovery_blocking(
+                        &mut network_recovery,
+                        "stream ended unexpectedly without message completion",
+                        "stream EOF before message_end",
+                        true,
+                        print_output,
+                        !text_content.is_empty(),
+                    )
+                    .await
+                {
+                    NetworkRecoveryAction::Retry => {
+                        retry_after_network_recovery = true;
+                    }
+                    NetworkRecoveryAction::Cancelled => return Ok(final_text),
+                    NetworkRecoveryAction::GiveUp => {}
+                }
+            }
+            if retry_after_network_recovery {
+                log_agent_provider_stream_lifecycle(
+                    logging::LogLevel::Info,
+                    self,
+                    "retry_after_network_recovery",
+                    api_start,
+                    vec![("mode", "blocking".to_string())],
+                );
+                continue 'turn_loop;
+            }
+            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            if self.is_graceful_shutdown() {
+                break 'turn_loop;
+            }
+            receipts.finish_attempt(
+                self.provider.as_ref(),
+                &mut tool_calls,
+                saw_message_end,
+                !streaming_tools.is_empty() || !sdk_tool_results.is_empty(),
+                stop_reason.as_deref(),
+            )?;
+            // Opening a stream is not success: the provider can reject the
+            // context in a later SSE error or terminate the body early.
+            context_limit_retries = 0;
+            network_recovery.record_success();
 
             let api_elapsed = api_start.elapsed();
             logging::info(&format!(
@@ -934,9 +1025,6 @@ impl Agent {
                 Some(&reasoning_signature),
                 store_reasoning_content,
             );
-            if store_reasoning_content {
-                content_blocks.extend(openai_reasoning_items.iter().cloned());
-            }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
             }
@@ -953,6 +1041,7 @@ impl Agent {
                     output_tokens: self.last_usage.output_tokens,
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
+                    request_elapsed_ms: Some(api_elapsed.as_millis() as u64),
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
@@ -968,14 +1057,12 @@ impl Agent {
                 let _ = self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
             }
 
-            // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls
-            // with null/empty inputs since they were likely truncated mid-generation.
-            // This prevents executing broken tool calls and instead requests a continuation.
-            self.filter_truncated_tool_calls(
-                stop_reason.as_deref(),
-                &mut tool_calls,
-                assistant_message_id.as_ref(),
-            );
+            if self.provider.owns_agent_loop()
+                || (tool_calls.is_empty() && self.provider.handles_tools_internally())
+            {
+                final_text = text_content;
+                break;
+            }
 
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {
@@ -1042,26 +1129,6 @@ impl Agent {
                 tool_calls.len()
             ));
 
-            // If provider handles tools internally (like Claude Code CLI), only run native tools locally
-            if self.provider.handles_tools_internally() {
-                tool_calls.retain(|tc| JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
-                if tool_calls.is_empty() {
-                    if !generated_image_contexts.is_empty() {
-                        for blocks in generated_image_contexts.drain(..) {
-                            self.add_message(Role::User, blocks);
-                        }
-                        self.session.save()?;
-                        logging::info(
-                            "Continuing turn so model can inspect generated image visual context",
-                        );
-                        continue;
-                    }
-                    logging::info("Provider handles tools internally - task complete");
-                    break;
-                }
-                logging::info("Provider handles tools internally - executing native tools locally");
-            }
-
             turn_tool_calls += tool_calls.len();
             let used_batch = tool_calls.iter().any(|tc| tc.name == "batch");
             sequential_single_tool_rounds = Self::update_sequential_tool_rounds(
@@ -1077,7 +1144,25 @@ impl Agent {
             let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
-            for tc in tool_calls {
+            for (index, tc) in tool_calls.into_iter().enumerate() {
+                if self.is_graceful_shutdown() {
+                    self.checkpoint_stopped_tools()?;
+                    break 'turn_loop;
+                }
+                if index > 0
+                    && super::turn_streaming_mpsc::has_user_prompt(&self.soft_interrupt_queue)
+                {
+                    self.add_message(
+                        Role::User,
+                        vec![ContentBlock::ToolResult {
+                            tool_use_id: tc.id,
+                            content: "[Skipped: user interrupted]".into(),
+                            is_error: Some(true),
+                        }],
+                    );
+                    tool_results_dirty = true;
+                    continue;
+                }
                 let message_id = assistant_message_id
                     .clone()
                     .unwrap_or_else(|| self.session.id.clone());
@@ -1117,63 +1202,6 @@ impl Agent {
                 // bound in handle_malformed_tool_round below.
                 executed_valid_call = true;
                 self.validate_tool_allowed(&tc.name)?;
-
-                let is_native_tool = JCODE_NATIVE_TOOLS.contains(&tc.name.as_str());
-
-                // Check if SDK already executed this tool
-                if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
-                    // For native tools, ignore SDK errors and execute locally
-                    if is_native_tool && sdk_is_error {
-                        if trace {
-                            eprintln!(
-                                "[trace] sdk_error_for_native_tool name={} id={}, executing locally",
-                                tc.name, tc.id
-                            );
-                        }
-                        // Fall through to local execution below
-                    } else {
-                        if trace {
-                            eprintln!(
-                                "[trace] using_sdk_result name={} id={} is_error={}",
-                                tc.name, tc.id, sdk_is_error
-                            );
-                        }
-                        if print_output {
-                            print!("\n  → ");
-                            let preview = if sdk_content.len() > 200 {
-                                format!("{}...", crate::util::truncate_str(&sdk_content, 200))
-                            } else {
-                                sdk_content.clone()
-                            };
-                            println!("{}", preview.lines().next().unwrap_or("(done via SDK)"));
-                        }
-
-                        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id.clone(),
-                            message_id: message_id.clone(),
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.name.clone(),
-                            status: if sdk_is_error {
-                                ToolStatus::Error
-                            } else {
-                                ToolStatus::Completed
-                            },
-                            intent: tc.intent.clone(),
-                            title: None,
-                        }));
-
-                        self.add_message(
-                            Role::User,
-                            vec![ContentBlock::ToolResult {
-                                tool_use_id: tc.id,
-                                content: sdk_content,
-                                is_error: if sdk_is_error { Some(true) } else { None },
-                            }],
-                        );
-                        tool_results_dirty = true;
-                        continue;
-                    }
-                }
 
                 // SDK didn't execute this tool, run it locally
                 if print_output {
@@ -1219,6 +1247,7 @@ impl Agent {
                     tc.name.clone(),
                     tc.input.clone(),
                     ctx,
+                    self.soft_interrupt_queue(),
                 )
                 .await;
                 crate::telemetry::record_tool_call();
@@ -1266,7 +1295,7 @@ impl Agent {
                         );
                         tool_results_dirty = true;
                     }
-                    Err(e) => {
+                    Err(mut e) => {
                         crate::telemetry::record_tool_failure();
                         Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
                             session_id: self.session.id.clone(),
@@ -1278,7 +1307,7 @@ impl Agent {
                             title: None,
                         }));
 
-                        let error_msg = format!("Error: {}", e);
+                        let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                         if trace {
                             eprintln!(
                                 "[trace] tool_exec_error name={} id={} {}",
@@ -1290,13 +1319,13 @@ impl Agent {
                         }
                         self.add_message_with_duration(
                             Role::User,
-                            vec![ContentBlock::ToolResult {
-                                tool_use_id: tc.id,
-                                content: error_msg,
-                                is_error: Some(true),
-                            }],
+                            blocks,
                             Some(tool_elapsed.as_millis() as u64),
                         );
+                        if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                            self.checkpoint_stopped_tools()?;
+                            return Err(e);
+                        }
                         tool_results_dirty = true;
                     }
                 }
@@ -1329,7 +1358,15 @@ impl Agent {
             }
 
             // Check for soft interrupts (e.g. Telegram messages) and inject them for the next turn
+            self.maybe_queue_swarm_nudge(&lease.swarm_nudge, &tools);
             let injected = self.inject_soft_interrupts();
+            if print_output {
+                for item in &injected {
+                    if let Some(summary) = crate::todo::auto_poke_display_summary(&item.content) {
+                        eprintln!("{summary}");
+                    }
+                }
+            }
             if !injected.is_empty() {
                 let total_chars: usize = injected.iter().map(|item| item.content.len()).sum();
                 logging::info(&format!(

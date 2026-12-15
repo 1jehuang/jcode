@@ -2,6 +2,26 @@
 
 use super::*;
 
+/// Record (once per distinct reason) why the restored startup auto-submit is
+/// being deferred. This makes "headed-spawn prompt seen but never sent" cases
+/// debuggable without spamming a log line on every event-loop tick.
+fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
+    if !app.submit_input_on_startup {
+        // Nothing pending; clear any stale reason so the next deferral logs.
+        app.startup_submit_deferred_reason = None;
+        return;
+    }
+    if app.startup_submit_deferred_reason == Some(reason) {
+        return;
+    }
+    app.startup_submit_deferred_reason = Some(reason);
+    crate::logging::info(&format!(
+        "Startup auto-submit deferred: {reason} (input_chars={}, pending_images={})",
+        app.input.chars().count(),
+        app.pending_images.len(),
+    ));
+}
+
 pub(in super::super) async fn process_remote_followups(
     app: &mut App,
     remote: &mut RemoteConnection,
@@ -113,6 +133,10 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
+        } else if !payload.is_system {
+            app.push_display_message(DisplayMessage::system(
+                "Retrying your message after switching routes. No need to send it again.",
+            ));
         }
         return;
     }
@@ -178,15 +202,28 @@ pub(in super::super) async fn process_remote_followups(
     }
 
     if app.submit_input_on_startup && !app.is_processing {
+        // A split child's History can precede the capability Pong. Keep
+        // auto-submit armed until we can distinguish an old daemon from a
+        // connection that is still starting up.
+        input::promote_dropped_images(app);
+        let video_error = remote.video_send_error(&app.pending_images);
+        if video_error.is_some() && remote.video_capability_pending() {
+            note_startup_submit_deferred(app, "waiting for video support");
+            return;
+        }
         app.submit_input_on_startup = false;
         app.startup_submit_deferred_reason = None;
+        if let Some(reason) = video_error {
+            app.push_display_message(DisplayMessage::error(reason));
+            return;
+        }
         if !app.input.is_empty() || !app.pending_images.is_empty() {
             crate::logging::info(&format!(
                 "Startup auto-submit firing: input_chars={} pending_images={}",
                 app.input.chars().count(),
                 app.pending_images.len(),
             ));
-            let prepared = input::take_prepared_input(app);
+            let prepared = input::take_promoted_input(app);
             if let Err(error) = submit_prepared_remote_input(app, remote, prepared).await {
                 crate::logging::warn(&format!("Startup auto-submit failed: {error}"));
                 app.push_display_message(DisplayMessage::error(format!(
@@ -258,12 +295,20 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if app.interleave_message.is_some()
+        && let Some(reason) = remote.video_send_error(&app.interleave_images)
+    {
+        app.set_status_notice(reason);
+        return;
+    }
+
     if app.is_processing {
         if let Some(interleave_msg) = app.interleave_message.take()
             && !interleave_msg.trim().is_empty()
         {
             let interleave_images = std::mem::take(&mut app.interleave_images);
             let msg_clone = interleave_msg.clone();
+            let images_clone = interleave_images.clone();
             match remote
                 .soft_interrupt(interleave_msg, interleave_images, false)
                 .await
@@ -275,13 +320,20 @@ pub(in super::super) async fn process_remote_followups(
                     )));
                 }
                 Ok(request_id) => {
-                    app.track_pending_soft_interrupt(request_id, msg_clone);
+                    app.track_pending_soft_interrupt_with_images(
+                        request_id,
+                        msg_clone,
+                        images_clone,
+                    );
                 }
             }
         }
         return;
     }
 
+    if hold_unsupported_video(app, remote) {
+        return;
+    }
     if !app.queued_commands.is_empty() {
         run_next_queued_remote_command(app, remote).await;
         return;
@@ -353,11 +405,12 @@ pub(in super::super) async fn process_remote_followups(
                 app.visible_turn_started = Some(Instant::now());
             }
         }
+        let images = std::mem::take(&mut app.queued_images);
         if begin_remote_send(
             app,
             remote,
             combined.clone(),
-            vec![],
+            images.clone(),
             true,
             reminder.clone(),
             auto_retry,
@@ -376,6 +429,7 @@ pub(in super::super) async fn process_remote_followups(
             }
             if !combined.is_empty() {
                 app.queued_messages.insert(0, combined);
+                app.queued_images = images;
             }
         }
     } else if !app.hidden_queued_system_messages.is_empty() || app.has_pending_cloud_recovery() {
@@ -402,5 +456,42 @@ pub(in super::super) async fn process_remote_followups(
                 app.hidden_queued_system_messages.insert(0, combined);
             }
         }
+    }
+}
+
+/// A queued clip may have crossed a reconnect. Hold it before dequeue and
+/// echo, not in the automatic write-retry loop. Ctrl+Up can still recall it.
+pub(super) fn hold_unsupported_video(app: &mut App, remote: &RemoteConnection) -> bool {
+    let images = if app.queued_commands.is_empty() {
+        &app.queued_images
+    } else if let Some(attachments) = app.queued_command_attachments.first() {
+        attachments
+    } else {
+        return false;
+    };
+    if let Some(reason) = remote.video_send_error(images) {
+        app.set_status_notice(reason);
+        return true;
+    }
+    false
+}
+
+/// Run the oldest command queued with Ctrl+Enter through the same path as a
+/// plain Enter, so it behaves exactly as if the user typed it now. One per
+/// call: if it starts a turn, the rest wait for that turn to end.
+async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
+    if app.queued_commands.is_empty() {
+        return;
+    }
+    let command = app.queued_commands.remove(0);
+    crate::logging::info(&format!("Running queued command: {}", command));
+    let draft = input::swap_in_queued_command(app, command.clone());
+    let result = key_handling::submit_remote_enter_input(app, remote).await;
+    input::restore_composer_draft(app, draft);
+    if let Err(error) = result {
+        app.push_display_message(DisplayMessage::error(format!(
+            "Queued command {} failed: {}",
+            command, error
+        )));
     }
 }

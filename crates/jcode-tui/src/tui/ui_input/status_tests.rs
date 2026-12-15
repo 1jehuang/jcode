@@ -107,7 +107,7 @@ fn overscroll_directory_transition_fits_unicode_terminal_widths() {
 #[test]
 fn image_tags_are_colored_without_changing_input_geometry() {
     for width in [3, 8, 80] {
-        let input = "界 [image 1] hi [image 22]";
+        let input = "界 [image 1] hi [video 22]";
         let (lines, cursor_line, cursor_col) = wrap_input_text_with_images(
             input,
             input.len(),
@@ -116,7 +116,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
             "> ",
             Color::White,
             3,
-            &|_| true,
+            &|kind, number| matches!((kind, number), ("image", 1) | ("video", 22)),
         );
         let segments = wrap_input_segments(input, width);
         let mut highlighted = String::new();
@@ -137,7 +137,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
                 }
             }
         }
-        assert_eq!(highlighted, "[image 1][image 22]");
+        assert_eq!(highlighted, "[image 1][video 22]");
         assert_eq!(cursor_line, segments.len() - 1);
         assert_eq!(cursor_col, segments.last().unwrap().display_width);
     }
@@ -145,7 +145,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
 
 #[test]
 fn malformed_image_tags_remain_plain_text() {
-    let input = "[image ] [image x] [image 1 [image ２]";
+    let input = "[image ] [image x] [video 1 [image ２] [video x]";
     let (lines, _, _) = wrap_input_text(input, 0, 80, "1", "> ", Color::White, 3);
     assert!(
         lines[0].spans[2..]
@@ -158,7 +158,7 @@ fn malformed_image_tags_remain_plain_text() {
 fn image_tags_warn_when_payload_is_missing() {
     let input = "[image 1] [image 2] [image 0] [image 999999999999999999999999999999]";
     let (lines, _, _) =
-        wrap_input_text_with_images(input, 0, 100, "1", "> ", Color::White, 3, &|number| {
+        wrap_input_text_with_images(input, 0, 100, "1", "> ", Color::White, 3, &|_, number| {
             number == 2
         });
     let tags: Vec<_> = lines[0]
@@ -202,11 +202,32 @@ fn live_processing_line_uses_real_tokens_transport_and_tool_intent() {
     assert!(!text.contains('\n'));
     status.phase = "streaming".into();
     status.output_tps_milli = Some(12_500);
+    status.status_detail = Some("opening websocket".into());
+    let streaming_line = live_processing_status_line(&status, None, "⠋");
+    let streaming_text = streaming_line.to_string();
     assert!(
-        live_processing_status_line(&status, None, "⠋")
-            .to_string()
-            .contains("12.5 tps")
+        streaming_text.contains("streaming…") && streaming_text.contains("12.5 tps"),
+        "{streaming_text}"
     );
+    assert!(
+        !streaming_text.contains("opening websocket"),
+        "stale websocket-opening detail should not show once streaming: {streaming_text}"
+    );
+    let stalled_line = live_processing_status_line(&status, Some(5.0), "⠋");
+    assert_eq!(stalled_line.spans[1].style.fg, Some(rgb(255, 193, 7)));
+    status.stream_message_ended = true;
+    let finalizing_text = live_processing_status_line(&status, Some(5.0), "⠋").to_string();
+    assert!(!finalizing_text.contains("finalizing"), "{finalizing_text}");
+    assert!(
+        finalizing_text.contains("response received, waiting for server…"),
+        "{finalizing_text}"
+    );
+    status.status_detail = Some(crate::protocol::turn_step_detail("saving response"));
+    let step_text = live_processing_status_line(&status, Some(5.0), "⠋").to_string();
+    assert!(step_text.contains("saving response…"), "{step_text}");
+    assert!(!step_text.contains("turn-step"), "{step_text}");
+    status.stream_message_ended = false;
+    status.status_detail = None;
     status.input_tokens = None;
     status.output_tokens = None;
     status.connection_type = None;
@@ -228,6 +249,7 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
         branch: None,
         git: None,
         context: None,
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: None,
@@ -256,6 +278,7 @@ fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
         branch: None,
         git: None,
         context: Some((74_000, 256_000)),
+        cost: None,
         account_remaining: None,
         auth: None,
         provider: None,
@@ -873,8 +896,8 @@ fn voice_waveform_is_newest_on_the_right_and_padded() {
     let preview = voice_preview(true, vec![0.0, 0.0, 1.0]);
     let text = line_text(&voice_waveform_line(&preview, 40));
     assert!(text.contains('·'), "short history pads on the left: {text}");
-    let wave_end = text.trim_end_matches(|c: char| !"▁▂▃▄▅▆▇█".contains(c));
-    assert!(wave_end.ends_with('█'), "{text}");
+    let wave_end = text.trim_end_matches(|c: char| !('\u{2800}'..='\u{28ff}').contains(&c));
+    assert!(wave_end.ends_with('⣸'), "{text}");
 }
 
 #[test]
@@ -888,7 +911,7 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
         "> ",
         Color::White,
         3,
-        &|_| false,
+        &|_, _| false,
         Some(("the bug", style)),
     );
     assert_eq!((cursor_line, cursor_col), (0, 3));
@@ -897,4 +920,96 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
     let ghost = lines[0].spans.last().unwrap();
     assert_eq!(ghost.content.as_ref(), " the bug");
     assert!(ghost.style.add_modifier.contains(Modifier::ITALIC));
+}
+
+#[test]
+fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
+    let mut facts = OverscrollFacts {
+        machine: None,
+        dir: None,
+        branch: None,
+        git: None,
+        context: None,
+        cost: None,
+        account_remaining: None,
+        auth: None,
+        provider: Some("Antigravity".to_string()),
+        model: Some("Gemini 4 Neon Low".to_string()),
+        effort: Some("low".to_string()),
+    };
+    let (spans, _) = overscroll_fit_facts(&facts, 80);
+    let rendered: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        rendered.contains("Gemini 4 Neon Low") && !rendered.contains("Gemini 4 Neon Low low"),
+        "expected no duplicate effort suffix, got: {rendered}"
+    );
+
+    facts.effort = Some("medium".to_string());
+    let (mismatched_spans, _) = overscroll_fit_facts(&facts, 80);
+    let mismatched_rendered: String = mismatched_spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert!(
+        mismatched_rendered.contains("Gemini 4 Neon Low")
+            && !mismatched_rendered.contains("Gemini 4 Neon Low medium"),
+        "expected no conflicting effort suffix on effort-named model, got: {mismatched_rendered}"
+    );
+
+    facts.effort = overscroll_short_reasoning("swarm").map(str::to_string);
+    let (swarm_spans, _) = overscroll_fit_facts(&facts, 80);
+    let swarm_rendered: String = swarm_spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        swarm_rendered.contains("Gemini 4 Neon Low")
+            && swarm_rendered.contains(crate::tui::app::effort_display_label("swarm")),
+        "expected swarm effort label to remain visible, got: {swarm_rendered}"
+    );
+}
+
+#[test]
+fn format_last_response_age_only_shows_at_least_one_minute() {
+    use super::status_rendering::format_last_response_age;
+    use std::time::Duration;
+
+    assert_eq!(format_last_response_age(Duration::from_secs(0)), None);
+    assert_eq!(format_last_response_age(Duration::from_secs(59)), None);
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(60)).as_deref(),
+        Some("1 min ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(35 * 60 + 42)).as_deref(),
+        Some("35 min ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(3600)).as_deref(),
+        Some("1h ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(3600 + 15 * 60)).as_deref(),
+        Some("1h 15m ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(86_400)).as_deref(),
+        Some("1d ago")
+    );
+    assert_eq!(
+        format_last_response_age(Duration::from_secs(2 * 86_400 + 3 * 3600)).as_deref(),
+        Some("2d 3h ago")
+    );
+}
+
+#[test]
+fn serverless_wait_reports_elapsed_not_stream_liveness() {
+    let status = crate::protocol::SwarmLiveStatus {
+        phase: "serverless_wait".into(),
+        elapsed_ms: 106_000,
+        ..Default::default()
+    };
+    let text = live_processing_status_line(&status, Some(106.0), "⠋").to_string();
+    assert!(
+        text.contains("waiting for serverless reply… 1m 46s"),
+        "{text}"
+    );
+    assert!(!text.contains("streaming") && !text.contains("tps"));
 }

@@ -7,9 +7,21 @@ use std::time::Instant;
 static ORIGIN: Mutex<Option<Instant>> = Mutex::new(None);
 static RELEASE: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// Comparable across capture, dispatch and playback (and processes on Unix).
+pub fn monotonic_ms() -> u128 {
+    #[cfg(all(unix, feature = "desktop-config"))]
+    {
+        if let Ok(now) = jcode_sys::monotonic_clock() {
+            return now.as_millis();
+        }
+    }
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed().as_millis()
+}
+
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JCODE_VOICE_TIMING").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| jcode_env::var_os("JCODE_VOICE_TIMING").is_some_and(|v| v != "0"))
 }
 
 /// Starts a new attempt. Call at the user's press.

@@ -1,5 +1,9 @@
 #![cfg_attr(test, allow(clippy::items_after_test_module))]
 
+#[path = "remote_scroll_delta.rs"]
+mod scroll_delta;
+use scroll_delta::{key_scroll_delta, mouse_scroll_delta};
+
 use super::{
     App, DisplayMessage, MAX_TURN_HOLD_SECS, PendingReloadReconnectStatus, ProcessingStatus,
     RemoteResumeActivity, SendAction, auth::auth_muse_helpers, ctrl_bracket_fallback_to_esc, input,
@@ -50,6 +54,7 @@ pub(super) use reconnect::{
     finalize_reload_reconnect, handle_post_connect, queue_reload_continuation_once,
     reload_handoff_active, should_allow_reconnect_takeover, should_use_same_session_fast_path,
 };
+pub(crate) use reconnect::{announce_serverless_connected, serverless_quiet_startup_active};
 use reconnect::{format_disconnect_reason, reconnect_status_message};
 use session_persistence::{
     persist_remote_session_metadata, persist_replay_display_message, persist_swarm_plan_snapshot,
@@ -61,10 +66,10 @@ use workspace::{handle_workspace_command, handle_workspace_navigation_key};
 #[allow(unused_imports)]
 pub(super) use input_dispatch::{
     apply_remote_transcript_event, apply_transcript_event, begin_remote_send,
-    begin_remote_split_launch, finish_remote_split_launch, history_matches_pending_startup_prompt,
-    route_prepared_input_to_new_remote_session, stage_turn_for_remote_tick_loop,
-    submit_prepared_remote_input, submit_remote_slash_input, submit_remote_voice_transcript,
-    submit_voice_transcript,
+    begin_remote_send_with_origin, begin_remote_split_launch, finish_remote_split_launch,
+    history_matches_pending_startup_prompt, route_prepared_input_to_new_remote_session,
+    stage_turn_for_remote_tick_loop, submit_prepared_remote_input, submit_remote_slash_input,
+    submit_remote_voice_transcript, submit_voice_transcript,
 };
 pub(super) use key_handling::{
     handle_remote_char_input, handle_remote_key, handle_remote_key_event, send_interleave_now,
@@ -178,6 +183,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         needs_redraw = true;
     }
     needs_redraw |= app.poll_ssh_login(remote).await;
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.poll_oauth_account_telemetry();
     needs_redraw |= app.poll_ssh_login_onboarding();
     needs_redraw |= app.flush_pending_resize_redraw();
@@ -242,6 +248,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.refresh_completed_todo_report(false);
     needs_redraw |= app.refresh_pinned_todos_if_needed();
     needs_redraw |= app.refresh_justrust_status();
+    needs_redraw |= app.sync_wait_ratio.sample(&app.status);
     needs_redraw |= app.prune_irrelevant_background_tasks();
     needs_redraw |= app.refresh_side_panel_linked_content_if_due();
     needs_redraw |= app.poll_model_picker_load();
@@ -380,12 +387,14 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         return needs_redraw;
     }
 
-    if !app.is_processing && !app.queued_commands.is_empty() {
+    let hold_queue = !app.is_processing && followups::hold_unsupported_video(app, remote);
+    if !app.is_processing && !hold_queue && !app.queued_commands.is_empty() {
         // Commands queued with Ctrl+Enter run before queued prompts. Hand them
         // to the follow-up dispatcher, which runs them one at a time.
         app.pending_queued_dispatch = true;
         needs_redraw = true;
     } else if !app.is_processing
+        && !hold_queue
         && !app.queued_messages.is_empty()
         && !app.reload_recovery_blocks_queue()
     {
@@ -418,11 +427,12 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         if messages.is_empty() && reminder.is_none() {
             return true;
         }
+        let images = std::mem::take(&mut app.queued_images);
         if begin_remote_send(
             app,
             remote,
             combined.clone(),
-            vec![],
+            images.clone(),
             true,
             reminder.clone(),
             auto_retry,
@@ -443,6 +453,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
             }
             if !combined.is_empty() {
                 app.queued_messages.insert(0, combined);
+                app.queued_images = images;
             }
         }
         needs_redraw = true;
@@ -523,7 +534,7 @@ pub(super) async fn dispatch_due_remote_retry(
         );
         return false;
     }
-    let Some(pending) = app.rate_limit_pending_message.clone() else {
+    let Some(pending) = app.rate_limit_pending_message.as_ref() else {
         app.log_recovery_event(
             crate::logging::LogLevel::Warn,
             "RECOVERY_RETRY_DISARMED",
@@ -532,6 +543,11 @@ pub(super) async fn dispatch_due_remote_retry(
         app.rate_limit_reset = None;
         return false;
     };
+    if let Some(reason) = remote.video_send_error(&pending.images) {
+        app.set_status_notice(reason);
+        return false;
+    }
+    let pending = pending.clone();
     app.rate_limit_reset = None;
     if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
         && !crate::network_retry::is_probably_online().await
@@ -559,7 +575,7 @@ pub(super) async fn dispatch_due_remote_retry(
         "RECOVERY_RETRY_DISPATCH",
         "deadline_elapsed",
     );
-    if let Err(error) = begin_remote_send(
+    if let Err(error) = begin_remote_send_with_origin(
         app,
         remote,
         pending.content,
@@ -568,6 +584,7 @@ pub(super) async fn dispatch_due_remote_retry(
         pending.system_reminder,
         pending.auto_retry,
         pending.retry_attempts,
+        pending.jarvis_voice,
     )
     .await
     {
@@ -614,6 +631,7 @@ async fn forward_pending_reasoning_effort(app: &mut App, remote: &mut RemoteConn
             // Optimistically track the requested effort so the widget/header
             // reflect the picker choice; ReasoningEffortChanged confirms it.
             app.remote_reasoning_effort = Some(effort);
+            app.suppress_next_reasoning_effort_message = true;
         }
         Err(error) => {
             app.push_display_message(DisplayMessage::error(format!(
@@ -770,7 +788,7 @@ async fn apply_terminal_event<B: Backend>(
             input_attribution.scroll_delta = mouse_scroll_delta(&mouse);
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
                 needs_redraw |= dispatch_compacted_history_load(app, remote).await;
             }
@@ -788,26 +806,6 @@ async fn apply_terminal_event<B: Backend>(
     }
     crate::tui::ui::set_frame_input_attribution(input_attribution);
     Ok(needs_redraw)
-}
-
-fn key_scroll_delta(key: &KeyEvent) -> Option<i32> {
-    match key.code {
-        KeyCode::Up => Some(-1),
-        KeyCode::PageUp => Some(-10),
-        KeyCode::Down => Some(1),
-        KeyCode::PageDown => Some(10),
-        _ => None,
-    }
-}
-
-fn mouse_scroll_delta(mouse: &MouseEvent) -> Option<i32> {
-    match mouse.kind {
-        MouseEventKind::ScrollUp => Some(-1),
-        MouseEventKind::ScrollDown => Some(1),
-        MouseEventKind::ScrollLeft => Some(-1),
-        MouseEventKind::ScrollRight => Some(1),
-        _ => None,
-    }
 }
 
 async fn dispatch_compacted_history_load(app: &mut App, remote: &mut RemoteConnection) -> bool {
@@ -839,48 +837,8 @@ async fn dispatch_compacted_history_load(app: &mut App, remote: &mut RemoteConne
 mod tests;
 
 #[cfg(test)]
-#[test]
-fn borrowed_remote_status_fields_match_legacy_and_retain_sources() {
-    for value in [None, Some(String::new()), Some("fixture 🦀".to_string())] {
-        let mut provider_name = value.clone();
-        let mut connection_type = value.clone();
-        let mut remote_transport = value.clone();
-        let mut server_version = value;
-        let legacy = serde_json::json!({
-            "provider_name": provider_name.clone(),
-            "connection_type": connection_type.clone(),
-            "remote_transport": remote_transport.clone(),
-            "server_version": server_version.clone(),
-        });
-        let evidence = serde_json::json!({
-            "provider_name": provider_name,
-            "connection_type": connection_type,
-            "remote_transport": remote_transport,
-            "server_version": server_version,
-        });
-        assert_eq!(evidence, legacy);
-        assert_eq!(evidence.to_string(), legacy.to_string());
-        assert_eq!(provider_name.as_deref(), legacy["provider_name"].as_str());
-        assert_eq!(
-            connection_type.as_deref(),
-            legacy["connection_type"].as_str()
-        );
-        assert_eq!(
-            remote_transport.as_deref(),
-            legacy["remote_transport"].as_str()
-        );
-        assert_eq!(server_version.as_deref(), legacy["server_version"].as_str());
-        for source in [
-            &mut provider_name,
-            &mut connection_type,
-            &mut remote_transport,
-            &mut server_version,
-        ] {
-            *source = Some("changed after serialization".to_string());
-        }
-        assert_eq!(evidence, legacy);
-    }
-}
+#[path = "remote_status_serialization_tests.rs"]
+mod status_serialization_tests;
 
 pub(super) async fn handle_bus_event(
     app: &mut App,
@@ -890,6 +848,7 @@ pub(super) async fn handle_bus_event(
     match bus_event {
         Ok(BusEvent::UsageReport(results)) => {
             app.handle_usage_report(results);
+            let _ = remote.request_account_usage_now().await;
             true
         }
         Ok(BusEvent::ClipboardPasteCompleted(result)) => {
@@ -1127,7 +1086,7 @@ where
         Some(Ok(Event::Mouse(mouse))) => {
             if !matches!(mouse.kind, MouseEventKind::Moved) {
                 app.note_client_interaction();
-                handle_mouse_event(app, mouse);
+                app.handle_mouse_event(mouse);
                 needs_redraw = true;
             }
         }
@@ -1202,8 +1161,7 @@ pub(super) async fn handle_remote_event<B: Backend>(
             handle_disconnect(app, state, Some(reason));
             Ok((RemoteEventOutcome::Reconnect, true))
         }
-        RemoteRead::Event(ServerEvent::Reloading { new_socket }) => {
-            let _ = new_socket;
+        RemoteRead::Event(ServerEvent::Reloading { new_socket: _ }) => {
             state.server_reload_in_progress = true;
             state.reload_recovery_attempted = false;
             state.last_disconnect_reason = Some("server reload in progress".to_string());
@@ -1234,17 +1192,15 @@ pub(super) async fn handle_remote_event<B: Backend>(
             Ok((RemoteEventOutcome::Continue, command.trim() == "hibernate"))
         }
         RemoteRead::Event(ServerEvent::Transcript { text, mode }) => {
-            let mut needs_redraw = false;
             if let Err(error) = apply_remote_transcript_event(app, remote, text, mode).await {
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to apply transcript: {}",
                     error
                 )));
                 app.set_status_notice("Transcript failed");
-                needs_redraw = true;
             }
             process_remote_followups(app, remote).await;
-            Ok((RemoteEventOutcome::Continue, needs_redraw))
+            Ok((RemoteEventOutcome::Continue, true))
         }
         RemoteRead::Event(server_event) => {
             if ssh_sessions::handle_event(app, remote, &server_event).await? {
@@ -1264,6 +1220,7 @@ pub(super) fn debug_command_needs_current_frame(command: &str) -> bool {
         "frame"
             | "frame-normalized"
             | "screen"
+            | "cells"
             | "screen-json"
             | "screen-json-normalized"
             | "layout"
@@ -1408,6 +1365,7 @@ pub(super) fn handle_disconnect(
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
     app.clear_visible_turn_started();
+    app.disconnect_todo_workers();
     state.disconnect_start = Some(Instant::now());
     state.reconnect_attempts = state.reconnect_attempts.max(1);
     state.reload_recovery_attempted = false;
@@ -1558,26 +1516,6 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     true
 }
 
-/// Record (once per distinct reason) why the restored startup auto-submit is
-/// being deferred. This makes "headed-spawn prompt seen but never sent" cases
-/// debuggable without spamming a log line on every event-loop tick.
-fn note_startup_submit_deferred(app: &mut App, reason: &'static str) {
-    if !app.submit_input_on_startup {
-        // Nothing pending; clear any stale reason so the next deferral logs.
-        app.startup_submit_deferred_reason = None;
-        return;
-    }
-    if app.startup_submit_deferred_reason == Some(reason) {
-        return;
-    }
-    app.startup_submit_deferred_reason = Some(reason);
-    crate::logging::info(&format!(
-        "Startup auto-submit deferred: {reason} (input_chars={}, pending_images={})",
-        app.input.chars().count(),
-        app.pending_images.len(),
-    ));
-}
-
 /// Fire a pending server reload (newer binary on disk, or a server/client
 /// runtime-identity mismatch that the History handler intentionally deferred).
 ///
@@ -1619,26 +1557,6 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
             "ℹ Newer server binary detected. Auto-reload is disabled by `display.auto_server_reload = false`. Use `/reload` manually when you're ready.".to_string(),
         ));
         app.set_status_notice("Server update available - manual /reload recommended");
-    }
-}
-
-/// Run the oldest command queued with Ctrl+Enter through the same path as a
-/// plain Enter, so it behaves exactly as if the user typed it now. One per
-/// call: if it starts a turn, the rest wait for that turn to end.
-async fn run_next_queued_remote_command(app: &mut App, remote: &mut RemoteConnection) {
-    if app.queued_commands.is_empty() {
-        return;
-    }
-    let command = app.queued_commands.remove(0);
-    crate::logging::info(&format!("Running queued command: {}", command));
-    let draft = input::swap_in_queued_command(app, command.clone());
-    let result = key_handling::submit_remote_enter_input(app, remote).await;
-    input::restore_composer_draft(app, draft);
-    if let Err(error) = result {
-        app.push_display_message(DisplayMessage::error(format!(
-            "Queued command {} failed: {}",
-            command, error
-        )));
     }
 }
 
@@ -1718,10 +1636,13 @@ fn format_stall_duration(timeout: Duration) -> String {
     }
 }
 
-async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteConnection) {
+pub(super) async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteConnection) {
     let stall_timeout = stall_timeout();
-    let is_running_tool = matches!(app.status, ProcessingStatus::RunningTool(_));
-    if app.is_processing && !is_running_tool {
+    let exempt_from_stall_guard = matches!(
+        app.status,
+        ProcessingStatus::RunningTool(_) | ProcessingStatus::WaitingForNetwork { .. }
+    );
+    if app.is_processing && !exempt_from_stall_guard {
         let stalled = app
             .last_stream_activity
             .map(|t| t.elapsed() > stall_timeout)
@@ -1799,12 +1720,38 @@ async fn detect_and_cancel_stall(app: &mut App, remote: &mut RemoteConnection) {
     }
 }
 
-fn handle_mouse_event(app: &mut App, mouse: MouseEvent) {
-    app.handle_mouse_event(mouse);
-}
-
-async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConnection) -> String {
+pub(super) async fn handle_debug_command(
+    app: &mut App,
+    cmd: &str,
+    remote: &mut RemoteConnection,
+) -> String {
     let cmd = cmd.trim();
+    if let Some(session) = cmd.strip_prefix("jarvis:on:") {
+        // Check the target at dispatch, not before sending a synthetic Enter.
+        // A reconnect can switch sessions or restore a draft in between.
+        if session.is_empty()
+            || app.remote_session_id.as_deref() != Some(session)
+            || !remote.has_loaded_history()
+        {
+            return "ERR: Jarvis requires the specified connected session".into();
+        }
+        if app.is_processing
+            || app.pending_turn
+            || app.pending_queued_dispatch
+            || app.current_message_id.is_some()
+            || remote.local_tools_request.is_some()
+        {
+            return "ERR: session busy".into();
+        }
+        app.handle_jarvis_command("/jarvis on", Some(remote.jarvis_tools_configured));
+        if !crate::tui::jarvis::enabled() {
+            return "ERR: cannot enable Jarvis speech".into();
+        }
+        if let Err(error) = app.prepare_local_tools(remote).await {
+            return format!("ERR: {error}");
+        }
+        return "OK: requested spoken replies".into();
+    }
     if cmd.starts_with("message:") {
         let msg = cmd.strip_prefix("message:").unwrap_or("");
         app.input = msg.to_string();
@@ -1841,6 +1788,10 @@ async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConne
             "scroll_offset": app.scroll_offset,
             "queued_messages": app.queued_messages.len(),
             "provider_session_id": app.provider_session_id,
+            "jarvis_enabled": crate::tui::jarvis::enabled(),
+            "jarvis_ready": crate::tui::jarvis::enabled() && remote.jarvis_tools_configured,
+            "jarvis_always_on": crate::tui::jarvis::always_on(),
+            "jarvis_screen": crate::tui::jarvis::screen_enabled(),
             "provider_name": app.remote_provider_name,
             "model": app.remote_provider_model.as_deref().unwrap_or(app.provider.name()),
             "connection_type": app.connection_type,
@@ -1938,7 +1889,7 @@ fn queue_message_for_reconnect(app: &mut App) {
     }
 
     let prepared = input::take_prepared_input(app);
-    app.queued_messages.push(prepared.expanded);
+    input::stage_queued_input(app, prepared);
     if crate::tui::is_ssh_remote() {
         crate::tui::request_immediate_ssh_reconnect();
     }
@@ -1996,6 +1947,10 @@ fn handle_disconnected_key_internal(
     }
 
     if input::handle_navigation_shortcuts(app, code, modifiers) {
+        return Ok(());
+    }
+
+    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
         return Ok(());
     }
 

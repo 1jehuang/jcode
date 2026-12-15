@@ -128,11 +128,10 @@ fetches full tag history and runs the recovery regressions. Run locally with:
 
 ```bash
 python3 tests/test_release_recovery.py
-actionlint -ignore 'SC2129' .github/workflows/release.yml .github/workflows/windows-companion.yml .github/workflows/release-recovery.yml
+actionlint .github/workflows/release.yml .github/workflows/windows-companion.yml .github/workflows/release-recovery.yml
 ```
 
-The SC2129 suppression is the pre-existing AUR redirect style warning. Recovery
-tests exercise both actual tag trees in disposable clones, genuine CRLF checkout,
+Recovery tests exercise both actual tag trees in disposable clones, genuine CRLF checkout,
 clean no-repair metadata, helper executability and provenance, invalid input and
 dirty-source rejection. A controlled `gh` stub tests draft/newer-release/API-error
 guards. These are not substitutes for successful remote platform builds.
@@ -161,8 +160,7 @@ client has passed native Windows acceptance.
 ## Validation
 
 Run `python3 tests/test_install_justrust_ci.py`, `bash -n` on both installer and
-compatibility scripts, and `actionlint .github/workflows/release.yml` (the existing
-SC2129 style warning in a separate publication step is unrelated). A Linux smoke
+compatibility scripts, and `actionlint .github/workflows/release.yml`. A Linux smoke
 check installed the actual alpha.17 published client and built/launched an isolated
 release fixture at level 3 and a selfdev fixture at level 0. This does not replace
 full GitHub Actions acceptance on the other operating systems or in Docker.

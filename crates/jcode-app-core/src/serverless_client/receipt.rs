@@ -1,0 +1,247 @@
+//! A lost event stream is not a failed turn. Read the original result only.
+use super::{GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, Submission, TurnOutcome};
+use crate::message::ConnectionPhase;
+use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
+use anyhow::{Context, Result, ensure};
+use jcode_provider_core::recovery::{CANCELLED, HOSTED_UNKNOWN};
+use reqwest::StatusCode;
+use std::time::Duration;
+
+const MAX_MISSES: u8 = 10;
+const POLL_DELAY: Duration = Duration::from_secs(2);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const OFFLINE_RECHECK: Duration = Duration::from_secs(20);
+
+// This endpoint has no continuation variant. In particular a handoff field
+// must not be accepted, even alongside an otherwise valid final response.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    session_id: String,
+    turn_id: String,
+    response: String,
+    served_account: Option<String>,
+}
+
+enum Lookup {
+    Pending(LiveTurnProgress),
+    Finished(Receipt),
+}
+
+async fn read_result(request: reqwest::RequestBuilder) -> Result<Lookup> {
+    let response = request
+        .timeout(REQUEST_TIMEOUT)
+        .send()
+        .await?
+        .error_for_status()?;
+    let status = response.status();
+    ensure!(
+        matches!(status, StatusCode::OK | StatusCode::ACCEPTED),
+        "unexpected lookup status {status}"
+    );
+    let bytes = response.bytes().await?;
+    // Struct deserialization also accepts positional arrays. Require an object
+    // and decode the original bytes so duplicate fields cannot be hidden.
+    ensure!(
+        bytes.trim_ascii_start().starts_with(b"{"),
+        "expected a result object"
+    );
+    if status == StatusCode::OK {
+        Ok(Lookup::Finished(serde_json::from_slice(&bytes)?))
+    } else {
+        Ok(Lookup::Pending(serde_json::from_slice(&bytes)?))
+    }
+}
+
+fn retryable_get(error: &anyhow::Error) -> bool {
+    // Only failures of this read are safe to retry, including a severed body.
+    // A protocol or identity mismatch is not a transient delivery failure.
+    error.downcast_ref::<reqwest::Error>().is_some_and(|e| {
+        !e.is_builder() && e.status().is_none_or(|status| status.is_server_error())
+    })
+}
+
+fn notify(progress: Option<&ProgressSender>, phase: ConnectionPhase, detail: &'static str) {
+    if let Some(tx) = progress
+        && tx.send(Progress::Connection(phase, detail)).is_err()
+    {
+        crate::logging::debug("Turn receipt connection progress receiver closed");
+    }
+}
+
+/// A disconnected laptop can fail many requests in seconds. Don't spend the
+/// online error budget on that. Also recheck the actual gateway periodically:
+/// a private network can allow the gateway but block the public probes.
+async fn wait_if_offline(progress: Option<&ProgressSender>) -> bool {
+    let mut tracker = NetworkRecoveryTracker::new();
+    let wait = tracker.wait_for_recovery(
+        true,
+        std::future::pending(), // lookup_result cancels this whole future on Stop
+        |_| {
+            notify(
+                progress,
+                ConnectionPhase::Connecting,
+                "Offline. Waiting to check the original turn",
+            )
+        },
+        OFFLINE_RECHECK,
+        || {},
+    );
+    matches!(
+        tokio::time::timeout(OFFLINE_RECHECK, wait).await,
+        Ok(NetworkRecoveryOutcome::RestoredAfterOffline) | Err(_)
+    )
+}
+
+fn lookup_error(error: anyhow::Error) -> anyhow::Error {
+    // The full error chain is shown by older clients. Do not attach a reqwest
+    // cause containing the private session/turn URL, or echo a malformed body.
+    let reason = match error.downcast_ref::<reqwest::Error>() {
+        Some(e) if e.status() == Some(StatusCode::NOT_FOUND) => "no matching result was saved",
+        Some(e)
+            if matches!(
+                e.status(),
+                Some(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            ) =>
+        {
+            "access expired or was denied"
+        }
+        Some(_) => "the gateway could not return the result",
+        None => "the reply could not be verified",
+    };
+    anyhow::anyhow!("{HOSTED_UNKNOWN} could not verify original turn result: {reason}")
+}
+
+impl Submission<'_> {
+    pub(super) async fn lookup_result(
+        &self,
+        client: &reqwest::Client,
+        progress: Option<&ProgressSender>,
+    ) -> Result<TurnOutcome> {
+        crate::logging::info("Hosted stream lost, checking original turn without resubmitting");
+        notify(
+            progress,
+            ConnectionPhase::Connecting,
+            "Checking the original turn without resending",
+        );
+        // Stop must win even while reading headers, a stalled body, or sleeping
+        // between polls. It is not another instance of the original SSE error.
+        let result = tokio::select! {
+            biased;
+            _ = self.cancel.stopped() => anyhow::bail!(CANCELLED),
+            result = self.poll_result(client, progress) => result,
+        };
+        self.check_cancelled().context(CANCELLED)?;
+        let receipt = result.map_err(lookup_error)?;
+        Ok(TurnOutcome::Finished(
+            receipt.response,
+            receipt.served_account,
+        ))
+    }
+
+    async fn poll_result(
+        &self,
+        client: &reqwest::Client,
+        progress: Option<&ProgressSender>,
+    ) -> Result<Receipt> {
+        let url = format!(
+            "{}/v1/sessions/{}/turns/{}/result",
+            self.gateway_url.trim_end_matches('/'),
+            self.session_id,
+            self.turn_id
+        );
+        let mut last_seq = None;
+        let mut misses = 0;
+        let mut connected = false;
+        loop {
+            self.check_cancelled()?;
+            let result = read_result(client.get(&url).header(GRANT_HEADER, self.grant)).await;
+            self.check_cancelled()?;
+            match result {
+                Ok(Lookup::Finished(receipt)) => {
+                    ensure!(
+                        receipt.session_id == self.session_id && receipt.turn_id == self.turn_id,
+                        "receipt does not match the original turn"
+                    );
+                    return Ok(receipt);
+                }
+                Ok(Lookup::Pending(snapshot)) => {
+                    if !connected {
+                        notify(
+                            progress,
+                            ConnectionPhase::Streaming,
+                            "Reconnected to the original turn",
+                        );
+                        connected = true;
+                    }
+                    if let Some(tx) = progress
+                        && last_seq.is_none_or(|seq| snapshot.seq > seq)
+                    {
+                        last_seq = Some(snapshot.seq);
+                        tx.send(Progress::Snapshot(snapshot))
+                            .map_err(|_| anyhow::anyhow!("progress receiver closed"))?;
+                    }
+                    // Only a live 202 can need the submitting device. A GET
+                    // failure, 404 or finished turn never starts a worker.
+                    if let Some(native) = self.native
+                        && native
+                            .execution
+                            .reconnect_pending(
+                                self.gateway_url,
+                                self.grant,
+                                self.session_id,
+                                native.generation,
+                            )
+                            .await
+                            .is_err()
+                    {
+                        // A new result can still arrive while the worker is
+                        // unreachable. Keep observing, never rerun the prompt.
+                        crate::logging::debug(
+                            "Hosted turn still pending without its original worker",
+                        );
+                    }
+                    misses = 0;
+                }
+                Err(error) if retryable_get(&error) => {
+                    connected = false;
+                    if error
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(|e| e.status().is_none())
+                        && wait_if_offline(progress).await
+                    {
+                        misses = 0;
+                        continue;
+                    }
+                    misses += 1;
+                    if misses >= MAX_MISSES {
+                        return Err(error);
+                    }
+                    notify(
+                        progress,
+                        ConnectionPhase::Connecting,
+                        "Retrying the result check, not the prompt",
+                    );
+                }
+                Err(error) => return Err(error),
+            }
+            tokio::time::sleep(POLL_DELAY).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn blocked_probes_still_allow_a_periodic_gateway_check() {
+    use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
+    let mut hooks = TestNetworkHooks::from_probe_sequence(vec![false]);
+    hooks.wait = std::sync::Arc::new(|_| Box::pin(std::future::pending()));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let start = tokio::time::Instant::now();
+    assert!(with_test_network_hooks(hooks, wait_if_offline(Some(&tx))).await);
+    assert_eq!(start.elapsed(), OFFLINE_RECHECK);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Progress::Connection(ConnectionPhase::Connecting, detail)) if detail.contains("Offline")
+    ));
+}

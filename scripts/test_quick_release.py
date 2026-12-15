@@ -20,6 +20,7 @@ MANDATORY_JOBS = (
     "Build & Test (macos-latest)",
     "Build & Test (windows-latest)",
     "Windows ARM64 Release Configuration",
+    "Linux Release Build",
 )
 FAKE_GH = r'''#!/usr/bin/env python3
 import json
@@ -36,7 +37,11 @@ with open(os.environ["TEST_GH_LOG"], "a") as log:
 if args[:2] == ["repo", "view"]:
     if scenario == "repo_error":
         sys.exit(1)
-    print("owner/repo")
+    print(config.get("repository", "owner/repo"))
+    sys.exit(0)
+if args[:2] == ["run", "view"]:
+    assert args[2] == '234' and os.environ['GH_REPO'] == '1jehuang/jcode'
+    print('completed failure' if scenario == 'release_failed' else 'completed success')
     sys.exit(0)
 if args[0] == "release":
     if args[1] == "view" and "--json" in args:
@@ -58,7 +63,44 @@ elif scenario == "other_sha":
     run["head_sha"] = "b" * 40
 elif scenario == "pull_request":
     run["event"] = "pull_request"
-if "/workflows/ci.yml/runs?" in endpoint:
+if '/workflows/release.yml/runs?branch=' in endpoint:
+    assert 'branch=v1.2.3&event=push' in endpoint
+    print(json.dumps([{'workflow_runs': [run] if scenario == 'deleted_tag' else []}]))
+elif "/workflows/release.yml/runs?" in endpoint:
+    assert f'head_sha={config["sha"]}&event=push' in endpoint
+    run.update(id=234, path='.github/workflows/release.yml', head_branch='v1.2.3')
+    print(json.dumps([{'workflow_runs': [run]}]))
+elif endpoint.endswith('/runs/234'):
+    run.update(id=234, path='.github/workflows/release.yml', head_branch='v1.2.3')
+    if scenario == 'attempt_changed' and Path(os.environ['DOWNLOADED']).exists():
+        run.update(run_attempt=2)
+    print(json.dumps(run))
+elif '/runs/234/attempts/1/jobs?' in endpoint:
+    def job(name, *steps):
+        return dict(name=name, status='completed', conclusion='success', run_id=234,
+                    head_sha=config['sha'], run_attempt=1,
+                    steps=[dict(name=s, conclusion='success') for s in steps])
+    final = job('Finalize release', 'Verify staged assets before publication',
+                'Publish completed release', 'Verify public assets and exact source provenance',
+                'Smoke test public Linux installer in an isolated home')
+    mac = [job(f'Build ({arch}-apple-darwin)', 'Package binary', 'Publish asset to release')
+           for arch in ('x86_64', 'aarch64')]
+    win = job('Sign and publish Windows assets', 'Determine signing mode',
+              'Authenticode-sign Windows binaries', 'Verify signatures and package Windows assets',
+              'Publish Windows assets to release')
+    if scenario == 'no_smoke':
+        final['steps'][-1]['conclusion'] = 'skipped'
+    if scenario == 'wrong_attempt':
+        final['run_attempt'] = 2
+    if scenario == 'no_package':
+        mac[0]['steps'][0]['conclusion'] = 'skipped'
+    if scenario in ('undisclosed', 'unsigned'):
+        win['steps'][1]['conclusion'] = 'skipped'
+    print(json.dumps([{'jobs': [final, win, *mac]}]))
+elif endpoint.endswith('/releases/tags/v1.2.3'):
+    print(json.dumps({'body': 'Windows executables are **unsigned**. WINDOWS_SIGNING_REQUIRED=false'
+                      if scenario == 'unsigned' else ''}))
+elif "/workflows/ci.yml/runs?" in endpoint:
     print(json.dumps([{"workflow_runs": [] if scenario == "missing" else [run]}]))
 elif "/jobs?" in endpoint:
     jobs = [dict(name=name, status="completed", conclusion="success")
@@ -176,6 +218,74 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertIn(f"head_sha={self.sha}&event=push", calls[1][1])
         self.assertIn("/attempts/1/jobs?", calls[3][1])
         self.assertIn("AUTHORIZED", result.stdout)
+
+    def follow_release(self, scenario):
+        # Keep the actual gate, annotated tag push, workflow lookup and watcher.
+        # The verifier's download/hash behavior has a separate fixture suite.
+        scripts = self.repo / 'scripts'
+        if not (scripts / 'remote_release.py').exists():
+            for name in ('remote_release.py', 'watch_release_run.sh'):
+                shutil.copy2(ROOT / 'scripts' / name, scripts / name)
+            (scripts / 'verify_public_release.py').write_text(
+                'import os, sys, subprocess\n'
+                'assert sys.argv[1:] == ["v1.2.3", "--repo", "1jehuang/jcode", "--sha", os.environ["EXPECTED_SHA"]]\n'
+                'open(os.environ["DOWNLOADED"], "w").close()\n'
+                'if os.environ["REMOVE_FIXTURE_TAG"] == "1":\n'
+                '    subprocess.run(["git", "--git-dir", os.environ["TEST_ORIGIN"], "update-ref", "-d", "refs/tags/v1.2.3"], check=True)\n'
+                'sys.exit(int(os.environ["FAIL_DOWNLOAD"]))\n')
+            self.git('add', 'scripts')
+            self.git('commit', '-m', 'Release monitor fixture')
+            self.git('push', 'origin', 'master')
+            self.sha = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.config.write_text(json.dumps(dict(scenario=scenario, sha=self.sha,
+                                               jobs=MANDATORY_JOBS, repository='1jehuang/jcode')))
+        marker = self.base / 'downloaded'
+        marker.unlink(missing_ok=True)
+        return subprocess.run(['python3', 'scripts/remote_release.py', 'publish', TAG, '--sha', self.sha],
+                              cwd=self.repo, text=True, capture_output=True, timeout=12,
+                              env=dict(self.env, PYTHONDONTWRITEBYTECODE='1', EXPECTED_SHA=self.sha,
+                                       DOWNLOADED=str(marker), TEST_ORIGIN=str(self.origin),
+                                       REMOVE_FIXTURE_TAG=str(int(scenario == 'lost_tag')),
+                                       FAIL_DOWNLOAD=str(int(scenario == 'bad_download'))))
+
+    def test_release_driver_refuses_deleted_tag_and_redirected_push(self):
+        result = self.follow_release('deleted_tag')
+        self.assertIn('Do not retag', result.stderr)
+        self.assert_no_tag()
+        self.git('remote', 'set-url', '--push', 'origin', str(self.base / 'different.git'))
+        for result in (self.follow_release('success'), self.release()):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('push URL', result.stderr)
+            self.assert_no_tag()
+
+    def test_release_driver_rechecks_tag_after_downloads(self):
+        result = self.follow_release('lost_tag')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('is missing or no longer points to', result.stderr)
+        self.assertNotIn('VERIFIED:', result.stdout)
+
+    def test_release_driver_discloses_unsigned_windows_override(self):
+        result = self.follow_release('unsigned')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Windows UNSIGNED', result.stdout)
+
+    def test_release_driver_stops_before_tag_on_red_ci_or_dirty_checkout(self):
+        for scenario in ('failure', 'failed_job', 'dirty_during_ci'):
+            with self.subTest(scenario=scenario):
+                result = self.follow_release(scenario)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assert_no_tag()
+
+    def test_release_driver_resumes_existing_tag_and_requires_publication_proofs(self):
+        for scenario in ('release_failed', 'no_smoke', 'no_package', 'undisclosed',
+                         'wrong_attempt', 'attempt_changed', 'bad_download', 'success'):
+            with self.subTest(scenario=scenario):
+                result = self.follow_release(scenario)
+                self.assertEqual(result.returncode == 0, scenario == 'success', result.stdout + result.stderr)
+                self.assertEqual('VERIFIED: v1.2.3' in result.stdout, scenario == 'success')
+                self.assertIn(self.sha, self.git('ls-remote', '--tags', 'origin', f'refs/tags/{TAG}^{{}}').stdout)
+                if scenario != 'release_failed':
+                    self.assertIn('No new workflow was triggered', result.stdout)
 
     def test_non_green_or_incorrect_ci_never_creates_or_pushes_tag(self):
         for scenario in ("missing", "pending", "failure", "other_sha", "pull_request",

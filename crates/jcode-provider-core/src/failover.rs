@@ -2,6 +2,59 @@ use serde::{Deserialize, Serialize};
 
 const PROVIDER_FAILOVER_PROMPT_PREFIX: &str = "[jcode-provider-failover]";
 
+/// Shared permission gate for automatic account/model switches. Explicit user
+/// selections do not use this gate. Eligibility must be recomputed immediately
+/// before applying a switch, not trusted from an earlier offer or countdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutomaticFailoverEligibility {
+    pub automatic_consent: bool,
+    pub source_pool_member: bool,
+    pub target_pool_approved: bool,
+}
+
+impl AutomaticFailoverEligibility {
+    pub fn denial_reason(self) -> Option<&'static str> {
+        if !self.automatic_consent {
+            Some("countdown auto-switch is disabled")
+        } else if !self.source_pool_member {
+            Some("source account is not in the auto-switch group")
+        } else if !self.target_pool_approved {
+            Some("target account is not eligible in the auto-switch group")
+        } else {
+            None
+        }
+    }
+
+    pub fn allowed(self) -> bool {
+        self.denial_reason().is_none()
+    }
+}
+
+#[cfg(test)]
+mod automatic_eligibility_tests {
+    use super::AutomaticFailoverEligibility;
+
+    #[test]
+    fn every_permission_is_required_and_can_be_revoked() {
+        for automatic_consent in [false, true] {
+            for source_pool_member in [false, true] {
+                for target_pool_approved in [false, true] {
+                    let gate = AutomaticFailoverEligibility {
+                        automatic_consent,
+                        source_pool_member,
+                        target_pool_approved,
+                    };
+                    assert_eq!(
+                        gate.allowed(),
+                        automatic_consent && source_pool_member && target_pool_approved
+                    );
+                    assert_eq!(gate.denial_reason().is_none(), gate.allowed());
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProviderFailoverPrompt {
     pub from_provider: String,
@@ -29,7 +82,12 @@ impl ProviderFailoverPrompt {
 pub fn parse_failover_prompt_message(message: &str) -> Option<ProviderFailoverPrompt> {
     let line = message.lines().next()?.trim();
     let json = line.strip_prefix(PROVIDER_FAILOVER_PROMPT_PREFIX)?;
-    serde_json::from_str(json).ok()
+    let prompt: ProviderFailoverPrompt = serde_json::from_str(json).ok()?;
+    // Check both the entire error chain and the decoded JSON reason. A
+    // provider-switch offer would resend the original input.
+    (crate::recovery::turn_stop(message).is_none()
+        && crate::recovery::turn_stop(&prompt.reason).is_none())
+    .then_some(prompt)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +131,13 @@ fn contains_independent_status_code(haystack: &str, code: &str) -> bool {
 /// HTTP 429, rate limits, billing errors and generic quota errors are ambiguous.
 pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
+    definitive_usage_exhaustion(&lower)
+}
+
+fn definitive_usage_exhaustion(lower: &str) -> bool {
     [
         "usage_limit_reached",
         "usage limit reached",
@@ -82,6 +147,8 @@ pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
         "usage exhausted",
         "quota exhausted",
         "quota has been exhausted",
+        "quota_exhausted",
+        "individual quota reached",
         "credits have run out",
         "credit balance is too low",
         "insufficient_quota",
@@ -96,6 +163,9 @@ pub fn is_definitive_usage_exhaustion(message: &str) -> bool {
 
 pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return FailoverDecision::None;
+    }
 
     let request_size_or_context = [
         "context length",
@@ -118,7 +188,7 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryNextProvider;
     }
 
-    let rate_or_quota = is_definitive_usage_exhaustion(message)
+    let rate_or_quota = definitive_usage_exhaustion(&lower)
         || [
             "rate limit",
             "rate-limited",
@@ -143,6 +213,22 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     }
 
     let auth_or_access = [
+        // Some backends omit HTTP status codes for disabled accounts.
+        "account_deactivated",
+        "account_disabled",
+        "account_banned",
+        "account_suspended",
+        "account has been deactivated",
+        "account has been disabled",
+        "account has been banned",
+        "account has been suspended",
+        "account is deactivated",
+        "account is disabled",
+        "account is banned",
+        "account is suspended",
+        "account suspended",
+        "account banned",
+        "organization has been disabled",
         "access denied",
         "not accessible by integration",
         "provider unavailable",
@@ -176,6 +262,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_accounts_trigger_rotation_without_http_status() {
+        for message in [
+            "account_deactivated: contact support",
+            "Your account has been banned",
+            "Your account is suspended",
+            "account_disabled",
+            "account_suspended",
+            "account banned",
+            "Your organization has been disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable,
+                "{message}"
+            );
+        }
+        for message in [
+            "content blocked by safety policy",
+            "tool execution disabled",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
+    }
+
+    #[test]
     fn definitive_exhaustion_excludes_ambiguous_rate_limits() {
         for message in [
             "429 rate_limit_error: This request would exceed your account's rate limit. Please try again later.",
@@ -193,6 +307,8 @@ mod tests {
             "You have reached your weekly limit",
             "OAuth usage exhausted",
             "429 quota exhausted",
+            "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h16m14s.",
+            "\"reason\": \"QUOTA_EXHAUSTED\"",
             "credits have run out",
             "insufficient_quota",
             "Your credit balance is too low",

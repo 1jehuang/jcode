@@ -367,6 +367,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
+        return Ok(());
+    }
+
     if modifiers.contains(KeyModifiers::ALT) || macos_option_shortcut.is_some() {
         let alt_code = macos_option_shortcut.map(KeyCode::Char).unwrap_or(code);
         match alt_code {
@@ -664,7 +668,9 @@ pub(super) async fn handle_remote_key_internal(
         }
 
         if !app.input.is_empty() {
-            let prepared = input::take_prepared_input(app);
+            let Some(prepared) = take_remote_draft(app, remote) else {
+                return Ok(());
+            };
 
             if app.route_next_prompt_to_new_session {
                 route_prepared_input_to_new_remote_session(app, remote, prepared).await?;
@@ -809,13 +815,14 @@ pub(super) async fn handle_remote_key_internal(
                         .queued_messages
                         .iter()
                         .any(|message| app_mod::commands::is_poke_message(message));
-                // Esc without a redirect stops daemon-owned continuation too.
-                // Send the control before cancellation reaches a turn boundary.
-                remote.runtime_command("poke", vec!["off".into()]).await?;
+                // Esc without a redirect pauses daemon-owned continuation until
+                // the user sends a new prompt. Send the control before
+                // cancellation reaches a turn boundary.
+                remote.runtime_command("poke", vec!["pause".into()]).await?;
                 remote.cancel_with_reason("keyboard_escape").await?;
                 if disabled_auto_poke {
                     app_mod::commands::disable_auto_poke(app);
-                    app.set_status_notice("Interrupting... Auto-poke OFF");
+                    app.set_status_notice("Interrupting... Auto-poke paused");
                 } else {
                     app.set_status_notice("Interrupting...");
                 }

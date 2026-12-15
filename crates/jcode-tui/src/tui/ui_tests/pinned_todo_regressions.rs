@@ -19,7 +19,7 @@ fn with_pinned_todos_config(f: impl FnOnce()) {
             crate::config::invalidate_config_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -47,7 +47,7 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     use std::time::{Duration, Instant};
 
     const CHILD: &str = "JCODE_TEST_PINNED_CONFIG_LOCK_ORDER_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if jcode_env::var_os(CHILD).is_some() {
         for _ in 0..8 {
             let env = crate::storage::lock_test_env();
             let (started_tx, started_rx) = std::sync::mpsc::channel();
@@ -75,7 +75,7 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     );
     // libtest names omit the crate prefix from module_path!().
     let name = name.split_once("::").unwrap().1;
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env(CHILD, "1")
         .stdout(std::process::Stdio::piped())
@@ -176,6 +176,48 @@ fn justrust_status_is_below_todos_and_never_wraps() {
                 .0
                 .is_empty()
         );
+    });
+}
+
+#[test]
+fn sync_wait_ratio_renders_below_todos_and_never_wraps() {
+    with_pinned_todos_config(|| {
+        let mut state = TestState {
+            pinned_todos_payload: Some(
+                serde_json::json!({
+                    "todos": [{"name": "Pinned regression task", "status": "in_progress"}]
+                })
+                .to_string(),
+            ),
+            sync_wait_ratio_row: Some(crate::tui::sync_wait_ratio::SyncWaitRow {
+                label: "⚠ sync wait 74%".into(),
+                detail: " (2m 15s wait / 48s think+edit)".into(),
+                severity: crate::tui::sync_wait_ratio::Severity::Warning,
+            }),
+            ..Default::default()
+        };
+
+        for width in [20u16, 36, 80, 120] {
+            let (lines, _) = viewport::pinned_todo_band_lines(&state, width, 24);
+            let last = lines.last().expect("sync wait row");
+            assert!(
+                last.width() <= width as usize,
+                "width={width} rendered_width={}",
+                last.width()
+            );
+            let text: String = last.spans.iter().map(|s| s.content.as_ref()).collect();
+            assert!(text.contains("sync wait"), "width={width} text={text:?}");
+        }
+
+        state.pinned_todos_payload = None;
+        let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Yellow));
+
+        state.sync_wait_ratio_row.as_mut().unwrap().severity =
+            crate::tui::sync_wait_ratio::Severity::High;
+        let (lines, _) = viewport::pinned_todo_band_lines(&state, 100, 24);
+        assert_eq!(lines[0].spans[1].style.fg, Some(Color::Red));
     });
 }
 

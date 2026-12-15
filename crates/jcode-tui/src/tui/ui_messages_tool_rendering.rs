@@ -301,7 +301,21 @@ pub(crate) fn render_tool_message(
     );
     let rendered_tool_line_text = super::super::line_plain_text(&rendered_tool_line);
     lines.push(rendered_tool_line);
-    lines.extend(tools_ui::codemode_preview(tc, row_width));
+    // This is the requested speech, not confirmation that the player ran.
+    if tools_ui::canonical_tool_name(&tc.name) == "speak"
+        && let Some(text) = tc.input.get("text").and_then(|v| v.as_str())
+        && row_width > 2
+    {
+        let plain = crate::message::strip_ansi_escape_sequences(text);
+        for paragraph in plain.lines() {
+            let clean: String = paragraph.chars().filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
+            for mut row in markdown::wrap_line(Line::from(clean), row_width as usize - 2) {
+                row.spans
+                    .insert(0, Span::styled("│ ", Style::default().fg(dim_color())));
+                lines.push(row);
+            }
+        }
+    }
     if is_error && (tc.name != "batch" || batch_counts.is_none()) {
         lines.push(render_tool_failure_reason(&msg.content, row_width, 2));
         if centered {
@@ -311,9 +325,6 @@ pub(crate) fn render_tool_message(
     }
     if let Some(draft_lines) = render_gmail_draft_card(tc, &msg.content, is_error, row_width) {
         lines.extend(draft_lines);
-    }
-    if let Some(discovery_lines) = render_discovery_card(tc, &msg.content, is_error, row_width) {
-        lines.extend(discovery_lines);
     }
 
     // Optionally render the full agentgrep search output inline in the
@@ -446,20 +457,6 @@ pub(crate) fn render_tool_message(
                     line.spans.insert(0, Span::raw("    "));
                 }
                 lines.extend(draft_lines);
-            }
-
-            if let Some(result) = sub_result
-                && let Some(mut discovery_lines) = render_discovery_card(
-                    &sub_tc,
-                    &result.content,
-                    sub_errored,
-                    row_width.saturating_sub(4),
-                )
-            {
-                for line in &mut discovery_lines {
-                    line.spans.insert(0, Span::raw("    "));
-                }
-                lines.extend(discovery_lines);
             }
 
             if tools_ui::canonical_tool_name(&sub_tc.name) == "todo"

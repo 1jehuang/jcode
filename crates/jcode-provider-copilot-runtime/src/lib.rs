@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! GitHub Copilot provider runtime (direct API with bearer-token exchange,
 //! tier detection, premium request modes), moved out of `jcode-base` so
 //! provider edits compile only this crate plus a binary relink instead of
@@ -164,7 +165,7 @@ impl CopilotApiProvider {
     pub fn new() -> Result<Self> {
         let github_token = copilot_auth::load_github_token()?;
         let model =
-            std::env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
@@ -192,7 +193,7 @@ impl CopilotApiProvider {
     }
 
     fn env_premium_mode() -> u8 {
-        match std::env::var("JCODE_COPILOT_PREMIUM").ok().as_deref() {
+        match jcode_env::var("JCODE_COPILOT_PREMIUM").ok().as_deref() {
             Some("0") => PremiumMode::Zero as u8,
             Some("1") => PremiumMode::OnePerSession as u8,
             _ => PremiumMode::Normal as u8,
@@ -201,7 +202,7 @@ impl CopilotApiProvider {
 
     pub fn new_with_token(github_token: String) -> Self {
         let model =
-            std::env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
+            jcode_env::var("JCODE_COPILOT_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.to_string());
 
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
@@ -225,14 +226,14 @@ impl CopilotApiProvider {
     }
 
     fn startup_prefetch_grace_ms() -> u64 {
-        std::env::var("JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS")
+        jcode_env::var("JCODE_COPILOT_PREFETCH_STARTUP_GRACE_MS")
             .ok()
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or(2000)
     }
 
     fn get_or_create_machine_id() -> String {
-        let machine_id_path = dirs::home_dir()
+        let machine_id_path = jcode_env::home_dir()
             .unwrap_or_default()
             .join(".jcode")
             .join("machine_id");
@@ -328,7 +329,7 @@ impl CopilotApiProvider {
 
     async fn refresh_live_catalog(&self) -> Result<()> {
         let detect_start = std::time::Instant::now();
-        let model_pinned = std::env::var("JCODE_COPILOT_MODEL").is_ok();
+        let model_pinned = jcode_env::var("JCODE_COPILOT_MODEL").is_ok();
 
         let bearer_start = std::time::Instant::now();
         let bearer = match self.get_bearer_token().await {
@@ -453,9 +454,11 @@ impl CopilotApiProvider {
         Ok(token_str)
     }
 
-    /// Check if an error indicates token expiration
-    fn is_auth_error(status: reqwest::StatusCode) -> bool {
-        status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN
+    fn should_refresh_bearer(status: reqwest::StatusCode, body: &str) -> bool {
+        matches!(
+            status,
+            reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
+        ) && jcode_provider_core::recovery::turn_stop(body).is_none()
     }
 
     /// Build OpenAI-compatible messages array from our message format.
@@ -471,14 +474,21 @@ impl CopilotApiProvider {
     /// Send a streaming request to Copilot API with retry logic
     async fn stream_request(
         &self,
+        api_base: &str,
         body: Value,
         uses_responses_api: bool,
         is_user_initiated: bool,
         tx: mpsc::Sender<Result<StreamEvent>>,
     ) {
         use jcode_message_types::ConnectionPhase;
+        use jcode_provider_core::attempt_tracker::while_consumer_open;
 
-        self.wait_for_init().await;
+        if while_consumer_open(&tx, self.wait_for_init())
+            .await
+            .is_none()
+        {
+            return;
+        }
         let model = self
             .model
             .read()
@@ -492,6 +502,9 @@ impl CopilotApiProvider {
         let mut attempted_auth_refresh = false;
 
         for attempt in 0..MAX_RETRIES {
+            if tx.is_closed() {
+                return;
+            }
             if attempt > 0 {
                 let delay = jcode_provider_core::attempt_tracker::retry_backoff_delay(
                     attempt,
@@ -511,7 +524,9 @@ impl CopilotApiProvider {
                         },
                     }))
                     .await;
-                tokio::time::sleep(delay).await;
+                if !jcode_provider_core::attempt_tracker::wait_to_retry(&tx, delay).await {
+                    return;
+                }
             }
 
             jcode_base::logging::info(&format!(
@@ -540,10 +555,9 @@ impl CopilotApiProvider {
                 jcode_provider_core::fresh_transport_client()
             };
 
-            let resp = attempt_client
+            let send = attempt_client
                 .post(format!(
-                    "{}/{}",
-                    copilot_auth::COPILOT_API_BASE,
+                    "{api_base}/{}",
                     copilot_api_path(uses_responses_api)
                 ))
                 .header("Authorization", format!("Bearer {}", bearer_token))
@@ -562,8 +576,10 @@ impl CopilotApiProvider {
                 .header("Vscode-Sessionid", &self.session_id)
                 .header("Vscode-Machineid", &self.machine_id)
                 .json(&body)
-                .send()
-                .await;
+                .send();
+            let Some(resp) = while_consumer_open(&tx, send).await else {
+                return;
+            };
 
             let resp = match resp {
                 Ok(r) => r,
@@ -589,17 +605,22 @@ impl CopilotApiProvider {
 
             let status = resp.status();
 
-            // On auth error, invalidate token and retry once
-            if Self::is_auth_error(status) && !attempted_auth_refresh {
-                attempted_auth_refresh = true;
-                *self.bearer_token.write().await = None;
-                jcode_base::logging::info("Copilot bearer token expired, refreshing...");
-                last_error = Some(anyhow::anyhow!("Copilot auth error (HTTP {})", status));
-                continue;
-            }
-
             if !status.is_success() {
-                let body_text = jcode_base::util::http_error_body(resp, "HTTP error").await;
+                let Some(body_text) =
+                    while_consumer_open(&tx, jcode_base::util::http_error_body(resp, "HTTP error"))
+                        .await
+                else {
+                    return;
+                };
+                // A nested stop is not an expired token. Inspect the body before
+                // invalidating shared credentials or dispatching another POST.
+                if !attempted_auth_refresh && Self::should_refresh_bearer(status, &body_text) {
+                    attempted_auth_refresh = true;
+                    *self.bearer_token.write().await = None;
+                    jcode_base::logging::info("Copilot bearer token expired, refreshing...");
+                    last_error = Some(anyhow::anyhow!("Copilot auth error (HTTP {})", status));
+                    continue;
+                }
                 let error_str =
                     format!("Copilot API error (HTTP {}): {}", status, body_text).to_lowercase();
                 if is_retryable_error(&error_str) && attempt + 1 < MAX_RETRIES {
@@ -638,10 +659,15 @@ impl CopilotApiProvider {
                 jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
 
             // Process SSE stream - returns Err on timeout/stream errors
-            let stream_result = if uses_responses_api {
-                self.process_responses_sse_stream(resp, attempt_tx).await
-            } else {
-                self.process_sse_stream(resp, attempt_tx).await
+            let stream = async {
+                if uses_responses_api {
+                    self.process_responses_sse_stream(resp, attempt_tx).await
+                } else {
+                    self.process_sse_stream(resp, attempt_tx).await
+                }
+            };
+            let Some(stream_result) = while_consumer_open(&tx, stream).await else {
+                return;
             };
             match stream_result {
                 Ok(()) => {
@@ -651,7 +677,12 @@ impl CopilotApiProvider {
                     return;
                 }
                 Err(e) => {
-                    let saw_output = attempt_guard.finish().await;
+                    let Some(saw_output) = attempt_guard
+                        .finish_checked(&tx, Some(&format!("{e:#}")))
+                        .await
+                    else {
+                        return;
+                    };
                     // Full anyhow chain ({:#}) so a `.context(...)`-wrapped
                     // transport cause (e.g. TLS BadRecordMac) is visible to the
                     // retry classifier.
@@ -724,6 +755,10 @@ impl CopilotApiProvider {
                     timeout.as_secs()
                 ),
             };
+            if matches!(event, StreamEvent::Error { .. }) {
+                drop(tx.send(Ok(event)).await);
+                return Ok(());
+            }
             if let StreamEvent::TokenUsage {
                 input_tokens: input,
                 output_tokens: output,
@@ -824,6 +859,16 @@ impl CopilotApiProvider {
                         Ok(v) => v,
                         Err(_) => continue,
                     };
+
+                    if !parsed["error"].is_null() || parsed["type"] == "error" {
+                        let message = jcode_provider_core::recovery::error_envelope_stop(&parsed)
+                            .map(|stop| stop.marker())
+                            .or_else(|| parsed["error"]["message"].as_str())
+                            .or_else(|| parsed["error"].as_str())
+                            .or_else(|| parsed["message"].as_str())
+                            .unwrap_or("Unknown Copilot error");
+                        anyhow::bail!("Copilot API error: {message}");
+                    }
 
                     // Extract usage if present
                     if let Some(usage) = parsed.get("usage") {

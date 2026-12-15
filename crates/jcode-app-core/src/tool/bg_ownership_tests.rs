@@ -1,0 +1,151 @@
+use super::*;
+
+fn ctx(session: &str) -> ToolContext {
+    ToolContext {
+        session_id: session.into(),
+        message_id: "test".into(),
+        tool_call_id: "bg".into(),
+        working_dir: None,
+        stdin_request_tx: None,
+        graceful_shutdown_signal: None,
+        execution_mode: crate::tool::ToolExecutionMode::Direct,
+    }
+}
+
+#[tokio::test]
+async fn lost_background_receipt_notifies_without_waking_or_auto_continuing() -> Result<()> {
+    use crate::bus::{Bus, BusEvent};
+    use crate::tool::{ToolExecutionMode, remote_exec::UnknownToolOutcome};
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let session = "bg-delivery::receipt";
+    let mut events = Bus::global().subscribe();
+    let failed = tokio::spawn(async {
+        Err(anyhow::Error::new(UnknownToolOutcome::new("missing reply")).context("outer context"))
+    });
+    let task = manager
+        .adopt_with_options("bash", None, session, true, true, failed)
+        .await;
+    let completion = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(BusEvent::BackgroundTaskCompleted(event)) = events.recv().await
+                && event.task_id == task.task_id
+            {
+                break event;
+            }
+        }
+    })
+    .await?;
+    assert!(completion.notify && !completion.wake);
+    assert!(
+        completion
+            .output_preview
+            .starts_with(UnknownToolOutcome::MARKER)
+    );
+    let saved = manager
+        .update_delivery(&task.task_id, true, true)
+        .await?
+        .unwrap();
+    assert!(saved.outcome_unknown() && !saved.wake);
+    let good = manager
+        .adopt(
+            "bash",
+            session,
+            tokio::spawn(async { Ok(ToolOutput::new(UnknownToolOutcome::MARKER)) }),
+        )
+        .await;
+    let mut agent = ctx(session);
+    agent.execution_mode = ToolExecutionMode::AgentTurn;
+    let listing = BgTool::execute_with_manager(
+        &manager,
+        json!({"action":"list", "intent":"inspect"}),
+        agent.clone(),
+    )
+    .await?;
+    assert!(listing.output.contains("Do not rerun"));
+    let meta = task_metadata(&manager, &saved);
+    assert_eq!(meta["outcome_unknown"], true);
+    assert!(meta["is_success"].is_null());
+    for action in ["wait", "status", "output", "tail"] {
+        let input = json!({"action":action, "intent":"inspect", "task_id":task.task_id});
+        let error = BgTool::execute_with_manager(&manager, input.clone(), agent.clone())
+            .await
+            .unwrap_err();
+        assert!(error.is::<UnknownToolOutcome>(), "{action}: {error}");
+        assert!(!error.to_string().contains("missing reply"));
+        let direct = BgTool::execute_with_manager(&manager, input, ctx(session)).await?;
+        assert!(direct.output.contains(UnknownToolOutcome::MARKER));
+    }
+    let input =
+        json!({"action":"wait", "intent":"inspect", "task_ids":[task.task_id,good.task_id]});
+    assert!(
+        BgTool::execute_with_manager(&manager, input, agent.clone())
+            .await
+            .unwrap_err()
+            .is::<UnknownToolOutcome>()
+    );
+    let input = json!({"action":"wait", "intent":"inspect", "task_id":good.task_id});
+    BgTool::execute_with_manager(&manager, input, agent).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn serverless_background_actions_require_exact_session_ownership() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = background::BackgroundTaskManager::with_output_dir(dir.path().into());
+    let a = "a::shared";
+    let b = "b::shared";
+    let pending = |_| std::future::pending::<Result<background::TaskResult>>();
+    let own = manager.spawn("own", a, pending).await;
+    let foreign = manager.spawn("private", b, pending).await;
+    std::fs::write(&own.output_file, "public to a")?;
+    std::fs::write(&foreign.output_file, "private to b")?;
+    let run = |mut input: Value| {
+        input["intent"] = json!("inspect task");
+        input["session_only"] = json!(false);
+        BgTool::execute_with_manager(&manager, input, ctx(a))
+    };
+    for action in ["list", "status"] {
+        let result = run(json!({"action":action,"latest":true})).await?;
+        let result = format!("{result:?}");
+        assert!(result.contains(&own.task_id));
+        assert!(!result.contains(&foreign.task_id));
+    }
+    let before = std::fs::read(&foreign.status_file)?;
+    for action in [
+        "status",
+        "output",
+        "tail",
+        "wait",
+        "watch",
+        "delivery",
+        "subscribe",
+        "cancel",
+    ] {
+        let err = run(json!({"action":action,"task_id":foreign.task_id,
+            "max_wait_seconds":0,"stall_wake_seconds":30}))
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("Task not found"),
+            "{action}: {err}"
+        );
+    }
+    for action in ["status", "wait"] {
+        assert!(run(json!({"action":action,"task_ids":[own.task_id,foreign.task_id],"max_wait_seconds":0})).await.is_err());
+    }
+    assert!(
+        run(json!({"action":"cleanup","max_age_hours":0}))
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&foreign.status_file)?, before);
+    assert!(manager.is_live_task(&foreign.task_id));
+    assert!(!manager.owned_by("a::other", &own.task_id).await);
+    assert!(!manager.owned_by(a, "../invalid").await);
+    let result = run(json!({"action":"output","task_id":own.task_id})).await?;
+    assert!(result.output.contains("public to a"));
+    run(json!({"action":"cancel","task_id":own.task_id})).await?;
+    assert!(manager.cancel(&foreign.task_id).await?);
+    Ok(())
+}

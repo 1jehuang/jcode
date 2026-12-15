@@ -18,7 +18,7 @@ impl TestEnvGuard {
         let temp_home = tempfile::Builder::new()
             .prefix("jcode-restart-snapshot-test-home-")
             .tempdir()?;
-        let prev_home = std::env::var_os("JCODE_HOME");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", temp_home.path());
         Ok(Self {
             prev_home,
@@ -104,7 +104,7 @@ fn clear_snapshot_removes_saved_file() {
 fn arm_auto_restore_from_recent_crashes_captures_dead_active_sessions() {
     let _guard = TestEnvGuard::new().expect("setup test env");
 
-    let mut child = std::process::Command::new("sh")
+    let mut child = jcode_env::command("sh")
         .arg("-c")
         .arg("exit 0")
         .spawn()
@@ -144,7 +144,7 @@ fn arm_auto_restore_from_recent_crashes_captures_dead_active_sessions() {
 fn arm_auto_restore_from_recent_crashes_ignores_old_crashes() {
     let _guard = TestEnvGuard::new().expect("setup test env");
 
-    let mut child = std::process::Command::new("sh")
+    let mut child = jcode_env::command("sh")
         .arg("-c")
         .arg("exit 0")
         .spawn()

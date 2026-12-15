@@ -22,12 +22,10 @@ use std::time::{Duration, Instant};
 
 use super::{
     DEFAULT_SESSION_SCAN_LIMIT, MAX_SESSION_SCAN_LIMIT, MIN_SESSION_SCAN_LIMIT, PreviewMessage,
-    SEARCH_CONTENT_BUDGET_BYTES, ServerGroup, SessionInfo,
+    ResumeTarget, SEARCH_CONTENT_BUDGET_BYTES, ServerGroup, SessionInfo, SessionSource,
 };
 
 mod mobile_inventory;
-
-use super::{ResumeTarget, SessionSource};
 
 #[cfg(test)]
 const TRANSCRIPT_SEARCH_CHUNK_BYTES: usize = 64 * 1024;
@@ -38,7 +36,7 @@ const TRANSCRIPT_SEARCH_CHUNK_BYTES: usize = 64 * 1024;
 pub(super) const PREVIEW_MESSAGE_LIMIT: usize = 400;
 
 fn session_scan_limit() -> usize {
-    std::env::var("JCODE_SESSION_PICKER_MAX_SESSIONS")
+    jcode_env::var("JCODE_SESSION_PICKER_MAX_SESSIONS")
         .ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
         .map(|n| n.clamp(MIN_SESSION_SCAN_LIMIT, MAX_SESSION_SCAN_LIMIT))
@@ -63,36 +61,21 @@ fn include_external_sessions() -> bool {
 }
 
 fn include_old_saved_sessions_on_initial_load() -> bool {
-    std::env::var("JCODE_SESSION_PICKER_INCLUDE_OLD_SAVED")
+    jcode_env::var("JCODE_SESSION_PICKER_INCLUDE_OLD_SAVED")
         .ok()
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
 const SESSION_LIST_CACHE_TTL: Duration = Duration::from_secs(5);
-const SESSION_LIST_DISK_CACHE_VERSION: u32 = 4;
+const SESSION_LIST_DISK_CACHE_VERSION: u32 = 5;
 const SESSION_LIST_DISK_CACHE_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
 const SAVED_METADATA_TAIL_SCAN_BYTES: u64 = 64 * 1024;
 const INITIAL_TRANSCRIPT_SEARCH_BUDGET_BYTES: usize = 64 * 1024;
 const MESSAGE_SEARCH_EXCERPT_BYTES: usize = 8 * 1024;
 
-/// Upper bound on worker threads used to parse/stat session files in parallel.
-/// The session picker load is dominated by per-file IO + JSON parsing across
-/// hundreds of snapshots; fanning that work out across cores turns the cold
-/// `/resume` load from a serial slog into a roughly core-count-bounded scan.
-const SESSION_LOAD_MAX_THREADS: usize = 8;
-
-/// Number of worker threads to use for a parallel pass over `item_count` items.
-/// Returns 1 for tiny batches so we never pay thread-spawn overhead when there
-/// is barely any work to do.
-fn session_load_thread_count(item_count: usize) -> usize {
-    if item_count <= 1 {
-        return 1;
-    }
-    let cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    cores.clamp(1, SESSION_LOAD_MAX_THREADS).min(item_count)
-}
+#[path = "session_load_threads.rs"]
+mod session_load_threads;
+use session_load_threads::session_load_thread_count;
 
 /// Map `f` over `items` across a bounded scoped thread pool, preserving input
 /// order in the returned vector. Falls back to a plain serial map when only one
@@ -294,7 +277,73 @@ pub fn load_cached_sessions_grouped() -> Option<(Vec<ServerGroup>, Vec<SessionIn
     ) {
         return None;
     }
-    Some((cache.server_groups, cache.orphan_sessions))
+    let mut groups = cache.server_groups;
+    let mut orphans = cache.orphan_sessions;
+    freshen_cached_sessions(&sessions_dir, cache.generated_at, &mut groups, &mut orphans);
+    Some((groups, orphans))
+}
+
+/// The disk snapshot is only rewritten by a full picker scan, so sessions that
+/// changed since then (new turns, renames, status changes, brand new sessions)
+/// would render stale until the slow refresh lands. Re-parse just the files
+/// touched after the snapshot so the first frame is already current.
+fn freshen_cached_sessions(
+    sessions_dir: &Path,
+    generated_at: chrono::DateTime<chrono::Utc>,
+    groups: &mut [ServerGroup],
+    orphans: &mut Vec<SessionInfo>,
+) {
+    let Some(since) = generated_at
+        .timestamp_nanos_opt()
+        .and_then(|n| u128::try_from(n).ok())
+    else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(sessions_dir) else {
+        return;
+    };
+    let mut raw: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        let Some((stem, _)) = session_file_stem_for_candidate(file_name) else {
+            continue;
+        };
+        if stem.starts_with("imported_") {
+            continue;
+        }
+        raw.push((stem.to_string(), entry.path()));
+    }
+    let changed: HashSet<String> = parallel_map(raw, |(stem, path)| {
+        (path_modified_sort_key(&path) > since).then_some(stem)
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let catchup = crate::catchup::CatchupSeenSnapshot::load();
+    let fresh: HashMap<String, SessionInfo> = parallel_map(changed.into_iter().collect(), |stem| {
+        parse_jcode_session_info(sessions_dir, &stem, &catchup)
+    })
+    .into_iter()
+    .flatten()
+    .map(|info| (info.id.clone(), info))
+    .collect();
+    let mut fresh = fresh;
+    for session in groups
+        .iter_mut()
+        .flat_map(|g| g.sessions.iter_mut())
+        .chain(orphans.iter_mut())
+    {
+        if let Some(info) = fresh.remove(&session.id) {
+            *session = info;
+        }
+    }
+    orphans.extend(fresh.into_values());
 }
 
 /// Recover the exact recently closed sessions without enumerating historical
@@ -1330,6 +1379,8 @@ struct SessionSummary {
     save_label: Option<String>,
     #[serde(default)]
     status: SessionStatus,
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1545,20 +1596,22 @@ impl<'de> Visitor<'de> for SessionMessageSummaryVisitor {
                                 .starts_with("This session was forked (split) from session ")
                         })
                 });
+        let conversational_role =
+            matches!(display_role, None | Some(StoredDisplayRole::JarvisUser));
         let content_starts_with_system_reminder = matches!(role, Role::User)
             && display_role.is_none()
             && content.is_some_and(raw_content_starts_with_system_reminder);
-        let content_search = if display_role.is_none() && !content_starts_with_system_reminder {
-            content
-                .and_then(|raw| classified_search_excerpt(raw, &role, self.content_excerpt_budget))
-        } else {
-            None
-        };
-        let content_text = if display_role.is_none() && !content_starts_with_system_reminder {
-            content.and_then(raw_value_display_text)
-        } else {
-            None
-        };
+        let (content_search, content_text) =
+            if conversational_role && !content_starts_with_system_reminder {
+                (
+                    content.and_then(|raw| {
+                        classified_search_excerpt(raw, &role, self.content_excerpt_budget)
+                    }),
+                    content.and_then(raw_value_display_text),
+                )
+            } else {
+                (None, None)
+            };
         Ok(SessionMessageSummary {
             role,
             content_starts_with_system_reminder,
@@ -1573,13 +1626,10 @@ impl<'de> Visitor<'de> for SessionMessageSummaryVisitor {
 }
 
 fn summary_message_is_visible_conversation(message: &SessionMessageSummary) -> bool {
-    if message.display_role.is_some() {
-        return false;
-    }
-    if message.content_starts_with_system_reminder {
-        return false;
-    }
-    true
+    matches!(
+        message.display_role,
+        None | Some(StoredDisplayRole::JarvisUser)
+    ) && !message.content_starts_with_system_reminder
 }
 
 fn raw_content_starts_with_system_reminder(raw: &RawValue) -> bool {
@@ -1671,6 +1721,8 @@ struct SessionJournalSummaryMeta {
     status: SessionStatus,
     #[serde(default)]
     last_active_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1713,6 +1765,9 @@ fn load_session_summary(path: &Path) -> Result<SessionSummary> {
                     }
                     summary.save_label = entry.meta.save_label;
                     summary.status = entry.meta.status;
+                    if entry.meta.runtime.is_some() {
+                        summary.runtime = entry.meta.runtime;
+                    }
                     summary.messages.merge(entry.append_messages);
                 }
                 Err(err) => {
@@ -1853,14 +1908,17 @@ fn parse_jcode_session_info(
         session.model.as_deref(),
     );
 
+    let todo_summary = crate::todo::load_session_todo_summary(stem);
     let title = session
         .custom_title
         .or_else(|| {
-            crate::todo::load_session_title(stem).map(|title| truncate_title_text(&title, 72))
+            todo_summary
+                .title
+                .map(|title| truncate_title_text(&title, 72))
         })
         .or(session.title)
         .unwrap_or_else(|| short_name.clone());
-    let search_index = build_search_index_from_summary(
+    let mut search_index = build_search_index_from_summary(
         stem,
         &short_name,
         &title,
@@ -1872,6 +1930,10 @@ fn parse_jcode_session_info(
             text
         },
     );
+    if let Some(intention) = todo_summary.user_intention.as_deref() {
+        search_index.push(' ');
+        search_index.push_str(&intention.to_lowercase());
+    }
 
     Some(SessionInfo {
         id: stem.to_string(),
@@ -1901,20 +1963,17 @@ fn parse_jcode_session_info(
         needs_catchup,
         estimated_tokens,
         first_user_prompt: session.messages.first_user_prompt,
+        user_intention: todo_summary.user_intention,
         messages_preview: Vec::new(),
         search_index,
-        server_name: None,
+        server_name: session.runtime,
         server_icon: None,
         source,
         resume_target: ResumeTarget::JcodeSession {
             session_id: stem.to_string(),
         },
         external_path: None,
-        todo_statuses: crate::todo::load_todos(stem)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|todo| todo.status)
-            .collect(),
+        todo_statuses: todo_summary.todo_statuses,
     })
 }
 
@@ -2190,6 +2249,7 @@ fn load_external_claude_code_sessions(scan_limit: usize) -> Vec<SessionInfo> {
                     session_path: session.full_path.clone(),
                 },
                 external_path: Some(session.full_path),
+                user_intention: None,
                 todo_statuses: Vec::new(),
             }
         })
@@ -2364,6 +2424,7 @@ fn load_codex_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
             session_path: path.to_string_lossy().to_string(),
         },
         external_path: Some(path.to_string_lossy().to_string()),
+        user_intention: None,
         todo_statuses: Vec::new(),
     }))
 }
@@ -2588,6 +2649,7 @@ fn load_opencode_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
             session_path: path.to_string_lossy().to_string(),
         },
         external_path: Some(path.to_string_lossy().to_string()),
+        user_intention: None,
         todo_statuses: Vec::new(),
     }))
 }
@@ -2766,6 +2828,7 @@ fn load_cursor_session_stub(path: &Path) -> Result<Option<SessionInfo>> {
             session_path: path.to_string_lossy().to_string(),
         },
         external_path: Some(path.to_string_lossy().to_string()),
+        user_intention: None,
         todo_statuses: Vec::new(),
     }))
 }
@@ -2900,6 +2963,7 @@ fn cloud_session_stub(lease: &storage::SessionLease) -> SessionInfo {
             session_id: id.clone(),
         },
         external_path: None,
+        user_intention: None,
         todo_statuses: Vec::new(),
     }
 }

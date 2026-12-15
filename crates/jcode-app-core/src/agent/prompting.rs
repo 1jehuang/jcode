@@ -172,14 +172,33 @@ impl Agent {
         split
     }
 
+    pub(super) fn is_jarvis_root(&self, config: &crate::protocol::SessionToolConfig) -> bool {
+        self.session.parent_id.is_none()
+            && config.custom.iter().any(|tool| tool.name == "speak")
+            && config
+                .system_prompt_append
+                .as_deref()
+                .is_some_and(|p| p.lines().any(|line| line == "## Jarvis voice interaction"))
+    }
+
     fn append_session_system_prompt(&self, mut prompt: String) -> String {
-        if let Some(append) = crate::tool::sdk::config(self.session_id())
-            .and_then(|config| config.system_prompt_append)
-        {
+        let (append, jarvis) = if let Some(mode) = self.hosted_jarvis {
+            (Some(crate::jarvis_voice::prompt(mode)), true)
+        } else if let Some(config) = crate::tool::sdk::config(self.session_id()) {
+            let jarvis = self.is_jarvis_root(&config);
+            (config.system_prompt_append, jarvis)
+        } else {
+            return prompt;
+        };
+        if let Some(append) = append {
             if !prompt.is_empty() {
                 prompt.push_str("\n\n");
             }
             prompt.push_str(&append);
+            if jarvis {
+                prompt.push_str("\n\n");
+                prompt.push_str(include_str!("jarvis_coordinator.md").trim());
+            }
         }
         prompt
     }

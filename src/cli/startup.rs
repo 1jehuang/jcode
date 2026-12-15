@@ -219,6 +219,22 @@ fn is_telemetry_subcommand_invocation(
 /// registration in this one function so the composition-root wiring stays
 /// discoverable as more providers move out of the base crate.
 pub fn register_external_provider_runtimes() {
+    crate::provider::external::register_tenant_native_factory(
+        crate::provider::external::OPENAI_RUNTIME,
+        |spec| {
+            Ok(std::sync::Arc::new(
+                jcode_provider_openai_runtime::TenantOpenAIProvider::new(spec)?,
+            ))
+        },
+    );
+    crate::provider::external::register_tenant_native_factory(
+        crate::provider::external::ANTHROPIC_RUNTIME,
+        |spec| {
+            Ok(std::sync::Arc::new(
+                jcode_provider_anthropic_runtime::AnthropicProvider::new_tenant(spec)?,
+            ))
+        },
+    );
     crate::provider::external::register_external_provider(
         crate::provider::external::GROK_BUILD_RUNTIME,
         || std::sync::Arc::new(jcode_provider_grok_build_runtime::GrokBuildProvider::new()),
@@ -288,7 +304,7 @@ pub fn register_external_provider_runtimes() {
             let provider = std::sync::Arc::new(
                 jcode_provider_copilot_runtime::CopilotApiProvider::new().ok()?,
             );
-            let eager_tier_detection = std::env::var("JCODE_NON_INTERACTIVE").is_err();
+            let eager_tier_detection = jcode_env::var("JCODE_NON_INTERACTIVE").is_err();
             if eager_tier_detection && tokio::runtime::Handle::try_current().is_ok() {
                 let p_clone = std::sync::Arc::clone(&provider);
                 tokio::spawn(async move {
@@ -312,12 +328,16 @@ fn parse_and_prepare_args(args: Args) -> Result<Args> {
     output::set_quiet_enabled(args.quiet);
     if args.jarvis || args.jarvis_always_on || args.jarvis_screen {
         anyhow::ensure!(
-            args.command.is_none(),
+            matches!(args.command, None | Some(Command::SelfDev { build: false })),
             "--jarvis currently supports the interactive TUI only"
         );
         // Validate the selected backend before entering raw terminal mode.
         drop(crate::tui::jarvis::create_speech_player()?);
-        crate::tui::jarvis::enable();
+        if args.jarvis_session_only {
+            crate::tui::jarvis::enable_for_session();
+        } else {
+            crate::tui::jarvis::enable();
+        }
         if args.jarvis_always_on {
             crate::tui::jarvis::enable_always_on();
         }

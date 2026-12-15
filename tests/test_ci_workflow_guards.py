@@ -81,6 +81,40 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertIn('jcode_release_tag=$JCODE_BUILD_SEMVER', publish)
         self.assertNotIn('uses: ./.github/workflows/publish-typescript-sdk.yml', publish)
 
+    def test_hosted_justrust_step_conditions_use_a_boolean_env_flag(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        self.assertNotRegex(workflow, r'(?m)^\s+if: .*secrets\.')
+        self.assertIn("JCODE_CI_HAS_JUSTRUST: ${{ secrets.JUSTRUST_API_KEY != '' }}", workflow)
+        self.assertEqual(workflow.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 2)
+        linux = workflow.split('\n  linux-release:\n', 1)[1].split('\n  build:\n', 1)[0]
+        self.assertIn('runs-on: ubuntu-latest', linux)
+        self.assertIn("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}", linux)
+        self.assertIn("if: ${{ env.JCODE_CI_HAS_JUSTRUST != 'true' }}", linux)
+        self.assertIn('bash scripts/justrust_ci_run.sh build --locked --release --target x86_64-unknown-linux-gnu', linux)
+        self.assertNotIn('continue-on-error:', linux)
+        self.assertNotIn('needs:', linux)
+        self.assertNotIn('if:', linux.split('    steps:', 1)[0])
+        self.assertNotIn('if:', linux.split('- name: Build Linux release', 1)[1])
+
+    def test_debug_cohorts_share_native_cache_and_do_not_wait_for_linux_release(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        build = workflow.split('\n  build:\n', 1)[1].split('\n  windows-build-test:', 1)[0]
+        self.assertIn('runs-on: ${{ matrix.os }}', build)
+        self.assertNotIn('needs:', build)
+        self.assertNotIn('justrust_ci_run.sh', build)
+        self.assertNotIn('JUSTRUST_API_KEY', build)
+        self.assertIn('uses: Swatinem/rust-cache@v2\n        with:', build)
+        self.assertIn("Install mold linker (Linux)\n        if: runner.os == 'Linux'", build)
+        self.assertIn("Build macOS release\n        if: runner.os == 'macOS'", build)
+        self.assertIn('"$CARGO_BIN" build --locked --release --target ${{ matrix.target }}', build)
+        for cohort in ('Compile library and binary tests', 'Run deterministic retention-readiness cohort',
+                       'Check shared hosted agent and reverse-worker isolation', 'Run secret-input pty cohort',
+                       'Run browser session liveness', 'Run stdin-forwarding cohort', 'Run TUI library tests',
+                       'Run provider matrix tests', 'Run e2e tests'):
+            self.assertIn(f'- name: {cohort}', build)
+            step = build.split(f'- name: {cohort}', 1)[1].split('\n      - ', 1)[0]
+            self.assertIn('test --locked --target ${{ matrix.target }}', step)
+
     def test_exact_source_ci_can_be_manually_retried_after_bot_push(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         triggers = workflow.split('\non:\n', 1)[1].split('\nconcurrency:', 1)[0]
@@ -90,7 +124,7 @@ class WorkflowGuardTests(unittest.TestCase):
 
     def test_ci_builds_and_tests_cannot_silently_refresh_the_lockfile(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        command = re.compile(r'(?:cargo|"\$CARGO_BIN"|"\$\(rustup which cargo\)") '
+        command = re.compile(r'(?:cargo|"\$CARGO_BIN"|"\$\(rustup which cargo\)"|scripts/justrust_ci_run\.sh) '
                              r'(?:build|check|test|clippy)\b')
         checked = 0
         for line in workflow.splitlines():
@@ -129,11 +163,11 @@ class WorkflowGuardTests(unittest.TestCase):
                 # The initial module-resolution check runs normally. Every
                 # independent check after it must run after earlier failures,
                 # stop on cancellation, and retain its failing exit status.
-                if name != 'Check module declarations resolve':
+                if name not in ('Install hosted justrust client', 'Check module declarations resolve'):
                     self.assertIn('if: ${{ !cancelled() }}', step)
                 self.assertNotRegex(step, r'\bcontinue-on-error:\s*true\b')
         self.assertNotIn('continue-on-error: true', quality)
-        self.assertIn('cargo clippy --locked --all-targets --all-features -- -D warnings', quality)
+        self.assertIn('justrust_ci_run.sh clippy --locked --all-targets --all-features -- -D warnings', quality)
         for script in ('check_code_size_budget.py', 'check_test_size_budget.py',
                        'check_panic_budget.py', 'check_swallowed_error_budget.py'):
             self.assertIn(f'run: python3 scripts/{script}\n', quality)

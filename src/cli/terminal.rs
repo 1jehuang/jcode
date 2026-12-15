@@ -20,7 +20,11 @@ const INHERITED_THEME_ENV: &str = "JCODE_TUI_INHERITED_THEME";
 // signal, wheel scrolling can accidentally browse prompt history instead of the
 // chat transcript even though crossterm reports mouse capture as enabled.
 #[cfg(any(windows, test))]
-const WINDOWS_VT_MOUSE_ENABLE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h";
+//
+// Only request SGR (1006) encoding. Hosts that honor urxvt mode 1015 emit
+// `ESC[67;x;yM` reports that ConPTY's input parser cannot translate back into
+// Win32 mouse events, so they leaked into the prompt as literal text.
+const WINDOWS_VT_MOUSE_ENABLE: &[u8] = b"\x1b[?1015l\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
 #[cfg(any(windows, test))]
 const WINDOWS_VT_MOUSE_DISABLE: &[u8] = b"\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l";
 
@@ -193,7 +197,7 @@ pub fn install_panic_hook() {
                 telemetry::record_crash(&provider, &model, telemetry::SessionEndReason::Panic);
             }
 
-            if std::env::var_os("JCODE_SSH_REMOTE").is_none()
+            if jcode_env::var_os("JCODE_SSH_REMOTE").is_none()
                 && let Ok(mut session) = session::Session::load(&session_id)
                 && should_record_panic_as_crash(&session.status)
             {
@@ -205,7 +209,7 @@ pub fn install_panic_hook() {
 }
 
 pub fn mark_current_session_crashed(message: String) {
-    if std::env::var_os("JCODE_SSH_REMOTE").is_some() {
+    if jcode_env::var_os("JCODE_SSH_REMOTE").is_some() {
         return;
     }
     if let Some(session_id) = get_current_session() {
@@ -356,9 +360,9 @@ fn init_tui_terminal(inherited_terminal: bool) -> Result<ratatui::DefaultTermina
 }
 
 pub fn init_tui_runtime() -> Result<(ratatui::DefaultTerminal, TuiRuntimeGuard)> {
-    let is_resuming = std::env::var_os("JCODE_RESUMING").is_some();
-    let inherited_theme = std::env::var(INHERITED_THEME_ENV).ok();
-    let inherited_modes_raw = std::env::var(INHERITED_MODES_ENV).ok();
+    let is_resuming = jcode_env::var_os("JCODE_RESUMING").is_some();
+    let inherited_theme = jcode_env::var(INHERITED_THEME_ENV).ok();
+    let inherited_modes_raw = jcode_env::var(INHERITED_MODES_ENV).ok();
     let inherited_modes = inherited_modes_raw
         .as_deref()
         .and_then(InheritedTerminalModes::decode);
@@ -840,7 +844,12 @@ mod tests {
     fn windows_vt_mouse_modes_enable_and_disable_the_same_tracking_protocols() {
         let enable = String::from_utf8_lossy(WINDOWS_VT_MOUSE_ENABLE);
         let disable = String::from_utf8_lossy(WINDOWS_VT_MOUSE_DISABLE);
-        for mode in ["1000", "1002", "1003", "1015", "1006"] {
+        assert!(
+            !enable.contains("?1015h"),
+            "urxvt mouse encoding leaks raw reports through ConPTY"
+        );
+        assert!(disable.contains("?1015l"), "still clear stale urxvt mode");
+        for mode in ["1000", "1002", "1003", "1006"] {
             assert!(
                 enable.contains(&format!("?{mode}h")),
                 "enable sequence must turn on VT mouse mode {mode}"
