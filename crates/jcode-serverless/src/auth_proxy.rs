@@ -23,8 +23,8 @@ mod persistence_tests;
 #[cfg(test)]
 mod reorder_tests;
 mod routing;
-pub(crate) use routing::validate_upload;
 use routing::{VaultImport, VaultState};
+pub(crate) use routing::{validate_routes, validate_upload};
 
 pub const GRANT_HEADER: &str = "x-jcode-tenant-grant";
 pub const PROVIDER_HEADER: &str = "x-jcode-provider";

@@ -311,7 +311,7 @@ used by the turn, including the source that authorizes automatic failover.
 Workers share those reservations. A second sign-in that would remove or
 duplicate one of these identities gets **409 before import**. Sync the active
 logins or wait for their turns to finish, then retry **sign-in**, not the prompt.
-Read-only grant renewal, slot reordering, and same-identity updates still work.
+Read-only grant renewal and same-identity updates in place still work.
 For legacy credentials without stable identities, writes wait until the turn
 finishes. No credential is copied into a reservation or merged back after logout.
 
@@ -328,6 +328,13 @@ tenant and both original token fingerprints match. A new login replaces the
 old one. Imports wait for that tenant's in-progress renewals to commit even
 if the requesting gateway disconnects. This requires the updated standalone
 auth proxy, not just a gateway roll.
+
+During a mixed rollout, `vault.live_oauth.v1` on the gateway means it checks
+the **private proxy's** `oauth_reorder_v1` flag before moving an in-use OAuth
+login. An older proxy can only preserve a renewal in the same slot. The gateway
+therefore returns **409 before import** for such a move, or **503 before
+import** if it cannot establish the previous mapping. This also covers pending
+handoffs. It never changes the requested primary account to make a swap work.
 
 Gateway generations must share the tenant volume and support advisory file
 locks. A one-use handoff carries the reservations until admission or expiry.

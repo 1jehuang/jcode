@@ -138,6 +138,45 @@ async fn pending_handoff_survives_old_owner_exit_then_transfers_without_a_gap() 
 }
 
 #[tokio::test]
+async fn pending_oauth_handoff_needs_a_slot_check_even_without_a_live_process() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let current = context(dir.path(), "owner");
+    let writer = context(dir.path(), "owner");
+    let mut reordered = snapshot(&["unused", "active"]);
+    reordered.oauth_credentials.insert(
+        "openai#2".into(),
+        json!({
+            "provider":"openai", "refresh_token":"test-only", "expires_at_unix_ms":1
+        }),
+    );
+    let routes = current.vault_routes();
+    routes
+        .read()
+        .await?
+        .reserve(Some(first(&snapshot(&["active"]))))?;
+    assert!(routes.bridge("pending", now_unix_s() + 60).await?);
+    // The marker and the pending receipt refer to the same identity.
+    {
+        let guard = begin_import(writer.store(), &reordered).await?.unwrap();
+        assert_eq!(guard.live_oauth.len(), 1);
+        assert_eq!(guard.live_oauth[0].slot, "openai#2");
+    }
+    drop(current);
+    let pending = begin_import(writer.store(), &reordered).await?.unwrap();
+    assert_eq!(pending.live_oauth.len(), 1);
+    drop(pending);
+    writer.store().remove_scoped(bridge_path("pending"))?;
+    assert!(
+        begin_import(writer.store(), &reordered)
+            .await?
+            .unwrap()
+            .live_oauth
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn abandoned_bridge_expires_and_legacy_primary_requires_no_writes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let ctx = context(dir.path(), "alice");
