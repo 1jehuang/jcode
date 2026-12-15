@@ -87,6 +87,7 @@ mod transport_events;
 use transport_events::event_for_transport;
 
 struct ProcessingMessage {
+    inline_html: bool,
     jarvis_voice: bool,
     id: u64,
     content: String,
@@ -1119,6 +1120,7 @@ pub(super) async fn handle_client(
                 let peer_content = content.clone();
                 start_processing_message(
                     ProcessingMessage {
+                        inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                         jarvis_voice,
                         id,
                         content,
@@ -1236,6 +1238,7 @@ pub(super) async fn handle_client(
                     let accepted_content = content.clone();
                     start_processing_message(
                         ProcessingMessage {
+                            inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                             jarvis_voice,
                             id,
                             content,
@@ -2431,6 +2434,7 @@ pub(super) async fn handle_client(
                             }
                             start_processing_message(
                                 ProcessingMessage {
+                                    inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                                     jarvis_voice: false,
                                     id, content, images: Vec::new(), system_reminder: None,
                                     active_skill: None, server_failover: true,

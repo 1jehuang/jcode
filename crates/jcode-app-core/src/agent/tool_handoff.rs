@@ -100,9 +100,12 @@ async fn execute_with_background_budget(
     let waiting = !foreground && is_bg_wait(&name, &input);
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
-    let work = crate::runtime_activity::spawn_session(&session_id, async move {
-        registry.execute(&tool_name, input, ctx).await
-    })
+    let work = crate::runtime_activity::spawn_session(
+        &session_id,
+        crate::tool::inline_html::for_call(&session_id, &name, async move {
+            registry.execute(&tool_name, input, ctx).await
+        }),
+    )
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
     let mut work = tokio_util::task::AbortOnDropHandle::new(work);
     let reason = tokio::select! {

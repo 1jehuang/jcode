@@ -39,6 +39,7 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
 
         start_processing_message(
             ProcessingMessage {
+                inline_html: false,
                 jarvis_voice: false,
                 id: 42,
                 content: "do not start during reload".to_string(),

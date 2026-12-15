@@ -39,6 +39,7 @@ pub mod mcp;
 mod mcp_registration;
 mod memory;
 mod name_suggestions;
+pub(crate) mod inline_html;
 mod panel;
 mod patch;
 mod read;
@@ -844,6 +845,8 @@ impl Registry {
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
+        } else if resolved_name == inline_html::NAME && inline_html::enabled(&ctx.session_id) {
+            Arc::new(inline_html::InlineHtml)
         } else {
             match tools.get(resolved_name) {
                 Some(tool) => tool.clone(),

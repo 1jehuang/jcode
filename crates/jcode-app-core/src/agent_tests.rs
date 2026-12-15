@@ -3154,3 +3154,21 @@ mod additional_working_directory_moves_preserve_first_active_session_origin;
 
 #[path = "agent_tests/sdk_prompt_tests.rs"]
 mod sdk_prompt_tests;
+
+#[tokio::test]
+async fn inline_html_is_eager_only_for_issuing_client_even_with_locked_tools() {
+    use crate::tool::inline_html::{ISSUER, NAME};
+    let _guard = crate::storage::lock_test_env();
+    let mut agent = agent_with_fake_mcp_surface(crate::config::McpToolsMode::Auto, 0).await;
+    for (issuer, expected) in [
+        (None, false),
+        (Some(agent.session.id.clone()), true),
+        (None, false),
+        (Some("other-session".to_owned()), false),
+    ] {
+        let tools = ISSUER.scope(issuer, agent.tool_definitions()).await;
+        let previews: Vec<_> = tools.iter().filter(|t| t.name == NAME).collect();
+        assert_eq!(previews.len(), usize::from(expected));
+        assert!(previews.iter().all(|t| !t.defer_loading));
+    }
+}

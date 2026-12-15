@@ -541,6 +541,15 @@ impl Agent {
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
         use crate::tool::Tool;
         let mut tools = self.cached_tool_definitions().await;
+        // Apply after the locked snapshot so another client resuming this
+        // session neither inherits nor misses the issuing client's renderer.
+        use crate::tool::inline_html;
+        if inline_html::enabled(&self.session.id)
+            && self.validate_tool_allowed(inline_html::NAME).is_ok()
+            && !tools.iter().any(|tool| tool.name == inline_html::NAME)
+        {
+            tools.push(inline_html::InlineHtml.to_definition());
+        }
         // Effort can change without resetting the locked tool prefix.
         if self.provider.reasoning_effort().as_deref() == Some("persistent")
             && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
