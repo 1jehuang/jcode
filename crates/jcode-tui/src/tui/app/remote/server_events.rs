@@ -2694,6 +2694,9 @@ fn handle_server_event_inner(
         ServerEvent::AccountUsage {
             anthropic, openai, ..
         } => {
+            if app.is_remote && !app.is_replay {
+                crate::tui::ui::header::startup_limits::remember(&anthropic, &openai);
+            }
             crate::usage::set_remote_account_usage(anthropic, openai);
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             true
