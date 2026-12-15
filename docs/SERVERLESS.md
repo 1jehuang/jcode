@@ -315,6 +315,12 @@ Read-only grant renewal, slot reordering, and same-identity updates still work.
 For legacy credentials without stable identities, writes wait until the turn
 finishes. No credential is copied into a reservation or merged back after logout.
 
+Malformed routing or OAuth metadata returns **400 before import**, not a
+retryable upstream error. A sign-in that uploads logins needs confirmation
+from the proxy of the imported count and every submitted slot. A failed or
+unconfirmed write returns **502 without a grant**. The gateway never repeats
+the write. If confirmation was lost, check the saved login state first.
+
 The auth proxy tracks the original upload separately from a subsequently
 rotated OAuth login. On reorder, it carries the rotation to the new slot only
 when both snapshots uniquely identify the same provider and account for that

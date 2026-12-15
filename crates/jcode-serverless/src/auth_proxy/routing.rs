@@ -25,6 +25,45 @@ pub(super) enum VaultImport {
     Legacy(HashMap<String, String>),
 }
 
+const MAX_CREDENTIALS: usize = 256;
+
+/// A deployed proxy may report a failed durable write and invalid input with
+/// the same status. Reject only provable client errors before the first write.
+/// Do not relay deserialization errors: they can contain credential material.
+pub(crate) fn validate_upload(
+    credentials: &HashMap<String, String>,
+    routing: Option<&VaultRoutingManifest>,
+    oauth: &HashMap<String, serde_json::Value>,
+) -> Result<()> {
+    use serde::Deserialize;
+
+    anyhow::ensure!(
+        credentials.len() <= MAX_CREDENTIALS && oauth.len() <= credentials.len(),
+        "invalid snapshot size"
+    );
+    if let Some(manifest) = routing {
+        validate_manifest(manifest, credentials)?;
+    } else {
+        anyhow::ensure!(oauth.is_empty(), "missing OAuth routing");
+        // A legacy proxy silently skips blank entries. A sign-in must never
+        // report a partial import as a successful snapshot replacement.
+        anyhow::ensure!(
+            credentials
+                .iter()
+                .all(|(s, c)| !s.trim().is_empty() && !c.trim().is_empty()),
+            "blank legacy credential"
+        );
+    }
+    let metadata = oauth
+        .iter()
+        .map(|(slot, value)| {
+            super::oauth::OAuthCredential::deserialize(value).map(|cred| (slot.clone(), cred))
+        })
+        .collect::<serde_json::Result<HashMap<_, _>>>()
+        .map_err(|_| anyhow::anyhow!("invalid OAuth metadata"))?;
+    super::oauth::validate_oauth(&metadata, credentials)
+}
+
 /// Slots describe this upload, not the lifetime of an OAuth login. Preserve an
 /// exact match, but never move state between slots on an ambiguous pool key.
 fn previous_slot<'a>(
@@ -84,7 +123,10 @@ impl TenantSecretVault {
             }
             VaultImport::Legacy(credentials) => (credentials, None, HashMap::new()),
         };
-        anyhow::ensure!(credentials.len() <= 256, "too many vault credentials");
+        anyhow::ensure!(
+            credentials.len() <= MAX_CREDENTIALS,
+            "too many vault credentials"
+        );
         let tenant = tenant.as_key().to_string();
         let mut stored = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut state = stored.clone();
