@@ -18,6 +18,7 @@ use std::time::Duration;
 mod cancellation;
 pub mod conversation;
 mod credential_lifecycle;
+use credential_lifecycle::reupload_local_vault;
 mod exact_route;
 mod routing_capability;
 mod routing_catalog;
@@ -1397,47 +1398,6 @@ const NO_LOCAL_PROVIDER_ACCOUNT: &str = "No AI provider account is signed in on 
 
 fn is_missing_vault_account(error: &anyhow::Error) -> bool {
     error.to_string().starts_with(MISSING_VAULT_ACCOUNT)
-}
-
-/// Upload this machine's current signed-in accounts as the tenant's vault
-/// snapshot, the same exchange `jcode --serverless` performs at launch.
-async fn reupload_local_vault(
-    gateway_url: &str,
-    provider: &str,
-    repair: Option<(&jcode_serverless::gateway::TurnContext, &str)>,
-) -> Result<()> {
-    let account_token = crate::subscription_catalog::configured_api_key()
-        .context("Local account sign-in required to re-upload credentials")?;
-    if let Some((_, grant)) = repair {
-        // Do not replace another tenant's credentials if the user switched
-        // Jcode logins after starting this session. Verify without importing,
-        // then use the very same account token for the actual exchange.
-        let (tenant, _) = grant.split_once(':').context("Invalid serverless grant")?;
-        let check = exchange_grant(gateway_url, &account_token, provider, HashMap::new()).await?;
-        anyhow::ensure!(
-            check.provider == provider && !tenant.is_empty() && tenant == check.tenant_id,
-            "Serverless account changed. Reconnect before syncing logins."
-        );
-    }
-    refresh_local_oauth_accounts().await;
-    let (creds, vault_keys, api_slots) = collect_local_byok_upload();
-    anyhow::ensure!(!creds.is_empty(), "{NO_LOCAL_PROVIDER_ACCOUNT}");
-    let routing = routing_manifest::collect(&creds, &vault_keys, &api_slots);
-    if let Some((context, _)) = repair {
-        let present = match context.route.as_ref() {
-            Some(route) => {
-                crate::serverless_runtime::snapshot_contains_route(provider, route, &routing)
-            }
-            None => creds.contains_key(provider),
-        };
-        anyhow::ensure!(
-            present,
-            "{MISSING_VAULT_ACCOUNT} Your message was received, but that login is unavailable locally. Use /login or choose another account with /model before sending again."
-        );
-    }
-    exchange_grant_with_routing(gateway_url, &account_token, provider, creds, Some(routing))
-        .await?;
-    Ok(())
 }
 
 /// Like [`send_turn_with_context`], also returning the vault account key the
