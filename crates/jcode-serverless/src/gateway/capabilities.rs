@@ -18,7 +18,7 @@ pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
 pub const CAP_TURN_PROGRESS_V1: &str = "turns.progress.v1";
 pub const CAP_TURN_STREAM_V1: &str = "turns.stream.v1";
 pub const CAP_TURN_RECOVERY_V1: &str = "turns.recovery.v1";
-pub const HOSTED_NO_REPLAY: &str = "hosted turn not replayable:";
+pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,

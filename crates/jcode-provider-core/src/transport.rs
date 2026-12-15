@@ -32,6 +32,9 @@ pub fn native_http_status(message: &str) -> Option<u16> {
 /// Some providers signal expired OAuth credentials as a 403. Do not refresh
 /// for an ordinary model access denial, or a 4xx body quoting a different code.
 pub fn should_refresh_oauth(status: u16, body: &str) -> bool {
+    if crate::recovery::turn_stop(body).is_some() {
+        return false;
+    }
     if status == 401 {
         return true;
     }
@@ -56,11 +59,14 @@ pub fn should_refresh_oauth(status: u16, body: &str) -> bool {
 }
 
 pub fn is_transient_provider_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
     if let Some(status) = native_http_status(message) {
         return matches!(status, 408 | 500 | 502 | 503 | 504 | 529);
     }
-    let lower = message.to_ascii_lowercase();
-    is_transient_transport_error(&lower)
+    transient_transport_fault(&lower)
         || lower.contains("stream disconnected before completion")
         || lower.contains("ended before message completion marker")
         || lower.contains("upstream connect error or disconnect/reset before headers")
@@ -98,6 +104,10 @@ pub async fn send_with_initial_response_timeout(
 /// that is likely to succeed on retry with a fresh connection.
 pub fn is_transient_transport_error(error_str: &str) -> bool {
     let lower = error_str.to_ascii_lowercase();
+    crate::recovery::turn_stop_lowercase(&lower).is_none() && transient_transport_fault(&lower)
+}
+
+fn transient_transport_fault(lower: &str) -> bool {
     lower.contains("connection reset")
         || lower.contains("connection closed")
         || lower.contains("connection refused")

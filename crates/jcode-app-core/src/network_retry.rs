@@ -154,11 +154,10 @@ pub fn classify_message(message: &str) -> Option<String> {
     classify_text(&message.to_ascii_lowercase())
 }
 
-/// A gateway inference failure isn't evidence that the client's connection
-/// dropped. Replaying the submission could repeat earlier tool rounds.
-pub const HOSTED_RETRIES_EXHAUSTED: &str = "hosted inference retries exhausted";
-pub const INFERENCE_NO_REPLAY: &str = "inference already performed work";
-pub use jcode_serverless::gateway::HOSTED_NO_REPLAY;
+pub use jcode_provider_core::recovery::{
+    HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, INFERENCE_NO_REPLAY, TurnStop as HostedTurnStop,
+    turn_stop as hosted_turn_stop,
+};
 
 /// A receipt belongs to exactly one tool call. Check the batch before any
 /// local execution or removal of provider receipts.
@@ -211,39 +210,6 @@ pub fn stream_event_commits_work(event: &crate::message::StreamEvent) -> bool {
             }
         }
         _ => false,
-    }
-}
-
-/// A new submission is not a retry of the failed model request. Check these
-/// boundaries *before* interpreting a nested provider error or Retry-After.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostedTurnStop {
-    Unknown,
-    CommittedWork,
-    RetryBudget,
-    Cancelled,
-}
-
-pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains(jcode_tool_types::UnknownToolOutcome::MARKER)
-        || lower.contains("hosted turn outcome unknown:")
-        || [
-            "session already has an active turn",
-            "session already owned or unavailable",
-            "invalid or unavailable handoff",
-        ].iter().any(|reason| lower.contains(&format!("turn failed (409 conflict): {reason}")))
-    {
-        Some(HostedTurnStop::Unknown)
-    } else if lower.contains("turn failed (409 conflict): turn execution or persistence failed: turn explicitly cancelled")
-        || lower.contains("turn cancelled before remote submission") {
-        Some(HostedTurnStop::Cancelled)
-    } else if lower.contains(HOSTED_NO_REPLAY) || lower.contains(INFERENCE_NO_REPLAY) {
-        Some(HostedTurnStop::CommittedWork)
-    } else if lower.contains(HOSTED_RETRIES_EXHAUSTED) {
-        Some(HostedTurnStop::RetryBudget)
-    } else {
-        None
     }
 }
 

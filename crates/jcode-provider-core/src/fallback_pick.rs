@@ -112,6 +112,9 @@ pub struct FallbackPickOptions {
 /// same credential would fail identically.
 pub fn error_looks_like_credential_failure(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
     let markers = [
         "token refresh failed",
         "refresh_token_invalidated",
