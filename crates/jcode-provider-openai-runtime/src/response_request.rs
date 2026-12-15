@@ -20,12 +20,23 @@ pub(super) fn canonical_request_fields(request: &Value) -> [(&'static str, &Valu
 }
 
 impl OpenAIProvider {
-    // Codex Persistent removes the fixed effort cap and supplies a client-side
-    // time budget. Tool results are user-role messages, not new turns.
-    pub(super) fn apply_codex_budget(request: &mut Value, messages: &[ChatMessage]) {
-        if request["reasoning"]["effort"] != "disabled" {
+    // Only Persistent can use a client budget. Codex sends disabled and a
+    // compacted API switch sends max. Explicit Max must not get a deadline.
+    pub(super) fn apply_client_budget(
+        request: &mut Value,
+        messages: &[ChatMessage],
+        requested: Option<&str>,
+    ) {
+        if requested != Some("persistent")
+            || messages.is_empty()
+            || !matches!(
+                request["reasoning"]["effort"].as_str(),
+                Some("disabled" | "max")
+            )
+        {
             return;
         }
+        // A tool result is a user-role message, not a new turn.
         let start = messages
             .iter()
             .rev()
@@ -91,7 +102,7 @@ impl OpenAIProvider {
         let service_tier = self.effective_service_tier(model_id);
         let native_compaction_threshold =
             self.native_compaction_threshold_for_context_window(self.context_window());
-        Self::build_response_request(
+        let mut request = Self::build_response_request(
             model_id,
             system.to_string(),
             input,
@@ -103,7 +114,9 @@ impl OpenAIProvider {
             Some(&self.cache_routing_key()),
             self.prompt_cache_retention.as_deref(),
             native_compaction_threshold,
-        )
+        );
+        Self::apply_client_budget(&mut request, messages, api_reasoning_effort.as_deref());
+        request
     }
 
     pub(super) fn response_input(
@@ -169,6 +182,18 @@ impl OpenAIProvider {
         } else {
             instructions
         };
+        // Persistent is a Jcode mode, never a wire effort, even during model switches.
+        let reasoning = if persistent && is_chatgpt_mode {
+            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
+            // "disabled". The ChatGPT gateway rejects a hosted clock.
+            Some(openai_stream_runtime::reasoning_payload("disabled"))
+        } else if persistent {
+            persistent_reasoning::configure(input.to_mut(), &mut tools)
+        } else {
+            reasoning_effort
+                .filter(|e| *e != "persistent")
+                .map(openai_stream_runtime::reasoning_payload)
+        };
         // Move the input and tool arrays directly into the envelope. json!
         // would serialize owned Values and clone the entire history.
         let mut request = Value::Object(
@@ -195,15 +220,8 @@ impl OpenAIProvider {
             request["max_output_tokens"] = serde_json::json!(max_output_tokens);
         }
 
-        // Persistent is a Jcode mode, never a wire effort, even during model switches.
-        if persistent && is_chatgpt_mode {
-            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
-            // "disabled". The ChatGPT gateway rejects a hosted clock.
-            request["reasoning"] = openai_stream_runtime::reasoning_payload("disabled");
-        } else if persistent {
-            persistent_reasoning::configure(&mut request);
-        } else if let Some(effort) = reasoning_effort.filter(|e| *e != "persistent") {
-            request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
+        if let Some(reasoning) = reasoning {
+            request["reasoning"] = reasoning;
         }
 
         // The provider filters against the actual request model before building.

@@ -153,7 +153,6 @@ impl Provider for OpenAIProvider {
         }
 
         let mut request = self.response_request(messages, tools, system).await;
-        Self::apply_codex_budget(&mut request, messages);
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
         let video = video::Turn::attach(&mut request, messages, is_chatgpt_mode, false)?;
         let input = request["input"]

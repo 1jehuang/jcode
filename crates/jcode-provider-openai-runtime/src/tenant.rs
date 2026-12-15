@@ -163,7 +163,7 @@ impl TenantOpenAIProvider {
             None,
             None,
         );
-        OpenAIProvider::apply_codex_budget(&mut request, messages);
+        OpenAIProvider::apply_client_budget(&mut request, messages, wire_effort.as_deref());
         request
     }
 }

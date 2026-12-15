@@ -572,10 +572,11 @@ impl Agent {
         {
             tools.push(inline_html::InlineHtml.to_definition());
         }
-        // Effort can change without resetting the locked tool prefix.
+        // Offer the client clock for Persistent, including API sessions that
+        // can no longer add hosted tools after compaction. The provider drops
+        // the function whenever it can use a native clock instead.
         if self.provider.reasoning_effort().as_deref() == Some("persistent")
             && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
-            && self.provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {

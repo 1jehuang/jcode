@@ -7,22 +7,19 @@ pub(super) fn supported(model: &str, effort: Option<&str>) -> bool {
         && jcode_provider_core::reasoning::supports_openai_persistent(model)
 }
 
-/// Only a conversation that *started* with Persistent can put the hosted
-/// clock and deadline in the request envelope. For an existing history they
-/// must move together into one configuration_update after the new input.
-/// With store=false, reconstruct that update immediately before its recorded
-/// deadline on subsequent requests, never after each new tool result.
-pub(super) fn configure(request: &mut Value) {
-    let reasoning = json!({"experimental":{"persistent":{"deadline":"24h"}}});
-    let clock = json!({"type":"clock"});
-    let tools = request["tools"].as_array_mut().expect("Responses tools");
-    tools.retain(|tool| tool["type"] != "function" || tool["name"] != "clock");
-    let input = request["input"].as_array_mut().expect("Responses input");
-    let boundary = input
+/// A compaction starts a new replay window. The first deadline in that
+/// window marks where Persistent was activated, not a new tool result.
+pub(super) fn configure(input: &mut Vec<Value>, tools: &mut Vec<Value>) -> Option<Value> {
+    let start = input
+        .iter()
+        .rposition(|item| item["type"] == "compaction")
+        .map_or(0, |i| i + 1);
+    let window = &input[start..];
+    let boundary = window
         .iter()
         .position(|item| item["type"] == "reasoning_deadline")
-        .unwrap_or(input.len());
-    let prior_output = input[..boundary].iter().any(|item| {
+        .unwrap_or(window.len());
+    let prior_output = window[..boundary].iter().any(|item| {
         item["role"] == "assistant"
             || matches!(
                 item["type"].as_str(),
@@ -32,11 +29,24 @@ pub(super) fn configure(request: &mut Value) {
                         | "function_call_output"
                         | "custom_tool_call"
                         | "web_search_call"
-                        | "compaction"
                 )
             )
     });
+    if prior_output && start != 0 {
+        // The envelope cannot enable Persistent after output, and adding
+        // the clock via configuration_update requires unabridged tool history.
+        // Keep the encrypted context and completed calls, not a doomed retry.
+        // The caller supplies the same client deadline as on the Codex route.
+        strip_timing(input);
+        return Some(openai_stream_runtime::reasoning_payload("max"));
+    }
+
+    let reasoning = json!({"experimental":{"persistent":{"deadline":"24h"}}});
+    let clock = json!({"type":"clock"});
+    tools.retain(|tool| tool["type"] != "function" || tool["name"] != "clock");
     if prior_output {
+        // With store=false restore the original switch just before its
+        // recorded deadline on follow-ups. This branch has no compaction.
         input.insert(
             boundary,
             json!({
@@ -44,12 +54,10 @@ pub(super) fn configure(request: &mut Value) {
                 "tools":{"add":[{"definition":clock}]}
             }),
         );
+        None
     } else {
-        request["tools"]
-            .as_array_mut()
-            .expect("Responses tools")
-            .push(clock);
-        request["reasoning"] = reasoning;
+        tools.push(clock);
+        Some(reasoning)
     }
 }
 
@@ -76,17 +84,21 @@ pub(super) fn without_clock(request: &Value) -> Value {
         tools.retain(|tool| tool["type"] != "clock");
     }
     if let Some(input) = fallback["input"].as_array_mut() {
-        input.retain(|item| {
-            !is_update(item) && !jcode_message_types::provider_native::is_openai_timing_item(item)
-        });
-        for item in input {
-            if item["role"] == "assistant"
-                && let Some(message) = item.as_object_mut()
-            {
-                message.remove("phase");
-            }
-        }
+        strip_timing(input);
     }
     fallback["reasoning"] = openai_stream_runtime::reasoning_payload("max");
     fallback
+}
+
+fn strip_timing(input: &mut Vec<Value>) {
+    input.retain(|item| {
+        !is_update(item) && !jcode_message_types::provider_native::is_openai_timing_item(item)
+    });
+    for item in input {
+        if item["role"] == "assistant"
+            && let Some(message) = item.as_object_mut()
+        {
+            message.remove("phase");
+        }
+    }
 }
