@@ -2562,7 +2562,13 @@ async fn run_single_message_command_plain_with_auto_poke(
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
-        agent.run_once(&next_message).await?;
+        // Only the first message is the person's; poke follow-ups are generated.
+        let origin = if turns_completed == 0 {
+            crate::hooks::PromptOrigin::User
+        } else {
+            crate::hooks::PromptOrigin::Auto
+        };
+        agent.run_once_as(origin, &next_message).await?;
         turns_completed += 1;
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
@@ -2689,7 +2695,12 @@ async fn run_single_message_command_capture_with_auto_poke(
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
-        outputs.push(agent.run_once_capture(&next_message).await?);
+        let origin = if turns_completed == 0 {
+            crate::hooks::PromptOrigin::User
+        } else {
+            crate::hooks::PromptOrigin::Auto
+        };
+        outputs.push(agent.run_once_capture_as(origin, &next_message).await?);
         turns_completed += 1;
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {

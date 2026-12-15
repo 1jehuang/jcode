@@ -1392,6 +1392,7 @@ impl AcpRuntime {
             images,
             system_reminder: None,
             active_skill,
+            origin: None,
             no_reply: false,
         };
         // An idle session's socket may have died with a daemon restart. A write
