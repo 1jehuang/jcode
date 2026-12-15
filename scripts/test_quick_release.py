@@ -34,6 +34,15 @@ config = json.loads(Path(os.environ["TEST_CI_CONFIG"]).read_text())
 scenario = config["scenario"]
 with open(os.environ["TEST_GH_LOG"], "a") as log:
     log.write(json.dumps(args) + "\n")
+dispatched = Path(os.environ['TEST_CI_CONFIG']).with_suffix('.requested')
+if args[:2] == ['workflow', 'run']:
+    assert args == ['workflow', 'run', 'ci.yml', '--repo', '1jehuang/jcode', '--ref', 'master']
+    assert scenario in ('need_ci', 'moving_head', 'dispatch_error', 'dispatched_red')
+    assert not dispatched.exists()
+    if scenario == 'dispatch_error':
+        sys.exit(1)
+    dispatched.touch()
+    sys.exit(0)
 if args[:2] == ["repo", "view"]:
     if scenario == "repo_error":
         sys.exit(1)
@@ -52,9 +61,17 @@ if args[0] != "api":
 if scenario == "api_error":
     sys.exit(1)
 endpoint = args[1]
+if endpoint.endswith('/git/ref/heads/master'):
+    moved = scenario == 'old_head' or (scenario == 'moving_head' and dispatched.exists())
+    print(json.dumps({'object': {'sha': 'b' * 40 if moved else config['sha']}}))
+    sys.exit(0)
 run = dict(id=100, run_number=10, run_attempt=1, head_sha=config["sha"],
            event="push", head_branch="master", path=".github/workflows/ci.yml",
            status="completed", conclusion="success")
+if dispatched.exists() and ('/workflows/ci.yml/' in endpoint or '/runs/100' in endpoint):
+    run.update(event='workflow_dispatch', head_repository={'full_name': '1jehuang/jcode'})
+    if scenario == 'dispatched_red':
+        run['conclusion'] = 'failure'
 if scenario == "failure":
     run["conclusion"] = "failure"
 elif scenario == "pending":
@@ -101,7 +118,8 @@ elif endpoint.endswith('/releases/tags/v1.2.3'):
     print(json.dumps({'body': 'Windows executables are **unsigned**. WINDOWS_SIGNING_REQUIRED=false'
                       if scenario == 'unsigned' else ''}))
 elif "/workflows/ci.yml/runs?" in endpoint:
-    print(json.dumps([{"workflow_runs": [] if scenario == "missing" else [run]}]))
+    missing = scenario in ('missing', 'need_ci', 'old_head', 'moving_head', 'dispatch_error', 'dispatched_red')
+    print(json.dumps([{"workflow_runs": [] if missing and not dispatched.exists() else [run]}]))
 elif "/jobs?" in endpoint:
     jobs = [dict(name=name, status="completed", conclusion="success")
             for name in config["jobs"]]
@@ -215,7 +233,7 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertIn(self.sha, self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}^{{}}").stdout)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         self.assertEqual(calls[0], ["repo", "view", str(self.origin), "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
-        self.assertIn(f"head_sha={self.sha}&event=push", calls[1][1])
+        self.assertIn(f"head_sha={self.sha}&per_page=100", calls[1][1])
         self.assertIn("/attempts/1/jobs?", calls[3][1])
         self.assertIn("AUTHORIZED", result.stdout)
 
@@ -257,6 +275,33 @@ class QuickReleaseTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('push URL', result.stderr)
             self.assert_no_tag()
+
+    def test_release_requests_missing_ci_once_and_still_requires_authorization(self):
+        result = self.follow_release('need_ci')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('VERIFIED:', result.stdout)
+        self.assertEqual(self.log.read_text().count('["workflow", "run"'), 1)
+
+    def test_rejected_dispatch_or_moving_source_never_tags(self):
+        for scenario in ('old_head', 'dispatch_error', 'moving_head', 'dispatched_red'):
+            with self.subTest(scenario=scenario):
+                self.config.with_suffix('.requested').unlink(missing_ok=True)
+                self.log.unlink(missing_ok=True)
+                result = self.follow_release(scenario)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.log.read_text().count('["workflow", "run"'), int(scenario != 'old_head'))
+                self.assert_no_tag()
+
+    def test_nightly_request_reuses_running_finished_and_failed_ci_without_tagging(self):
+        for scenario in ('pending', 'success', 'failure', 'need_ci', 'need_ci'):
+            with self.subTest(scenario=scenario):
+                self.config.write_text(json.dumps(dict(scenario=scenario, sha=self.sha)))
+                result = subprocess.run(['python3', str(ROOT / 'scripts/remote_release.py'),
+                                         'request-ci', '--sha', self.sha], cwd=self.repo,
+                                        env=self.env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.log.read_text().count('["workflow", "run"'), int(scenario == 'need_ci'))
+                self.assert_no_tag()
 
     def test_release_driver_rechecks_tag_after_downloads(self):
         result = self.follow_release('lost_tag')

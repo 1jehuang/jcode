@@ -53,6 +53,28 @@ A clear issue or PR includes reproduction steps, expected behavior, actual behav
 
 Every PR must link to an existing GitHub issue in this repository. If there is no issue yet, open one and reference it in the PR description, for example with `Closes #123`.
 
+## When CI runs
+
+Pull requests to `main` or `master` run the full matrix. New revisions cancel
+obsolete checks on the same PR. Direct branch pushes do not start the matrix.
+At 07:17 UTC the nightly job requests CI for the current `master` commit only
+if it has no main-branch run yet. Cloud acceptance and session proofs have
+separate daily checks. Focused platform and release checks still run on
+changes to their specific paths.
+
+Maintainers can request missing CI for the current `master` commit without
+tagging or publishing anything:
+
+```sh
+git fetch origin master
+python3 scripts/remote_release.py request-ci --sha "$(git rev-parse origin/master)"
+```
+
+This reuses existing runs, including failed ones. To retry a transient failure,
+rerun **all jobs** for that commit in Actions. See the
+[release checks](docs/PUBLIC_RELEASE_BUILDS.md#release-authorization-and-frozen-dependencies)
+for the exact-commit requirement.
+
 ## Pull request policy
 
 Pull requests from everyone are welcome and encouraged, including first-time contributors and people who are not maintainers or existing contributors.

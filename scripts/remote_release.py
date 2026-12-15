@@ -44,11 +44,32 @@ def preflight():
                 print(f'FAILED: {failed[-1]}\n{error}', file=sys.stderr)
     if failed:
         raise ci.Rejected('Fix before pushing: ' + ', '.join(failed))
-    print('Preflight passed. Exact-SHA push CI is still required.')
+    print('Preflight passed. Exact-SHA main-branch CI is still required.')
 
 
 def progress(message):
     print('JCODE_PROGRESS ' + json.dumps({'message': message}), flush=True)
+
+
+def request_ci(sha):
+    """Request one missing run, never rerun failed CI or treat dispatch as approval."""
+    ci.validate_inputs(REPO, sha, 0, 0)
+    sha = sha.lower()
+    existing = ci.latest_source_run(REPO, sha, ci.gh_api)
+    if existing is not None:
+        progress(f'CI run {existing["id"]} already exists for {sha}, not dispatching again')
+        return
+
+    # Dispatch by trusted branch, not by an arbitrary checkout input. GitHub
+    # resolves the ref at dispatch time. Fail closed if it moves underneath us.
+    ref = f'repos/{REPO}/git/ref/heads/master'
+    if ci.gh_api(ref)['object']['sha'] != sha:
+        raise ci.Rejected(f'No CI for {sha} and it is not the current master head')
+    subprocess.run(['gh', 'workflow', 'run', 'ci.yml', '--repo', REPO, '--ref', 'master'],
+                   check=True, timeout=60, stdin=subprocess.DEVNULL)
+    if ci.gh_api(ref)['object']['sha'] != sha:
+        raise ci.Rejected(f'master changed during CI dispatch. Verify the run SHA before resuming {sha}')
+    progress(f'Requested CI for {sha}')
 
 
 def release_run(tag, sha, api=ci.gh_api, sleep=time.sleep):
@@ -156,6 +177,7 @@ def publish(tag, sha):
             raise ci.Rejected(f'Remote tag {tag} is missing or no longer points to {sha}')
 
     check_checkout()
+    request_ci(sha)
     progress(f'{tag}: waiting for exact-SHA CI on {sha}')
     # A burst of pushes can leave native macOS queued for hours. This is
     # only the outer wait. Failed jobs still stop it on the next poll.
@@ -180,6 +202,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest='action', required=True)
     subs.add_parser('preflight', help='Check the current tree without publishing or building')
+    request = subs.add_parser('request-ci', help='Request missing CI for the master head without tagging')
+    request.add_argument('--sha', required=True)
     release = subs.add_parser('publish', help='Wait for CI, tag and verify publication, or resume the same release')
     release.add_argument('tag')
     release.add_argument('--sha', required=True)
@@ -187,6 +211,8 @@ def main():
     try:
         if args.action == 'preflight':
             preflight()
+        elif args.action == 'request-ci':
+            request_ci(args.sha)
         else:
             publish(args.tag, args.sha)
     except (ci.Rejected, ci.WaitExpired, ValueError, OSError, subprocess.SubprocessError) as exc:

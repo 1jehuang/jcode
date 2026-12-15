@@ -50,12 +50,40 @@ class ReleaseCITests(unittest.TestCase):
     def authorize(self, api, **kwargs):
         return gate.authorize(REPO, SHA, timeout=0, api=api, emit=lambda _: None, **kwargs)
 
-    def test_success_queries_only_exact_sha_push_and_attempt(self):
+    def test_historical_push_queries_exact_sha_and_attempt_across_events(self):
         api = FakeAPI()
         self.authorize(api)
-        self.assertIn(f"head_sha={SHA}&event=push", api.calls[0][0])
+        self.assertIn(f"head_sha={SHA}&per_page=100", api.calls[0][0])
+        self.assertNotIn('event=', api.calls[0][0])
         self.assertIn("/attempts/1/jobs?", api.calls[2][0])
         self.assertTrue(api.calls[2][1])
+
+    def test_dispatch_must_be_same_repository_main_branch_and_exact_sha(self):
+        dispatched = run(event='workflow_dispatch', head_repository={'full_name': REPO})
+        self.authorize(FakeAPI(runs=[dispatched], detail=dispatched))
+        for changes in (dict(head_branch='feature'), dict(head_sha='b' * 40),
+                        dict(event='pull_request'), dict(event='workflow_run')):
+            with self.subTest(changes=changes), self.assertRaises(gate.WaitExpired):
+                self.authorize(FakeAPI(runs=[dict(dispatched, **changes)]))
+        for changes in (dict(head_repository=None), dict(head_repository={'full_name': 'fork/repo'}),
+                        dict(path='.github/workflows/ci.yml@main')):
+            with self.subTest(changes=changes), self.assertRaises(gate.Rejected):
+                self.authorize(FakeAPI(runs=[dict(dispatched, **changes)]))
+        for changes in (dict(event='push'), dict(head_branch='main'), dict(head_repository=None)):
+            changed = dict(dispatched, **changes)
+            for api in (FakeAPI(runs=[dispatched], detail=changed),
+                        FakeAPI(runs=[dispatched], detail=dispatched, confirmation=changed)):
+                with self.subTest(changes=changes), self.assertRaises(gate.Rejected):
+                    self.authorize(api)
+
+    def test_red_dispatch_supersedes_green_push_and_ignores_newer_pr(self):
+        failed = run(id=101, run_number=11, event='workflow_dispatch',
+                     head_repository={'full_name': REPO}, conclusion='failure')
+        pr = run(id=102, run_number=12, event='pull_request')
+        api = FakeAPI(runs=[pr, run(), failed], detail=failed)
+        with self.assertRaisesRegex(gate.Rejected, 'CI run 101'):
+            self.authorize(api)
+        self.assertTrue(api.calls[1][0].endswith('/runs/101'))
 
     def advisory_jobs(self, step="Check formatting"):
         items = jobs()

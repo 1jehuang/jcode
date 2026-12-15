@@ -49,12 +49,24 @@ or signing credentials to build workers. No hosted speedup is claimed here.
 
 ### Release authorization and frozen dependencies
 
+`scripts/remote_release.py publish` requests missing CI before waiting for
+approval. For `scripts/quick-release.sh` or a direct tag push, request it first
+with `python3 scripts/remote_release.py request-ci --sha <full-commit-sha>`.
+Do this while the candidate is still the `master` head. Once started, its CI
+can finish even if the branch advances. The request never creates tags or
+retries a failed run. If the branch moved before dispatch, choose a new
+candidate rather than substituting CI from a different commit.
+
+The gate checks the newest `ci.yml` run for that SHA on `master` or `main`,
+including input-free workflow dispatches and historical push runs. PR runs
+and the lightweight nightly request itself cannot authorize a release.
+
 Normal tag pushes and unpatched dispatches require a successful main CI run on
 the **exact resolved tag commit**, not a green moving branch or another SHA.
 The authorization step waits up to three hours for pending CI, and rejects
 failed, cancelled, missing or incomplete approval at the deadline. Quality
-Guardrails, Linux/macOS/Windows Build & Test, and Windows ARM64 Release
-Configuration are mandatory successful jobs. A pushed tag must also still match
+Guardrails, Linux Release Build, Linux/macOS/Windows Build & Test, and Windows
+ARM64 Release Configuration are mandatory successful jobs. A pushed tag must also still match
 the triggering event SHA. This gate can deliberately block releases while old
 quality debt remains unresolved. It does not reset budgets or waive CI failures.
 

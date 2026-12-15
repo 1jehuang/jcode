@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authorize releases using exact-commit push CI.
+"""Authorize releases using exact-commit main-branch CI.
 
 Stable releases require successful CI. Explicit --preview mode tolerates only
 named formatting, warning-budget, size and dependency-hygiene step failures.
@@ -27,6 +27,8 @@ MANDATORY_JOBS = (
     "Linux Release Build",
 )
 PENDING = {"queued", "in_progress", "waiting", "pending", "requested"}
+# Keep historical push evidence for releases prepared before CI went on demand.
+SOURCE_EVENTS = {"push", "workflow_dispatch"}
 MAX_READ_FAILURES = 5
 
 # Preview-only maintenance debt. Compilation, Clippy, lockfile consistency,
@@ -156,13 +158,16 @@ def objects(api, endpoint, key):
     return result
 
 
-def run_identity(run, sha):
-    if (run.get("head_sha", "").lower() != sha or run.get("event") != "push"
-            or run.get("head_branch") not in {"main", "master"}
-            or run.get("path") not in {".github/workflows/ci.yml",
-                                       ".github/workflows/ci.yml@main",
-                                       ".github/workflows/ci.yml@master"}):
-        raise Rejected("CI run identity does not match exact SHA/main push ci.yml")
+def run_identity(run, repository, sha):
+    branch = run.get("head_branch")
+    if (run.get("head_sha", "").lower() != sha or run.get("event") not in SOURCE_EVENTS
+            or branch not in {"main", "master"}
+            or run.get("path") not in {".github/workflows/ci.yml", f".github/workflows/ci.yml@{branch}"}):
+        raise Rejected("CI run identity does not match exact SHA/main-branch ci.yml")
+    if run["event"] == "workflow_dispatch":
+        source = run.get("head_repository")
+        if not isinstance(source, dict) or source.get("full_name") != repository:
+            raise Rejected("CI dispatch does not match the source repository")
     for field in ("id", "run_number", "run_attempt"):
         if type(run.get(field)) is not int or run[field] < 1:
             raise Rejected(f"Invalid CI run {field}")
@@ -185,23 +190,30 @@ def run_order(run):
     return run["run_number"], run["id"], run["run_attempt"]
 
 
+def latest_source_run(repository, sha, api):
+    # Use one ordered set across event types. A newer failed dispatch must
+    # never fall back to an older green push (or vice versa).
+    endpoint = f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100"
+    runs = objects(api, endpoint, "workflow_runs")
+    candidates = [run for run in runs if run.get("head_sha", "").lower() == sha
+                  and run.get("event") in SOURCE_EVENTS and run.get("head_branch") in {"main", "master"}]
+    for run in candidates:
+        run_identity(run, repository, sha)
+    return max(candidates, key=run_order, default=None)
+
+
 def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
     base = f"repos/{repository}/actions"
-    runs = objects(api, f"{base}/workflows/ci.yml/runs?head_sha={sha}&event=push&per_page=100", "workflow_runs")
-    # Reject different-SHA green evidence rather than trusting API query filtering.
-    candidates = [run for run in runs if run.get("head_sha", "").lower() == sha
-                  and run.get("event") == "push" and run.get("head_branch") in {"main", "master"}]
-    if not candidates:
-        return "missing exact-SHA main push CI run"
-    for run in candidates:
-        run_identity(run, sha)
-    latest = max(candidates, key=run_order)
+    latest = latest_source_run(repository, sha, api)
+    if latest is None:
+        return "missing exact-SHA main-branch CI run"
     observe(latest)
     run = api(f"{base}/runs/{latest['id']}")
     if not isinstance(run, dict):
         raise Rejected("Malformed CI run response")
-    run_identity(run, sha)
+    run_identity(run, repository, sha)
     if (run["id"] != latest["id"] or run["run_number"] != latest["run_number"]
+            or run["event"] != latest["event"] or run["head_branch"] != latest["head_branch"]
             or run["run_attempt"] < latest["run_attempt"]):
         raise Rejected("CI run detail does not match latest run/attempt")
     observe(run)
@@ -253,8 +265,9 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
     current = api(f"{base}/runs/{run['id']}")
     if not isinstance(current, dict):
         raise Rejected("Malformed CI run confirmation")
-    run_identity(current, sha)
-    if current["id"] != run["id"] or current["run_number"] != run["run_number"]:
+    run_identity(current, repository, sha)
+    if (current["id"] != run["id"] or current["run_number"] != run["run_number"]
+            or current["event"] != run["event"] or current["head_branch"] != run["head_branch"]):
         raise Rejected("CI run changed identity")
     observe(current)
     confirmation = run_status(current, "CI run confirmation")
@@ -298,7 +311,7 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
             if timeout and remaining <= 0:
                 raise WaitExpired("WAIT EXPIRED: CI confirmation arrived too late")
             policy = "preview policy satisfied" if preview else "mandatory jobs succeeded"
-            emit(f"AUTHORIZED: exact-SHA main push CI and {policy} for {sha}")
+            emit(f"AUTHORIZED: exact-SHA main-branch CI and {policy} for {sha}")
             return
         if remaining <= 0:
             break

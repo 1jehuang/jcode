@@ -115,12 +115,32 @@ class WorkflowGuardTests(unittest.TestCase):
             step = build.split(f'- name: {cohort}', 1)[1].split('\n      - ', 1)[0]
             self.assertIn('test --locked --target ${{ matrix.target }}', step)
 
-    def test_exact_source_ci_can_be_manually_retried_after_bot_push(self):
+    def test_full_ci_runs_for_prs_or_input_free_dispatch_not_pushes(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         triggers = workflow.split('\non:\n', 1)[1].split('\nconcurrency:', 1)[0]
-        self.assertIn('\n  workflow_dispatch:\n', triggers)
-        self.assertIn('\n  push:\n    branches: [main, master]', triggers)
+        self.assertEqual(re.findall(r'^  (\w+):', triggers, re.M), ['workflow_dispatch', 'pull_request'])
+        self.assertIn('  pull_request:\n    branches: [main, master]', triggers)
         self.assertNotIn('inputs:', triggers)
+
+    def test_nightly_request_is_not_a_push_or_pr_workflow(self):
+        workflow = (ROOT / '.github/workflows/ci-nightly.yml').read_text()
+        triggers = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+        self.assertEqual(re.findall(r'^  (\w+):', triggers, re.M), ['schedule'])
+        self.assertEqual(triggers.count('cron:'), 1)
+        self.assertIn("github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'", workflow)
+        self.assertIn('persist-credentials: false', workflow)
+        self.assertIn('python3 scripts/remote_release.py request-ci --sha "$GITHUB_SHA"', workflow)
+        self.assertNotIn('contents: write', workflow)
+
+    def test_broad_acceptance_and_proofs_are_batched_not_per_push(self):
+        for name in ('cloud-acceptance', 'session-formal-verification'):
+            with self.subTest(name=name):
+                workflow = (ROOT / f'.github/workflows/{name}.yml').read_text()
+                triggers = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+                self.assertCountEqual(re.findall(r'^  (\w+):', triggers, re.M),
+                                      ['schedule', 'workflow_dispatch', 'pull_request'])
+                self.assertIn('paths:', triggers)
+                self.assertIn('cancel-in-progress: true', workflow)
 
     def test_ci_builds_and_tests_cannot_silently_refresh_the_lockfile(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
