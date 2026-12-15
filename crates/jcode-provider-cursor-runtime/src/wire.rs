@@ -76,6 +76,9 @@ pub fn read_varint(buf: &[u8]) -> Option<(u64, &[u8])> {
     let mut result = 0u64;
     let mut shift = 0u32;
     for (i, &byte) in buf.iter().enumerate() {
+        if shift == 63 && byte > 1 {
+            return None;
+        }
         result |= ((byte & 0x7f) as u64) << shift;
         if byte & 0x80 == 0 {
             return Some((result, &buf[i + 1..]));
@@ -97,71 +100,48 @@ pub struct PbWireField<'a> {
     pub data: &'a [u8],
 }
 
+fn read_field<'a>(buf: &mut &'a [u8]) -> Option<PbWireField<'a>> {
+    let (tag, rest) = read_varint(buf)?;
+    let field = tag >> 3;
+    let wire = (tag & 7) as u8;
+    if field == 0 || field >= 1 << 29 {
+        return None;
+    }
+    let (varint, len, rest) = match wire {
+        0 => {
+            let (val, rest) = read_varint(rest)?;
+            (val, 0, rest)
+        }
+        1 => (0, 8, rest),
+        2 => {
+            let (len, rest) = read_varint(rest)?;
+            (0, usize::try_from(len).ok()?, rest)
+        }
+        5 => (0, 4, rest),
+        _ => return None,
+    };
+    let (data, rest) = rest.split_at_checked(len)?;
+    *buf = rest;
+    Some(PbWireField {
+        field,
+        wire,
+        varint,
+        data,
+    })
+}
+
 /// Iterate over top-level protobuf fields in a byte buffer.
 pub fn iter_fields(mut buf: &[u8]) -> impl Iterator<Item = PbWireField<'_>> {
-    std::iter::from_fn(move || {
-        if buf.is_empty() {
-            return None;
-        }
-        let (tag, rest) = read_varint(buf)?;
-        let field = tag >> 3;
-        let wire = (tag & 7) as u8;
-        buf = rest;
-        match wire {
-            0 => {
-                let (val, rest) = read_varint(buf)?;
-                buf = rest;
-                Some(PbWireField {
-                    field,
-                    wire,
-                    varint: val,
-                    data: &[],
-                })
-            }
-            1 => {
-                if buf.len() < 8 {
-                    return None;
-                }
-                let data = &buf[..8];
-                buf = &buf[8..];
-                Some(PbWireField {
-                    field,
-                    wire,
-                    varint: 0,
-                    data,
-                })
-            }
-            2 => {
-                let (len, rest) = read_varint(buf)?;
-                let len = len as usize;
-                if rest.len() < len {
-                    return None;
-                }
-                let data = &rest[..len];
-                buf = &rest[len..];
-                Some(PbWireField {
-                    field,
-                    wire,
-                    varint: 0,
-                    data,
-                })
-            }
-            5 => {
-                if buf.len() < 4 {
-                    return None;
-                }
-                let data = &buf[..4];
-                buf = &buf[4..];
-                Some(PbWireField {
-                    field,
-                    wire,
-                    varint: 0,
-                    data,
-                })
-            }
-            _ => None,
-        }
-    })
+    std::iter::from_fn(move || read_field(&mut buf))
+}
+
+/// Executable messages must not silently accept just a valid prefix.
+pub(crate) fn checked_fields(mut buf: &[u8]) -> Result<Vec<PbWireField<'_>>> {
+    let mut fields = Vec::new();
+    while !buf.is_empty() {
+        fields.push(read_field(&mut buf).context("Invalid or truncated Cursor protobuf field")?);
+    }
+    Ok(fields)
 }
 
 // --------------------------------------------------------------------------
@@ -506,14 +486,15 @@ pub fn encode_allowlist_precheck_result(
 pub fn decode_cursor_args_map(args_data: &[u8]) -> Result<Value> {
     let mut map = Map::new();
 
-    for field in iter_fields(args_data) {
-        if field.field == 2 && field.wire == 2 {
+    for field in checked_fields(args_data)? {
+        if field.field == 2 {
+            anyhow::ensure!(field.wire == 2, "Invalid MCP argument field");
             // Entry in repeated map<string, bytes>
             let mut key = None;
             let mut val_bytes: Option<&[u8]> = None;
-            for kv in iter_fields(field.data) {
+            for kv in checked_fields(field.data)? {
                 if kv.field == 1 && kv.wire == 2 {
-                    key = std::str::from_utf8(kv.data).ok().map(|s| s.to_string());
+                    key = Some(std::str::from_utf8(kv.data)?.to_string());
                 } else if kv.field == 2 && kv.wire == 2 {
                     val_bytes = Some(kv.data);
                 }
@@ -537,7 +518,9 @@ pub fn decode_cursor_args_map(args_data: &[u8]) -> Result<Value> {
                         }
                     }
                 };
-                map.insert(k, decoded);
+                anyhow::ensure!(map.insert(k, decoded).is_none(), "Duplicate MCP argument");
+            } else {
+                bail!("Missing MCP argument key or value");
             }
         }
     }
@@ -689,18 +672,20 @@ pub struct ExecServerMessage {
 
 /// Decode an `ExecServerMessage` from protobuf wire bytes.
 pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
-    let mut id = 0u32;
-    let mut exec_id = String::new();
+    let mut id = None;
+    let mut exec_id = None;
     let mut variant = None;
 
-    for field in iter_fields(bytes) {
+    for field in checked_fields(bytes)? {
+        if !matches!(field.field, 1 | 15 | 19) && variant.is_some() {
+            bail!("Ambiguous Cursor execution request");
+        }
         match field.field {
-            1 => id = field.varint as u32,
-            15 => {
-                if let Ok(s) = std::str::from_utf8(field.data) {
-                    exec_id = s.to_string();
-                }
+            1 if field.wire == 0 && id.is_none() => id = Some(u32::try_from(field.varint)?),
+            15 if field.wire == 2 && exec_id.is_none() => {
+                exec_id = Some(std::str::from_utf8(field.data)?.to_string());
             }
+            1 | 15 => bail!("Invalid or duplicate Cursor execution ID"),
             19 => {
                 // span_context: tracing metadata, ignored
             }
@@ -835,37 +820,25 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
             }
             11 => {
                 // McpArgs (name=1, args=2 map, tool_call_id=3, provider_identifier=4, tool_name=5)
-                let mut name = String::new();
-                let mut tool_call_id = String::new();
-                let mut provider_identifier = String::new();
-                let mut tool_name = String::new();
-                let args = decode_cursor_args_map(field.data).unwrap_or(Value::Object(Map::new()));
-
-                for f in iter_fields(field.data) {
-                    if f.field == 1
-                        && let Ok(s) = std::str::from_utf8(f.data)
-                    {
-                        name = s.to_string();
-                    } else if f.field == 3
-                        && let Ok(s) = std::str::from_utf8(f.data)
-                    {
-                        tool_call_id = s.to_string();
-                    } else if f.field == 4
-                        && let Ok(s) = std::str::from_utf8(f.data)
-                    {
-                        provider_identifier = s.to_string();
-                    } else if f.field == 5
-                        && let Ok(s) = std::str::from_utf8(f.data)
-                    {
-                        tool_name = s.to_string();
-                    }
-                }
+                anyhow::ensure!(field.wire == 2, "Invalid Cursor MCP request");
+                let args = decode_cursor_args_map(field.data)?;
+                let string = |number| -> Result<String> {
+                    let mut fields = iter_fields(field.data).filter(|f| f.field == number);
+                    let Some(value) = fields.next() else {
+                        return Ok(String::new());
+                    };
+                    anyhow::ensure!(
+                        value.wire == 2 && fields.next().is_none(),
+                        "Invalid or duplicate MCP field {number}"
+                    );
+                    Ok(std::str::from_utf8(value.data)?.to_string())
+                };
                 variant = Some(ExecServerMessageVariant::Mcp(McpArgs {
-                    name,
+                    name: string(1)?,
                     args,
-                    tool_call_id,
-                    provider_identifier,
-                    tool_name,
+                    tool_call_id: string(3)?,
+                    provider_identifier: string(4)?,
+                    tool_name: string(5)?,
                 }));
             }
             14 => {
@@ -1011,8 +984,8 @@ pub fn decode_exec_server_message(bytes: &[u8]) -> Result<ExecServerMessage> {
 
     let variant = variant.context("ExecServerMessage contained no execution oneof payload")?;
     Ok(ExecServerMessage {
-        id,
-        exec_id,
+        id: id.unwrap_or_default(),
+        exec_id: exec_id.unwrap_or_default(),
         variant,
     })
 }
