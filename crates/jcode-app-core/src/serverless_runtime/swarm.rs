@@ -517,6 +517,12 @@ impl Endpoint {
             .is_some_and(|coordinator| state.attached(&self.room.root, &coordinator.queue))
     }
 
+    pub(super) fn active_workers_for_root(&self) -> Option<usize> {
+        let state = self.room.state.try_lock().ok()?;
+        self.current_coordinator(&state)
+            .then_some(state.active.len())
+    }
+
     // The bus is process-wide. Only show events from active members of this
     // authenticated room. Late results must not clear a newer tool's intent.
     pub(super) fn tool_activity(&self, event: &crate::bus::ToolEvent) -> bool {

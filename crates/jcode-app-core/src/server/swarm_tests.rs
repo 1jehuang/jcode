@@ -108,6 +108,52 @@ fn swarm_member(
 }
 
 #[test]
+fn swarm_parallelism_counts_only_the_roots_working_children() {
+    let mut members = HashMap::new();
+    for (id, owner, status) in [
+        ("root", None, "running"),
+        ("other", None, "running"),
+        ("foreign", Some("other"), "running"),
+        ("finished", Some("root"), "completed"),
+        ("idle", Some("root"), "ready"),
+        ("visible", Some("root"), "running"),
+        ("headless", Some("root"), "thinking"),
+    ] {
+        let (mut member, _) = swarm_member(id, "agent", id == "headless");
+        member.report_back_to_session_id = owner.map(str::to_owned);
+        member.status = status.into();
+        members.insert(id.to_owned(), member);
+    }
+    use super::active_workers_for_root as count;
+    assert_eq!(count(&members, "root"), Some(2));
+    assert_eq!(count(&members, "other"), Some(1));
+    assert_eq!(count(&members, "visible"), None);
+    assert_eq!(count(&members, "headless"), None);
+    assert_eq!(count(&members, "missing"), None);
+    members.get_mut("headless").unwrap().status = "stopped".into();
+    members.get_mut("visible").unwrap().swarm_id = Some("unrelated".into());
+    assert_eq!(count(&members, "root"), Some(0));
+    members.get_mut("root").unwrap().swarm_enabled = false;
+    assert_eq!(count(&members, "root"), None);
+}
+
+#[test]
+fn swarm_parallelism_standalone_counts_live_markers_not_stale_status() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let root = crate::id::new_id("root");
+    let id = super::super::util::swarm_id_for_session(&root).unwrap();
+    let (mut worker, _) = swarm_member("parallelism-probe", "agent", true);
+    worker.swarm_id = Some(id.clone());
+    worker.report_back_to_session_id = Some(root.clone());
+    worker.status = "running".into();
+    super::super::swarm_persistence::persist_swarm_state(&id, None, Some(&root), &[worker]);
+    let marker = crate::session::StreamingGuard::new("parallelism-probe");
+    assert_eq!(super::standalone_active_workers(&root), Some(1));
+    drop(marker);
+    assert_eq!(super::standalone_active_workers(&root), Some(0));
+}
+
+#[test]
 fn event_fanout_moves_payload_to_final_live_receiver() {
     let (first, mut first_rx) = mpsc::unbounded_channel();
     let (closed, closed_rx) = mpsc::unbounded_channel();

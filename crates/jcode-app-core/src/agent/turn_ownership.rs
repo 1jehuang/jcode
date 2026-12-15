@@ -91,6 +91,7 @@ pub(crate) struct RuntimeMutationLease {
 /// Non-cloneable execution capability for exactly one runtime and turn.
 pub(crate) struct TurnLease {
     reservation: Arc<Reservation>,
+    pub(crate) swarm_nudge: super::interrupts::SwarmNudge,
 }
 
 /// A queue may outlive an aborted producer, but must drain before handoff.
@@ -150,6 +151,7 @@ impl TurnOwnership {
         };
         state.active = Some(identity.clone());
         Ok(TurnLease {
+            swarm_nudge: Default::default(),
             reservation: Arc::new(Reservation {
                 _guard: guard,
                 observer: self.observer.clone(),

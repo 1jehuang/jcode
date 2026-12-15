@@ -98,6 +98,21 @@ async fn swarm_tenant_and_session_boundaries_and_recovery() -> Result<()> {
         state.active.insert(worker.into(), token.clone());
         r.save(&state)?;
     }
+    {
+        let root = Endpoint::coordinator(
+            r.clone(),
+            a.clone(),
+            Arc::new(Mock),
+            SoftInterruptQueue::default(),
+        )?;
+        assert_eq!(root.active_workers_for_root(), Some(1));
+        let child = Endpoint {
+            caller: worker.into(),
+            room: r.clone(),
+            launch: None,
+        };
+        assert_eq!(child.active_workers_for_root(), None);
+    }
     for (ctx, other) in [(&b, foreign), (&a, sibling)] {
         let session_id = other.root.clone();
         let endpoint = Endpoint::coordinator(
@@ -106,6 +121,7 @@ async fn swarm_tenant_and_session_boundaries_and_recovery() -> Result<()> {
             Arc::new(Mock),
             SoftInterruptQueue::default(),
         )?;
+        assert_eq!(endpoint.active_workers_for_root(), Some(0));
         for request in [
             Request::CommList {
                 id: 1,

@@ -593,6 +593,16 @@ impl TurnEventChannel {
     ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
         let (close, mut closed) = tokio::sync::oneshot::channel();
+        // Read the live roster only at an eligible tool boundary. A busy
+        // roster defers the check rather than holding up the turn.
+        lease.swarm_nudge.watch({
+            let members = Arc::clone(&members);
+            let session_id = session_id.clone();
+            move || {
+                let members = members.try_read().ok()?;
+                super::swarm::active_workers_for_root(&members, &session_id)
+            }
+        });
         let publication = lease.publication_pin();
         let identity = lease.identity().clone();
         let task = tokio::spawn(async move {

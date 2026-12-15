@@ -15,7 +15,7 @@ mod session_lease_check;
 impl Agent {
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
-        let _turn = self.claim_server_turn()?;
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
@@ -40,7 +40,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn(true).await.map(|_| ());
+        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
@@ -67,7 +67,7 @@ impl Agent {
         display_role: Option<crate::session::StoredDisplayRole>,
         status: Option<&crate::server::CaptureStatus>,
     ) -> Result<String> {
-        let _turn = self.claim_server_turn()?;
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
@@ -90,7 +90,7 @@ impl Agent {
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
-        self.run_turn_observed(false, status).await
+        self.run_turn_observed(&lease, false, status).await
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)
@@ -212,7 +212,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -237,7 +237,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("failover");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }

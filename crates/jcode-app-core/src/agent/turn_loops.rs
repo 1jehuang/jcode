@@ -14,13 +14,16 @@ mod turn_loop_policy;
 mod turn_network_recovery_blocking;
 
 impl Agent {
-    /// Run turns until no more tool calls.
+    #[cfg(test)]
     pub(super) async fn run_turn(&mut self, print_output: bool) -> Result<String> {
-        self.run_turn_observed(print_output, None).await
+        self.run_turn_observed(&self.claim_server_turn()?, print_output, None)
+            .await
     }
 
+    /// Run turns until no more tool calls.
     pub(super) async fn run_turn_observed(
         &mut self,
+        lease: &TurnLease,
         print_output: bool,
         status: Option<&crate::server::CaptureStatus>,
     ) -> Result<String> {
@@ -673,6 +676,11 @@ impl Agent {
                         content,
                         client_ids,
                     } => {
+                        if print_output
+                            && let Some(summary) = crate::todo::auto_poke_display_summary(&content)
+                        {
+                            eprintln!("{summary}");
+                        }
                         let _ = self.record_relayed_soft_interrupt(content, client_ids);
                     }
                     StreamEvent::ConnectionPhase { phase } => {
@@ -1340,7 +1348,15 @@ impl Agent {
             }
 
             // Check for soft interrupts (e.g. Telegram messages) and inject them for the next turn
+            self.maybe_queue_swarm_nudge(&lease.swarm_nudge, &tools);
             let injected = self.inject_soft_interrupts();
+            if print_output {
+                for item in &injected {
+                    if let Some(summary) = crate::todo::auto_poke_display_summary(&item.content) {
+                        eprintln!("{summary}");
+                    }
+                }
+            }
             if !injected.is_empty() {
                 let total_chars: usize = injected.iter().map(|item| item.content.len()).sum();
                 logging::info(&format!(

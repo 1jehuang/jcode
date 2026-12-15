@@ -221,6 +221,11 @@ pub(super) async fn execute(
         .map(|message| message.id.clone())
         .collect();
     let lease = agent.claim_server_turn()?;
+    if let Some(root) = endpoint.clone() {
+        lease
+            .swarm_nudge
+            .watch(move || root.active_workers_for_root());
+    }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     // Relay display events (text, reasoning, tools) to the live progress so the
     // submitting client renders the remote loop like a local turn.

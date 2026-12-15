@@ -21,8 +21,18 @@ pub(super) use turn_network_recovery_mpsc::NetworkRecoveryAction;
 mod turn_network_recovery_mpsc;
 
 impl Agent {
+    #[cfg(test)]
     pub(super) async fn run_turn_streaming_mpsc(
         &mut self,
+        raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
+    ) -> Result<()> {
+        self.run_reserved_turn_streaming_mpsc(&self.claim_server_turn()?, raw_event_tx)
+            .await
+    }
+
+    pub(super) async fn run_reserved_turn_streaming_mpsc(
+        &mut self,
+        lease: &TurnLease,
         raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
         // Holds streamed text back while no attached client is focused. Every
@@ -1930,7 +1940,7 @@ impl Agent {
             // This is the safest point for non-urgent injection since all tool_results
             // have been added and the conversation is in a valid state.
             if let PostToolInterruptOutcome::SoftInterrupt { injected, point } =
-                self.take_post_tool_soft_interrupt()
+                self.take_post_tool_soft_interrupt(&lease.swarm_nudge, &tools)
             {
                 for event in Self::build_soft_interrupt_events(injected, point, None) {
                     let _ = event_tx.send(event);
