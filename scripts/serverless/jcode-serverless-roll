@@ -18,6 +18,7 @@ RELEASES = Path('/opt/jcode-serverless/releases')
 PENDING = Path('/etc/jcode-serverless/roll-next')
 HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
+GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1'}
 
 
 class Refused(Exception):
@@ -223,7 +224,7 @@ def roll(previous, revision):
     token = environ(before).get(b'JCODE_ADMIN_TOKEN')
     require(token, 'missing admin token')
     retained = probe(port, token, previous)
-    required = retained | {'handoff.v1'}
+    required = retained | GUARDED_HANDOFF
     verify_release(revision)
     for target in range(port + 1, min(port + 33, 65536)):
         if not run('ss', '-Hlnt', f'sport = :{target}'):
@@ -256,9 +257,13 @@ def roll(previous, revision):
                 'switch did not take effect')
         probe(FRONT, token, revision, required)
         require(pid(old) == before and pid(new) == after, 'gateway restarted')
-        if 'handoff.v1' in retained:
+        # A v1-only sender can strand a turn by asking an expired client to
+        # reconnect. Leave its existing sockets and executors in place.
+        if GUARDED_HANDOFF.issubset(retained):
             draining = True
             require(drain(port, token, True), 'gateway refused handoff')
+        else:
+            print('Previous gateway lacks guarded handoff. Existing turns will finish in place.')
         probe(FRONT, token, revision, required)
         require(pid(old) == before and pid(new) == after and route()[0] == target,
                 'generation changed during drain')

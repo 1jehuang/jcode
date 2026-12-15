@@ -27,9 +27,10 @@ class RollTest(unittest.TestCase):
         (root / f'{self.old}-switch').write_text('# mock --to-ports 8803\n')
         self.events = []
         self.active = 8803
-        self.draining = self.legacy = self.allow_anon = False
+        self.draining = self.allow_anon = False
         self.recovery = b'off'
-        self.caps = ['exact_route.v1', 'handoff.v1']
+        self.caps = ['exact_route.v1', 'handoff.v1', 'handoff.guarded.v1']
+        self.old_caps = self.caps.copy()
         self.broken = 0
         self.partial = False
         self.resumed = 0
@@ -75,7 +76,7 @@ class RollTest(unittest.TestCase):
                 if self.broken == 0:
                     return 503, b'{}'
         if path == '/health':
-            caps = self.caps if port == 8804 else (['exact_route.v1'] if self.legacy else ['exact_route.v1', 'handoff.v1'])
+            caps = self.caps if port == 8804 else self.old_caps
             return 200, json.dumps(dict(ok=True, capabilities=caps))
         if token is None:
             return (200 if port == 8804 and self.allow_anon else 401), b''
@@ -86,7 +87,7 @@ class RollTest(unittest.TestCase):
         self.assertEqual((port, method), (8803, 'POST'))
         self.assertIn(path, ('/v1/admin/drain', '/v1/admin/undrain'))
         self.events.append(path)
-        if self.legacy:
+        if 'handoff.v1' not in self.old_caps:
             return 404, b''
         self.draining = path.endswith('/drain')
         return 200, json.dumps(dict(draining=self.draining))
@@ -121,9 +122,24 @@ class RollTest(unittest.TestCase):
         self.assertIn('TMPDIR=/var/lib/jcode-serverless-parity/tmp', files[0][1])
 
     def test_legacy(self):
-        self.legacy = True
+        self.old_caps = ['exact_route.v1']
         self.roll()
         self.assertEqual(self.active, 8804)
+        self.assertNotIn('/v1/admin/drain', self.events)
+
+    def test_unguarded_handoff_finishes_on_original_gateway(self):
+        self.old_caps = ['exact_route.v1', 'handoff.v1']
+        self.roll()
+        self.assertEqual(self.active, 8804)
+        self.assertNotIn('/v1/admin/drain', self.events)
+        self.assertNotIn(('stop', self.old), self.events)
+
+    def test_unguarded_candidate_rejected_even_on_first_upgrade(self):
+        self.old_caps = self.caps = ['exact_route.v1', 'handoff.v1']
+        with self.assertRaises(self.r.Refused):
+            self.roll()
+        self.assertEqual(self.active, 8803)
+        self.assertNotIn(('enable', self.new), self.events)
 
     def test_refuse_unsafe_candidate(self):
         for key, invalid in [('caps', ['exact_route.v1']), ('allow_anon', True),

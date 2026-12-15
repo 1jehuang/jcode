@@ -705,29 +705,27 @@ fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let lease_a = handoff::Lease::acquire(&a, "shared").unwrap().unwrap();
     let lease_b = handoff::Lease::acquire(&b, "shared").unwrap().unwrap();
     let secret = serde_json::json!({"owner":"a"});
+    let body = serde_json::to_vec(&request).unwrap();
     let token = lease_a
-        .publish("turn", &request, secret.clone(), None)
+        .publish("turn", &request, &body, secret.clone(), None)
         .unwrap();
+    let resume = Some((token.as_str(), body.as_slice()));
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();
-    assert!(lease_b.admit("turn", &request, Some(&token)).is_err());
+    assert!(lease_b.admit("turn", resume).is_err());
     assert_eq!(b.store().read_scoped(path).unwrap(), bytes);
     let mut stale: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     stale["expires"] = 0.into();
     let stale = serde_json::to_vec(&stale).unwrap();
     b.store().replace_scoped(path, &stale).unwrap();
-    assert!(lease_b.admit("new", &request, None).is_err());
+    assert!(lease_b.admit("new", None).is_err());
     assert_eq!(b.store().read_scoped(path).unwrap(), stale);
     assert_eq!(
-        lease_a
-            .admit("turn", &request, Some(&token))
-            .unwrap()
-            .unwrap()
-            .0,
+        lease_a.admit("turn", resume).unwrap().unwrap().state,
         secret
     );
-    assert!(lease_a.admit("turn", &request, Some(&token)).is_err());
+    assert!(lease_a.admit("turn", resume).is_err());
 }
 
 #[test]

@@ -349,7 +349,7 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let tenant = TenantId::remote("rolling-test")?;
     let signer = || TenantGrantSigner::new(SecretString::new("roll-test-key"));
-    let grant = signer().issue(&tenant, "anthropic", 60);
+    let grant = signer().issue(&tenant, "anthropic", 600);
     let other = signer().issue(&TenantId::remote("other-tenant")?, "anthropic", 60);
     let provider = Arc::new(WriteToolProvider {
         calls: AtomicUsize::new(0),

@@ -207,7 +207,7 @@ pub(super) async fn resume_checkpoint(
         prompt: checkpoint.prompt.clone(),
         provider: checkpoint.provider.clone(),
     };
-    lease.admit(token, &request, None)?;
+    lease.admit(token, None)?;
     let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
     // Register the original cancellation identity before waiting for admission.
     let mut active = {
@@ -413,12 +413,16 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
-    let Ok(resumed) = lease.admit(token, &req, migration.resume.as_deref()) else {
+    let resume = migration.resume.as_deref().map(|receipt| (receipt, body));
+    let Ok(resumed) = lease.admit(token, resume) else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
     };
-    let (resumed, prior_usage) = resumed.unzip();
+    let (req, resumed, prior_usage) = match resumed {
+        Some(saved) => (saved.request, Some(saved.state), saved.usage),
+        None => (req, None, None),
+    };
     let outgoing = Arc::new(StdMutex::new(None));
     let boundary = handoff::Boundary {
         drain: metrics
@@ -426,7 +430,7 @@ pub(super) async fn handle_live_turn(
             .unwrap_or_else(|e| e.into_inner())
             .draining
             .clone(),
-        enabled: migration.enabled && !token.is_empty(),
+        grant_expires: (migration.enabled && !token.is_empty()).then_some(migration.grant_expires),
         resumed: resumed.into(),
         outgoing: outgoing.clone(),
     };
@@ -534,12 +538,12 @@ pub(super) async fn handle_live_turn(
                 })?
             }
         };
-        handoff::merge_usage(prior_usage.flatten(), &mut result);
+        handoff::merge_usage(prior_usage, &mut result);
         if let Some(state) = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take() {
             seal_dispatch(ctx, &checkpoint, false).map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
-                    .publish(token, &req, state, result.usage)
+                    .publish(token, &req, body, state, result.usage)
                     .map_err(|e| ("500 Internal Server Error", e))?,
             );
             return Ok((String::new(), 0, None, None));

@@ -307,19 +307,25 @@ Updated clients automatically negotiate handoff for worker-backed turns. At the
 end of a complete tool round, a draining gateway saves the typed session in its
 tenant directory and returns a one-use receipt instead of a partial answer.
 The client reconnects the same execution environment and posts the same turn
-ID, request and grant to `/v1/sessions/<id>/resume`. The gateway verifies the
-receipt and original request under an exclusive per-session file lock. It
-restores the tool results without adding another user message. The final leg
-commits the transcript; provider usage is summed across legs. Session hours
-are metered on each generation for its actual work.
+ID, byte-identical request body and grant to `/v1/sessions/<id>/resume`. The
+gateway checks the receipt and original body digest under an exclusive
+per-session file lock. It runs the saved request, not a reinterpretation of
+the client's options by the new generation. Legacy receipts can omit the
+feedback and rate-limit retry opt-ins. Those options stay off if the original
+gateway did not record them. The gateway restores the tool results without
+adding another user message. The final leg commits the transcript and sums
+provider usage across legs. Each generation meters its own session hours.
 
 This requires shared storage supporting exclusive file locks and atomic rename.
 Older clients and servers drain naturally. A model stream or tool in progress
 is not interrupted. A switched workspace, active swarm, pending wait, live
-background task or queued interrupt defers migration. If the client disconnects
-or a continuation fails, do not retry the original prompt automatically. Receipts
-expire after two minutes. An accepted continuation is not crash-replayed from
-the original prompt. This is planned migration, not exactly-once crash recovery.
+background task or queued interrupt defers migration. A turn also stays on its
+current generation if the client grant no longer covers the two-minute
+reconnection window, even if the gateway can still run inference. If the client
+disconnects or a continuation fails, do not retry the original prompt
+automatically. Receipts expire after two minutes. An accepted continuation is
+not crash-replayed from the original prompt. This is planned migration, not
+exactly-once crash recovery.
 
 ## Recovering a disconnected turn stream
 
@@ -389,11 +395,13 @@ process environment and never logs headers or tenant status bodies.
 
 The candidate starts with `JCODE_SERVERLESS_RECOVER_INFLIGHT=off` to prevent
 duplicate turns. Checks cover the loopback listener and PID, recovery setting,
-zero resumed turns, retained capabilities plus `handoff.v1`, anonymous admin
-denial and authenticated revision. Only **new TCP connections** switch.
-After verifying the active redirect, the tool sends an authenticated empty
-`POST /v1/admin/drain` to the old port if it advertises `handoff.v1` and
-checks the route again. It never restarts the previous gateway. Install the
+zero resumed turns, retained capabilities plus `handoff.v1` and
+`handoff.guarded.v1`, anonymous admin denial and authenticated revision.
+Only **new TCP connections** switch. Install the updated roll tool before the
+first guarded upgrade. After verifying the active redirect, the tool sends an
+authenticated empty `POST /v1/admin/drain` only if the old gateway also
+advertises both capabilities. Older gateways finish their existing turns in
+place. The tool rechecks the route and never restarts the old gateway. Install the
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.
 

@@ -72,6 +72,11 @@ impl TenantGrantSigner {
 
     /// Verify a grant token and return `(tenant_key, provider)`.
     pub fn verify(&self, token: &str) -> Result<(String, String)> {
+        self.verify_with_expiry(token)
+            .map(|(tenant, provider, _)| (tenant, provider))
+    }
+
+    pub(crate) fn verify_with_expiry(&self, token: &str) -> Result<(String, String, u64)> {
         let Some((payload, sig)) = token.rsplit_once('.') else {
             bail!("malformed tenant grant");
         };
@@ -90,7 +95,7 @@ impl TenantGrantSigner {
         if now_unix_s() > exp {
             bail!("tenant grant expired");
         }
-        Ok((tenant.to_string(), provider.to_string()))
+        Ok((tenant.to_string(), provider.to_string(), exp))
     }
 }
 

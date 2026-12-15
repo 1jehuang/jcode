@@ -23,6 +23,7 @@ pub const HOSTED_NO_REPLAY: &str = "hosted turn not replayable:";
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     "handoff.v1",
+    "handoff.guarded.v1",
     CAP_TURN_CONTEXT_V1,
     CAP_TURN_CONTROLS_V1,
     CAP_ACCOUNT_ROUTING_V1,

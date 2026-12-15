@@ -7,7 +7,7 @@ pub struct TurnRoute {
     pub api_method: Option<String>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct TurnContext {
     /// Client permits the user-confirmed feedback tool. Old clients default off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -1156,7 +1156,7 @@ async fn handle_request(
         )
         .await;
     };
-    let Ok((tenant_key, grant_provider)) = signer.verify(&token) else {
+    let Ok((tenant_key, grant_provider, grant_expires)) = signer.verify_with_expiry(&token) else {
         metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1454,6 +1454,7 @@ async fn handle_request(
                     )
                     .await;
             }
+            migration.grant_expires = grant_expires;
             return handle_live_turn(
                 &mut stream,
                 &ctx,
