@@ -5,12 +5,13 @@ use crate::plan::PlanItem;
 use crate::protocol::{
     AgentInfo, AgentStatusSnapshot, AwaitedMemberStatus, CommDeliveryMode, ContextEntry,
     HistoryMessage, PlanGraphStatus, Request, ServerEvent, SwarmChannelInfo, ToolCallSummary,
-    comm_cleanup_candidate_session_ids, default_comm_await_target_statuses,
-    default_comm_cleanup_target_statuses, format_comm_awaited_members_with_reports,
-    format_comm_channels, format_comm_context_entries, format_comm_context_history,
-    format_comm_members, format_comm_plan_followup, format_comm_plan_status,
-    format_comm_status_snapshot, format_comm_tool_summary, latest_assistant_comm_report,
-    resolve_optional_comm_target_session,
+    comm_cleanup_candidate_session_ids as cleanup_candidate_session_ids,
+    default_comm_await_target_statuses,
+    default_comm_cleanup_target_statuses as default_cleanup_target_statuses,
+    format_comm_awaited_members_with_reports, format_comm_channels, format_comm_context_entries,
+    format_comm_context_history, format_comm_members, format_comm_plan_followup,
+    format_comm_plan_status, format_comm_status_snapshot, format_comm_tool_summary,
+    latest_assistant_comm_report, resolve_optional_comm_target_session,
 };
 use anyhow::Result;
 use async_trait::async_trait;
@@ -95,26 +96,6 @@ async fn fetch_plan_status(session_id: &str) -> Result<PlanGraphStatus> {
 
 fn format_plan_followup(summary: &PlanGraphStatus) -> String {
     format_comm_plan_followup(summary)
-}
-
-fn default_cleanup_target_statuses() -> Vec<String> {
-    default_comm_cleanup_target_statuses()
-}
-
-fn cleanup_candidate_session_ids(
-    owner_session_id: &str,
-    members: &[AgentInfo],
-    target_status: &[String],
-    requested_session_ids: &[String],
-    force: bool,
-) -> Vec<String> {
-    comm_cleanup_candidate_session_ids(
-        owner_session_id,
-        members,
-        target_status,
-        requested_session_ids,
-        force,
-    )
 }
 
 fn auto_assignment_needs_spawn(response: &ServerEvent) -> bool {

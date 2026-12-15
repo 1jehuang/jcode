@@ -62,8 +62,10 @@ fn retryable_get(error: &anyhow::Error) -> bool {
 }
 
 fn notify(progress: Option<&ProgressSender>, phase: ConnectionPhase, detail: &'static str) {
-    if let Some(tx) = progress {
-        let _ = tx.send(Progress::Connection(phase, detail));
+    if let Some(tx) = progress
+        && tx.send(Progress::Connection(phase, detail)).is_err()
+    {
+        crate::logging::debug("Turn receipt connection progress receiver closed");
     }
 }
 
