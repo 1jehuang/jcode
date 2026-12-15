@@ -107,7 +107,7 @@ fn overscroll_directory_transition_fits_unicode_terminal_widths() {
 #[test]
 fn image_tags_are_colored_without_changing_input_geometry() {
     for width in [3, 8, 80] {
-        let input = "界 [image 1] hi [image 22]";
+        let input = "界 [image 1] hi [video 22]";
         let (lines, cursor_line, cursor_col) = wrap_input_text_with_images(
             input,
             input.len(),
@@ -116,7 +116,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
             "> ",
             Color::White,
             3,
-            &|_| true,
+            &|kind, number| matches!((kind, number), ("image", 1) | ("video", 22)),
         );
         let segments = wrap_input_segments(input, width);
         let mut highlighted = String::new();
@@ -137,7 +137,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
                 }
             }
         }
-        assert_eq!(highlighted, "[image 1][image 22]");
+        assert_eq!(highlighted, "[image 1][video 22]");
         assert_eq!(cursor_line, segments.len() - 1);
         assert_eq!(cursor_col, segments.last().unwrap().display_width);
     }
@@ -145,7 +145,7 @@ fn image_tags_are_colored_without_changing_input_geometry() {
 
 #[test]
 fn malformed_image_tags_remain_plain_text() {
-    let input = "[image ] [image x] [image 1 [image ２]";
+    let input = "[image ] [image x] [video 1 [image ２] [video x]";
     let (lines, _, _) = wrap_input_text(input, 0, 80, "1", "> ", Color::White, 3);
     assert!(
         lines[0].spans[2..]
@@ -158,7 +158,7 @@ fn malformed_image_tags_remain_plain_text() {
 fn image_tags_warn_when_payload_is_missing() {
     let input = "[image 1] [image 2] [image 0] [image 999999999999999999999999999999]";
     let (lines, _, _) =
-        wrap_input_text_with_images(input, 0, 100, "1", "> ", Color::White, 3, &|number| {
+        wrap_input_text_with_images(input, 0, 100, "1", "> ", Color::White, 3, &|_, number| {
             number == 2
         });
     let tags: Vec<_> = lines[0]
@@ -911,7 +911,7 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
         "> ",
         Color::White,
         3,
-        &|_| false,
+        &|_, _| false,
         Some(("the bug", style)),
     );
     assert_eq!((cursor_line, cursor_col), (0, 3));

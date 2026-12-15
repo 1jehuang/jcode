@@ -263,7 +263,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             // the regular handoff guard cannot see these attachments anymore.
             super::input_dispatch::restore_prepared_remote_input(app, prepared);
             app.push_display_message(DisplayMessage::error(
-                "Cloud handoff not queued: attached images would be lost. Send or save them, then retry. Nothing was removed.",
+                "Cloud handoff not queued: attachments would be lost. Send or save them, then retry. Nothing was removed.",
             ));
             return Ok(());
         }
@@ -1176,13 +1176,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 ));
                 return Ok(());
             }
-            // Attached images belong to the forked prompt, not the
-            // parent's next message.
-            let images = app.take_pending_image_payloads();
+            // Enter has already moved the attachments out of the composer.
             let prepared = input::PreparedInput {
                 raw_input: prompt.to_string(),
                 expanded: prompt.to_string(),
-                images,
+                images: prepared.images,
             };
             route_prepared_input_to_new_remote_session(app, remote, prepared).await?;
             return Ok(());

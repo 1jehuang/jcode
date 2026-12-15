@@ -683,38 +683,21 @@ pub(in crate::tui::app) fn apply_transcript_event(
 
 /// Composer state set aside while a voice transcript is sent as its own
 /// prompt, so text the user already typed is neither sent nor lost.
-struct StashedDraft {
-    input: String,
-    cursor_pos: usize,
-    pasted_contents: Vec<String>,
-    pending_images: Vec<(String, String)>,
-    undo: Vec<(String, usize)>,
-}
-
-fn stash_draft_for_voice(app: &mut App, transcript: &str) -> StashedDraft {
-    let stash = StashedDraft {
-        input: std::mem::take(&mut app.input),
-        cursor_pos: std::mem::take(&mut app.cursor_pos),
-        pasted_contents: std::mem::take(&mut app.pasted_contents),
-        pending_images: std::mem::take(&mut app.pending_images),
-        undo: std::mem::take(&mut app.input_undo_stack),
-    };
+fn stash_draft_for_voice(app: &mut App, transcript: &str) -> input::ComposerDraft {
+    let mut stash = input::ComposerDraft::default();
+    stash.swap(app);
     app.input = jcode_session_types::wrap_transcription(transcript);
     app.cursor_pos = app.input.len();
     stash
 }
 
-fn restore_draft_after_voice(app: &mut App, stash: StashedDraft) {
+fn restore_draft_after_voice(app: &mut App, mut stash: input::ComposerDraft) {
     // Submission consumes the composer. Anything left means it was kept (for
     // example an oversized prompt), which must not be silently replaced.
     if !app.input.is_empty() {
         return;
     }
-    app.input = stash.input;
-    app.cursor_pos = stash.cursor_pos.min(app.input.len());
-    app.pasted_contents = stash.pasted_contents;
-    app.pending_images = stash.pending_images;
-    app.input_undo_stack = stash.undo;
+    stash.swap(app);
     app.reset_tab_completion();
     app.sync_model_picker_preview_from_input();
 }
@@ -778,13 +761,12 @@ pub(in crate::tui::app) fn stage_turn_for_remote_tick_loop(app: &mut App, input:
     if !app.is_remote {
         return false;
     }
+    let images = app.take_pending_image_payloads();
     if app.is_processing && !app.queue_mode {
-        let images = app.take_pending_image_payloads();
         input::stage_local_interleave(app, input.to_string(), images);
         return true;
     }
-    app.queued_messages.push(input.to_string());
-    app.pending_images.clear();
+    input::stage_queued_payload(app, input.to_string(), images);
     true
 }
 

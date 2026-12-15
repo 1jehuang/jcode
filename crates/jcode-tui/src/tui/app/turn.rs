@@ -972,7 +972,10 @@ impl App {
                     return Ok(());
                 }
                 if let Some(message) = self.interleave_message.take() {
-                    let user = Message::user(&message);
+                    let user = Message::user_with_images(
+                        &message,
+                        std::mem::take(&mut self.interleave_images),
+                    );
                     self.session.add_message(Role::User, user.content.clone());
                     self.add_provider_message(user);
                     self.push_display_message(DisplayMessage::user(message));

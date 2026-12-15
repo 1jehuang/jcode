@@ -487,20 +487,18 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        if let Some((stashed, stashed_cursor)) = self.stashed_input.take() {
-            let current_input = std::mem::replace(&mut self.input, stashed);
-            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed_cursor);
-            if current_input.is_empty() {
-                self.set_status_notice("📋 Input restored from stash");
-            } else {
-                self.stashed_input = Some((current_input, current_cursor));
-                self.set_status_notice("📋 Swapped input with stash");
-            }
-        } else if !self.input.is_empty() {
-            let input = std::mem::take(&mut self.input);
-            let cursor = std::mem::replace(&mut self.cursor_pos, 0);
-            self.stashed_input = Some((input, cursor));
-            self.set_status_notice("📋 Input stashed");
-        }
+        let stash = !self.input.is_empty();
+        let notice = match (self.stashed_input.is_some(), stash) {
+            (false, false) => return,
+            (true, false) => "📋 Input restored from stash",
+            (true, true) => "📋 Swapped input with stash",
+            (false, true) => "📋 Input stashed",
+        };
+        let mut draft = self.stashed_input.take().unwrap_or_default();
+        draft.swap(self);
+        self.stashed_input = stash.then_some(draft);
+        self.reset_tab_completion();
+        self.sync_model_picker_preview_from_input();
+        self.set_status_notice(notice);
     }
 }
