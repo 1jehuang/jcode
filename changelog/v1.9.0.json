@@ -16,7 +16,7 @@
   ],
   "improvements": [
     "Supported OpenAI models now default to Persistent reasoning unless you choose another effort level",
-    "Agents follow through on requested and necessary work, review related suggestions against your original request and leave optional ideas as notes",
+    "Jcode adds requested, necessary and directly related follow-ups to the checklist automatically and keeps optional ideas as notes",
     "Forked sessions keep independent copies of the todo plan and its history",
     "Account limits appear from the local cache at startup while the latest usage loads",
     "SDK clients can opt in to inline HTML previews and send images and videos together"
@@ -26,6 +26,7 @@
     "If a hosted result cannot be confirmed, Jcode explains what happened instead of suggesting you repeat an action that may have succeeded",
     "Reordering or signing back in to a hosted account no longer redirects an active session to a different login",
     "An expired connection no longer blocks later retries, and stopping a request also stops provider retries",
-    "Persistent sessions can continue after older messages have been compacted, and worker updates survive reconnects"
+    "Persistent sessions can continue after older messages have been compacted, and worker updates survive reconnects",
+    "Background tasks no longer briefly disappear when you check their status as they finish"
   ]
 }
