@@ -27,8 +27,9 @@ pub(crate) use turn_ownership::{
     RuntimeMutationLease, TurnLease, TurnObserver, TurnPublicationPin,
 };
 mod turn_streaming_mpsc;
+pub use tools::tool_error_result;
+pub use turn_streaming_mpsc::{JCODE_NATIVE_TOOLS, take_relayed_round};
 mod utils;
-
 use self::streaming::{send_stream_keepalive_mpsc, stream_keepalive_ticker};
 use self::tools::{
     cap_sdk_tool_content_for_history, cap_tool_output_for_history, print_tool_summary,
@@ -64,7 +65,6 @@ pub use jcode_agent_runtime::{
     SoftInterruptQueue, SoftInterruptSource, StreamError,
 };
 
-const JCODE_NATIVE_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "communicate"];
 static JCODE_REPO_SOURCE_STATE: LazyLock<(Option<String>, Option<bool>)> = LazyLock::new(|| {
     crate::build::get_repo_dir()
         .map(|repo_dir| {
@@ -86,44 +86,9 @@ use cache_request::kv_cache_request_event;
 #[path = "agent/cache_monitor.rs"]
 mod cache_monitor;
 
-fn log_agent_provider_stream_lifecycle(
-    level: logging::LogLevel,
-    agent: &Agent,
-    phase: &str,
-    api_start: Instant,
-    fields: Vec<(&str, String)>,
-) {
-    let mut owned = vec![
-        ("phase".to_string(), phase.to_string()),
-        ("provider".to_string(), agent.provider.name().to_string()),
-        ("model".to_string(), agent.provider.model()),
-        ("session_id".to_string(), agent.session.id.clone()),
-        (
-            "provider_session_id".to_string(),
-            agent
-                .provider_session_id
-                .clone()
-                .unwrap_or_else(|| "none".to_string()),
-        ),
-        (
-            "connection_type".to_string(),
-            agent
-                .last_connection_type
-                .clone()
-                .unwrap_or_else(|| "unknown".to_string()),
-        ),
-        (
-            "elapsed_ms".to_string(),
-            api_start.elapsed().as_millis().to_string(),
-        ),
-    ];
-    owned.extend(
-        fields
-            .into_iter()
-            .map(|(key, value)| (key.to_string(), value)),
-    );
-    logging::event(level, "AGENT_PROVIDER_STREAM_LIFECYCLE", owned);
-}
+#[path = "agent/stream_lifecycle.rs"]
+mod stream_lifecycle;
+use stream_lifecycle::log_agent_provider_stream_lifecycle;
 
 /// Token usage from the last API request
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -254,6 +219,8 @@ pub struct Agent {
     reasoning_effort_user_override: bool,
     /// Whether the Jarvis default reasoning effort (`none`) has already been applied to this session.
     jarvis_default_effort_applied: bool,
+    /// Per-turn gateway policy. Never stored in the conversation or given to children.
+    pub(crate) hosted_jarvis: Option<jcode_serverless::gateway::JarvisMode>,
     /// One logical runtime session, independent of the process-global legacy
     /// telemetry slot and of any TUI clients viewing this agent.
     concurrency_session: Option<crate::telemetry::ConcurrencySession>,
@@ -310,13 +277,10 @@ impl Agent {
     }
 
     fn should_track_client_cache(&self) -> bool {
-        match std::env::var("JCODE_TRACK_CLIENT_CACHE") {
-            Ok(value) => {
-                let value = value.trim();
-                !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
-            }
-            Err(_) => false,
-        }
+        jcode_env::var("JCODE_TRACK_CLIENT_CACHE").is_ok_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false")
+        })
     }
 
     fn build_base(
@@ -341,6 +305,7 @@ impl Agent {
             allowed_tools.clone(),
             disabled_tools.clone(),
         );
+        crate::tool::install_creation_ceiling(&session.id, session.tool_allowlist.as_deref());
         let mut agent = Self {
             turn_ownership: Default::default(),
             provider,
@@ -386,6 +351,7 @@ impl Agent {
             telemetry_session_deferred: false,
             reasoning_effort_user_override: false,
             jarvis_default_effort_applied: false,
+            hosted_jarvis: None,
             concurrency_session: None,
         };
         let t = Instant::now();
@@ -493,6 +459,7 @@ impl Agent {
         mark("mark_active", &mut lap);
         agent.session.model = Some(agent.provider_model());
         agent.session.provider_key = agent.provider_key_for_new_session();
+        agent.session.capture_route(agent.provider.as_ref());
         agent.reconcile_explicit_provider_pin_route();
         mark("provider", &mut lap);
         // A provisional Agent is usually replaced by a resumed session (every
@@ -998,7 +965,7 @@ impl Agent {
                 // its real result is on the way, and synthesizing a
                 // placeholder now produces a duplicate tool_result that
                 // Anthropic rejects outright. See `tool::inflight`.
-                if crate::tool::inflight::is_tool_in_flight(&id) {
+                if crate::tool::inflight::is_tool_in_flight(&self.session.id, &id) {
                     logging::info(&format!(
                         "Skipping missing tool-output repair for {id}: tool is still executing"
                     ));

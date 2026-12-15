@@ -7,6 +7,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+const UNCHANGED_TURNS: usize = 12;
+
 fn open_snapshot() -> todo::followup::TodoSnapshot {
     todo::followup::TodoSnapshot {
         todos: vec![todo::TodoItem {
@@ -29,19 +31,50 @@ fn enabled_state() -> LoopState {
 }
 
 #[test]
-fn persisted_policy_keeps_unchanged_todo_retry_budget_across_reload() {
+fn persisted_policy_continues_unchanged_todos_across_reload() {
     let mut state = enabled_state();
     let snapshot = open_snapshot();
-    for _ in 0..todo::followup::INCOMPLETE_TODO_MAX_ATTEMPTS {
+    for _ in 0..UNCHANGED_TURNS {
         assert!(next_followup(&mut state, &snapshot).follow_up.is_some());
         state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    }
-    for _ in 0..5 {
-        assert!(next_followup(&mut state, &snapshot).follow_up.is_none());
     }
     let mut progress = snapshot;
     progress.todos[0].content.push_str(" with new progress");
     assert!(next_followup(&mut state, &progress).follow_up.is_some());
+}
+
+#[test]
+fn failed_followup_preserves_auto_poke_across_reload_and_respects_stop() {
+    let mut state = enabled_state();
+    let snapshot = open_snapshot();
+    assert!(next_followup(&mut state, &snapshot).follow_up.is_some());
+    record_followup_error(&mut state, &"502 Bad Gateway");
+    state = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(state.poke_enabled);
+    assert!(next_followup(&mut state, &snapshot).follow_up.is_some());
+
+    state.poke_enabled = false;
+    state.policy.disable();
+    state.last_notice = Some("Stopped".into());
+    record_followup_error(&mut state, &"502 Bad Gateway");
+    assert_eq!(state.last_notice.as_deref(), Some("Stopped"));
+    assert!(next_followup(&mut state, &snapshot).follow_up.is_none());
+}
+
+#[test]
+fn failed_workflow_pauses_even_with_auto_poke_off() {
+    let mut state = LoopState {
+        workflow: Some(Workflow {
+            kind: "refactor".into(),
+            plan_only: false,
+            focus: None,
+            active: true,
+        }),
+        ..Default::default()
+    };
+    record_followup_error(&mut state, &"502 Bad Gateway");
+    assert!(!state.workflow.as_ref().unwrap().active);
+    assert!(state.last_notice.unwrap().contains("/refactor resume"));
 }
 
 #[test]
@@ -60,7 +93,15 @@ fn paused_plan_and_unregistered_sessions_never_continue() {
             plan_only,
             focus: None,
         });
-        assert!(next_followup(&mut state, &snapshot).follow_up.is_none());
+        let decision = next_followup(&mut state, &snapshot);
+        assert!(decision.follow_up.is_none());
+        let reason = if active { "plan-only" } else { "stopped" };
+        assert!(decision.notice.unwrap().contains(reason));
+        assert!(
+            next_followup(&mut state, &Default::default())
+                .notice
+                .is_none()
+        );
     }
 }
 
@@ -93,7 +134,7 @@ fn delegated_work_waits_without_nagging_the_root_or_hiding_independent_work() {
 }
 
 #[test]
-fn blockers_and_running_tasks_pause_without_consuming_retry_budget() {
+fn blockers_and_running_tasks_pause_continuation() {
     let mut snapshot = open_snapshot();
     let mut state = enabled_state();
     snapshot.todos[0].waiting_on = vec!["task-remote".into()];
@@ -190,7 +231,11 @@ impl Provider for RecordingProvider {
         _: Option<&str>,
     ) -> Result<EventStream> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        if call <= self.progress_turns {
+        // End the test campaign explicitly, not via a runtime retry limit.
+        if call > self.progress_turns && (call - self.progress_turns) % UNCHANGED_TURNS == 0 {
+            let session = self.progress_session.lock().unwrap();
+            todo::save_todos(session.as_deref().expect("test session"), &[])?;
+        } else if call <= self.progress_turns {
             if let Some(session_id) = self.progress_session.lock().unwrap().as_ref() {
                 let mut snapshot = open_snapshot();
                 snapshot.todos[0].content =
@@ -231,10 +276,10 @@ impl Drop for RestoreHome {
 }
 
 #[tokio::test]
-async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progress() {
+async fn remote_campaign_continues_past_ten_unchanged_turns_until_clear() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -257,16 +302,17 @@ async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progre
     let (tx, rx) = mpsc::unbounded_channel();
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 43);
+    let expected_turns = 40 + UNCHANGED_TURNS;
+    assert_eq!(calls.load(Ordering::SeqCst), expected_turns);
     let state = read_state(&state_path(&session_id).unwrap()).unwrap();
     assert!(state.poke_enabled, "productive work must not disable poke");
-    assert_eq!(state.turns, 43);
+    assert_eq!(state.turns, expected_turns as u64);
     initialize_remote_session(&session_id, true).unwrap();
     run_followups(&mut agent, tx).await.unwrap();
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        43,
-        "no-progress budget survives reattach"
+        expected_turns,
+        "cleared todos stay quiet on reattach"
     );
 }
 
@@ -274,7 +320,7 @@ async fn productive_remote_campaign_exceeds_old_turn_cap_then_stops_on_no_progre
 async fn delegated_work_durable_await_survives_process_task_refresh() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -284,6 +330,7 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
         home.path().to_str(),
     );
     let session = agent.session_id().to_owned();
+    *provider.progress_session.lock().unwrap() = Some(session.clone());
     let key = format!("loop-{session}");
     let wait = todo::await_dependency::dependency_id(&key, 1);
     let path = crate::storage::runtime_dir()
@@ -305,7 +352,7 @@ async fn delegated_work_durable_await_survives_process_task_refresh() {
 async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -315,6 +362,7 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
         home.path().to_str(),
     );
     let session_id = agent.session_id().to_string();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
     todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
     assert!(!state_path(&session_id).unwrap().exists());
     let (tx, rx) = mpsc::unbounded_channel();
@@ -322,7 +370,7 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     // client-specific subscription or an explicit /poke command.
     drop(rx);
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), UNCHANGED_TURNS);
     let persisted = std::fs::read(state_path(&session_id).unwrap()).unwrap();
     initialize_remote_session(&session_id, true).unwrap();
     assert_eq!(
@@ -332,8 +380,8 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
-        3,
-        "reattaching must not reset retry budgets"
+        UNCHANGED_TURNS,
+        "reattaching must not restart cleared work"
     );
 
     control(&session_id, "poke", &["off".into()])
@@ -346,16 +394,23 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
             .poke_enabled
     );
     run_followups(&mut agent, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), UNCHANGED_TURNS);
 
+    todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
     // Arming needs no Agent lock and does not launch an overlapping turn.
-    let (data, _) = control(&session_id, "poke", &["on".into()])
+    assert!(
+        control_for_turn(&session_id, "poke", &[], false)
+            .unwrap()
+            .is_none()
+    );
+    let (data, message) = control_for_turn(&session_id, "poke", &[], true)
         .unwrap()
         .unwrap();
+    assert!(message.contains("next turn boundary"));
     assert_eq!(data["poke_enabled"], true);
     assert!(data.get("next_prompt").is_none());
     run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 6);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2 * UNCHANGED_TURNS);
 
     initialize_remote_session("remote-disabled", false).unwrap();
     initialize_remote_session("remote-disabled", true).unwrap();
@@ -370,7 +425,7 @@ async fn ordinary_session_enables_real_followups_without_client_opt_in() {
 async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -405,7 +460,7 @@ async fn undelivered_goal_continues_once_after_last_attempt_finishes() {
 async fn ordinary_session_respects_host_default_off_and_explicit_on() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     std::fs::write(
         home.path().join("config.toml"),
@@ -420,6 +475,7 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
         home.path().to_str(),
     );
     let session_id = agent.session_id().to_string();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
     todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
     run_followups(&mut agent, tx.clone()).await.unwrap();
@@ -429,13 +485,15 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
             .unwrap()
             .poke_enabled
     );
-    assert!(rx.try_recv().is_err(), "disabled continuation is silent");
+    assert!(
+        matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message.contains("Auto-poke skipped: auto-poke is off"))
+    );
 
     control(&session_id, "poke", &["on".into()])
         .unwrap()
         .unwrap();
     run_followups(&mut agent, tx).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), UNCHANGED_TURNS);
     let mut notices = 0;
     while let Ok(event) = rx.try_recv() {
         match event {
@@ -448,14 +506,17 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
             _ => {}
         }
     }
-    assert_eq!(notices, 3, "observers see every daemon-owned continuation");
+    assert_eq!(
+        notices, UNCHANGED_TURNS,
+        "observers see every daemon-owned continuation"
+    );
 }
 
 #[tokio::test]
 async fn cancelled_session_does_not_restart_for_unfinished_todos() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
     let provider = RecordingProvider::default();
@@ -465,6 +526,7 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
         home.path().to_str(),
     );
     let session_id = agent.session_id().to_string();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
     todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
     agent.request_graceful_shutdown();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -475,19 +537,22 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
         0
     );
     assert!(
-        rx.try_recv().is_err(),
-        "cancel must not announce another poke"
+        matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message.contains("turn was interrupted"))
     );
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]
 async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actual_context() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     crate::config::Config::invalidate_cache();
-    let provider = RecordingProvider::default();
+    let provider = RecordingProvider {
+        progress_turns: 1,
+        ..Default::default()
+    };
     let mut agent = Agent::new_with_initial_working_dir(
         Arc::new(provider.clone()),
         crate::tool::Registry::empty(),
@@ -495,6 +560,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     );
     let session_id = agent.session_id().to_string();
     let (tx, _rx) = mpsc::unbounded_channel();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
     // Ordinary sessions now delegate to the daemon without a special subscribe.
     // Disable explicitly here so the workflow assertions below start fresh.
     control(&session_id, "poke", &["off".into()])
@@ -523,15 +589,16 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
     )
     .await
     .unwrap();
-    // One launch plus three bounded real follow-up turns.
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    // One launch plus the follow-ups until the provider clears work.
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1 + UNCHANGED_TURNS);
     run_followups(&mut agent, tx.clone()).await.unwrap();
     assert_eq!(
         provider.calls.load(Ordering::SeqCst),
-        4,
-        "persisted budget cannot reset at each turn"
+        1 + UNCHANGED_TURNS,
+        "cleared work stays quiet"
     );
 
+    todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
     // Busy-safe controls take only a session ID and work while Agent is locked.
     let agent_lock = tokio::sync::Mutex::new(agent);
     let mut guard = agent_lock.lock().await;
@@ -551,7 +618,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
             .active
     );
     run_followups(&mut guard, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1 + UNCHANGED_TURNS);
     let (resumed, _) = execute(&mut guard, "improve", &["resume".into()])
         .await
         .unwrap();
@@ -575,7 +642,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
             .contains("Do not edit files")
     );
     run_followups(&mut guard, tx.clone()).await.unwrap();
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1 + UNCHANGED_TURNS);
     // Stopping an unrelated workflow must not clobber the active refactor.
     control(&session_id, "improve", &["stop".into()])
         .unwrap()
@@ -631,7 +698,7 @@ async fn remote_loop_runtime_executes_turns_persists_controls_and_recovers_actua
 fn poke_pause_rearms_on_next_user_turn_while_explicit_off_stays_off() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
 
     let session_id = "session_escape_rearm_test";

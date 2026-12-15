@@ -177,6 +177,10 @@ pub struct MobileSyncState {
     /// (`jcode mobile messages off`). Transcript sync is unaffected.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub phone_messages_off: bool,
+    /// The user explicitly ran `jcode mobile disable`. The daemon never
+    /// re-enables sync automatically after this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opted_out: bool,
     /// session id -> progress
     #[serde(default)]
     pub sessions: BTreeMap<String, SessionProgress>,
@@ -313,7 +317,35 @@ struct UploadBody<'a> {
     model: Option<&'a str>,
     created_at: String,
     updated_at: String,
+    /// On-disk transcript size, so the phone can estimate tokens like cloud rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transcript_bytes: Option<u64>,
+    /// Cumulative built-in edit counters from `sessions/edit-stats/<id>.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    edit_stats: Option<serde_json::Value>,
+    /// Session todo list, so the phone can render todo dots for synced rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    todos: Option<&'a [crate::todo::TodoItem]>,
     messages: &'a [WireMessage],
+}
+
+/// Read the edit counter sidecar written by the harness. Bounded and lenient.
+fn local_edit_stats(session_path: &Path, id: &str) -> Option<serde_json::Value> {
+    let path = session_path
+        .parent()?
+        .join("edit-stats")
+        .join(format!("{id}.json"));
+    if std::fs::metadata(&path).ok()?.len() > 4096 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let added = value.get("added")?.as_u64()?;
+    let removed = value.get("removed")?.as_u64()?;
+    let approximate = value
+        .get("approximate")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Some(serde_json::json!({ "added": added, "removed": removed, "approximate": approximate }))
 }
 
 fn state_path() -> Result<PathBuf> {
@@ -382,6 +414,7 @@ pub fn save_state(state: &MobileSyncState) -> Result<()> {
         next.generation = next.generation.wrapping_add(1);
     }
     next.enabled = state.enabled;
+    next.opted_out = state.opted_out && !state.enabled;
     if state.enabled {
         if next.generation == state.generation {
             merge_progress(&mut next, &state.sessions);
@@ -1014,6 +1047,12 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         let (messages, fingerprint) = incremental_messages(&session, &progress);
         let todo_title = crate::todo::load_session_title(&session.id);
         let title = synced_session_title(&session, todo_title.as_deref());
+        let transcript_bytes = std::fs::metadata(&path)
+            .ok()
+            .map(|m| m.len())
+            .filter(|b| *b > 0);
+        let edit_stats = local_edit_stats(&path, &id);
+        let todos = crate::todo::load_todos(&session.id).ok();
         let mut ok = true;
         // Always send at least one request so metadata (title, updated_at) refreshes.
         let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
@@ -1035,6 +1074,9 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 model: session.model.as_deref(),
                 created_at: session.created_at.to_rfc3339(),
                 updated_at: session.updated_at.to_rfc3339(),
+                transcript_bytes,
+                edit_stats: edit_stats.clone(),
+                todos: todos.as_deref(),
                 messages: chunk,
             };
             if upload(client, &api_base, &api_key, &id, &body)
@@ -1156,16 +1198,14 @@ fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -
 
 pub fn spawn_background_sync() {
     tokio::spawn(background_sync());
+    tokio::spawn(auto_enable_loop());
 }
 
-/// The two daemon mobile loops use exactly reqwest's default configuration.
-/// Share their TLS configuration and connection pool, not request credentials.
-/// Initialization stays eager at loop startup even when mobile sync is disabled.
-/// Do not substitute the provider client: its defaults are intentionally different.
-pub(crate) fn daemon_http_client() -> reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(reqwest::Client::new).clone()
-}
+#[path = "mobile_sync/auto_enable.rs"]
+mod auto_enable;
+use auto_enable::auto_enable_loop;
+pub(crate) use auto_enable::daemon_http_client;
+pub use auto_enable::{auto_enable_if_entitled, user_opted_out};
 
 #[cfg(test)]
 #[path = "mobile_http_tests.rs"]

@@ -1,4 +1,5 @@
 use super::*;
+use jcode_provider_core::recovery::turn_stop;
 use jcode_provider_gemini::interactions::{
     InteractionEvent, PROVIDER_NATIVE_GEMINI, interaction_events,
 };
@@ -32,7 +33,7 @@ async fn stream_interaction(
     {
         Ok(response) => response,
         Err(err) => {
-            let _ = tx.send(Err(err)).await;
+            let _ = tx.send(Err(visible_error(err))).await;
             return;
         }
     };
@@ -133,6 +134,24 @@ async fn stream_interaction(
         .await;
 }
 
+// The provider boundary is also consumed via Display, which by default
+// exposes only the outermost anyhow context, not the HTTP cause.
+fn visible_error(error: anyhow::Error) -> anyhow::Error {
+    match turn_stop(&format!("{error:#}")) {
+        Some(stop) => error.context(stop.marker()),
+        None => error,
+    }
+}
+
+fn decode_chunk(
+    envelope: GeminiSseEnvelope,
+    data: &str,
+) -> Result<Option<VertexGenerateContentResponse>> {
+    decode_sse_chunk(envelope, data)
+        .context("Failed to decode Gemini SSE chunk")
+        .map_err(visible_error)
+}
+
 async fn consume_gemini_sse_stream(
     response: reqwest::Response,
     envelope: GeminiSseEnvelope,
@@ -148,9 +167,7 @@ async fn consume_gemini_sse_stream(
         let bytes = chunk_res.context("Failed reading Gemini SSE stream")?;
         let text = utf8.decode(&bytes);
         for data in sse.push(&text) {
-            let Some(resp) =
-                decode_sse_chunk(envelope, &data).context("Failed to decode Gemini SSE chunk")?
-            else {
+            let Some(resp) = decode_chunk(envelope, &data)? else {
                 continue;
             };
             let result = acc.push_response(resp, &mut next_call_id);
@@ -164,9 +181,7 @@ async fn consume_gemini_sse_stream(
 
     let trailing = utf8.flush();
     for data in sse.push(&trailing).into_iter().chain(sse.finish()) {
-        let Some(resp) = decode_sse_chunk(envelope, &data)
-            .context("Failed to decode trailing Gemini SSE chunk")?
-        else {
+        let Some(resp) = decode_chunk(envelope, &data)? else {
             continue;
         };
         let result = acc.push_response(resp, &mut next_call_id);
@@ -190,15 +205,23 @@ impl Provider for GeminiProvider {
         resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         let model = self.model();
+        if messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .any(|block| matches!(block, jcode_message_types::ContentBlock::Video { .. }))
+            && !jcode_provider_gemini::model_supports_video_input(&model)
+        {
+            return Err(jcode_base::message::video::unsupported(&model));
+        }
         let messages = messages.to_vec();
         let tools = tools.to_vec();
         let system = system.to_string();
         let resume_session_id = resume_session_id.map(|value| value.to_string());
-        let state_cache = self.state.clone();
         let provider = self.clone();
         let (tx, rx) = mpsc::channel::<Result<StreamEvent>>(100);
 
-        tokio::spawn(async move {
+        let owner = tx.clone();
+        let request = async move {
             let _ = tx
                 .send(Ok(StreamEvent::ConnectionType {
                     connection: "https".to_string(),
@@ -210,19 +233,11 @@ impl Provider for GeminiProvider {
                 }))
                 .await;
 
-            let state = {
-                let provider = GeminiProvider {
-                    client: provider.client.clone(),
-                    model: provider.model.clone(),
-                    state: state_cache.clone(),
-                    fetched_models: provider.fetched_models.clone(),
-                };
-                match provider.ensure_state().await {
-                    Ok(state) => state,
-                    Err(err) => {
-                        let _ = tx.send(Err(err)).await;
-                        return;
-                    }
+            let state = match provider.ensure_state().await {
+                Ok(state) => state,
+                Err(err) => {
+                    let _ = tx.send(Err(visible_error(err))).await;
+                    return;
                 }
             };
 
@@ -268,14 +283,20 @@ impl Provider for GeminiProvider {
                     .await
                 {
                     Ok(pair) => break pair,
-                    Err(err) if is_gemini_model_not_found_error(&err) => {
-                        let _ = tx.send(Err(err.context(format!(
-                            "Gemini could not serve selected model '{model}' for this account. Choose an available model with /model"
-                        )))).await;
-                        return;
-                    }
                     Err(err) => {
                         let err_str = format!("{err:#}");
+                        // Check before decorating a 404, changing parameters or
+                        // saving a learned schema quirk for future requests.
+                        if let Some(stop) = turn_stop(&err_str) {
+                            drop(tx.send(Err(err.context(stop.marker()))).await);
+                            return;
+                        }
+                        if is_gemini_model_not_found_error(&err) {
+                            let _ = tx.send(Err(err.context(format!(
+                                "Gemini could not serve selected model '{model}' for this account. Choose an available model with /model"
+                            )))).await;
+                            return;
+                        }
                         if let Some(next_mode) = thinking_mode.downgrade_for_error(&model, &err_str)
                         {
                             jcode_base::logging::warn(&format!(
@@ -304,7 +325,7 @@ impl Provider for GeminiProvider {
                         {
                             Some(Ok(pair)) => break pair,
                             Some(Err(retry_err)) => {
-                                let _ = tx.send(Err(retry_err)).await;
+                                let _ = tx.send(Err(visible_error(retry_err))).await;
                                 return;
                             }
                             None => {
@@ -372,6 +393,14 @@ impl Provider for GeminiProvider {
                     let _ = tx.send(Err(anyhow::anyhow!(message))).await;
                 }
             }
+        };
+        tokio::spawn(async move {
+            if jcode_provider_core::attempt_tracker::while_consumer_open(&owner, request)
+                .await
+                .is_none()
+            {
+                jcode_base::logging::debug("Gemini stream consumer closed");
+            }
         });
 
         Ok(Box::pin(ReceiverStream::new(rx)))
@@ -390,6 +419,10 @@ impl Provider for GeminiProvider {
 
     fn supports_image_input(&self) -> bool {
         true
+    }
+
+    fn supports_video_input(&self) -> bool {
+        jcode_provider_gemini::model_supports_video_input(&self.model())
     }
 
     fn supports_deferred_tools(&self) -> bool {

@@ -44,6 +44,8 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TodoCardAgent {
     pub session_id: String,
+    #[serde(skip)]
+    pub(crate) gateway_icon: Option<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_status: Option<crate::protocol::SwarmLiveStatus>,
     /// Global swarm navigation digit, assigned by session id in display order.
@@ -111,6 +113,7 @@ impl TodoCardAgent {
         .filter(|text| !text.is_empty());
         Self {
             session_id: member.session_id.clone(),
+            gateway_icon: None,
             live_status: member.runtime.live_status.clone(),
             shortcut: None,
             name: member.friendly_name.clone(),
@@ -152,6 +155,9 @@ impl TodoCardAgent {
     }
 
     fn icon(&self) -> String {
+        if let Some(icon) = self.gateway_icon {
+            return icon.to_string();
+        }
         let name = self
             .name
             .as_deref()
@@ -162,6 +168,39 @@ impl TodoCardAgent {
                 .and_then(|name| name.chars().next())
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "◆".to_string()),
+        }
+    }
+}
+
+/// Gateway UUIDs have no animal name. Allocate in plan order (before activity
+/// sorting), so a worker keeps its icon when live member data disappears.
+pub(super) fn assign_gateway_icons(
+    todos: &[crate::todo::TodoItem],
+    agents: &mut Vec<TodoCardAgent>,
+) {
+    const ICONS: &str = "🦊🐼🦉🐙🐢🦋🐬🐝🐧🐸🦁🐳🐞🐰🐯🐨🦄🦀🐌🐶🐱🐘🦒🐮🐥🐟🐲🐍🦇🐺🐴🦔";
+    let mut icons = ICONS.chars().cycle();
+    let mut seen = std::collections::HashSet::new();
+    for id in todos.iter().filter_map(|todo| todo.assigned_to.as_deref()) {
+        if !id.starts_with("gateway-swarm:::") || !seen.insert(id) {
+            continue;
+        }
+        let icon = icons.next();
+        if let Some(agent) = agents.iter_mut().find(|agent| agent.session_id == id) {
+            if !agent
+                .name
+                .as_deref()
+                .is_some_and(|name| crate::id::session_icon(name) != "💫")
+            {
+                agent.gateway_icon = icon;
+            }
+        } else {
+            // A display-only owner, not evidence of running work.
+            agents.push(TodoCardAgent {
+                session_id: id.into(),
+                gateway_icon: icon,
+                ..Default::default()
+            });
         }
     }
 }
@@ -238,7 +277,8 @@ pub(crate) fn agent_roster_spans(
                 })
         });
         let status = agent.map(|agent| agent.status.as_str()).unwrap_or("");
-        let finished = matches!(status, "completed" | "done" | "stopped")
+        let finished = (!assigned.starts_with("gateway-swarm:::")
+            && matches!(status, "completed" | "done" | "stopped"))
             || (!owns_open_work && !matches!(status, "failed" | "crashed"));
         if finished {
             done.push(Span::raw(icon));
@@ -621,6 +661,15 @@ fn lane_name_spans(
             name.push(Span::raw(" "));
         }
         name.extend(chip);
+        // During startup the worker can be running before it picks a task.
+        // Animate the owner, leaving all pending task dots untouched.
+        if !lane_todos
+            .iter()
+            .any(|todo| todo_pip_status(todo) == "in_progress")
+            && lane_live_agent(lane_todos, agents).is_some_and(|agent| agent.live_status.is_none())
+        {
+            name.push(Span::styled(LIVE_DOT_SENTINEL, style));
+        }
     }
     name
 }
@@ -688,7 +737,14 @@ fn lane_live_agent<'a>(
 ) -> Option<&'a TodoCardAgent> {
     lane_todos
         .iter()
-        .filter(|todo| todo.status == "in_progress")
+        .filter(|todo| {
+            todo_pip_status(todo) == "in_progress"
+                || (todo_pip_status(todo) == "pending"
+                    && todo
+                        .assigned_to
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("gateway-swarm:::")))
+        })
         .filter_map(|todo| todo.assigned_to.as_deref())
         .filter_map(|assigned| agents.iter().find(|agent| agent.matches(assigned)))
         .find(|agent| is_live_status(&agent.status))
@@ -768,7 +824,15 @@ fn lane_note_spans(
         return vec![Span::styled(note, Style::default().fg(rgb(225, 165, 90)))];
     }
     let Some(agent) = lane_live_agent(lane_todos, agents) else {
-        return Vec::new();
+        // Gateway exit can precede the coordinator closing its own task.
+        return assigned
+            .iter()
+            .filter(|agent| {
+                agent.session_id.starts_with("gateway-swarm:::")
+                    && matches!(agent.status.as_str(), "completed" | "stopped")
+            })
+            .find_map(|agent| agent.activity.clone())
+            .map_or_else(Vec::new, |note| vec![Span::styled(note, meta)]);
     };
     let mut spans = Vec::new();
     if let Some(activity) = agent
@@ -1012,7 +1076,8 @@ fn push_lane_status_lines_inner(
         else {
             continue;
         };
-        if agent.live_status.is_none() && todo.status != "in_progress" {
+        if agent.live_status.is_none() && (agent.status.is_empty() || todo.status != "in_progress")
+        {
             continue;
         }
         if fold_waiting && todo_wait_note(todo, agents).is_some() {

@@ -53,6 +53,8 @@ pub enum NodeId {
     /// for the credential, not for the user: they can re-login or continue on a
     /// different provider.
     CredRejected,
+    /// Offer the serverless runtime and create a Jcode account.
+    Serverless,
     /// Legacy transient phase, auto-advances.
     ModelSelect,
     /// "Continue where you left off?" (legacy/replay path).
@@ -76,6 +78,7 @@ impl NodeId {
             NodeId::LoginRecovery => "login_recovery",
             NodeId::LoginFailed => "login_failed",
             NodeId::CredRejected => "cred_rejected",
+            NodeId::Serverless => "serverless",
             NodeId::ModelSelect => "model_select",
             NodeId::ContinuePrompt => "continue_prompt",
             NodeId::StartChoice => "start_choice",
@@ -87,7 +90,7 @@ impl NodeId {
     /// Every node. The invariant checks iterate this, so a new variant is
     /// automatically covered once added here (and the compiler forces that via
     /// the wildcard-free `label`/`props` matches).
-    pub fn all() -> [NodeId; 12] {
+    pub fn all() -> [NodeId; 13] {
         [
             NodeId::Start,
             NodeId::EnvBlocked,
@@ -96,6 +99,7 @@ impl NodeId {
             NodeId::LoginRecovery,
             NodeId::LoginFailed,
             NodeId::CredRejected,
+            NodeId::Serverless,
             NodeId::ModelSelect,
             NodeId::ContinuePrompt,
             NodeId::StartChoice,
@@ -136,6 +140,8 @@ pub enum EdgeId {
     HandOffToAgent,
     /// User skipped ahead, accepting a degraded state.
     Skip,
+    /// A login finished and the one-time serverless offer has not been answered.
+    OfferServerless,
     /// Auto-advance with no user input.
     AutoAdvance,
     /// User chose the suggested review action.
@@ -166,6 +172,7 @@ impl EdgeId {
             EdgeId::RetryOtherMethod => "retry_other_method",
             EdgeId::HandOffToAgent => "hand_off_to_agent",
             EdgeId::Skip => "skip",
+            EdgeId::OfferServerless => "offer_serverless",
             EdgeId::AutoAdvance => "auto_advance",
             EdgeId::ChooseReview => "choose_review",
             EdgeId::ChooseBlank => "choose_blank",
@@ -268,6 +275,16 @@ pub fn node_props(node: NodeId) -> NodeProps {
             is_ready: false,
             is_terminal: false,
             is_failure: true,
+            is_transient: false,
+            is_legacy: false,
+        },
+        // Optional: defaults to the first email, Esc/Skip keeps sessions local.
+        Serverless => NodeProps {
+            is_decision: true,
+            has_default: false,
+            is_ready: false,
+            is_terminal: false,
+            is_failure: false,
             is_transient: false,
             is_legacy: false,
         },
@@ -505,6 +522,42 @@ pub fn graph() -> Vec<Edge> {
             keystrokes: 1,
             is_escape: true,
         },
+        // ---- Serverless runtime offer (once, after a model login) ----
+        Edge {
+            from: LoginOpenAi,
+            to: Serverless,
+            edge: E::OfferServerless,
+            keystrokes: 1,
+            is_escape: false,
+        },
+        Edge {
+            from: LoginImport,
+            to: Serverless,
+            edge: E::OfferServerless,
+            keystrokes: 1,
+            is_escape: false,
+        },
+        Edge {
+            from: LoginRecovery,
+            to: Serverless,
+            edge: E::OfferServerless,
+            keystrokes: 1,
+            is_escape: false,
+        },
+        Edge {
+            from: Serverless,
+            to: ModelSelect,
+            edge: E::LoginOk,
+            keystrokes: 2,
+            is_escape: false,
+        },
+        Edge {
+            from: Serverless,
+            to: ModelSelect,
+            edge: E::Skip,
+            keystrokes: 1,
+            is_escape: true,
+        },
         // ---- Transient / legacy ----
         Edge {
             from: ModelSelect,
@@ -557,6 +610,7 @@ pub fn node_for_phase(phase: &super::onboarding_flow::OnboardingPhase) -> NodeId
         P::Login { import: Some(_) } => NodeId::LoginImport,
         P::Login { import: None } => NodeId::LoginRecovery,
         P::LoginOpenAi { .. } => NodeId::LoginOpenAi,
+        P::Serverless { .. } => NodeId::Serverless,
         P::ModelSelect => NodeId::ModelSelect,
         P::ContinuePrompt { .. } => NodeId::ContinuePrompt,
         P::StartChoice { .. } => NodeId::StartChoice,
@@ -719,7 +773,9 @@ pub fn check_invariants() -> Vec<Violation> {
     //    stops the flow until the user answers, so each one is real friction on
     //    the critical path. Failure nodes are exempt: after something went
     //    wrong, asking is correct, and auto-picking would be worse.
-    const MAX_FORCED_DECISIONS: usize = 3;
+    //    The serverless offer is the fourth: it is asked once per install and
+    //    never again after any answer, including Skip.
+    const MAX_FORCED_DECISIONS: usize = 4;
     let forced: Vec<&'static str> = NodeId::all()
         .into_iter()
         .filter(|&node| {

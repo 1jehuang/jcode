@@ -236,12 +236,7 @@ impl App {
         let mcp_manager = Arc::new(RwLock::new(McpManager::with_config(
             crate::mcp::McpConfig::default(),
         )));
-        if session.model.is_none() {
-            session.model = Some(provider.model());
-        }
-        if session.provider_key.is_none() {
-            session.provider_key = crate::session::derive_session_provider_key(provider.name());
-        }
+        session.initialize_provider(provider.as_ref());
         let display = config().display.clone();
         let features = config().features.clone();
         let autoreview_enabled = session
@@ -320,6 +315,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
             connection_type: None,
@@ -363,10 +359,10 @@ impl App {
             last_todo_ownership_fingerprint: None,
             todo_final_response_requested: false,
             final_response_todo_fingerprint: None,
-            last_auto_poke_fingerprint: None,
-            auto_poke_attempts: 0,
+            peer_poke_fingerprint: None,
             turn_guardrail_stopped: false,
             consecutive_guardrail_stops: 0,
+            timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
             automatic_failover_targets: Vec::new(),
@@ -443,6 +439,7 @@ impl App {
             remote_client_instance_id: crate::id::new_id("client"),
             remote_provider_name: None,
             remote_provider_model: None,
+            replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
             remote_provider_oauth_email: None,
@@ -451,6 +448,7 @@ impl App {
             remote_session_facts_provisional: false,
             remote_startup_phase: None,
             remote_startup_phase_started: None,
+            experience: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -565,9 +563,11 @@ impl App {
             remote_todos_cache: Default::default(),
             remote_todos_requested_at: None,
             remote_todos_pushed: false,
+            live_todo_worker_session: None,
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
+            pinned_plan_balance_row: None,
             justrust_status: Default::default(),
             sync_wait_ratio: Default::default(),
             pinned_todos_rendered_hash: 0,
@@ -689,6 +689,7 @@ impl App {
             consecutive_credential_failures: 0,
             last_stream_error: None,
             last_submitted_input: None,
+            restored_failed_input: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
@@ -742,8 +743,7 @@ impl App {
         let mcp_manager = Arc::new(RwLock::new(McpManager::new()));
         let mut session = Session::create(None, None);
         session.mark_active();
-        session.model = Some(provider.model());
-        session.provider_key = crate::session::derive_session_provider_key(provider.name());
+        session.initialize_provider(provider.as_ref());
         session.ensure_initial_session_context_message();
         let display = config().display.clone();
         let features = config().features.clone();
@@ -853,6 +853,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
             connection_type: None,
@@ -896,10 +897,10 @@ impl App {
             last_todo_ownership_fingerprint: None,
             todo_final_response_requested: false,
             final_response_todo_fingerprint: None,
-            last_auto_poke_fingerprint: None,
-            auto_poke_attempts: 0,
+            peer_poke_fingerprint: None,
             turn_guardrail_stopped: false,
             consecutive_guardrail_stops: 0,
+            timed_loop: None,
             overnight_auto_poke: None,
             pending_provider_failover: None,
             automatic_failover_targets: Vec::new(),
@@ -976,6 +977,7 @@ impl App {
             remote_client_instance_id: crate::id::new_id("client"),
             remote_provider_name: None,
             remote_provider_model: None,
+            replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
             remote_provider_oauth_email: None,
@@ -984,6 +986,7 @@ impl App {
             remote_session_facts_provisional: false,
             remote_startup_phase: None,
             remote_startup_phase_started: None,
+            experience: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -1098,9 +1101,11 @@ impl App {
             remote_todos_cache: Default::default(),
             remote_todos_requested_at: None,
             remote_todos_pushed: false,
+            live_todo_worker_session: None,
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
+            pinned_plan_balance_row: None,
             justrust_status: Default::default(),
             sync_wait_ratio: Default::default(),
             pinned_todos_rendered_hash: 0,
@@ -1222,6 +1227,7 @@ impl App {
             consecutive_credential_failures: 0,
             last_stream_error: None,
             last_submitted_input: None,
+            restored_failed_input: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
@@ -1417,11 +1423,6 @@ impl App {
                 false
             }
         }
-    }
-
-    /// Create an App instance for remote mode (connecting to server)
-    pub fn new_for_remote(resume_session: Option<String>) -> Self {
-        Self::new_for_remote_with_options(resume_session, false)
     }
 
     /// Mark that a server was just spawned - run_remote will retry initial connection

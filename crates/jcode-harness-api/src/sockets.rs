@@ -14,14 +14,14 @@ use std::path::PathBuf;
 
 /// Runtime directory holding the daemon and API sockets.
 pub fn runtime_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("JCODE_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("JCODE_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+    if let Ok(dir) = jcode_env::var("XDG_RUNTIME_DIR") {
         return PathBuf::from(dir);
     }
     #[cfg(target_os = "macos")]
-    if let Ok(dir) = std::env::var("TMPDIR") {
+    if let Ok(dir) = jcode_env::var("TMPDIR") {
         return PathBuf::from(dir);
     }
     fallback_runtime_dir()
@@ -35,17 +35,17 @@ fn fallback_runtime_dir() -> PathBuf {
 fn runtime_user_discriminator() -> String {
     // Read the uid without pulling in libc: the API crate is deliberately
     // dependency-light, and this only needs to disambiguate users in $TMPDIR.
-    std::env::var("UID")
+    jcode_env::var("UID")
         .ok()
-        .or_else(|| std::env::var("USER").ok())
+        .or_else(|| jcode_env::var("USER").ok())
         .map(sanitize)
         .unwrap_or_else(|| "user".to_string())
 }
 
 #[cfg(not(unix))]
 fn runtime_user_discriminator() -> String {
-    std::env::var("USERNAME")
-        .or_else(|_| std::env::var("USER"))
+    jcode_env::var("USERNAME")
+        .or_else(|_| jcode_env::var("USER"))
         .map(sanitize)
         .unwrap_or_else(|_| "user".to_string())
 }
@@ -65,7 +65,7 @@ fn sanitize(raw: String) -> String {
 
 /// Path of the versioned harness API socket. `JCODE_API_SOCKET` overrides it.
 pub fn api_socket_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("JCODE_API_SOCKET") {
+    if let Ok(custom) = jcode_env::var("JCODE_API_SOCKET") {
         return PathBuf::from(custom);
     }
     runtime_dir().join("jcode-api.sock")
@@ -74,7 +74,7 @@ pub fn api_socket_path() -> PathBuf {
 /// Path of the internal daemon socket the bridge translates onto.
 /// `JCODE_SOCKET` overrides it.
 pub fn legacy_socket_path() -> PathBuf {
-    if let Ok(custom) = std::env::var("JCODE_SOCKET") {
+    if let Ok(custom) = jcode_env::var("JCODE_SOCKET") {
         return PathBuf::from(custom);
     }
     runtime_dir().join("jcode.sock")

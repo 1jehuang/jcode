@@ -12,29 +12,6 @@ use super::*;
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
 impl App {
-    /// Keep the actionable cause visible without dumping nested transport errors
-    /// or repeated request/configuration advice into the transcript.
-    pub(super) fn compact_provider_failure(reason: &str) -> String {
-        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-        let compact = reason.find('{').and_then(|start| {
-            let mut values = serde_json::Deserializer::from_str(&reason[start..])
-                .into_iter::<serde_json::Value>();
-            let value = match values.next()? {
-                Ok(value) => value,
-                Err(error) => {
-                    crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
-                    return None;
-                }
-            };
-            let message = value
-                .pointer("/error/message")
-                .or_else(|| value.get("message"))
-                .and_then(serde_json::Value::as_str)?;
-            Some(format!("{}{}", &reason[..start], message))
-        });
-        crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
-    }
-
     /// Shared post-switch bookkeeping for every local model/provider switch
     /// path (/model, model cycling, failover, post-login activation).
     ///
@@ -55,27 +32,8 @@ impl App {
         self.invalidate_model_picker_cache();
         let active_model = self.provider.model();
         self.update_context_limit_for_model(&active_model, None);
-        self.session.provider_key =
-            crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                model_request,
-                self.provider.name(),
-                self.session.provider_key.as_deref(),
-            );
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            self.session.route_api_method = Some(format!("{method}@{label}"));
-        } else if self
-            .session
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
-            self.session.route_api_method = None;
-        }
+        self.session
+            .record_model_switch(self.provider.as_ref(), model_request);
         self.session.model = Some(active_model.clone());
         if let Err(error) = self.session.save() {
             self.push_display_message(DisplayMessage::error(format!(
@@ -298,24 +256,12 @@ impl App {
         if self.input.is_empty() {
             // The composer may already have attachment slots. Remap markers
             // in the recovered prompt once, so swaps and collisions cannot
-            // associate its text with a different image.
-            static IMAGE_MARKER: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
-                std::sync::LazyLock::new(|| regex::Regex::new(r"\[image (\d+)\]"));
-            self.input = if let Ok(marker) = &*IMAGE_MARKER {
-                marker
-                    .replace_all(&restored, |captures: &regex::Captures<'_>| {
-                        captures[1]
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|number| number.checked_sub(1))
-                            .and_then(|index| image_indices.get(index).copied().flatten())
-                            .map(|index| format!("[image {index}]"))
-                            .unwrap_or_else(|| captures[0].to_string())
-                    })
-                    .into_owned()
-            } else {
-                restored.clone()
-            };
+            // associate its text with a different attachment.
+            self.input = crate::tui::attachment::remap(&restored, |kind, slot| {
+                let number = image_indices.get(slot).copied().flatten()?;
+                (crate::tui::attachment::kind(&self.pending_images[number - 1].0) == kind)
+                    .then_some(number)
+            });
             self.cursor_pos = self.input.len();
         } else if !restored.is_empty() && self.input != restored {
             // Do not turn a partially typed command or prompt into a different
@@ -325,10 +271,10 @@ impl App {
             )));
         }
         // Attachment synchronization intentionally drops payloads without a
-        // marker. Keep recovered images attached even for image-only prompts
+        // marker. Keep recovered media attached even for attachment-only prompts
         // or when a newer draft was already present.
         for index in image_indices.into_iter().flatten() {
-            let marker = format!("[image {index}]");
+            let marker = crate::tui::attachment::marker(&self.pending_images[index - 1].0, index);
             if !self.input.contains(&marker) {
                 if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
                     self.input.push(' ');
@@ -645,7 +591,7 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
-            (Some(ActiveProvider::Antigravity), _) => Some("https".to_string()),
+            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
             (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
             (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
             (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
@@ -716,8 +662,8 @@ impl App {
 
     /// The pool identity is independent of model availability. A failed source
     /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str) -> Option<(String, bool)> {
-        let key = jcode_provider_core::route_pool_key(api_method)?;
+    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
         let api_key = if key.ends_with("-api") {
             true
         } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
@@ -888,7 +834,7 @@ impl App {
                         self.session.provider_key.as_deref(),
                     );
                 self.session.model = Some(active_model.clone());
-                self.session.route_api_method = Some(offer.selection.api_method.clone());
+                self.session.pin_route(offer.selection.api_method.clone());
                 if let Err(error) = self.session.save() {
                     self.push_display_message(DisplayMessage::error(format!(
                 "Model switched for this session, but the saved route could not be persisted: {error}"
@@ -1279,6 +1225,7 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
@@ -1286,10 +1233,52 @@ impl App {
         self.set_status_notice("Prompt restored to input after error");
     }
 
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
+    }
+
+    /// Attach router chrome to the originating notice only, not to every
+    /// subsequent retry/fallback message that mentions the same failure.
+    pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
+        if (crate::provider::error_looks_like_credential_failure(cause)
+            || jcode_provider_core::is_definitive_usage_exhaustion(cause)
+            || cause.contains("selected account is missing from the cloud vault")
+            || cause.to_ascii_lowercase().contains("rate limit"))
+            && !self
+                .display_messages()
+                .iter()
+                .rev()
+                .take_while(|m| m.role != "user")
+                .any(|m| m.title.as_deref() == Some("Account router"))
+        {
+            notice.title = Some("Account router".into());
+        }
+        self.push_display_message(notice);
+    }
+
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
         let error = error.into();
-        self.refresh_openai_usage_after_quota_error(&error);
         self.last_stream_error = Some(error.clone());
+        if let Some(stop) = crate::network_retry::hosted_turn_stop(&error) {
+            self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
+                &error,
+            )));
+            self.stop_hosted_resend(Some(stop), &error);
+            return;
+        }
+        self.refresh_openai_usage_after_quota_error(&error);
 
         if let Some(prompt) = crate::provider::parse_failover_prompt_message(&error) {
             self.handle_provider_failover_prompt(prompt);
@@ -1348,15 +1337,18 @@ impl App {
             if offered && self.pending_provider_failover.is_some() {
                 // The countdown notice already includes the compact cause.
             } else if offered {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {}",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!("Error: {}", visible_error)),
+                    &error,
+                );
             } else {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {} Run /fix to attempt recovery.",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!(
+                        "Error: {} Run /fix to attempt recovery.",
+                        visible_error
+                    )),
+                    &error,
+                );
             }
             super::commands::stop_auto_poke_for_non_retryable_error(self, &error);
             self.stop_overnight_auto_poke_for_non_retryable_error(&error);

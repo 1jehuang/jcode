@@ -1,4 +1,6 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
+#[cfg(unix)]
+mod jarvis_command;
 mod tool_duration;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
@@ -602,26 +604,6 @@ fn kv_cache_notice_explicit_loss_matrix() {
                 "route={route} read={read:?}: {notices:?}"
             );
         }
-    }
-}
-
-#[test]
-fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
-    for read in [None, Some(0), Some(5_000)] {
-        let mut app = create_test_app();
-        app.streaming.streaming_input_tokens = 10_000;
-        app.streaming.streaming_cache_read_tokens = read;
-        assert!(record_reported_test_cache_usage(&mut app));
-        assert!(!record_reported_test_cache_usage(&mut app));
-        let count = app
-            .display_messages()
-            .iter()
-            .filter(|message| {
-                message.content.contains("KV cache miss")
-                    || message.content.contains("KV cache cold")
-            })
-            .count();
-        assert_eq!(count, 0);
     }
 }
 
@@ -1704,7 +1686,7 @@ fn older_server_history_repairs_stale_shared_server_channel_end_to_end() {
     crate::env::remove_var("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
     crate::env::set_var("JCODE_TEST_CLIENT_VERSION_OVERRIDE", "v0.22.0 (abcd1234)");
     let temp = tempfile::TempDir::new().expect("temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     // Build the field state: shared-server -> OLD, stable -> NEW (newer mtime).

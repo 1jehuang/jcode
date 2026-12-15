@@ -1,6 +1,6 @@
 # Releasing jcode
 
-Official releases have two gates: **successful CI for the exact tagged commit** and **a complete platform asset set before publication**. Local preparation can save build time, but it does not bypass either gate. `.github/workflows/release.yml` owns final publication.
+Official releases require **successful CI for the exact tagged commit**. `.github/workflows/release.yml` owns publication. A tag, a draft, or public core assets alone are not proof of a complete release. `/remote-release` verifies every platform after the workflow finishes.
 
 ## Linux self-dev prereleases
 
@@ -104,30 +104,26 @@ actionlint -shellcheck= .github/workflows/preview.yml .github/workflows/release.
 
 ## Normal release procedure
 
-1. Prepare and commit the version bump in `Cargo.toml`, `Cargo.lock`, and the changelog. Commit any source changes before preparing a cached fast-release binary.
-2. Push the release commit to `master` (or `main` where applicable) **without pushing a release tag**.
-3. Wait for `.github/workflows/ci.yml` to succeed for that exact commit. A green parent, pull request run, different SHA, or older successful attempt is not sufficient.
-4. Run the release helper. Its fail-fast preflight checks CI before creating or pushing the tag:
+1. Check for an unfinished release first. For a new remote release, commit the source changes locally, then prepare `Cargo.toml`, `Cargo.lock`, and the changelog. Run `python3 scripts/remote_release.py preflight` before committing the metadata. It checks formatting, locked dependencies, repository budgets and announcement fixtures in parallel without compiling release binaries.
+2. Commit the reviewed metadata separately. Push both commits together to `master` (or `main`) **without a tag**. Keep a clean checkout at the pinned commit and use the actual new version below:
 
    ```bash
-   git push origin master
-   python3 scripts/check_release_ci.py "$(git rev-parse HEAD)" \
-     --repo 1jehuang/jcode --timeout 0
-   scripts/quick-release.sh --remote v0.98.1
+   sha=$(git rev-parse HEAD)
+   git push origin master && python3 scripts/remote_release.py publish v0.98.1 --sha "$sha"
    ```
 
-   The explicit Python check is optional because the helper repeats it. If CI is pending, missing, failed, cancelled, or cannot be queried, the helper exits without pushing the tag. Wait for successful CI and retry. It also rejects a tag version that differs from the committed `Cargo.toml` package version, conflicting tags, failed remote lookups, and HEAD changes during preparation/preflight.
-5. Watch the tag-triggered release workflow. Do not announce or manually publish a partial draft. Publication waits for all required platform builds, Windows signing, checksums, and provenance.
+3. The driver waits up to eight hours for the exact main-branch push CI, including indexing and queued macOS runners. A failed check stops tagging immediately. If a GitHub read times out or the connection drops, the next poll starts from scratch. Five consecutive unavailable reads stop the wait. The lower-level `quick-release.sh --remote` independently rechecks CI and tag identity without retries. Fetch and push URLs must match, with only one push destination. The driver then follows the matching tag workflow for up to four hours and checks the successful attempt, packaging and signing evidence, installer smoke test, public downloads, checksums, provenance and remote tag. An explicit unsigned Windows override must be disclosed, not reported as signed.
 
-   Use `scripts/watch_release_run.sh <run-id>` to monitor it to completion. Its default four-hour budget covers the 150-minute Windows build timeout plus finalization and runner queues. A successful v0.97 recovery run took about 71 minutes, so a short wait is not evidence that a release is stuck. Every completed non-success conclusion is reported immediately.
+4. **Resume** by running the same `publish` command with the original tag and full SHA. Do not push a second bump. Before tagging, repair failed checks, repeat preflight, push the fix and pin its SHA. After tagging, diagnose the original run and retry the workflow on the same tag. The verifier needs all required evidence in one attempt. If the workflow itself needs correction, see [existing-tag recovery](#existing-tag-recovery). Never recreate a deleted tag or move an existing one.
 
-Use the helper instead of manually pushing `v*` tags. Git itself cannot enforce this client-side preflight, so the workflow independently repeats the exact-SHA CI check before building or creating its draft. A tag pushed by hand does not bypass that workflow gate.
+The workflow independently checks exact-SHA CI alongside the draft builds and blocks publication until that check passes. Manually pushing a tag does not bypass this gate.
 
 ### Exact-SHA CI evidence
 
 `scripts/check_release_ci.py` selects the latest exact-SHA `push` run of `ci.yml` on `main`/`master`, checks the latest attempt, and requires the run and these mandatory jobs to have completed successfully:
 
 - Quality Guardrails
+- Linux Release Build (runs in parallel with the native Linux debug tests)
 - Build & Test (ubuntu-latest)
 - Build & Test (macos-latest)
 - Build & Test (windows-latest)
@@ -174,24 +170,26 @@ Tag push (after successful exact-SHA main/master CI)
     |
     +--> create-release
     |      Validate immutable tag/source identity
-    |      Recheck exact-SHA CI and mandatory jobs
     |      Verify frozen dependency resolution (Cargo.lock)
     |      Create/update hidden draft and release notes
+    |
+    +--> ci-gate: independently recheck exact-SHA CI and mandatory jobs
     |
     +--> build-linux-macos (parallel platform matrix)
     |      Linux x86_64 and aarch64
     |      macOS aarch64 and x86_64
     |
+    +--> windows-smoke (advisory debug tests, independent of signing)
     +--> build-windows --> publish-windows
     |      Windows x86_64 and ARM64 builds
     |      Azure Artifact Signing and Authenticode verification
-    |      Upload signed executables and archives to draft
+    |      Upload executables and archives, disclose actual signing mode
     |
     +--> build-freebsd
     |      FreeBSD x86_64
     |
-    +--> release (after platform jobs reach terminal states)
-           Require the complete platform asset set
+    +--> release (FreeBSD can attach later)
+           Require core assets and record platform availability
            Attach all final assets
            Generate/upload SHA256SUMS and release-provenance.json
            Publish the completed release
@@ -203,7 +201,7 @@ Tag push (after successful exact-SHA main/master CI)
 
 ### Required assets
 
-Publication requires all nine platform files:
+The remote driver requires all nine platform files before it reports completion:
 
 - `jcode-linux-x86_64.tar.gz`
 - `jcode-linux-aarch64.tar.gz`
@@ -213,7 +211,7 @@ Publication requires all nine platform files:
 - `jcode-windows-aarch64.exe` and `jcode-windows-aarch64.tar.gz`
 - `jcode-freebsd-x86_64.tar.gz`
 
-A missing platform asset fails finalization and keeps a new release as a draft. Platforms build independently, but **they are not independently publishable**. Successful platforms alone are not enough. `SHA256SUMS` covers the final archives, Windows executables, and provenance file.
+The workflow can publish core assets (Linux x86_64, macOS aarch64, Windows x86_64) while other platforms are pending. Late uploads refresh `SHA256SUMS`. The verifier retries if the asset snapshot changes during download. The driver's final check never uses `--allow-missing`.
 
 After making the complete release public, the finalizer downloads the actual public assets and verifies their hashes and exact-SHA unpatched provenance before announcements or package-manager updates. Repeat that verification when checking a release manually:
 

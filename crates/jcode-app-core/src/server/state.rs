@@ -39,14 +39,14 @@ static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// Register (or replace) the background-tool signal for a session.
-pub(super) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
+pub(crate) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock() {
         map.insert(session_id.to_string(), signal);
     }
 }
 
 /// Look up the registered background-tool signal for a session, if any.
-pub(super) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
+pub(crate) fn background_tool_signal_for_session(session_id: &str) -> Option<InterruptSignal> {
     BACKGROUND_TOOL_SIGNALS
         .lock()
         .ok()
@@ -200,6 +200,28 @@ impl SwarmState {
             plan,
         }
     }
+}
+
+/// Visible workers can have no session parent. Use the same ownership edge
+/// as spawn authorization, not the coordinator label or the whole workspace.
+pub(super) fn active_workers_for_root(
+    members: &HashMap<String, SwarmMember>,
+    session_id: &str,
+) -> Option<usize> {
+    let root = members.get(session_id)?;
+    if !root.swarm_enabled || root.swarm_id.is_none() || root.report_back_to_session_id.is_some() {
+        return None;
+    }
+    Some(
+        members
+            .values()
+            .filter(|member| {
+                member.swarm_id == root.swarm_id
+                    && member.report_back_to_session_id.as_deref() == Some(session_id)
+                    && matches!(member.status.as_str(), "running" | "streaming" | "thinking")
+            })
+            .count(),
+    )
 }
 
 /// Information about a session in a swarm
@@ -593,6 +615,19 @@ impl TurnEventChannel {
     ) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<ServerEvent>();
         let (close, mut closed) = tokio::sync::oneshot::channel();
+        // Read the live roster only at an eligible tool boundary. A busy
+        // roster defers the check rather than holding up the turn.
+        lease.swarm_nudge.watch({
+            let members = Arc::clone(&members);
+            let session_id = session_id.clone();
+            move || {
+                // A busy roster is unknown, not an idle swarm. Retry at the next boundary.
+                let Ok(members) = members.try_read() else {
+                    return None;
+                };
+                active_workers_for_root(&members, &session_id)
+            }
+        });
         let publication = lease.publication_pin();
         let identity = lease.identity().clone();
         let task = tokio::spawn(async move {
@@ -934,6 +969,10 @@ impl SessionControlHandle {
                 active_turn_signals.len()
             ));
         }
+        // Signal locally before callbacks: a remote request registering during
+        // Stop can observe the signal even if it missed the callback snapshot.
+        // Losing the mobile connection alone does not fire either path.
+        crate::turn_cancel_registry::remote::fire(&self.session_id);
         self.stop_current_turn_signal.epoch()
     }
 

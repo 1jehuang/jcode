@@ -54,6 +54,36 @@ impl Projection {
         }
     }
 
+    fn stream(&mut self, phase: &str, now: Instant) {
+        if self.value.phase != phase {
+            phase.clone_into(&mut self.value.phase);
+        }
+        self.value.stream_message_ended = false;
+        self.streaming_started.get_or_insert(now);
+    }
+
+    fn usage(&mut self, input: Option<u64>, output: Option<u64>, now: Instant) {
+        if self.new_call {
+            self.call_output = 0;
+            self.new_call = false;
+            self.value.input_tokens = None;
+            self.value.output_tokens = None;
+        }
+        self.value.input_tokens = input.or(self.value.input_tokens);
+        let Some(output) = output else { return };
+        self.total_output = self
+            .total_output
+            .saturating_add(output.saturating_sub(self.call_output));
+        self.call_output = self.call_output.max(output);
+        self.value.output_tokens = Some(output);
+        let elapsed = self.streaming_elapsed
+            + self
+                .streaming_started
+                .map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
+        self.value.output_tps_milli = (elapsed.as_secs_f64() > 0.1 && self.total_output > 0)
+            .then(|| (self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64);
+    }
+
     fn observe(&mut self, event: &ServerEvent, now: Instant) {
         let event = match event {
             ServerEvent::TurnEvent { event, .. } => event.as_ref(),
@@ -90,35 +120,10 @@ impl Projection {
                     }
                 }
             }
-            ServerEvent::TextDelta { .. } | ServerEvent::ReasoningDelta { .. } => {
-                self.value.phase = if matches!(event, ServerEvent::ReasoningDelta { .. }) {
-                    "thinking"
-                } else {
-                    "streaming"
-                }
-                .into();
-                self.value.stream_message_ended = false;
-                self.streaming_started.get_or_insert(now);
-            }
+            ServerEvent::TextDelta { .. } => self.stream("streaming", now),
+            ServerEvent::ReasoningDelta { .. } => self.stream("thinking", now),
             ServerEvent::TokenUsage { input, output, .. } => {
-                if self.new_call {
-                    self.call_output = 0;
-                    self.new_call = false;
-                }
-                self.total_output = self
-                    .total_output
-                    .saturating_add(output.saturating_sub(self.call_output));
-                self.call_output = self.call_output.max(*output);
-                self.value.input_tokens = Some(*input);
-                self.value.output_tokens = Some(*output);
-                let elapsed = self.streaming_elapsed
-                    + self
-                        .streaming_started
-                        .map(|s| now.saturating_duration_since(s))
-                        .unwrap_or(Duration::ZERO);
-                self.value.output_tps_milli = (elapsed.as_secs_f64() > 0.1
-                    && self.total_output > 0)
-                    .then(|| (self.total_output as f64 * 1000.0 / elapsed.as_secs_f64()) as u64);
+                self.usage(Some(*input), Some(*output), now);
             }
             ServerEvent::ToolCall { name, input, .. } => {
                 self.value.tool_name = Some(name.clone());
@@ -186,6 +191,69 @@ impl Projection {
             .as_millis()
             .min(u64::MAX as u128) as u64;
         value
+    }
+}
+
+/// A headless worker owns its projection. Unlike an opened session it has no
+/// daemon event stream, and must not register in the global session map.
+pub(crate) struct CaptureStatus(Mutex<Projection>);
+
+impl CaptureStatus {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(Projection::new(Instant::now())))
+    }
+
+    pub(crate) fn request(&self) {
+        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        p.pause(Instant::now());
+        p.new_call = true;
+        p.value.phase = "sending".into();
+        p.value.connection_phase = None;
+        p.value.stream_message_ended = false;
+    }
+
+    pub(crate) fn observe(&self, event: &crate::message::StreamEvent) {
+        use crate::message::StreamEvent as E;
+        let mut p = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        match event {
+            E::ThinkingStart | E::ThinkingDelta(_) => p.stream("thinking", now),
+            E::TextDelta(_) | E::ToolUseStart { .. } => p.stream("streaming", now),
+            E::TokenUsage {
+                input_tokens,
+                output_tokens,
+                ..
+            } => p.usage(*input_tokens, *output_tokens, now),
+            E::ConnectionPhase { phase } => p.observe(
+                &ServerEvent::ConnectionPhase {
+                    phase: phase.to_string(),
+                },
+                now,
+            ),
+            E::RetryRollback { attempt, max } => {
+                p.observe(
+                    &ServerEvent::RetryRollback {
+                        attempt: *attempt,
+                        max: *max,
+                    },
+                    now,
+                );
+                p.value.connection_phase = None;
+            }
+            E::MessageEnd { .. } => {
+                p.pause(now);
+                // The tool bus supplies the actual running tool, if any.
+                p.value.phase = "running".into();
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn snapshot(&self) -> SwarmLiveStatus {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .snapshot(Instant::now())
     }
 }
 

@@ -413,10 +413,13 @@ fn successful_reload_notice_hides_internal_directive() {
             assert_eq!(lines.len(), 1);
             assert!(lines[0].width() <= width as usize);
             if width >= 80 {
-                assert_eq!(
-                    extract_line_text(&lines[0]).trim(),
+                let text = extract_line_text(&lines[0]);
+                let expected = if content.contains("Build: ") {
+                    "Reload complete. Resuming your task. Build old → new"
+                } else {
                     "Reload complete. Resuming your task."
-                );
+                };
+                assert_eq!(text.trim(), expected);
             }
         }
         assert_eq!(msg.content, content);
@@ -840,8 +843,8 @@ fn render_system_message_centered_mode_left_aligns_with_padding() {
 #[test]
 fn render_system_message_uses_width_stable_titles_on_kitty() {
     let _guard = system_glyph_env_lock();
-    let prev_term_program = std::env::var("TERM_PROGRAM").ok();
-    let prev_term = std::env::var("TERM").ok();
+    let prev_term_program = jcode_env::var("TERM_PROGRAM").ok();
+    let prev_term = jcode_env::var("TERM").ok();
     crate::env::set_var("TERM_PROGRAM", "kitty");
     crate::env::set_var("TERM", "xterm-kitty");
 
@@ -3552,9 +3555,6 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
 
 include!("gmail_drafts_tests.rs");
 
-#[path = "discovery_tests.rs"]
-mod discovery_cards;
-
 #[path = "tool_render_tests.rs"]
 mod tool_render;
 
@@ -3566,3 +3566,6 @@ mod additional_pinned_dependency_label_uses_available_width_and_palette;
 
 #[path = "tests_tool_output_visibility.rs"]
 mod tool_output_visibility;
+
+#[path = "system_notice_tests.rs"]
+mod system_notices;

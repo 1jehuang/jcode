@@ -72,7 +72,7 @@ async fn resume_heals_stale_credential_route_after_credential_type_change() {
     let _restore = RestoreEnv(
         ["JCODE_HOME", "JCODE_RUNTIME_PROVIDER"]
             .into_iter()
-            .map(|key| (key, std::env::var_os(key)))
+            .map(|key| (key, jcode_env::var_os(key)))
             .collect(),
     );
     let home = tempfile::tempdir().unwrap();
@@ -130,4 +130,63 @@ async fn resume_heals_stale_credential_route_after_credential_type_change() {
         "claude-oauth:claude-sonnet-5",
         "workers inheriting the healed session must target the live credential"
     );
+}
+
+#[derive(Clone)]
+struct ExplicitRelayRouteProvider(&'static str);
+
+#[async_trait]
+impl Provider for ExplicitRelayRouteProvider {
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        unreachable!("route identity test never executes inference")
+    }
+    fn name(&self) -> &str {
+        "serverless"
+    }
+    fn model(&self) -> String {
+        "gpt-future-2099".into()
+    }
+    fn set_model(&self, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn active_route_api_method(&self) -> Option<String> {
+        Some(self.0.into())
+    }
+    fn oauth_account_label(&self) -> Option<String> {
+        jcode_provider_core::oauth_account_label(self.0).map(str::to_owned)
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn relay_upstream_identity_wins_over_generic_name_and_stale_session_route() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for method in ["openai-oauth@work", "claude-oauth@work", "openai-api-key"] {
+        let provider: Arc<dyn Provider> = Arc::new(ExplicitRelayRouteProvider(method));
+        let mut agent = Agent::new(provider, Registry::empty());
+        assert_eq!(agent.session.route_api_method.as_deref(), Some(method));
+        agent.persist_session_now().unwrap();
+        assert_eq!(
+            crate::session::Session::load(&agent.session.id)
+                .unwrap()
+                .route_api_method
+                .as_deref(),
+            Some(method)
+        );
+        agent.session.route_api_method = Some("claude-oauth@stale".into());
+        assert_eq!(agent.session_route_api_method().as_deref(), Some(method));
+        agent.set_model("gpt-future-2099").unwrap();
+        assert_eq!(agent.session.route_api_method.as_deref(), Some(method));
+        agent.persist_session_now().unwrap();
+        let saved = crate::session::Session::load(&agent.session.id).unwrap();
+        assert_eq!(saved.route_api_method.as_deref(), Some(method));
+    }
 }

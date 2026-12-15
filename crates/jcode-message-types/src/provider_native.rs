@@ -16,6 +16,19 @@ use serde_json::Value;
 pub const PROVIDER_NATIVE_ANTHROPIC: &str = "anthropic";
 /// Provider tag used for OpenAI Responses API hosted tool items.
 pub const PROVIDER_NATIVE_OPENAI: &str = "openai";
+/// History-only marker for the phase of the preceding assistant text. Never
+/// send this marker itself as a Responses input item.
+pub const OPENAI_MESSAGE_PHASE: &str = "message_phase";
+
+/// Only these completed outputs carry Persistent timing state. They do not
+/// request a local tool invocation and have no external side effects.
+pub fn is_openai_timing_item(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("reasoning_deadline" | "current_time_reminder" | "clock_call" | "clock_call_output")
+    )
+}
+
 /// Display name for provider-native web search calls.
 pub const PROVIDER_NATIVE_WEB_SEARCH_TOOL: &str = "web_search";
 
@@ -268,8 +281,8 @@ impl ProviderNativeTracker {
 /// resent exactly as produced, and citations reference text after the results.
 #[derive(Debug, Default, Clone)]
 pub struct ProviderNativeItems {
-    /// (byte offset into the response text at arrival, provider, item)
-    items: Vec<(usize, String, Value)>,
+    /// (byte offset into the response text at arrival, replayable block)
+    items: Vec<(usize, crate::ContentBlock)>,
 }
 
 impl ProviderNativeItems {
@@ -286,7 +299,31 @@ impl ProviderNativeItems {
         {
             return;
         }
-        self.items.push((text_len, provider, item));
+        self.items.push((
+            text_len,
+            crate::ContentBlock::ProviderNative { provider, item },
+        ));
+    }
+
+    /// Reasoning can occur on either side of a hosted clock call. Appending
+    /// all reasoning at the end instead changes the stateless replay order.
+    pub fn push_openai_reasoning(
+        &mut self,
+        text_len: usize,
+        id: String,
+        summary: Vec<String>,
+        encrypted_content: Option<String>,
+        status: Option<String>,
+    ) {
+        self.items.push((
+            text_len,
+            crate::ContentBlock::OpenAIReasoning {
+                id,
+                summary,
+                encrypted_content,
+                status,
+            },
+        ));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -308,14 +345,14 @@ impl ProviderNativeItems {
         if self
             .items
             .iter()
-            .any(|(offset, _, _)| *offset > start && *offset < end)
+            .any(|(offset, _)| *offset > start && *offset < end)
         {
             return false;
         }
         if crate::replace_text_suffix(text, old, new).is_none() {
             return false;
         }
-        for (offset, _, _) in &mut self.items {
+        for (offset, _) in &mut self.items {
             if *offset >= end {
                 *offset = text.len();
             }
@@ -333,8 +370,11 @@ impl ProviderNativeItems {
         // Completed items can have expensive display summaries we never consume.
         self.items
             .iter()
-            .find_map(
-                |(_, provider, item)| match (provider.as_str(), str_field(item, "type")) {
+            .find_map(|(_, block)| {
+                let crate::ContentBlock::ProviderNative { provider, item } = block else {
+                    return None;
+                };
+                match (provider.as_str(), str_field(item, "type")) {
                     (PROVIDER_NATIVE_ANTHROPIC, Some("server_tool_use"))
                         if str_field(item, "id") == Some(id) =>
                     {
@@ -352,8 +392,8 @@ impl ProviderNativeItems {
                         Some(serde_json::json!({ "query": query }))
                     }
                     _ => None,
-                },
-            )
+                }
+            })
             .unwrap_or(Value::Null)
     }
 
@@ -372,17 +412,14 @@ impl ProviderNativeItems {
                 });
             }
         };
-        for (offset, provider, item) in &self.items {
+        for (offset, block) in &self.items {
             let mut at = (*offset).clamp(cursor, text.len());
             while !text.is_char_boundary(at) {
                 at += 1;
             }
             push_text(&mut blocks, &text[cursor..at]);
             cursor = at;
-            blocks.push(crate::ContentBlock::ProviderNative {
-                provider: provider.clone(),
-                item: item.clone(),
-            });
+            blocks.push(block.clone());
         }
         push_text(&mut blocks, &text[cursor..]);
         blocks

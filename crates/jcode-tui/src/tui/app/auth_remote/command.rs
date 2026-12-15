@@ -28,9 +28,9 @@ impl Target {
         let host = crate::tui::ssh_remote_host().ok_or("SSH host is not configured")?;
         let target = Self {
             host,
-            binary: std::env::var("JCODE_SSH_BINARY").unwrap_or_else(|_| "jcode".into()),
-            cwd: std::env::var("JCODE_SSH_WORKING_DIR").ok(),
-            socket: std::env::var("JCODE_SSH_SERVER_SOCKET").ok(),
+            binary: jcode_env::var("JCODE_SSH_BINARY").unwrap_or_else(|_| "jcode".into()),
+            cwd: jcode_env::var("JCODE_SSH_WORKING_DIR").ok(),
+            socket: jcode_env::var("JCODE_SSH_SERVER_SOCKET").ok(),
             account_label: None,
         };
         if target.host.starts_with('-')
@@ -62,7 +62,7 @@ impl Target {
             .as_deref()
             .map(|v| format!(" --cwd {}", quote(v)))
             .unwrap_or_default();
-        let mut command = tokio::process::Command::new("ssh");
+        let mut command = jcode_env::tokio_command("ssh");
         command.args([
             "-T",
             "-o",

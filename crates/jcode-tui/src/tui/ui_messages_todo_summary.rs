@@ -76,6 +76,69 @@ pub(super) fn render_finished_todo_summary(
         .collect()
 }
 
+/// Kept separate from the lane rows so the completion age stays on the last
+/// lane. The historical snapshot, not the current session, owns this list.
+pub(super) fn push_future_directions(
+    lines: &mut Vec<Line<'static>>,
+    directions: &[crate::todo::FutureDirection],
+    base_indent: &str,
+    inner_width: usize,
+) {
+    if directions.is_empty() {
+        return;
+    }
+    lines.push(todo_card_line(
+        vec![Span::styled(
+            "Future directions",
+            Style::default().fg(todo_group_color()).bold(),
+        )],
+        base_indent,
+        inner_width,
+    ));
+    for direction in directions {
+        let (mark, color) = if direction.promoted_in.is_some() {
+            ("↳", todo_score_color())
+        } else if direction.relevance.actionable() {
+            ("!", todo_warning_color())
+        } else {
+            ("·", todo_meta_color())
+        };
+        let label = format!("{mark} {:<9}  ", direction.relevance.as_str());
+        let name = direction
+            .name
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let style = Style::default().fg(color);
+        if inner_width < label.width() + 12 {
+            lines.push(todo_card_line(
+                vec![Span::styled(
+                    format!("{mark} {}: {name}", direction.relevance.as_str()),
+                    style,
+                )],
+                base_indent,
+                inner_width,
+            ));
+            continue;
+        }
+        for (i, part) in wrap_todo_detail(&name, inner_width - label.width())
+            .into_iter()
+            .enumerate()
+        {
+            let prefix = if i == 0 {
+                label.clone()
+            } else {
+                " ".repeat(label.width())
+            };
+            lines.push(todo_card_line(
+                vec![Span::styled(prefix, style), Span::raw(part)],
+                base_indent,
+                inner_width,
+            ));
+        }
+    }
+}
+
 pub(super) fn todo_card_line(
     spans: Vec<Span<'static>>,
     base_indent: &str,

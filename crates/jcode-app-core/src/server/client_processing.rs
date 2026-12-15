@@ -1,5 +1,14 @@
 use super::*;
 
+// A client request ID is not a turn identity: clients can reuse it after cancel.
+pub(super) type ProcessingCompletion = (
+    u64,
+    Result<()>,
+    Option<String>,
+    tokio::task::Id,
+    Option<crate::agent::TurnPublicationPin>,
+);
+
 /// Retire finished turns before interpreting a request against client-local state.
 /// The task publishes completion before its terminal event, and never waits on
 /// this actor. Joining it also closes the cross-thread gap between those sends:
@@ -195,6 +204,7 @@ pub(super) async fn start_processing_message(
     swarm: &SwarmStatusRefs<'_>,
 ) {
     let ProcessingMessage {
+        inline_html,
         jarvis_voice,
         id,
         content,
@@ -276,7 +286,7 @@ pub(super) async fn start_processing_message(
         system_reminder = None;
     }
     if !agent_guard.set_remote_active_skill(active_skill.clone()) {
-        let skill_name = active_skill.as_deref().unwrap_or_default();
+        let skill_name = active_skill.as_deref().unwrap_or("");
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!("Skill '{skill_name}' is not installed on the server"),
@@ -357,15 +367,18 @@ pub(super) async fn start_processing_message(
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let result = match std::panic::AssertUnwindSafe(crate::hooks::with_client_terminal_env(
             client_terminal_env,
-            super::super::turn_failover::process_reserved_message_with_server_failover(
-                agent,
-                &turn_lease,
-                &content,
-                images,
-                system_reminder,
-                event_tx,
-                server_failover,
-                jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
+            crate::tool::inline_html::ISSUER.scope(
+                inline_html.then(|| push_session_id.clone()),
+                super::super::turn_failover::process_reserved_message_with_server_failover(
+                    agent,
+                    &turn_lease,
+                    &content,
+                    images,
+                    system_reminder,
+                    event_tx,
+                    server_failover,
+                    jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
+                ),
             ),
         ))
         .catch_unwind()
@@ -398,6 +411,9 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
+        let _ = tx.send(ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
+        });
         let (completion_report, push_body, push_title, push_dir) = {
             let agent = report_agent.lock().await;
             (

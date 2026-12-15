@@ -319,7 +319,7 @@ fn mobile_push_machine_and_repo_labels() {
     assert_eq!(repo_label(&nested).as_deref(), Some("my-repo"));
     assert_eq!(repo_label(&repo).as_deref(), Some("my-repo"));
     assert_eq!(repo_label(std::path::Path::new("/")), None);
-    if let Some(home) = dirs::home_dir() {
+    if let Some(home) = jcode_env::home_dir() {
         assert_eq!(repo_label(&home), None);
     }
 }

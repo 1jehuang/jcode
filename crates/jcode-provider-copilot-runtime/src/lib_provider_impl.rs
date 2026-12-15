@@ -73,7 +73,13 @@ impl Provider for CopilotApiProvider {
 
         tokio::spawn(async move {
             provider
-                .stream_request(canonical_payload, uses_responses_api, is_user_initiated, tx)
+                .stream_request(
+                    copilot_auth::COPILOT_API_BASE,
+                    canonical_payload,
+                    uses_responses_api,
+                    is_user_initiated,
+                    tx,
+                )
                 .await;
         });
 

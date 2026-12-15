@@ -1143,7 +1143,7 @@ fn with_compact_thinking_config(compact: bool, f: impl FnOnce()) {
             crate::config::invalidate_config_cache();
         }
     }
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
     crate::env::set_var("JCODE_HOME", home.path());
     // Omit the setting in the default case to verify existing configurations.
     std::fs::write(

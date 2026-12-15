@@ -472,18 +472,6 @@ fn model_picker_provider_hint_from_model_spec(model_spec: &str) -> Option<(&str,
     }
 }
 
-fn model_picker_route_provider_matches_key(
-    route_provider_key: Option<&str>,
-    route_provider_label: &str,
-    desired_provider: &str,
-) -> bool {
-    jcode_provider_core::model_route_provider_matches_key(
-        route_provider_key,
-        route_provider_label,
-        desired_provider,
-    )
-}
-
 /// Whether an effort-qualified picker entry matches the persisted reasoning
 /// effort for its route's provider family. Entries without an effort always
 /// match. When no effort is persisted for the family, every variant matches
@@ -534,7 +522,7 @@ fn model_picker_route_is_default(
         return default_model == selection.model_spec;
     }
     let provider_matches = |provider: &str| {
-        model_picker_route_provider_matches_key(
+        jcode_provider_core::model_route_provider_matches_key(
             selection.provider_key.as_deref(),
             &route.provider,
             provider,
@@ -1031,7 +1019,7 @@ impl App {
             self.cursor_pos = 0;
         }
 
-        if std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: cache_hit=true, remote={}, simplified={}, routes={}, models={}, entries={}, total={}ms",
                 self.is_remote,
@@ -1245,10 +1233,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1418,7 +1403,11 @@ impl App {
                 selection.provider_key.as_deref(),
                 effort,
                 config_anthropic_effort.as_deref(),
-                config_openai_effort.as_deref(),
+                config_openai_effort.as_deref().or_else(|| {
+                    jcode_provider_core::reasoning::preferred_openai_effort(
+                        &jcode_provider_core::reasoning::openai_model_efforts(name, None),
+                    )
+                }),
             )
         };
 
@@ -1543,6 +1532,9 @@ impl App {
         let usage_store = load_model_picker_usage_store();
         let favorites_store = load_model_picker_favorites_store();
         let mut entries: Vec<PickerEntry> = Vec::new();
+        let oauth_efforts = (!crate::tui::is_ssh_remote())
+            .then(crate::provider::cached_openai_reasoning_efforts)
+            .flatten();
         for name in &model_order {
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
@@ -1577,7 +1569,14 @@ impl App {
             let mut plain_routes = Vec::new();
             let mut model_efforts = Vec::new();
             for route in entry_routes {
-                let efforts = if route_supports_reasoning_effort(&route.api_method) {
+                let efforts = if matches!(
+                    crate::provider::ModelRouteApiMethod::parse(&route.api_method),
+                    crate::provider::ModelRouteApiMethod::OpenAIOAuth
+                ) && let Some(levels) =
+                    oauth_efforts.as_ref().and_then(|m| m.get(name))
+                {
+                    jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
+                } else if route_supports_reasoning_effort(&route.api_method) {
                     inferred_reasoning_efforts(Some(&route.api_method), Some(name))
                 } else {
                     Vec::new()
@@ -1768,7 +1767,7 @@ impl App {
         let entries_ms = entries_started.elapsed().as_millis();
         let total_ms = picker_started.elapsed().as_millis();
 
-        if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if total_ms >= 250 || jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: remote={}, simplified={}, routes={}, models={}, entries={}, routes={}ms, grouping={}ms, timestamps={}ms, entries_sort={}ms, total={}ms",
                 is_remote,
@@ -1976,10 +1975,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -2605,7 +2601,7 @@ impl App {
         }
 
         let default_cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
         let mut names = Vec::with_capacity(targets.len());
@@ -2921,7 +2917,7 @@ impl App {
 
         let exe = launch_client_executable();
         let cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
 
@@ -3793,8 +3789,7 @@ impl App {
                             // fallback picks know which credential path the
                             // active route uses (remote sessions have no other
                             // route bookkeeping).
-                            self.session.route_api_method =
-                                Some(route_selection.api_method.clone());
+                            self.session.pin_route(route_selection.api_method.clone());
                             self.pending_route_selection = Some(route_selection);
                             self.pending_model_switch = Some(spec);
                             // In remote mode `self.provider` is a local
@@ -3822,8 +3817,7 @@ impl App {
                                         self.session.provider_key.as_deref(),
                                     );
                                     self.session.model = Some(active_model.clone());
-                                    self.session.route_api_method =
-                                        Some(route_selection.api_method.clone());
+                                    self.session.pin_route(route_selection.api_method.clone());
                                     let _ = self.session.save();
                                     crate::logging::event_info(
                                         "model_picker_select_applied",

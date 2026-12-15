@@ -620,13 +620,13 @@ mod tests {
 
     impl EnvVarGuard {
         fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::set_var(key, value);
             Self { key, previous }
         }
 
         fn remove(key: &'static str) -> Self {
-            let previous = std::env::var_os(key);
+            let previous = jcode_env::var_os(key);
             crate::env::remove_var(key);
             Self { key, previous }
         }

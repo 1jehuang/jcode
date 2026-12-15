@@ -5,6 +5,7 @@ use super::*;
 /// Options for a one-shot turn.
 #[derive(Default)]
 pub struct RunOptions {
+    /// Image or video attachments as `(MIME type, standard base64)` pairs, without data URL prefixes.
     pub images: Vec<(String, String)>,
     /// Called for every event of the turn, for progress rendering.
     #[allow(clippy::type_complexity)]

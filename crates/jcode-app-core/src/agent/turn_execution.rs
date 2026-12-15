@@ -9,70 +9,34 @@ mod session_memory_extraction;
 #[path = "session_restore.rs"]
 mod session_restore;
 
+#[path = "session_lease_check.rs"]
+mod session_lease_check;
+
 impl Agent {
-    /// Refuse to run a model turn when this session moved to another machine
-    /// or this in-memory copy is older than the transcript on disk.
-    pub(crate) fn ensure_session_lease(&self) -> Result<()> {
-        let account_route = self
-            .session
-            .route_api_method
-            .as_deref()
-            .or(self.session.provider_key.as_deref());
-        if let Some(expected) = account_route.and_then(jcode_provider_core::oauth_account_label)
-            && self.provider.oauth_account_label().as_deref() != Some(expected)
-        {
-            anyhow::bail!(
-                "Saved account '{}' could not be restored for this session. Select an available account using /model or /login before sending a request.",
-                expected
-            );
-        }
-        match self.session.migration_lease_block() {
-            Some(block) => Err(anyhow::anyhow!("Session is not runnable here: {block}")),
-            None => Ok(()),
-        }
-    }
-
-    /// True when this copy may not run turns on this machine.
-    pub(crate) fn session_lease_blocked(&self) -> bool {
-        self.session.migration_lease_block().is_some()
-    }
-
-    /// True when a newer migrated transcript replaced this copy on disk.
-    pub(crate) fn session_copy_is_stale(&self) -> bool {
-        matches!(
-            self.session.migration_lease_block(),
-            Some(crate::storage::SessionLeaseBlock::StaleCopy { .. })
-        )
-    }
-
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
-        let _turn = self.claim_server_turn()?;
+        self.run_once_with_attachments(user_message, Vec::new())
+            .await
+    }
+
+    pub async fn run_once_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<()> {
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+        self.append_user_context_message_with_display_role(user_message, attachments, None, false)?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn(true).await.map(|_| ());
+        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
@@ -89,30 +53,51 @@ impl Agent {
         user_message: &str,
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<String> {
-        let _turn = self.claim_server_turn()?;
+        self.run_once_capture_observed(user_message, display_role, None)
+            .await
+    }
+
+    pub(crate) async fn run_once_capture_observed(
+        &mut self,
+        user_message: &str,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
+        self.capture_with_attachments(user_message, Vec::new(), display_role, status)
+            .await
+    }
+
+    pub async fn run_once_capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<String> {
+        self.capture_with_attachments(user_message, attachments, None, None)
+            .await
+    }
+
+    async fn capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message_with_display_role(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
+        self.append_user_context_message_with_display_role(
+            user_message,
+            attachments,
             display_role,
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+            false,
+        )?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
-        self.run_turn(false).await
+        self.run_turn_observed(&lease, false, status).await
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)
@@ -234,7 +219,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -259,7 +244,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("failover");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -349,9 +334,14 @@ impl Agent {
         // turn, so it must not start a new model-usage turn.
         continues_turn: bool,
     ) -> Result<()> {
+        for (mime, data) in &images {
+            if mime.starts_with("video/") {
+                crate::message::video::validate(mime, data)?;
+            }
+        }
         let mut blocks: Vec<ContentBlock> = images
             .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+            .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
             .collect();
         let text = if continues_turn {
             user_message.to_string()
@@ -368,7 +358,7 @@ impl Agent {
 
         if blocks.len() > 1 {
             crate::logging::info(&format!(
-                "Agent received message with {} image(s)",
+                "Agent received message with {} attachment(s)",
                 blocks.len() - 1
             ));
         }
@@ -467,6 +457,26 @@ impl Agent {
         }
     }
 
+    pub(super) fn ensure_creation_policy_provider(&self) -> Result<()> {
+        anyhow::ensure!(
+            self.session.tool_allowlist.is_none()
+                || !(self.provider.owns_agent_loop() || self.provider.handles_tools_internally()),
+            "Restricted sessions require a provider that executes tools through Jcode"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn set_creation_tool_allowlist(&mut self, names: Vec<String>) -> Result<()> {
+        self.invalidate_sdk_tools();
+        self.session.tool_allowlist = Some(names);
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
+        );
+        self.session.save()?;
+        Ok(())
+    }
+
     /// Set a persisted custom system prompt override (also used by ambient mode).
     /// When set, this replaces the normal system prompt entirely.
     pub fn set_system_prompt(&mut self, prompt: &str) {
@@ -551,6 +561,31 @@ impl Agent {
     }
 
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+        use crate::tool::Tool;
+        let mut tools = self.cached_tool_definitions().await;
+        // Apply after the locked snapshot so another client resuming this
+        // session neither inherits nor misses the issuing client's renderer.
+        use crate::tool::inline_html;
+        if inline_html::enabled(&self.session.id)
+            && self.validate_tool_allowed(inline_html::NAME).is_ok()
+            && !tools.iter().any(|tool| tool.name == inline_html::NAME)
+        {
+            tools.push(inline_html::InlineHtml.to_definition());
+        }
+        // Offer the client clock for Persistent, including API sessions that
+        // can no longer add hosted tools after compaction. The provider drops
+        // the function whenever it can use a native clock instead.
+        if self.provider.reasoning_effort().as_deref() == Some("persistent")
+            && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
+            && self.validate_tool_allowed("clock").is_ok()
+            && !tools.iter().any(|tool| tool.name == "clock")
+        {
+            tools.push(crate::tool::clock::Clock.to_definition());
+        }
+        tools
+    }
+
+    async fn cached_tool_definitions(&mut self) -> Vec<ToolDefinition> {
         if self.session.is_canary {
             self.registry.register_selfdev_tools().await;
         }
@@ -657,12 +692,14 @@ impl Agent {
 
     /// Whether this session exposes MCP tools through provider-native deferred
     /// loading (see [`ToolDefinition::defer_loading`]). Eager mode keeps
-    /// top-level definitions; every other mode prefers the native path when
+    /// top-level definitions. Auto and deferred prefer the native path when
     /// the active provider supports it, and falls back to the fixed
     /// `mcp` search/call surface otherwise.
     pub(crate) fn native_deferred_mcp(&self) -> bool {
-        self.mcp_tools_mode != crate::config::McpToolsMode::Eager
-            && self.provider.supports_deferred_tools()
+        matches!(
+            self.mcp_tools_mode,
+            crate::config::McpToolsMode::Auto | crate::config::McpToolsMode::Deferred
+        ) && self.provider.supports_deferred_tools()
     }
 
     /// Tool list for the native deferred MCP path.
@@ -724,9 +761,10 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
-        if sdk
-            .as_ref()
-            .is_some_and(|config| self.is_jarvis_root(config))
+        if (self.hosted_jarvis.is_some()
+            || sdk
+                .as_ref()
+                .is_some_and(|config| self.is_jarvis_root(config)))
             && let Some(swarm) = tools.iter_mut().find(|tool| tool.name == "swarm")
         {
             // Replace only the stock policy. Preserve a user's swarm-prompt.md
@@ -773,6 +811,7 @@ impl Agent {
             loader_allowed,
             |name| crate::tool::sdk::custom(&self.session.id, name),
         );
+        tools.retain(|def| crate::tool::creation_allows(&self.session.id, &def.name));
         tools
     }
 
@@ -845,13 +884,14 @@ impl Agent {
     /// Announce MCP tools that became available after the tool list locked,
     /// by appending a note to the transcript before the next user message.
     ///
-    /// Only used on the fixed `mcp` search/call surface (providers
-    /// without native deferred loading, in any mode but `eager`). The cached
-    /// tool list must never change, so this appended note, which carries
-    /// each tool's input schema, is how the model learns about servers that
-    /// finished connecting mid-session. Each tool is announced once.
+    /// Only used on the fixed `mcp` search/call surface. Agents that own
+    /// their loop receive no local tools, so advertising local names would
+    /// tell them to call tools they cannot access (including on serverless).
     pub(crate) async fn announce_late_mcp_tools(&mut self) {
-        if self.mcp_tools_mode == crate::config::McpToolsMode::Eager || self.native_deferred_mcp() {
+        if self.provider.owns_agent_loop()
+            || self.mcp_tools_mode == crate::config::McpToolsMode::Eager
+            || self.native_deferred_mcp()
+        {
             return;
         }
         let current = self.build_filtered_tool_definitions_raw().await;
@@ -865,36 +905,20 @@ impl Agent {
         if fresh.is_empty() {
             return;
         }
+        // Kept deliberately terse: names only. Descriptions and schemas are
+        // fetched on demand through `mcp action=search`.
         let mut text = String::from(
-            "<system-reminder>\nNew MCP tools are available. They are not in your tool list. \
-             Before first use, get a tool's input_schema with mcp action=search (query: tool name), \
-             then call it with mcp action=call (server, tool, arguments).\n",
+            "<system-reminder>\nNew MCP tools are available. Not in your tool list: \
+             mcp action=search (query: name) for the schema, then mcp action=call.\n",
         );
         for tool in fresh.iter().take(MAX_ANNOUNCED_MCP_TOOLS) {
-            let (server, raw) = self
-                .registry
-                .mcp_identity_for_alias(&tool.name)
-                .unwrap_or_else(|| {
-                    let (server, raw) = split_mcp_dispatch_name(&tool.name);
-                    (server.to_string(), raw.to_string())
-                });
-            // Names and short descriptions only: schemas stay out of the
-            // transcript and are fetched on demand through `mcp search`.
-            let description = tool.description.trim();
-            let description = description.lines().next().unwrap_or_default();
-            let description = if description.chars().count() > MAX_ANNOUNCED_DESCRIPTION_CHARS {
-                let cut: String = description
-                    .chars()
-                    .take(MAX_ANNOUNCED_DESCRIPTION_CHARS)
-                    .collect();
-                format!("{}...", cut.trim_end())
-            } else {
-                description.to_string()
-            };
-            text.push_str(&format!(
-                "- {}: server: {server}  tool: {raw}  ({description})\n",
-                tool.name,
-            ));
+            let (split_server, split_raw) = split_mcp_dispatch_name(&tool.name);
+            match self.registry.mcp_identity_for_alias(&tool.name) {
+                Some((server, raw)) if server != split_server || raw != split_raw => {
+                    text.push_str(&format!("- {}: server: {server}  tool: {raw}\n", tool.name));
+                }
+                _ => text.push_str(&format!("- {}\n", tool.name)),
+            }
         }
         if fresh.len() > MAX_ANNOUNCED_MCP_TOOLS {
             text.push_str(&format!(
@@ -1020,6 +1044,7 @@ impl Agent {
                                 .strip_prefix("- ")
                                 .and_then(|rest| rest.split(':').next())
                                 .filter(|name| name.starts_with("mcp__"))
+                                .filter(|name| crate::tool::creation_allows(&self.session.id, name))
                             {
                                 self.announced_mcp_tools.insert(name.to_string());
                             } else if line.starts_with("... and ") {
@@ -1121,6 +1146,7 @@ impl Agent {
             .await
             .into_iter()
             .filter(|name| name.starts_with("mcp__"))
+            .filter(|name| crate::tool::creation_allows(&self.session.id, name))
             .filter(|name| allowed.is_none_or(|set| self.registry.tool_is_allowed(set, name)))
             .filter(|name| {
                 enabled.is_some()
@@ -1223,6 +1249,11 @@ impl Agent {
         } else {
             Registry::resolve_tool_name(unqualified_name)
         };
+        anyhow::ensure!(
+            crate::tool::creation_allows(&self.session.id, name),
+            "Tool '{}' is not allowed by session creation policy",
+            name
+        );
         let mut sdk_enabled = false;
         if let Some(config) = crate::tool::sdk::config(&self.session.id) {
             let disabled = config.disabled.into_iter().collect();
@@ -1273,85 +1304,6 @@ impl Agent {
             return Err(anyhow::anyhow!("Tool '{}' is disabled", name));
         }
         Ok(())
-    }
-
-    /// Get conversation history for sync
-    pub fn get_history(&self) -> Vec<HistoryMessage> {
-        crate::session::render_messages(&self.session)
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect()
-    }
-
-    /// Borrow the in-memory session so history assembly need not re-read the
-    /// (possibly tens of MB) persisted snapshot.
-    pub(crate) fn session_for_history(&self) -> &crate::session::Session {
-        &self.session
-    }
-
-    pub fn get_history_and_rendered_images(
-        &self,
-    ) -> (Vec<HistoryMessage>, Vec<crate::session::RenderedImage>) {
-        let (messages, images) = crate::session::render_messages_and_images(&self.session);
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
-        (history, images)
-    }
-
-    pub fn get_history_and_rendered_images_with_compacted_history(
-        &self,
-        compacted_history_visible: usize,
-    ) -> (
-        Vec<HistoryMessage>,
-        Vec<crate::session::RenderedImage>,
-        Option<crate::session::RenderedCompactedHistoryInfo>,
-    ) {
-        let (messages, images, compacted_info) =
-            crate::session::render_messages_and_images_with_compacted_history(
-                &self.session,
-                compacted_history_visible,
-            );
-        let history = messages
-            .into_iter()
-            .map(|msg| HistoryMessage {
-                response_stats: msg.response_stats,
-                role: msg.role,
-                content: msg.content,
-                tool_calls: if msg.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(msg.tool_calls)
-                },
-                tool_data: msg.tool_data,
-            })
-            .collect();
-        (history, images, compacted_info)
-    }
-
-    pub fn get_tool_call_summaries(&self, limit: usize) -> Vec<crate::protocol::ToolCallSummary> {
-        crate::session::summarize_tool_calls(&self.session, limit)
     }
 
     /// Start an interactive REPL
@@ -1442,30 +1394,23 @@ impl Agent {
     }
 }
 
+#[path = "turn_history.rs"]
+mod turn_history;
+
 #[path = "turn_usage.rs"]
 mod turn_usage;
 use turn_usage::turn_token_usage_after;
-/// Cap on tools listed in one late-MCP transcript announcement.
-const MAX_ANNOUNCED_MCP_TOOLS: usize = 64;
-/// Per-tool description budget in the late MCP announcement.
-const MAX_ANNOUNCED_DESCRIPTION_CHARS: usize = 120;
-
-/// Split a registry key `mcp__<server>__<tool>` into (server, tool).
-/// Server names cannot contain `__`, so the first separator is the split.
-fn split_mcp_dispatch_name(name: &str) -> (&str, &str) {
-    name.strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-        .unwrap_or(("", name))
-}
-
-/// Stable header of the late-MCP transcript announcement; used to recognize
-/// earlier announcements when a session is restored.
-const LATE_MCP_ANNOUNCEMENT_MARKER: &str = "New MCP tools are available.";
-
-/// Stable header of the late-skill transcript announcement; used to recognize
-/// earlier announcements when a session is restored.
-const LATE_SKILL_ANNOUNCEMENT_MARKER: &str = "New skills were installed.";
+#[path = "late_tool_announcements.rs"]
+mod late_tool_announcements;
+use late_tool_announcements::{
+    LATE_MCP_ANNOUNCEMENT_MARKER, LATE_SKILL_ANNOUNCEMENT_MARKER, MAX_ANNOUNCED_MCP_TOOLS,
+    split_mcp_dispatch_name,
+};
 
 #[cfg(test)]
 #[path = "turn_token_usage_tests.rs"]
 mod turn_token_usage_tests;
+
+#[cfg(test)]
+#[path = "serverless_route_safety_tests.rs"]
+mod serverless_route_safety_tests;

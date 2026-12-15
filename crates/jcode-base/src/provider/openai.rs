@@ -33,7 +33,7 @@ pub fn resolve_api_base() -> String {
         "OPENAI_API_BASE",
     ];
     for var in OVERRIDE_VARS {
-        let Ok(raw) = std::env::var(var) else {
+        let Ok(raw) = jcode_env::var(var) else {
             continue;
         };
         let trimmed = raw.trim();
@@ -199,7 +199,7 @@ pub fn normalize_prompt_cache_retention(value: &str) -> Option<&str> {
 }
 
 pub fn prompt_cache_retention_from_env() -> Option<String> {
-    let raw = std::env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION").ok()?;
+    let raw = jcode_env::var("JCODE_OPENAI_PROMPT_CACHE_RETENTION").ok()?;
     normalize_prompt_cache_retention(&raw).map(str::to_owned)
 }
 
@@ -306,7 +306,7 @@ mod cache_tests {
     fn cache_ttl_provider_routes_and_environment_override() {
         let _guard = crate::storage::lock_test_env();
         let key = "JCODE_OPENAI_PROMPT_CACHE_RETENTION";
-        let saved = std::env::var_os(key);
+        let saved = jcode_env::var_os(key);
         // Restore even on assertion failure so other provider tests are isolated.
         struct RestoreEnv(&'static str, Option<std::ffi::OsString>);
         impl Drop for RestoreEnv {

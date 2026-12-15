@@ -48,9 +48,10 @@ pub use group_transfer::{GroupTransferBundle, GroupTransferSelection, GroupTrans
 pub use swarm_persistence::{PersistedSwarmMember, PersistedSwarmState, PersistedVersionedPlan};
 mod idle_hibernation;
 mod jade_relay;
-mod lane_dispatch;
+pub(crate) mod lane_dispatch;
 mod lifecycle;
 mod live_status;
+pub(crate) use live_status::CaptureStatus;
 mod live_turn;
 mod mobile_local;
 mod provider_control;
@@ -103,6 +104,7 @@ use self::swarm_channels::{
     unsubscribe_session_from_channel,
 };
 pub(super) use self::swarm_mutation_state::SwarmMutationRuntime;
+pub(crate) use self::swarm_persistence::standalone_active_workers;
 use self::swarm_persistence::{
     LoadedSwarmRuntimeState, capture_swarm_state_version,
     load_runtime_state as load_persisted_swarm_runtime_state,
@@ -140,37 +142,6 @@ pub(super) type ChannelSubscriptions =
 
 fn idle_monitor_should_start(client_count: usize, has_live_headless_worker: bool) -> bool {
     client_count == 0 && !has_live_headless_worker
-}
-
-/// How this server treats a reload marker written by another process.
-///
-/// `jcode.reload` is one file per runtime dir, shared by every socket. Since
-/// the daemon lock became socket-scoped, a server on a custom socket can start
-/// while the shared daemon is mid-reload, and both marker call sites below
-/// treat a pid mismatch as "stale" and delete it, erasing that daemon's
-/// in-flight `Starting` state and dropping the guard that makes clients wait
-/// while it drains, so they would send work into a daemon about to interrupt
-/// it.
-///
-/// Two production call sites consult this, and missing either leaves the hole
-/// open:
-///
-/// - `clear_reload_marker_if_stale_for_pid` during bind;
-/// - `publish_reload_socket_ready` once the accept loops are live, whose
-///   `state.pid != current_pid` branch also clears.
-///
-/// Note what is *not* restricted: a custom-socket server still reloads itself
-/// (`await_reload_signal` runs on every server), and on Unix the exec keeps
-/// the same pid, so it must still advance its own marker to `SocketReady`.
-/// Suppressing the publish outright left that marker stuck in `Starting` and
-/// the server rejecting messages until it expired. The policy is therefore by
-/// marker owner, not by socket.
-fn reload_marker_policy(socket_path: &std::path::Path) -> reload_state::ForeignMarkerPolicy {
-    if self::socket::is_shared_socket(socket_path) {
-        reload_state::ForeignMarkerPolicy::MayClear
-    } else {
-        reload_state::ForeignMarkerPolicy::Preserve
-    }
 }
 
 async fn has_live_headless_worker(sessions: &SessionAgents, swarm_state: &SwarmState) -> bool {
@@ -446,7 +417,10 @@ use runtime_memory_sampling::{
 mod state;
 mod subscribe_working_dir;
 
+pub(crate) use self::state::background_tool_signal_for_session;
 use self::state::latest_peer_touches;
+#[cfg(test)]
+pub(crate) use self::state::register_background_tool_signal as register_background_tool_signal_for_tests;
 pub use self::state::{
     FileAccess, SessionControlHandle, SharedContext, SwarmEvent, SwarmEventType, SwarmMember,
     SwarmState,
@@ -474,7 +448,9 @@ pub use self::reload_state::{
     reload_state_summary, send_reload_signal, wait_for_reload_ack, wait_for_reload_handoff_event,
     write_reload_marker, write_reload_state,
 };
-use self::reload_state::{clear_reload_marker_if_stale_for_pid, publish_reload_socket_ready};
+use self::reload_state::{
+    clear_reload_marker_if_stale_for_pid, publish_reload_socket_ready, reload_marker_policy,
+};
 
 pub use self::lifecycle::configure_temporary_server;
 #[cfg(unix)]
@@ -2048,8 +2024,8 @@ impl Server {
         {
             // Server reload uses exec. Force the published listener fds to close
             // across exec so the replacement daemon can safely rebind them.
-            mark_close_on_exec(&main_listener);
-            mark_close_on_exec(&debug_listener);
+            mark_close_on_exec(&main_listener)?;
+            mark_close_on_exec(&debug_listener)?;
         }
 
         // Preserve an in-flight reload marker for exec-based reloads owned by this
@@ -2089,9 +2065,7 @@ impl Server {
         // Sessions the previous process image owned are about to reconnect.
         // Parse the large ones in the background before their markers are
         // pruned, so resume skips the parse on the critical path.
-        crate::session::prewarm::spawn_prewarm(crate::session::prewarm::sessions_owned_by(
-            std::process::id(),
-        ));
+        runtime_upgrade::prewarm_owned_sessions();
         let (pruned_active_pids, failed_active_pids) =
             crate::storage::prune_active_pids_owned_by(std::process::id());
         if pruned_active_pids + failed_active_pids > 0 {
@@ -2223,14 +2197,8 @@ pub(crate) fn run_blocking_io<R>(f: impl FnOnce() -> R) -> R {
 pub(crate) fn thread_cpu_ms() -> f64 {
     #[cfg(unix)]
     {
-        let mut ts = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        // SAFETY: valid pointer to a timespec; CLOCK_THREAD_CPUTIME_ID is
-        // supported on Linux and macOS.
-        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0 {
-            return ts.tv_sec as f64 * 1000.0 + ts.tv_nsec as f64 / 1_000_000.0;
+        if let Ok(cpu) = jcode_sys::thread_cpu_time() {
+            return cpu.as_secs_f64() * 1000.0;
         }
     }
     0.0

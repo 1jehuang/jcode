@@ -21,6 +21,9 @@ use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
 
 mod elapsed_review;
 mod model;
+mod ownership;
+mod progress;
+mod scoped;
 #[path = "background/stall_watchdog.rs"]
 mod stall_watchdog;
 
@@ -451,7 +454,7 @@ impl BackgroundTaskManager {
             .enter_session(session_id)
             .await;
         let (notify, wake) = normalize_delivery(notify, wake);
-        let task_id = Self::generate_task_id();
+        let task_id = Self::new_task_id(session_id);
         let output_path = self.output_dir.join(format!("{}.output", task_id));
         let status_path = self.output_dir.join(format!("{}.status.json", task_id));
         let started_at_rfc3339 = chrono::Utc::now().to_rfc3339();
@@ -670,7 +673,7 @@ impl BackgroundTaskManager {
             .enter_session(session_id)
             .await;
         let (notify, wake) = normalize_delivery(notify, wake);
-        let task_id = Self::generate_task_id();
+        let task_id = Self::new_task_id(session_id);
         let output_path = self.output_dir.join(format!("{}.output", task_id));
         let status_path = self.output_dir.join(format!("{}.status.json", task_id));
 
@@ -725,28 +728,35 @@ impl BackgroundTaskManager {
         let tasks_for_prune = Arc::clone(&self.tasks);
         let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
         let wrapper_handle = tokio::spawn(runtime_activity.scope(async move {
-            let tool_result = (&mut handle.0).await;
+            let tool_result = (&mut handle.0).await.unwrap_or_else(|_| {
+                Err(jcode_tool_types::UnknownToolOutcome::new(
+                    "Background task stopped before returning a result.",
+                )
+                .into())
+            });
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(Ok(output)) => (
+                Ok(output) => (
                     BackgroundTaskStatus::Completed,
                     Some(0),
                     None,
                     output.output,
                 ),
-                Ok(Err(e)) => (
-                    BackgroundTaskStatus::Failed,
-                    None,
-                    Some(e.to_string()),
-                    e.to_string(),
-                ),
-                Err(e) => (
-                    BackgroundTaskStatus::Failed,
-                    None,
-                    Some(e.to_string()),
-                    format!("Task panicked: {}", e),
-                ),
+                Err(error) => {
+                    // Keep the marker at the front, even through outer contexts.
+                    let reason = match error.downcast_ref::<jcode_tool_types::UnknownToolOutcome>()
+                    {
+                        Some(unknown) => unknown.to_string(),
+                        None => error.to_string(),
+                    };
+                    (
+                        BackgroundTaskStatus::Failed,
+                        None,
+                        Some(reason.clone()),
+                        reason,
+                    )
+                }
             };
 
             if let Ok(mut file) = File::create(&output_path_clone).await {
@@ -787,12 +797,27 @@ impl BackgroundTaskManager {
                 event_history: prior_event_history,
                 stall_wake_seconds: None,
             };
+            // The task ID acknowledges admission, not the eventual workspace
+            // effect. Notify the user but never start another autonomous turn.
+            if final_status.outcome_unknown() {
+                final_status.wake = false;
+            }
+            let wake_flag = final_status.wake;
             push_task_event(
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
-            if let Ok(json) = serde_json::to_string_pretty(&final_status) {
-                let _ = tokio::fs::write(&status_path_clone, json).await;
+            match serde_json::to_string_pretty(&final_status) {
+                Ok(json) => {
+                    if let Err(error) = tokio::fs::write(&status_path_clone, json).await {
+                        crate::logging::warn(&format!(
+                            "Cannot persist adopted task completion: {error}"
+                        ));
+                    }
+                }
+                Err(error) => crate::logging::warn(&format!(
+                    "Cannot serialize adopted task completion: {error}"
+                )),
             }
 
             // Prune the live-map entry only after the terminal status file is
@@ -916,6 +941,15 @@ impl BackgroundTaskManager {
         }
 
         paths.len()
+    }
+
+    /// Runtime-owned futures cannot cross a serverless generation boundary.
+    pub async fn has_live_session_tasks(&self, session_id: &str) -> bool {
+        self.tasks
+            .read()
+            .await
+            .values()
+            .any(|task| task.session_id == session_id)
     }
 
     /// List all tasks (both running and completed from disk)
@@ -1046,7 +1080,7 @@ impl BackgroundTaskManager {
                 }
                 event = bus_rx.recv() => {
                     match event {
-                        Ok(BusEvent::BackgroundTaskCompleted(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskCompleted(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             let task = self.status(task_id).await?;
                             return Some(BackgroundTaskWaitResult {
                                 reason: BackgroundTaskWaitReason::Finished,
@@ -1055,7 +1089,7 @@ impl BackgroundTaskManager {
                                 event_record: None,
                             });
                         }
-                        Ok(BusEvent::BackgroundTaskProgress(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskProgress(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             if return_on_progress {
                                 let task = self.status(task_id).await?;
                                 let event_record = task.event_history.last().cloned();
@@ -1067,7 +1101,7 @@ impl BackgroundTaskManager {
                                 });
                             }
                         }
-                        Ok(BusEvent::BackgroundTaskStalled(event)) if event.task_id == task_id => {
+                        Ok(BusEvent::BackgroundTaskStalled(event)) if ownership::matches(&initial.session_id, task_id, &event.session_id, &event.task_id) => {
                             // A stall is always worth returning: the caller
                             // should decide whether to keep waiting or act.
                             let task = self.status(task_id).await?;
@@ -1120,93 +1154,6 @@ impl BackgroundTaskManager {
         }
     }
 
-    /// Update progress for an existing background task.
-    pub async fn update_progress(
-        &self,
-        task_id: &str,
-        progress: BackgroundTaskProgress,
-    ) -> Result<Option<TaskStatusFile>> {
-        self.update_progress_with_event_kind(task_id, progress, BackgroundTaskEventKind::Progress)
-            .await
-    }
-
-    /// Record an explicit checkpoint for an existing background task.
-    pub async fn update_checkpoint(
-        &self,
-        task_id: &str,
-        progress: BackgroundTaskProgress,
-    ) -> Result<Option<TaskStatusFile>> {
-        self.update_progress_with_event_kind(task_id, progress, BackgroundTaskEventKind::Checkpoint)
-            .await
-    }
-
-    async fn update_progress_with_event_kind(
-        &self,
-        task_id: &str,
-        progress: BackgroundTaskProgress,
-        event_kind: BackgroundTaskEventKind,
-    ) -> Result<Option<TaskStatusFile>> {
-        let _progress_update_guard = self.progress_updates.lock().await;
-        let status_path = self.status_path_for(task_id);
-        let Some(mut status) = self.read_status_file(&status_path).await else {
-            return Ok(None);
-        };
-
-        let mut progress = progress.normalize();
-        if let Some(existing) = status.progress.as_ref() {
-            if progress_equivalent(existing, &progress) {
-                return Ok(Some(status));
-            }
-
-            // A determinate bar represents progress through the whole task. A
-            // lower later value would make that representation knowingly
-            // inconsistent, regardless of whether it was explicitly reported
-            // or inferred from output. Keep the last trustworthy high-water
-            // mark instead of allowing the UI to move backwards.
-            if let (Some(existing_percent), Some(new_percent)) =
-                (existing.percent, progress.percent)
-                && new_percent < existing_percent
-            {
-                return Ok(Some(status));
-            }
-
-            let existing_is_more_determinate = existing.percent.is_some()
-                || matches!((existing.current, existing.total), (_, Some(total)) if total > 0);
-            let new_is_less_determinate = progress.percent.is_none()
-                && !matches!((progress.current, progress.total), (_, Some(total)) if total > 0);
-            if existing_is_more_determinate && new_is_less_determinate {
-                // Preserve the measurable high-water mark while still allowing
-                // a new checkpoint/phase message to reach status and clients.
-                progress.kind = existing.kind.clone();
-                progress.percent = existing.percent;
-                progress.current = existing.current;
-                progress.total = existing.total;
-                if progress.unit.is_none() {
-                    progress.unit.clone_from(&existing.unit);
-                }
-            }
-        }
-
-        status.progress = Some(progress.clone());
-        push_task_event(
-            &mut status,
-            progress_event_record(event_kind, progress.clone()),
-        );
-        self.write_status_file(&status_path, &status).await;
-
-        Bus::global().publish(BusEvent::BackgroundTaskProgress(
-            BackgroundTaskProgressEvent {
-                task_id: status.task_id.clone(),
-                tool_name: status.tool_name.clone(),
-                display_name: status.display_name.clone(),
-                session_id: status.session_id.clone(),
-                progress,
-            },
-        ));
-
-        Ok(Some(status))
-    }
-
     /// How often a stall watchdog samples output size and progress state.
     const STALL_POLL_INTERVAL: Duration = Duration::from_secs(5);
     /// Minimum accepted stall window, to keep watchdogs from spamming wakes.
@@ -1227,6 +1174,7 @@ impl BackgroundTaskManager {
         let Some(mut status) = self.read_status_file(&status_path).await else {
             return Ok(None);
         };
+        let wake = wake && !status.outcome_unknown();
         status.notify = notify;
         status.wake = wake;
         let event_status = status.status.clone();

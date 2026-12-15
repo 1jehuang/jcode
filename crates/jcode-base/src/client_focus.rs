@@ -135,6 +135,17 @@ fn remember_client_session(pid: u32, session_id: &str) -> Result<()> {
             }
         }
     }
+    // Keep the plain session marker compatible with existing readers. The
+    // sidecar lets external dictation reach clients on dedicated daemons.
+    let sockets = crate::storage::jcode_dir()?.join("client_sockets");
+    crate::storage::ensure_dir(&sockets)?;
+    let socket = jcode_env::var_os("JCODE_SOCKET")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::storage::runtime_dir().join("jcode.sock"));
+    std::fs::write(
+        sockets.join(pid.to_string()),
+        socket.as_os_str().as_encoded_bytes(),
+    )?;
     std::fs::write(dir.join(pid.to_string()), session_id)?;
     Ok(())
 }
@@ -159,6 +170,51 @@ pub fn registered_client_session(pid: u32) -> Option<String> {
         }
     };
     (!session_id.is_empty()).then_some(session_id)
+}
+
+/// Socket of a live local client displaying this session, when registered.
+/// Never route an unknown session to an arbitrary dedicated daemon.
+pub fn socket_for_session(session_id: &str) -> Option<std::path::PathBuf> {
+    let dir = match crate::storage::jcode_dir() {
+        Ok(dir) => dir.join("client_sockets"),
+        Err(_) => {
+            crate::logging::debug("Cannot locate client socket directory");
+            return None;
+        }
+    };
+    clients_showing_session(session_id)
+        .into_iter()
+        .find_map(|pid| read_client_socket(&dir, pid))
+}
+
+fn read_client_socket(dir: &std::path::Path, pid: u32) -> Option<std::path::PathBuf> {
+    let bytes = match std::fs::read(dir.join(pid.to_string())) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                crate::logging::debug(&format!(
+                    "Cannot read client socket registration: {}",
+                    error.kind()
+                ));
+            }
+            return None;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        (!bytes.is_empty()).then(|| std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        match String::from_utf8(bytes) {
+            Ok(path) => (!path.is_empty()).then(|| path.into()),
+            Err(_) => {
+                crate::logging::debug("Client socket registration contains invalid UTF-8");
+                None
+            }
+        }
+    }
 }
 
 /// PIDs of other live local TUI clients whose registered session is
@@ -248,7 +304,7 @@ mod tests {
     #[test]
     fn remember_current_client_session_does_not_clobber_last_focused_session() {
         let _guard = crate::storage::lock_test_env();
-        let prev = std::env::var_os("JCODE_HOME");
+        let prev = jcode_env::var_os("JCODE_HOME");
         let temp = tempfile::TempDir::new().expect("tempdir");
         crate::env::set_var("JCODE_HOME", temp.path());
         if let Ok(mut cache) = super::client_session_write_cache().lock() {
@@ -285,4 +341,20 @@ mod tests {
 
 fn last_focused_session_path() -> Result<std::path::PathBuf> {
     Ok(crate::storage::jcode_dir()?.join("last_focused_client_session"))
+}
+
+#[cfg(test)]
+mod socket_tests {
+    #[test]
+    fn dedicated_socket_marker_roundtrips_and_missing_markers_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(super::read_client_socket(dir.path(), 42), None);
+        std::fs::write(dir.path().join("42"), "/tmp/jcode-serverless-42.sock").unwrap();
+        assert_eq!(
+            super::read_client_socket(dir.path(), 42),
+            Some(std::path::PathBuf::from("/tmp/jcode-serverless-42.sock"))
+        );
+        std::fs::write(dir.path().join("42"), "").unwrap();
+        assert_eq!(super::read_client_socket(dir.path(), 42), None);
+    }
 }

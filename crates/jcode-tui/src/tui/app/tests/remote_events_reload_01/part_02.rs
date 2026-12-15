@@ -128,7 +128,7 @@ fn test_remote_done_settles_visible_timer_without_client_poke() {
             msg.role == "user"
                 && msg
                     .content
-                    .contains("Continue working, or update the todo tool.")
+                    .contains("Keep working on them.")
         }));
     });
 }

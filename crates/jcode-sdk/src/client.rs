@@ -42,6 +42,8 @@ pub struct ConnectOptions {
     pub ensure_runtime: bool,
     /// Desktop inline Markdown response renderer. Other clients leave false.
     pub supports_user_response: bool,
+    /// Opt in only with an isolated inline HTML renderer.
+    pub supports_inline_html: bool,
 }
 
 impl Default for ConnectOptions {
@@ -52,6 +54,7 @@ impl Default for ConnectOptions {
             request_timeout: Some(Duration::from_secs(30)),
             ensure_runtime: true,
             supports_user_response: false,
+            supports_inline_html: false,
         }
     }
 }
@@ -68,6 +71,10 @@ pub struct CreateSessionOptions {
     /// overrides it with an empty prompt. Immutable after creation and persisted
     /// by the runtime for resume.
     pub system_prompt: Option<String>,
+    /// Restrict this session to the trusted inspection tools.
+    pub read_only: bool,
+    /// Exact tool names permitted. Empty permits no tools.
+    pub tool_allowlist: Option<Vec<String>>,
 }
 
 /// A duplex byte transport. Lets tests and future WebSockets plug in.
@@ -120,20 +127,10 @@ impl UnixTransport {
 
 impl Transport for UnixTransport {
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        #[cfg(unix)]
-        {
-            let socket = self.0.try_clone().ok()?;
-            Some(Arc::new(move || {
-                let _ = socket.shutdown(std::net::Shutdown::Both);
-            }))
-        }
-        #[cfg(windows)]
-        {
-            let pipe = self.0.try_clone().ok()?;
-            Some(Arc::new(move || {
-                let _ = pipe.shutdown(std::net::Shutdown::Both);
-            }))
-        }
+        let stream = self.0.try_clone().ok()?;
+        Some(Arc::new(move || {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }))
     }
 
     fn split(self: Box<Self>) -> Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {
@@ -416,6 +413,7 @@ impl JcodeClient {
             socket_path: None,
             client_name: options.client_name.clone(),
             supports_user_response: options.supports_user_response,
+            supports_inline_html: options.supports_inline_html,
             request_timeout: options.request_timeout,
             ensure_runtime: false,
         };
@@ -465,6 +463,7 @@ impl JcodeClient {
         let connect = ConnectOptions {
             socket_path: Some(instance.socket_path.clone()),
             supports_user_response: false,
+            supports_inline_html: false,
             client_name: options.client_name.clone(),
             request_timeout: options.request_timeout,
             ensure_runtime: false,
@@ -547,7 +546,9 @@ impl JcodeClient {
                 min_version: API_VERSION_MAJOR,
                 max_version: API_VERSION_MAJOR,
                 client: options.client_name.clone(),
+                supports_tool_output_delta: true,
                 supports_user_response: options.supports_user_response,
+                supports_inline_html: options.supports_inline_html,
             },
             hello_timeout,
         )?;
@@ -804,10 +805,20 @@ impl JcodeClient {
         &self,
         options: CreateSessionOptions,
     ) -> Result<SessionInfo> {
+        if (options.read_only || options.tool_allowlist.is_some())
+            && !self.supports("session_tool_policy")
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "Harness does not support session_tool_policy",
+            ));
+        }
         match self
             .request_ok(ApiRequest::CreateSession {
                 working_dir: options.working_dir,
                 system_prompt: options.system_prompt,
+                tool_allowlist: options.tool_allowlist,
+                read_only: options.read_only,
             })?
             .event
         {
@@ -872,7 +883,7 @@ impl JcodeClient {
         })
     }
 
-    /// Send a user message.
+    /// Send a user message with optional images or videos (see [`RunOptions::images`]).
     ///
     /// The harness does not reply to `send_message` at the request level: it
     /// acknowledges by emitting `message_accepted` once the agent has the
@@ -940,7 +951,7 @@ impl JcodeClient {
         self.soft_interrupt_with_images(session_id, content, Vec::new(), urgent)
     }
 
-    /// Inject text and image attachments at the next safe point without cancelling.
+    /// Inject text and image or video attachments at the next safe point without cancelling.
     pub fn soft_interrupt_with_images(
         &self,
         session_id: &str,
@@ -1326,62 +1337,6 @@ impl JcodeClient {
         }
     }
 
-    /// Configure the tools available to a session before starting a turn.
-    ///
-    /// Custom tool invocations arrive as [`ApiEvent::ToolCall`] on [`Self::events`].
-    /// Subscribe before sending a message and answer each invocation with
-    /// [`Self::submit_tool_result`]. The SDK does not execute custom tools itself.
-    pub fn configure_tools(&self, session_id: &str, tools: ToolConfiguration) -> Result<()> {
-        match self
-            .request_ok(ApiRequest::ConfigureTools {
-                session_id: session_id.to_string(),
-                tools,
-            })?
-            .event
-        {
-            ApiEvent::Ok => Ok(()),
-            other => Err(unexpected("ok", &other)),
-        }
-    }
-
-    /// List the effective tool definitions available to a session.
-    pub fn list_tools(&self, session_id: &str) -> Result<Vec<SessionToolDefinition>> {
-        match self
-            .request_ok(ApiRequest::ListTools {
-                session_id: session_id.to_string(),
-            })?
-            .event
-        {
-            ApiEvent::Tools { tools, .. } => Ok(tools),
-            other => Err(unexpected("tools", &other)),
-        }
-    }
-
-    /// Complete a custom [`ApiEvent::ToolCall`] using its session and call ids.
-    ///
-    /// Pass textual output (serialize structured results as JSON) and `None`
-    /// for success, or `Some(message)` to report a tool execution failure.
-    pub fn submit_tool_result(
-        &self,
-        session_id: &str,
-        call_id: &str,
-        output: &str,
-        error: Option<String>,
-    ) -> Result<()> {
-        match self
-            .request_ok(ApiRequest::ToolResult {
-                session_id: session_id.to_string(),
-                call_id: call_id.to_string(),
-                output: output.to_string(),
-                error,
-            })?
-            .event
-        {
-            ApiEvent::Ok => Ok(()),
-            other => Err(unexpected("ok", &other)),
-        }
-    }
-
     /// Switch the session to a different model. `model` is an id from
     /// `list_models`.
     pub fn set_model(&self, session_id: &str, model: &str) -> Result<()> {
@@ -1589,11 +1544,12 @@ impl JcodeClient {
         self.send_message(
             session_id,
             content,
-            options.images.clone(),
+            options.images,
             Some(Duration::from_secs(10)),
         )?;
         let mut result = TurnResult::default();
         let mut text_stream = TextCollector::default();
+        let mut tool_output = HashMap::<String, String>::new();
         while let Some(event) = stream.next() {
             if let Some(on_event) = &options.on_event {
                 on_event(&event);
@@ -1615,6 +1571,9 @@ impl JcodeClient {
                     }
                 }
                 ApiEvent::ReasoningDelta { text, .. } => result.reasoning.push_str(&text),
+                ApiEvent::ToolOutputDelta { call_id, delta, .. } => {
+                    tool_output.entry(call_id).or_default().push_str(&delta);
+                }
                 ApiEvent::ToolDone {
                     call_id,
                     name,
@@ -1622,9 +1581,12 @@ impl JcodeClient {
                     error,
                     ..
                 } => result.tool_calls.push(ToolCall {
+                    output: match tool_output.remove(&call_id) {
+                        Some(prefix) => prefix + &output,
+                        None => output,
+                    },
                     call_id,
                     name,
-                    output,
                     error,
                 }),
                 ApiEvent::TokenUsage {
@@ -1671,6 +1633,7 @@ impl JcodeClient {
     }
 }
 
+mod session_tools;
 mod types;
 pub use types::*;
 
@@ -1734,10 +1697,12 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | TextDone { session_id, .. }
         | TextReplace { session_id, .. }
         | ReasoningDelta { session_id, .. }
+        | McpReady { session_id, .. }
         | ReasoningDone { session_id, .. }
         | ToolStart { session_id, .. }
         | ToolInputDelta { session_id, .. }
         | ToolExec { session_id, .. }
+        | ToolOutputDelta { session_id, .. }
         | ToolDone { session_id, .. }
         | ToolCall { session_id, .. }
         | Tools { session_id, .. }

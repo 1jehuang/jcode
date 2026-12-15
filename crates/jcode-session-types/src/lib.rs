@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
 use chrono::{DateTime, Utc};
 use jcode_message_types::{ContentBlock, Message, Role, SharedContent, ToolCall};
 use serde::{Deserialize, Serialize};

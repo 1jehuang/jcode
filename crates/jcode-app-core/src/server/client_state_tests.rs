@@ -21,7 +21,7 @@ struct MockProvider(Option<&'static str>);
 async fn resume_todos_arrive_before_backpressured_large_history() {
     let _env = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     let session_id = "session_early_todo_backpressure";
     let item: crate::todo::TodoItem = serde_json::from_value(serde_json::json!({
@@ -204,7 +204,7 @@ fn model_prefetch_hydrates_capabilities_with_existing_model_names() {
         .expect("test runtime")
         .block_on(async {
             let temp_home = tempfile::TempDir::new().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", temp_home.path());
             let provider: Arc<dyn Provider> = Arc::new(CapabilityRefreshProvider {
                 refreshed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -475,7 +475,7 @@ async fn session_activity_snapshot_uses_fallback_when_no_live_connection_is_mark
 async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     let session_id = "session_identity_busy_history";
     let provider: Arc<dyn Provider> = Arc::new(MockProvider(None));
@@ -571,7 +571,7 @@ async fn handle_get_history_falls_back_to_persisted_snapshot_when_agent_is_busy(
 async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_fresh_busy_history";
@@ -741,7 +741,7 @@ async fn assert_history_service_tier_and_pdf_capability(
 ) {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_busy_history_fallback";
@@ -984,8 +984,8 @@ struct ReloadHistoryEnvGuard {
 
 impl ReloadHistoryEnvGuard {
     fn new(home: &std::path::Path, runtime: &std::path::Path) -> Self {
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home);
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime);
         Self {

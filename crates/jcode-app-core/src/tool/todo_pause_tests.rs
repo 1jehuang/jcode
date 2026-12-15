@@ -39,9 +39,86 @@ fn item(extra: Value) -> Value {
 }
 
 #[tokio::test]
+async fn completion_requires_review_and_only_promotes_in_scope_directions() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let tool = TodoTool::new();
+    tool.execute(json!({"add":[item(json!({}))]}), context())
+        .await
+        .unwrap();
+    let completion = json!({"update":[{"name":"Deploy", "status":"completed"}]});
+    assert!(
+        tool.execute(completion.clone(), context())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("future_work")
+    );
+    for invalid in [
+        json!(null),
+        json!([{"name":"x", "relevance":"high"}]),
+        json!([{"name":"   ","relevance":"necessary"}]),
+        json!([{"name":"Test","relevance":"requested"},{"name":" test ","relevance":"optional"}]),
+    ] {
+        let mut input = completion.clone();
+        input["future_work"] = invalid;
+        assert!(tool.execute(input, context()).await.is_err());
+    }
+    assert_eq!(load_todos(SESSION).unwrap()[0].status, "pending");
+    let mut input = completion;
+    input["future_work"] = json!([
+        {"name":"Check readback", "relevance":"requested"},
+        {"name":"Verify handoff", "relevance":"necessary"},
+        {"name":"Compare alternatives", "relevance":"related"},
+        {"name":"Polish charts", "relevance":"optional"}
+    ]);
+    let output = tool.execute(input, context()).await.unwrap();
+    assert!(output.output.contains("Continue now"));
+    let todos = load_todos(SESSION).unwrap();
+    assert_eq!(todos.len(), 3);
+    assert!(
+        todos[1..]
+            .iter()
+            .all(|t| t.status == "pending" && t.stage == Some(2))
+    );
+    let mut policy = crate::todo::FollowUpPolicy::new(true);
+    let mut snapshot = crate::todo::TodoSnapshot {
+        todos,
+        plan: load_plan(SESSION).unwrap(),
+        ..Default::default()
+    };
+    let poke = policy.decide_after_turn(&snapshot, true).follow_up.unwrap();
+    assert_eq!(poke.kind, crate::todo::FollowUpKind::IncompleteTodos);
+    assert!(poke.message.contains("Check readback") && poke.message.contains("Verify handoff"));
+    assert!(!poke.message.contains("Polish charts"));
+    tool.execute(
+        json!({"update":[{"name":"Check readback", "status":"completed"}]}),
+        context(),
+    )
+    .await
+    .unwrap();
+    tool.execute(json!({"update":[{"name":"Verify handoff", "status":"completed"}],
+        "plan":{"title":"Release"},"future_work":[{"name":"CHECK  readback", "relevance":"necessary"}]}), context()).await.unwrap();
+    snapshot.todos = load_todos(SESSION).unwrap();
+    snapshot.plan = load_plan(SESSION).unwrap();
+    assert_eq!(snapshot.todos.len(), 3);
+    assert_eq!(snapshot.plan.future_work.len(), 4);
+    assert!(
+        policy
+            .decide_after_turn(&snapshot, true)
+            .follow_up
+            .is_none()
+    );
+    tool.execute(json!({"phases":[]}), context()).await.unwrap();
+    assert!(load_plan(SESSION).unwrap().future_work.is_empty());
+}
+
+#[tokio::test]
 async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -83,7 +160,7 @@ async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
     .await
     .unwrap();
     tool.execute(
-        json!({"update":[{"id":"a", "status":"completed"}]}),
+        json!({"update":[{"id":"a", "status":"completed"}], "future_work": []}),
         context(),
     )
     .await
@@ -94,7 +171,7 @@ async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
 #[tokio::test]
 async fn cancel_archives_original_only_after_all_edits_and_dependencies_validate() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -180,7 +257,7 @@ fn waiting_on_accepts_object_or_list_and_keeps_the_reason_with_its_ids() {
 #[tokio::test]
 async fn removed_item_blockers_are_rejected_with_the_replacement() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -215,7 +292,7 @@ async fn removed_item_blockers_are_rejected_with_the_replacement() {
 #[tokio::test]
 async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();
@@ -265,7 +342,7 @@ async fn goal_cannot_complete_is_recorded_reported_and_cleared_by_empty_string()
 #[tokio::test]
 async fn resuming_or_adding_work_in_goal_clears_stale_cannot_complete() {
     let _lock = crate::storage::lock_test_env();
-    let _home = HomeGuard(std::env::var_os("JCODE_HOME"));
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
     let dir = tempfile::tempdir().unwrap();
     crate::env::set_var("JCODE_HOME", dir.path());
     let tool = TodoTool::new();

@@ -144,6 +144,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/refactor", "Run a safe refactor loop"),
     RegisteredCommand::public("/compact", "Compact context"),
     RegisteredCommand::public("/fix", "Recover when the model cannot continue"),
+    RegisteredCommand::public(
+        "/jarvis",
+        "Enable spoken replies for this session (on/off/status)",
+    ),
     RegisteredCommand::public("/voice", "Voice input: speak, then send (Ctrl+Space)"),
     RegisteredCommand::public("/dictate", "Run configured external dictation command"),
     RegisteredCommand::public("/dictation", "Alias for /dictate"),
@@ -155,6 +159,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::public("/goals", "Legacy alias for /initiatives"),
     RegisteredCommand::public("/swarm", "Toggle swarm feature"),
+    RegisteredCommand::public("/loop", "Repeat current task for <hours> | status | stop"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
     RegisteredCommand::public("/context", "Show the full session context snapshot"),
     RegisteredCommand::public(
@@ -842,9 +847,11 @@ impl App {
         }
 
         if prefix.starts_with("/effort ") {
-            let efforts = [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
-            ];
+            let efforts = if self.is_remote {
+                self.remote_available_efforts()
+            } else {
+                self.provider.available_efforts()
+            };
             return self.rank_suggestions(
                 input,
                 efforts
@@ -982,19 +989,28 @@ impl App {
                 "/account openai effort".into(),
                 "Set OpenAI reasoning effort preference",
             ));
-            if let Ok(accounts) = crate::auth::claude::list_accounts() {
-                for account in accounts {
+            let accounts =
+                super::auth::account_targets(self.is_remote || crate::tui::is_ssh_remote());
+            let tags: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    (
+                        account.provider,
+                        crate::auth::account_store::masked_account_name(account.email.as_deref()),
+                    )
+                })
+                .collect();
+            for (provider, tag) in &tags {
+                if tag.contains('@')
+                    && tags
+                        .iter()
+                        .filter(|(p, t)| p == provider && t == tag)
+                        .count()
+                        == 1
+                {
                     suggestions.push((
-                        format!("/account claude switch {}", account.label),
-                        "Switch to this Claude account",
-                    ));
-                }
-            }
-            if let Ok(accounts) = crate::auth::codex::list_accounts() {
-                for account in accounts {
-                    suggestions.push((
-                        format!("/account openai switch {}", account.label),
-                        "Switch to this OpenAI account",
+                        format!("/account {provider} switch {tag}"),
+                        "Switch to this saved account",
                     ));
                 }
             }
@@ -1423,35 +1439,6 @@ impl App {
         self.command_suggestion_selected = 0;
         self.sync_model_picker_preview_from_input();
         true
-    }
-
-    /// Whether to show the dedicated first-run onboarding welcome screen
-    /// (gray telemetry header, prominent donut, welcome text, login prompt).
-    ///
-    /// This is true exactly when the empty screen is showing onboarding
-    /// suggestion prompts (brand-new install / unauthenticated / new user) so
-    /// the welcome layout and the suggestions stay in sync.
-    pub fn onboarding_welcome_active(&self) -> bool {
-        if crate::tui::is_ssh_remote() {
-            return false;
-        }
-        // While the guided onboarding flow is driving the pre-suggestion phases
-        // (model select / continue prompt), keep the welcome screen up even
-        // though the server may have pushed scaffolding messages. The flow
-        // renders its own body via `onboarding_welcome_kind()`.
-        if self.onboarding_flow_drives_welcome() {
-            return true;
-        }
-        // Once the guided phases are done, onboarding lands on the regular
-        // new-session screen. The only remaining welcome body is the
-        // unauthenticated "log in" hint. The preview mimics an empty session,
-        // so it ignores the real transcript here.
-        if (!self.display_messages.is_empty() || self.is_processing)
-            && !self.onboarding_preview_mode
-        {
-            return false;
-        }
-        !self.suggestion_prompts().is_empty()
     }
 
     /// Get suggestion prompts for new users on the initial empty screen.

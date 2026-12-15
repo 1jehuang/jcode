@@ -204,8 +204,8 @@ mod pinned_todo_projection_tests {
     use super::*;
 
     fn run_isolated(test: &str, pin_todos: bool) -> bool {
-        if std::env::var_os("JCODE_PINNED_PROJECTION_CHILD").is_some() {
-            assert_eq!(std::env::var("JCODE_TEST_SESSION").as_deref(), Ok("1"));
+        if jcode_env::var_os("JCODE_PINNED_PROJECTION_CHILD").is_some() {
+            assert_eq!(jcode_env::var("JCODE_TEST_SESSION").as_deref(), Ok("1"));
             assert_eq!(crate::config::config().display.pin_todos, pin_todos);
             return false;
         }
@@ -224,7 +224,7 @@ mod pinned_todo_projection_tests {
         )
         .unwrap();
         let module = module_path!().split_once("::").unwrap().1;
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = jcode_env::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 &format!("{module}::{test}"),

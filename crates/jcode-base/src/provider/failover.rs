@@ -55,6 +55,11 @@ impl MultiProvider {
     }
 
     pub(super) fn classify_failover_error(err: &anyhow::Error) -> FailoverDecision {
+        // Preserve the top-level provider classification, except that a stop
+        // anywhere in its source chain precludes a fresh request or reset.
+        if jcode_provider_core::recovery::turn_stop(&format!("{err:#}")).is_some() {
+            return FailoverDecision::None;
+        }
         jcode_provider_core::classify_failover_error_message(&err.to_string())
     }
 

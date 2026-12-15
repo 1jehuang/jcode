@@ -215,7 +215,7 @@ pub(crate) fn push_ordered_stage_lines(
         let titles = lane_titles_spans(&items, room.saturating_sub(note_budget));
         let titles_width = width_of(&titles);
         row.extend(titles);
-        if note_budget >= 8 {
+        if note_budget >= 8 || (note_width > 0 && note_budget >= note_width + 2) {
             let space = room.saturating_sub(titles_width).min(note_budget);
             let mut note_line = vec![Span::raw("  ")];
             note_line.extend(note);

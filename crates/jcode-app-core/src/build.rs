@@ -28,5 +28,5 @@ pub use jcode_build_support::{
 };
 pub use jcode_build_support::{
     LinuxReleaseStatus, dispatch_linux_prerelease, linux_prerelease_candidate,
-    linux_release_status_path, read_linux_release_status,
+    linux_release_status_path, read_linux_release_status, read_linux_release_status_from,
 };

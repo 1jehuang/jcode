@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::Result;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::{
@@ -920,6 +921,7 @@ mod tests {
                 openai_reset_credits: None,
                 anthropic_limit_reset: None,
                 error: None,
+                oauth_source_key: None,
                 last_used_unix_secs: None,
             }],
             false,

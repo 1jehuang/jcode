@@ -131,6 +131,34 @@ pub fn account_known_exhausted(provider: super::MultiAccountProviderKind, label:
     }
 }
 
+/// Only on the request path: before refusing a cached Claude account, check
+/// whether another process (e.g. Desktop polling) already observed recovery.
+/// Never probe the network or hold the cache lock across disk I/O.
+pub(crate) fn request_account_exhausted(
+    provider: super::MultiAccountProviderKind,
+    label: &str,
+) -> bool {
+    if !account_known_exhausted(provider, label) {
+        return false;
+    }
+    if provider != super::MultiAccountProviderKind::Anthropic
+        || super::remote_accounts::cached(provider, label).is_some()
+    {
+        return true;
+    }
+    let key = format!("label:{}", label.trim());
+    if let Some(shared) = super::disk_cache::fresh(&key)
+        && shared.last_error.is_none()
+        && let Ok(mut cache) = anthropic_usage_cache().lock()
+        && let Some(current) = cache.get_mut(&key)
+        && shared.last_success_at > current.last_success_at
+    {
+        *current = shared;
+        return anthropic_known_exhausted(current);
+    }
+    true
+}
+
 fn reset_in_future(reset: Option<&str>) -> bool {
     reset
         .and_then(|reset| chrono::DateTime::parse_from_rfc3339(reset).ok())
@@ -186,7 +214,7 @@ mod account_snapshot_tests {
                 }
             }
         }
-        let _restore = Restore(std::env::var_os("JCODE_HOME"));
+        let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
         crate::env::set_var("JCODE_HOME", dir.path());
         for (label, reset) in [
             ("hydrate-future", "2999-01-01T00:00:00Z"),
@@ -749,6 +777,7 @@ pub(super) fn provider_report_from_usage_data(
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }
 }
@@ -874,6 +903,7 @@ pub(super) fn provider_report_from_openai_usage_data(
         openai_reset_credits: data.openai_reset_credits.clone(),
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }
 }
@@ -886,6 +916,8 @@ pub(super) fn openai_snapshot_from_usage(
     let five_hour_ratio = usage.five_hour.as_ref().map(|window| window.usage_ratio);
     let seven_day_ratio = usage.seven_day.as_ref().map(|window| window.usage_ratio);
     let exhausted = usage.exhausted();
+    let five_hour_resets_at = usage.five_hour.as_ref().and_then(|w| w.resets_at.clone());
+    let seven_day_resets_at = usage.seven_day.as_ref().and_then(|w| w.resets_at.clone());
 
     AccountUsageSnapshot {
         additional_windows: usage
@@ -911,16 +943,11 @@ pub(super) fn openai_snapshot_from_usage(
             .as_ref()
             .map(|window| window.name.trim_end_matches(" window").to_string()),
         seven_day_ratio,
-        resets_at: usage
-            .five_hour
-            .as_ref()
-            .and_then(|window| window.resets_at.clone())
-            .or_else(|| {
-                usage
-                    .seven_day
-                    .as_ref()
-                    .and_then(|window| window.resets_at.clone())
-            }),
+        resets_at: five_hour_resets_at
+            .clone()
+            .or_else(|| seven_day_resets_at.clone()),
+        five_hour_resets_at,
+        seven_day_resets_at,
         error: usage.last_error.clone(),
     }
 }
@@ -990,6 +1017,8 @@ pub(super) fn anthropic_snapshot_from_usage(
         five_hour_ratio,
         secondary_label: Some("7d".to_string()),
         seven_day_ratio,
+        five_hour_resets_at: five_hour_ratio.and(usage.five_hour_resets_at.clone()),
+        seven_day_resets_at: seven_day_ratio.and(usage.seven_day_resets_at.clone()),
         resets_at: five_hour_ratio
             .and(usage.five_hour_resets_at.clone())
             .or_else(|| seven_day_ratio.and(usage.seven_day_resets_at.clone())),
@@ -1040,13 +1069,19 @@ mod stale_account_snapshot_tests {
         .map(|name| super::super::UsageLimit {
             name: name.into(),
             usage_percent: 32.0,
-            resets_at: None,
+            resets_at: match name {
+                "5-hour" => Some("2099-01-01T01:00:00Z".into()),
+                "7-day" => Some("2099-01-04T02:00:00Z".into()),
+                _ => None,
+            },
         })
         .collect::<Vec<_>>();
         let usage = classify_openai_limits(&limits);
         assert_eq!(usage.additional_windows.len(), 2);
         let snapshot = openai_snapshot_from_usage("future".into(), None, &usage);
         assert_eq!(snapshot.additional_windows.len(), 3);
+        assert_eq!(snapshot.five_hour_resets_at, limits[0].resets_at);
+        assert_eq!(snapshot.seven_day_resets_at, limits[1].resets_at);
         assert_eq!(snapshot.additional_windows[0].label, "Codex Spark");
         assert_eq!(snapshot.additional_windows[1].label, "Future monthly");
         assert_eq!(snapshot.additional_windows[2].label, "Future daily");

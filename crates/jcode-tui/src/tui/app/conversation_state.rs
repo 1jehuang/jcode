@@ -428,6 +428,15 @@ impl App {
     }
 
     pub(crate) fn set_remote_startup_phase(&mut self, phase: super::RemoteStartupPhase) {
+        // Serverless launches show one steady phase until connected, then a
+        // single "connected in Xs" line, instead of a run of state changes.
+        let phase = if super::remote::serverless_quiet_startup_active()
+            && !matches!(phase, super::RemoteStartupPhase::WaitingForReload)
+        {
+            super::RemoteStartupPhase::Connecting
+        } else {
+            phase
+        };
         let changed = self.remote_startup_phase.as_ref() != Some(&phase);
         self.remote_startup_phase = Some(phase);
         if changed || self.remote_startup_phase_started.is_none() {
@@ -677,7 +686,7 @@ impl App {
                 // Still-executing tools will deliver their own result; a
                 // placeholder here becomes a duplicate tool_result that
                 // Anthropic rejects. See `jcode_app_core::tool::inflight`.
-                if crate::tool::inflight::is_tool_in_flight(&id) {
+                if crate::tool::inflight::is_tool_in_flight(&self.session.id, &id) {
                     crate::logging::info(&format!(
                         "Skipping missing tool-output repair for {id}: tool is still executing"
                     ));

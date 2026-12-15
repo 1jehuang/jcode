@@ -1,5 +1,60 @@
 use super::*;
 
+#[test]
+fn legacy_turn_context_never_grants_automatic_account_rotation() {
+    let context: TurnContext = serde_json::from_value(serde_json::json!({
+        "route":{"model":"gpt-future","api_method":"openai-oauth@work"}
+    }))
+    .unwrap();
+    assert!(!context.allow_account_failover);
+    assert_eq!(context.reasoning_effort, None);
+}
+
+#[test]
+fn oauth_metadata_roundtrips_through_gateway_without_persistence() {
+    let metadata = serde_json::json!({"anthropic#2": {
+        "provider":"anthropic", "refresh_token":"private-refresh",
+        "expires_at_unix_ms":123456, "account_id":null, "id_token":null
+    }});
+    let request = serde_json::json!({
+        "account_token":"account", "credentials":{"anthropic#2":"access"},
+        "routing":{"version":1,"failover_enabled":true,"routes":[]},
+        "oauth_credentials":metadata,
+    });
+    let request: AuthExchangeRequest = serde_json::from_value(request).unwrap();
+    let forwarded: serde_json::Value =
+        serde_json::from_str(&request.vault_import_payload().unwrap()).unwrap();
+    assert_eq!(forwarded["oauth_credentials"], metadata);
+    assert_eq!(forwarded["credentials"]["anthropic#2"], "access");
+    let mut unbound = request.clone();
+    unbound.routing = None;
+    assert!(unbound.vault_import_payload().is_err());
+    let legacy: AuthExchangeRequest = serde_json::from_value(
+        serde_json::json!({"account_token":"account", "credentials":{"openai":"api-key"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&legacy.vault_import_payload().unwrap()).unwrap(),
+        serde_json::json!({"openai":"api-key"})
+    );
+}
+
+#[test]
+fn client_version_is_a_bounded_ascii_token() {
+    let limit = "a".repeat(64);
+    assert_eq!(client_version(&limit), Some(limit.as_str()));
+    for invalid in ["", "1 2", "1\t2", "1/2", "版", &"a".repeat(65)] {
+        assert_eq!(client_version(invalid), None);
+    }
+}
+
+#[test]
+fn os_allowlist_rejects_unrecognized_or_oversized_values() {
+    for invalid in ["", "linux/amd64", "linux\x1b", "Línux", &"a".repeat(128)] {
+        assert_eq!(client_os(invalid), None);
+    }
+}
+
 async fn http_call(
     addr: SocketAddr,
     method: &str,
@@ -7,8 +62,26 @@ async fn http_call(
     grant: Option<&str>,
     body: &str,
 ) -> String {
+    http_call_with_client_headers(addr, method, path, grant, body, None, None).await
+}
+
+async fn http_call_with_client_headers(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    grant: Option<&str>,
+    body: &str,
+    version: Option<&str>,
+    os: Option<&str>,
+) -> String {
     let mut sock = TcpStream::connect(addr).await.unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+    if let Some(os) = os {
+        req.push_str(&format!("X-Jcode-Client-OS: {os}\r\n"));
+    }
+    if let Some(v) = version {
+        req.push_str(&format!("X-Jcode-Client-Version: {v}\r\n"));
+    }
     if let Some(g) = grant {
         req.push_str(&format!("{GRANT_HEADER}: {g}\r\n"));
     }
@@ -67,6 +140,36 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
 
     let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
     let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
+
+    let invite = "/v1/feedback/invite/s1";
+    assert!(
+        http_call(gw.addr(), "POST", invite, None, "")
+            .await
+            .contains("401 Unauthorized")
+    );
+    assert!(
+        http_call(gw.addr(), "POST", invite, Some(grant_a.expose()), "")
+            .await
+            .ends_with("false")
+    );
+
+    // A transcript upload must not be able to forge a gateway checkpoint.
+    for id in ["s1.checkpoint", "s1%2echeckpoint"] {
+        let forged = http_call(
+            gw.addr(),
+            "PUT",
+            &format!("/v1/sessions/{id}"),
+            Some(grant_a.expose()),
+            "{}",
+        )
+        .await;
+        assert!(forged.contains("400 Bad Request"));
+    }
+    assert!(
+        !dir.path()
+            .join("tenants/tenant-a/sessions/s1.checkpoint.json")
+            .exists()
+    );
 
     let put_a = http_call(
         gw.addr(),
@@ -221,6 +324,9 @@ async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_l
     );
 
     // 4. Verify persisted transcripts in TenantStore are strictly isolated.
+    let public = http_call(gw.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(public.contains("200 OK") && public.contains("session_usage"));
+    assert!(!public.contains("last_prompt") && !public.contains("hello from"));
     let saved_a = http_call(
         gw.addr(),
         "GET",
@@ -255,6 +361,17 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     let exec: TurnExecutor = Arc::new(|_ctx, _sid, _req| {
         Box::pin(async {
             Ok(TurnResult {
+                usage: Some(TurnUsage {
+                    execution_env: Some("private-station".into()),
+                    execution_env_local: Some(false),
+                    model: "measured-model".into(),
+                    tokens: Some(25),
+                    input_tokens: Some(23),
+                    output_tokens: Some(2),
+                    api_cost_usd: Some(0.125),
+                }),
+                served_account: None,
+                context: None,
                 response: "ok".to_string(),
             })
         })
@@ -265,6 +382,7 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         "http://127.0.0.1:8787".to_string(),
         signer.clone(),
         GatewayHandlers {
+            turn_admission: None,
             turn_executor: Some(exec),
             worker_attach: None,
             account_verifier: None,
@@ -322,12 +440,14 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
         r#"{"prompt":"1"}"#,
     )
     .await;
-    let r2 = http_call(
+    let r2 = http_call_with_client_headers(
         gw.addr(),
         "POST",
         "/v1/sessions/s1/turn",
         Some(grant.expose()),
-        r#"{"prompt":"2"}"#,
+        r#"{"prompt":"2","plan_title":"A plan","runtime_version":"impersonated"}"#,
+        Some("v1.2.3-dev+abc"),
+        Some("WiNdOwS"),
     )
     .await;
     let r3 = http_call(
@@ -339,8 +459,48 @@ async fn gateway_enforces_admin_token_body_limit_and_rate_limit() {
     )
     .await;
     assert!(r1.contains("200 OK"), "{r1}");
+    assert!(!r1.contains("private-station"));
+    assert!(!r1.contains("execution_env_local"));
     assert!(r2.contains("200 OK"), "{r2}");
     assert!(r3.contains("429 Too Many Requests"), "{r3}");
+
+    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+    sock.write_all(ok_req.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    sock.read_to_string(&mut response).await.unwrap();
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    let status: GatewayStatusSnapshot = serde_json::from_str(body).unwrap();
+    assert_eq!(status.version, metrics::deployment_revision());
+    assert_eq!(
+        status.runtime_semver.as_deref(),
+        Some(jcode_build_meta::semver())
+    );
+    let last_error = status.session_usage[0].last_error.clone().unwrap();
+    assert_eq!(last_error.message, "429: tenant rate limit exceeded");
+    assert!(last_error.at_unix_s > 0);
+    assert_eq!(
+        status.session_usage,
+        vec![SessionUsageSnapshot {
+            prompt_count: Some(2),
+            last_error: Some(last_error),
+            execution_env: Some("private-station".into()),
+            execution_env_local: Some(false),
+            last_prompt: Some("2".into()),
+            stable_version_at_use: None,
+            runtime_version: Some(jcode_build_meta::semver().to_owned()),
+            plan_title: Some("A plan".into()),
+            client_os: Some("windows".into()),
+            client_version: Some("v1.2.3-dev+abc".into()),
+            tenant_id: "rate-tenant".into(),
+            session_id: "s1".into(),
+            provider: Some("anthropic".into()),
+            model: Some("measured-model".into()),
+            tokens: Some(50),
+            input_tokens: Some(46),
+            output_tokens: Some(4),
+            api_cost_usd: Some(0.25),
+        }]
+    );
 }
 
 #[tokio::test]
@@ -403,6 +563,8 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
         Box::pin(async move {
             if tok == "jcode-acct-alice" {
                 TenantId::remote("user-alice")
+            } else if tok == "local-fixture" {
+                Ok(TenantId::Local)
             } else {
                 anyhow::bail!("unknown account token")
             }
@@ -434,6 +596,12 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     .await;
     assert!(bad.contains("401 Unauthorized"), "{bad}");
 
+    let local = http_call(gw.addr(), "POST", "/v1/auth/exchange", None,
+        r#"{"account_token":"local-fixture","provider":"anthropic","account_email":"test@example.org"}"#).await;
+    assert!(local.starts_with("HTTP/1.1 401"));
+    assert!(!dir.path().join("account.json").exists());
+    assert!(!dir.path().join("tenants/local").exists());
+
     // Valid Jcode account token exchanges for a grant AND imports Alice's BYOK key into AuthProxy.
     let exch = http_call(
         gw.addr(),
@@ -448,6 +616,72 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
     let grant = parsed["grant"].as_str().unwrap();
     assert_eq!(parsed["imported_providers"], 1);
+
+    // The optional manifest must survive the authenticated gateway-to-proxy
+    // exchange, not merely deserialize successfully at either end.
+    let policy_exchange = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        &serde_json::json!({
+            "account_token":"jcode-acct-alice","provider":"anthropic",
+            "credentials":{"anthropic":"ALICE_BYOK_KEY"},
+            "routing":{"version":1,"failover_enabled":false,"routes":[{
+                "slot":"anthropic","account_key":"anthropic-api","provider":"anthropic",
+                "priority":2,"auto_switch":false
+            }]}
+        })
+        .to_string(),
+    )
+    .await;
+    assert!(policy_exchange.contains("200 OK"), "{policy_exchange}");
+    let policy = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert!(policy.contains("200 OK"), "{policy}");
+    assert!(!policy.contains("ALICE_BYOK_KEY"));
+    let policy: serde_json::Value =
+        serde_json::from_str(policy.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        policy["routing"]["routes"][0]["account_key"],
+        "anthropic-api"
+    );
+    assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
+    assert_eq!(policy["routing"]["failover_enabled"], false);
+
+    let empty = http_call(
+        gw.addr(), "POST", "/v1/auth/exchange", None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{},"routing":{"version":1,"failover_enabled":true,"routes":[]}}"#,
+    ).await;
+    assert!(empty.starts_with("HTTP/1.1 400 Bad Request"));
+    let renewal = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{}}"#,
+    )
+    .await;
+    assert!(renewal.starts_with("HTTP/1.1 200 OK"));
+    let unchanged = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(unchanged.split_once("\r\n\r\n").unwrap().1)
+            .unwrap(),
+        policy
+    );
+
+    // Legacy clients defaulted to Anthropic even with only Gemini slots.
+    // Reject during bootstrap without replacing Alice's working vault.
+    let unsupported = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{"gemini":"secret-a","gemini#2":"secret-b"}}"#,
+    )
+    .await;
+    assert!(unsupported.contains("400 Bad Request"), "{unsupported}");
+    assert!(unsupported.contains("--no-serverless"));
+    assert!(!unsupported.contains("secret-"));
 
     // Alice immediately executes a turn using her imported BYOK credential!
     let turn = http_call(
@@ -480,14 +714,17 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     )
     .unwrap();
     let cp = TurnCheckpoint {
+        context: None,
         tenant_id: tenant.as_key().to_string(),
         session_id: "s-interrupted".to_string(),
         prompt: "finish refactor".to_string(),
         provider: "anthropic".to_string(),
         in_flight: true,
+        pending_turn_id: Some("original-turn".into()),
+        pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
     };
-    ctx.store
+    ctx.store()
         .write_scoped(
             "sessions/s-interrupted.checkpoint.json",
             &serde_json::to_vec(&cp).unwrap(),
@@ -498,6 +735,9 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     let exec: TurnExecutor = Arc::new(|_ctx, sid, req| {
         Box::pin(async move {
             Ok(TurnResult {
+                usage: None,
+                served_account: None,
+                context: None,
                 response: format!("resumed:{sid}:{}", req.prompt),
             })
         })
@@ -527,7 +767,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
 
     // Wait briefly for the background boot-resume task to finish.
     for _ in 0..40 {
-        if let Ok(raw) = ctx.store.read_scoped("sessions/s-interrupted.json")
+        if let Ok(raw) = ctx.store().read_scoped("sessions/s-interrupted.json")
             && String::from_utf8_lossy(&raw).contains("resumed:s-interrupted:finish refactor")
         {
             break;
@@ -535,7 +775,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     let saved = String::from_utf8(
-        ctx.store
+        ctx.store()
             .read_scoped("sessions/s-interrupted.json")
             .unwrap(),
     )
@@ -547,7 +787,7 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
 
     // Checkpoint should now be cleared (in_flight == false).
     let cleared: TurnCheckpoint = serde_json::from_slice(
-        &ctx.store
+        &ctx.store()
             .read_scoped("sessions/s-interrupted.checkpoint.json")
             .unwrap(),
     )
@@ -577,5 +817,81 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
     assert!(
         resp.contains("202 Accepted") && resp.contains("triggered reload for v1.2.0"),
         "{resp}"
+    );
+}
+
+#[test]
+fn admin_session_path_rejects_traversal() {
+    let root = std::path::Path::new("/srv");
+    assert_eq!(
+        super::admin_session_path(root, "t-1/session_a_1").unwrap(),
+        root.join("tenants/t-1/sessions/session_a_1.json")
+    );
+    for bad in [
+        "t/../x",
+        "../t/s",
+        "t/s/extra",
+        "t/",
+        "/s",
+        "t/s.json",
+        "t%2F/s",
+    ] {
+        assert!(super::admin_session_path(root, bad).is_none(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn admin_logs_require_token_and_return_recent_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let gw = ServerlessGateway::start_with_handlers(
+        "127.0.0.1:0".parse().unwrap(),
+        dir.path().to_path_buf(),
+        "http://127.0.0.1:8787".to_string(),
+        TenantGrantSigner::new(SecretString::new("logs-key")),
+        GatewayHandlers {
+            admin_token: Some(SecretString::new("logs-admin")),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    oplog::log("admin-logs-test marker sk-secret");
+    let denied = http_call(gw.addr(), "GET", "/v1/admin/logs", None, "").await;
+    assert!(denied.contains("403"), "{denied}");
+    let mut sock = TcpStream::connect(gw.addr()).await.unwrap();
+    let req = format!(
+        "GET /v1/admin/logs?limit=2000 HTTP/1.1\r\nHost: localhost\r\n{ADMIN_TOKEN_HEADER}: logs-admin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+    sock.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = String::new();
+    sock.read_to_string(&mut resp).await.unwrap();
+    assert!(
+        resp.contains("200 OK") && resp.contains("admin-logs-test marker <redacted>"),
+        "{resp}"
+    );
+    assert!(!resp.contains("sk-secret"));
+}
+
+#[test]
+fn admin_transcript_view_falls_back_to_in_flight_checkpoint() {
+    let cp = br#"{"tenant_id":"t","session_id":"s","prompt":"hello","provider":"p","in_flight":true,"updated_at_unix_s":1}"#;
+    let body = super::admin_transcript_view(None, Some(cp.to_vec()), Some(Default::default()))
+        .expect("view");
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["relay_history"][0]["content"][0]["text"], "hello");
+    assert!(v["live_progress"].is_object());
+    assert_eq!(v["turn_started_at"], 1);
+    let abandoned = super::admin_transcript_view(None, Some(cp.to_vec()), None).unwrap();
+    let abandoned: serde_json::Value = serde_json::from_slice(&abandoned).unwrap();
+    assert_eq!(
+        abandoned.get("live_progress"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(super::admin_transcript_view(None, None, None).is_none());
+    let saved = br#"{"turns":[]}"#.to_vec();
+    let done = br#"{"tenant_id":"t","session_id":"s","prompt":"x","provider":"p","in_flight":false,"updated_at_unix_s":1}"#;
+    assert_eq!(
+        super::admin_transcript_view(Some(saved.clone()), Some(done.to_vec()), None),
+        Some(saved)
     );
 }

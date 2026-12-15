@@ -215,13 +215,15 @@ pub(in super::super) fn file_activity_stack_message(
     crate::tui::DisplayMessage::swarm(title, content)
 }
 
-/// If `content` is the model-facing text of a swarm message delivered to this
-/// session (`DM from X: ...`, `#chan from X: ...`, `broadcast from X: ...`),
-/// return a one-row swarm display message for it instead of the raw text.
+/// Recover the display role for a model-facing swarm delivery. Wait receipts
+/// use the background renderer, while agent messages use compact swarm rows.
 pub(in super::super) fn swarm_delivery_display_message(
     content: &str,
 ) -> Option<crate::tui::DisplayMessage> {
     let trimmed = content.trim();
+    if crate::message::hosted_swarm_wait_outcome(trimmed).is_some() {
+        return Some(crate::tui::DisplayMessage::background_task(content));
+    }
     let (title, body) = if trimmed.starts_with("Agent ") {
         // Completion wakes use plain prose rather than the DM wire prefix.
         let notice = parse_completion_notice(trimmed)?;

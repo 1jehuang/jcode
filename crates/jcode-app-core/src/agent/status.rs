@@ -108,6 +108,9 @@ impl Agent {
                     ContentBlock::Image { .. } => {
                         transcript.push_str("[Image]\n");
                     }
+                    ContentBlock::Video { .. } => {
+                        transcript.push_str("[Video]\n");
+                    }
                     ContentBlock::OpenAICompaction { .. } => {
                         transcript.push_str("[OpenAI native compaction]\n");
                     }
@@ -229,6 +232,11 @@ impl Agent {
     }
 
     pub(super) fn provider_key_for_new_session(&self) -> Option<String> {
+        // This is only for newly created sessions. Saved route/account pins
+        // remain untouched and must pass the inference capability guard.
+        if self.provider.name() == "serverless" {
+            return Some("serverless".to_string());
+        }
         if let Some(label) = self.provider.oauth_account_label() {
             let method = if self.provider.name().eq_ignore_ascii_case("openai") {
                 "openai-oauth"
@@ -262,6 +270,9 @@ impl Agent {
     pub(crate) fn restore_session_model_from_session(&mut self) {
         let Some(model) = self.session.model.clone() else {
             self.session.model = Some(self.provider_model());
+            if self.session.route_api_method.is_none() {
+                self.session.capture_route(self.provider.as_ref());
+            }
             return;
         };
         match crate::provider::restore_session_model(
@@ -269,8 +280,10 @@ impl Agent {
             &model,
             self.session.provider_key.as_deref(),
             self.session.route_api_method.as_deref(),
+            self.session.allow_account_failover,
         ) {
             Ok(restore) => {
+                self.session.allow_account_failover = self.provider.automatic_account_failover();
                 if let Some(healed) = restore.healed_route {
                     logging::warn(&format!(
                         "Session {} route healed: '{}' -> '{}' (provider_key {:?} -> {:?})",
@@ -302,7 +315,7 @@ impl Agent {
         {
             self.session.model = Some(self.provider_model());
             self.session.provider_key = Some("openrouter".to_string());
-            self.session.route_api_method = Some("openrouter".to_string());
+            self.session.pin_route("openrouter".to_string());
         }
     }
 

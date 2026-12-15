@@ -1,8 +1,254 @@
 use super::STREAM_KEEPALIVE_PONG_ID;
+use super::{Agent, Role, StreamError, StreamEvent, ToolCall};
+use crate::network_retry::INFERENCE_NO_REPLAY;
 use crate::protocol::ServerEvent;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{self, MissedTickBehavior};
+
+#[derive(Default)]
+pub(super) struct ToolReceipts {
+    native: crate::network_retry::NativeToolRequests,
+    claimed: std::collections::HashSet<String>,
+}
+
+impl ToolReceipts {
+    /// SDK errors are receipts too. They are never permission to run the same
+    /// action locally, even if the provider supplies another start frame.
+    pub(super) fn observe(&mut self, event: &StreamEvent, ended: bool) -> anyhow::Result<()> {
+        match event {
+            StreamEvent::ToolInputDelta(_)
+            | StreamEvent::ToolInputDeltaFor { .. }
+            | StreamEvent::ToolUseEnd
+            | StreamEvent::ToolUseEndFor { .. }
+            | StreamEvent::RetryRollback { .. }
+                if ended =>
+            {
+                anyhow::bail!("{INFERENCE_NO_REPLAY}: draft continued after message completion")
+            }
+            StreamEvent::ToolUseStart { id, .. } => anyhow::ensure!(
+                !ended && !id.trim().is_empty() && !self.claimed.contains(id),
+                "{INFERENCE_NO_REPLAY}: late, empty or previously executed tool ID"
+            ),
+            StreamEvent::NativeToolCall { request_id: id, .. } => anyhow::ensure!(
+                !ended && !id.trim().is_empty() && self.claimed.insert(id.clone()),
+                "{INFERENCE_NO_REPLAY}: late, empty or duplicate native tool call"
+            ),
+            // SessionId and MessageEnd may precede an SDK tool receipt.
+            StreamEvent::ToolResult {
+                tool_use_id: id, ..
+            } => anyhow::ensure!(
+                !id.trim().is_empty() && self.claimed.insert(id.clone()),
+                "{INFERENCE_NO_REPLAY}: empty or duplicate tool receipt"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_attempt(
+        &mut self,
+        provider: &dyn crate::provider::Provider,
+        calls: &mut Vec<ToolCall>,
+        ended: bool,
+        incomplete: bool,
+        stop_reason: Option<&str>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            ended,
+            "{INFERENCE_NO_REPLAY}: stream ended before message completion"
+        );
+        crate::network_retry::validate_tool_call_ids(calls)?;
+        // An agent may relay unmatched display-only tool rows. They are never
+        // instructions for the outer loop or part of its next prompt.
+        if provider.owns_agent_loop() || provider.relays_remote_agent_activity() {
+            calls.clear();
+            return Ok(());
+        }
+        if provider.handles_tools_internally() {
+            calls.retain(|tc| super::JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
+        }
+        if stop_reason.is_some_and(Agent::should_continue_after_stop_reason) {
+            // A truncated batch is a draft, even when some siblings parsed.
+            // The normal bounded continuation resumes without executing it.
+            calls.clear();
+            return Ok(());
+        }
+        anyhow::ensure!(
+            !incomplete,
+            "{INFERENCE_NO_REPLAY}: unfinished tool call at message completion"
+        );
+        if !calls.is_empty() {
+            anyhow::ensure!(
+                !Agent::is_guardrail_stop_reason(stop_reason)
+                    && !stop_reason.is_some_and(|reason| {
+                        let reason = reason.to_ascii_lowercase();
+                        reason.contains("cancel") || reason.contains("error")
+                    }),
+                "{INFERENCE_NO_REPLAY}: tool calls in a stopped response"
+            );
+        }
+        // A malformed call is never executed and may legitimately be repaired.
+        for tc in calls.iter().filter(|tc| tc.validation_error().is_none()) {
+            anyhow::ensure!(
+                self.claimed.insert(tc.id.clone()),
+                "{INFERENCE_NO_REPLAY}: tool call already has a receipt"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Agent {
+    pub(super) async fn run_native_callback(
+        &mut self,
+        receipts: &mut ToolReceipts,
+        request_id: String,
+        tool_name: String,
+        input: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        use super::{NativeToolResult, ToolContext, ToolExecutionMode};
+        use anyhow::Context;
+        anyhow::ensure!(
+            !self.provider.owns_agent_loop(),
+            "{INFERENCE_NO_REPLAY}: unexpected native tool request from an agent"
+        );
+        let sender = receipts
+            .native
+            .claim(&request_id, self.provider.native_result_sender())?;
+        // Do not execute if the provider cannot receive even one more result.
+        let permit = sender.try_reserve().context(INFERENCE_NO_REPLAY)?;
+        let result = if !input.is_object() || tool_name.trim().is_empty() {
+            NativeToolResult::error(request_id, "Invalid native tool request".into())
+        } else if let Err(error) = self.validate_tool_allowed(&tool_name) {
+            NativeToolResult::error(request_id, error.to_string())
+        } else {
+            let ctx = ToolContext {
+                session_id: self.session.id.clone(),
+                message_id: self.session.id.clone(),
+                tool_call_id: request_id.clone(),
+                working_dir: self.working_dir().map(std::path::PathBuf::from),
+                stdin_request_tx: self.stdin_request_tx.clone(),
+                graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
+                execution_mode: ToolExecutionMode::AgentTurn,
+            };
+            crate::telemetry::record_tool_call();
+            let output = tokio::select! {
+                biased;
+                _ = self.graceful_shutdown.notified() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool cancelled"),
+                _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed"),
+                output = super::turn_streaming_mpsc::execute_with_background(
+                    self.registry.clone(), tool_name.clone(), input.clone(), ctx, self.soft_interrupt_queue(),
+                ) => output,
+            };
+            match output {
+                Ok(output) => NativeToolResult::success(request_id, output.output),
+                Err(mut error) => {
+                    crate::telemetry::record_tool_failure();
+                    if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                        let (_, blocks) = super::tool_error_result(&request_id, &mut error);
+                        self.add_message(
+                            Role::Assistant,
+                            vec![super::ContentBlock::ToolUse {
+                                id: request_id,
+                                name: tool_name,
+                                input,
+                                thought_signature: None,
+                            }],
+                        );
+                        self.add_message(Role::User, blocks);
+                        self.checkpoint_stopped_tools()?;
+                        return Err(error);
+                    }
+                    NativeToolResult::error(request_id, error.to_string())
+                }
+            }
+        };
+        anyhow::ensure!(
+            !sender.is_closed(),
+            "{INFERENCE_NO_REPLAY}: native result receiver closed"
+        );
+        permit.send(result);
+        Ok(())
+    }
+
+    /// Once a remote effect is uncertain, preserve the error for the user,
+    /// close unstarted sibling calls and stop instead of asking the model to
+    /// solve a transport problem by potentially repeating the command.
+    pub(super) fn checkpoint_stopped_tools(&mut self) -> anyhow::Result<()> {
+        self.repair_missing_tool_outputs();
+        self.session
+            .save()
+            .map_err(|e| e.context(INFERENCE_NO_REPLAY))
+    }
+
+    pub(super) fn checkpoint_receipts(
+        &mut self,
+        text: &mut String,
+        calls: &mut Vec<ToolCall>,
+        results: &mut std::collections::HashMap<String, (String, bool)>,
+    ) -> anyhow::Result<()> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        crate::network_retry::validate_tool_call_ids(calls)?;
+        if let Some((assistant, user)) = super::take_relayed_round(text, calls, results) {
+            self.add_message(Role::Assistant, assistant);
+            self.add_message(Role::User, user);
+            self.session
+                .save()
+                .map_err(|e| e.context(INFERENCE_NO_REPLAY))?;
+        }
+        Ok(())
+    }
+
+    /// A provider can fail via either the stream's Result or an Error event.
+    /// Both must pass the same ownership, retry, and compaction checks.
+    pub(super) fn prepare_stream_item(
+        &mut self,
+        item: anyhow::Result<StreamEvent>,
+        committed: bool,
+        text: &mut String,
+        calls: &mut Vec<ToolCall>,
+        results: &mut std::collections::HashMap<String, (String, bool)>,
+    ) -> anyhow::Result<StreamEvent> {
+        let item = match item {
+            Ok(StreamEvent::Error {
+                message,
+                retry_after_secs,
+            }) => Err(StreamError::new(message, retry_after_secs).into()),
+            other => other,
+        };
+        // A relay stream spans many individual inferences. A rollback only
+        // replaces the latest, never any earlier completed tool work.
+        if !results.is_empty() {
+            self.checkpoint_receipts(text, calls, results)?;
+        }
+        if (committed || self.provider.handles_tools_internally())
+            && !self.provider.relays_remote_agent_activity()
+        {
+            match item {
+                Err(error) => return Err(error.context(crate::network_retry::INFERENCE_NO_REPLAY)),
+                Ok(StreamEvent::RetryRollback { .. }) => anyhow::bail!(
+                    "{}: rejected rollback after execution",
+                    crate::network_retry::INFERENCE_NO_REPLAY
+                ),
+                _ => {}
+            }
+        }
+        item
+    }
+}
+
+pub(super) fn stream_interruption(error: &anyhow::Error) -> Option<String> {
+    if error
+        .downcast_ref::<StreamError>()
+        .is_some_and(|e| e.retry_after_secs.is_some())
+    {
+        return None;
+    }
+    crate::network_retry::classify_network_interruption(error.as_ref())
+}
 
 fn stream_keepalive_interval() -> Duration {
     if cfg!(test) {

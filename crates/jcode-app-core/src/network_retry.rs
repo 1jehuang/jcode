@@ -1,7 +1,5 @@
 use std::future::Future;
 use std::time::Duration;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use tokio::process::Command;
 use tokio::time::sleep;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tokio::time::timeout;
@@ -156,8 +154,49 @@ pub fn classify_message(message: &str) -> Option<String> {
     classify_text(&message.to_ascii_lowercase())
 }
 
+pub use jcode_provider_core::recovery::{
+    HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, INFERENCE_NO_REPLAY, TurnStop as HostedTurnStop,
+    turn_stop as hosted_turn_stop,
+};
+
+/// A receipt belongs to exactly one tool call. Check the batch before any
+/// local execution or removal of provider receipts.
+pub fn validate_tool_call_ids(calls: &[crate::message::ToolCall]) -> anyhow::Result<()> {
+    let mut ids = std::collections::HashSet::with_capacity(calls.len());
+    for call in calls {
+        anyhow::ensure!(
+            !call.id.trim().is_empty() && ids.insert(&call.id),
+            "{INFERENCE_NO_REPLAY}: empty or duplicate tool call ID"
+        );
+    }
+    Ok(())
+}
+
+/// Callback identities stay claimed for the turn, even after delivery. A
+/// dropped bridge cannot authorize local fallback or a repeat side effect.
+#[derive(Default)]
+pub struct NativeToolRequests(std::collections::HashSet<String>);
+
+impl NativeToolRequests {
+    pub fn claim(
+        &mut self,
+        id: &str,
+        sender: Option<crate::provider::NativeToolResultSender>,
+    ) -> anyhow::Result<crate::provider::NativeToolResultSender> {
+        anyhow::ensure!(
+            !id.trim().is_empty() && self.0.insert(id.to_owned()),
+            "{INFERENCE_NO_REPLAY}: empty or duplicate native tool request ID"
+        );
+        sender.filter(|tx| !tx.is_closed()).ok_or_else(|| {
+            anyhow::anyhow!("{INFERENCE_NO_REPLAY}: native tool result channel unavailable")
+        })
+    }
+}
+
+pub use jcode_provider_core::attempt_tracker::stream_event_commits_work;
+
 fn classify_text(text: &str) -> Option<String> {
-    if is_stream_idle_timeout_message(text) {
+    if hosted_turn_stop(text).is_some() || is_stream_idle_timeout_message(text) {
         return None;
     }
 
@@ -571,7 +610,7 @@ async fn wait_for_platform_change_or_delay(delay: Duration) -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn command_exists(command: &str) -> bool {
-    Command::new("sh")
+    jcode_env::tokio_command("sh")
         .arg("-c")
         .arg(format!(
             "command -v {} >/dev/null 2>&1",
@@ -590,7 +629,7 @@ fn shell_escape(value: &str) -> String {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
-    let mut command_builder = Command::new(command);
+    let mut command_builder = jcode_env::tokio_command(command);
     command_builder
         .args(args)
         .stdout(std::process::Stdio::piped())
@@ -640,11 +679,44 @@ mod tests {
     }
 
     #[test]
+    fn native_tool_request_must_have_a_unique_id_and_live_receiver() {
+        let mut requests = NativeToolRequests::default();
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        assert!(requests.claim("", Some(tx.clone())).is_err());
+        assert!(requests.claim("no-channel", None).is_err());
+        assert!(requests.claim("once", Some(tx.clone())).is_ok());
+        assert!(requests.claim("once", Some(tx.clone())).is_err());
+        drop(rx);
+        assert!(requests.claim("closed", Some(tx)).is_err());
+    }
+
+    #[test]
     fn classifies_common_network_errors() {
         assert!(classify_message("connection reset by peer").is_some());
+        assert!(
+            classify_message(&format!(
+                "{HOSTED_RETRIES_EXHAUSTED}: connection reset by peer"
+            ))
+            .is_none()
+        );
         assert!(classify_message("temporary failure in name resolution").is_some());
         assert!(classify_message("network is unreachable").is_some());
         assert!(classify_message("401 unauthorized").is_none());
+    }
+
+    #[test]
+    fn gateway_completion_fence_beats_network_source_chain() {
+        for marker in [
+            jcode_tool_types::UnknownToolOutcome::MARKER,
+            INFERENCE_NO_REPLAY,
+            "hosted turn outcome unknown:",
+            HOSTED_NO_REPLAY,
+            HOSTED_RETRIES_EXHAUSTED,
+        ] {
+            let error = anyhow::anyhow!("connection reset by peer").context(marker);
+            assert!(classify_network_interruption(error.as_ref()).is_none());
+            assert!(classify_message(&format!("{error:#}")).is_none());
+        }
     }
 
     /// Real error strings harvested from ~/.jcode/logs. Every wifi-outage

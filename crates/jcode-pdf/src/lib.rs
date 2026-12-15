@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use anyhow::{Result, anyhow};
 use std::panic::AssertUnwindSafe;
 use std::path::Path;

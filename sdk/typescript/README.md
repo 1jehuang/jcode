@@ -112,6 +112,34 @@ console.log("tokens:", turn.usage);
 client.close();
 ```
 
+### Attach a video or image
+
+Use a video-capable model and pass the file bytes in `images`. The field keeps
+its original name for compatibility and can mix videos and images. Each entry
+is `[MIME type, standard base64]`, not a path, URL, or `data:` string. Keep each
+video at or below 16 MiB before encoding.
+
+```ts
+import { readFile } from "node:fs/promises";
+import { JcodeClient, type MediaAttachment } from "@1jehuang/jcode-sdk";
+
+const client = await JcodeClient.launch();
+try {
+  const session = await client.createSession();
+  const clip: MediaAttachment = ["video/mp4", await readFile("demo.mp4", "base64")];
+  const turn = await client.run(session.session_id, "When does the UI freeze?", {
+    images: [clip],
+  });
+  console.log(turn.finalText);
+} finally {
+  await client.close();
+}
+```
+
+For streaming, pass the same list to `sendMessage(id, prompt, { images: [clip] })`.
+While a turn is running, use `softInterruptWithImages(id, prompt, [clip])`.
+The original `ImageAttachment` type remains an alias of `MediaAttachment`.
+
 ### Headless hosts and applets
 
 The `applet` tool creates UI documents, but a successful tool call does not
@@ -221,6 +249,15 @@ For manual dispatch, send a wire-level `configure_tools` request via
 `client.request`, consume `tool_call` events, and call
 `client.submitToolResult(sessionId, callId, result)`. Do not manually answer calls
 that already have an `execute` callback.
+
+### Large tool results
+
+`run()` joins tool output automatically. When consuming raw events, append each
+`tool_output_delta.delta` by session and call ID, then append `tool_done.output`
+and clear that call's buffer. Small results arrive entirely in `tool_done`.
+Each output fragment is at most 8 KiB of UTF-8 before JSON escaping.
+Wire clients opt in with `supports_tool_output_delta: true` in `hello`; older
+clients continue to receive the full result in one frame. Both SDKs opt in.
 
 ### Web search
 

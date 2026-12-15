@@ -1,5 +1,21 @@
 # Harness details
 
+## Turn outcome and stdio cleanup
+
+A bridge advertising `turn_outcome` includes `success` in `turn_done`. Natural
+completion emits `true`. An abnormal stop emits `false` and `stop_reason` (the
+same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
+their earlier `turn_stopped` and `error` events rather than assuming success.
+Losing the transport is not a successful completion.
+
+For jobs that own a temporary session, launch `jcode api-bridge --stdio
+--cleanup-on-eof`, create a session on the fresh connection, and wait for
+`attached` before submitting work. Closing stdin then requests cancellation
+if work is pending and archives the session. Archiving is reversible, not
+deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
+detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
+This option does not reclaim an already lost daemon connection or kill a daemon.
+
 ## Session subprocess environment
 
 Clients can replace the current session's subprocess environment overrides using
@@ -122,6 +138,21 @@ Both return the effective budget. Live `token_usage` events also carry an option
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
 
+### Reading bridge usage events
+
+`token_usage` is a snapshot of the latest **provider request**, not a delta or a
+running turn total. One turn can make several requests as it uses tools. Replace
+live counters rather than summing events: providers may revise their counts while
+streaming. Older daemons may also repeat the last snapshot at completion.
+
+By default v1 uses numeric `input` and `output` on `token_usage`, whereas
+`tool_done.output` is text. Dispatch on `ev` before decoding event-specific
+fields. Raw JSON clients that need distinct field names can send
+`"named_token_usage":true` in `hello`. If `hello_ok.capabilities` includes
+`named_token_usage`, usage frames use `input_tokens` and `output_tokens`
+**instead of** `input` and `output`. Tool events remain unchanged. With an
+older bridge, fall back to decoding by `ev`.
+
 ## Token optimization
 
 `agentgrep` is jcode's grep tool, built for agents. Matches include file structure, such as functions and their locations, so an agent can understand the surrounding code without reading an entire file. Results are adaptively trimmed based on what the agent has already seen to reduce repeated context.
@@ -188,6 +219,24 @@ progress and does not dim a prerequisite-ready lane merely because its phase is
 later. This note describes the prerequisite gate, not the lane's lifecycle or
 other blockers.
 
+## Reviewing future directions
+
+When a write completes the last open todo, include `future_work` in **that same call**. This also applies to creating an already finished list. Compare the result to the original user request, not just the last subtask. Use `[]` when there is nothing left to suggest. Do not invent work. A missing review rejects the write before any item is marked complete.
+
+```json
+{
+  "update": [{"name": "Implement the change", "status": "completed"}],
+  "future_work": [
+    {"name": "Verify readback on the requested target", "relevance": "necessary"},
+    {"name": "Compare other platforms", "relevance": "optional"}
+  ]
+}
+```
+
+`requested` means explicitly asked for. `necessary` means required to deliver that request. Both become pending todos in a new phase, with an instruction to act now. Normal auto-poke settings still apply. `related` means adjacent but not needed, and `optional` means a nice-to-have. These are notes only. Relevance does not grant permission for actions outside the user's authorization.
+
+The completed transcript shows **Future directions** below the lane rows: `↳` for work promoted to the checklist, `·` for suggestions and `!` for in-scope work held back by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
+
 ## Cancelling a todo
 
 The active plan uses three statuses: `pending`, `in_progress`, and `completed`.
@@ -247,3 +296,29 @@ A hill-climbable task has a concrete objective and a repeatable way to measure p
 Jcode's todo assessments record the feedback loop, its coverage, how directly it tests the requested outcome, and the evidence for stopping. This distinguishes an implementation change from a validated user workflow.
 
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
+
+Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).
+
+## Inline HTML previews (mobile and desktop)
+
+On mobile, send `"supports_inline_html":true` in the initial `hello` alongside
+`"client":"jcode-ios/2"` (or your own client name). Repeat on reconnect.
+Rust clients set `ConnectOptions.supports_inline_html` or
+`SshConnectOptions.supports_inline_html`. Omitted means off, even if the
+client name contains `inline_html_v1`. Only opt in with a sandboxed renderer.
+
+The bridge adds the private slash-delimited `inline_html_v1` marker to daemon
+`client_name`. The eager `inline_html` tool is available for the issuing
+connection's turn, not for other clients attached to the session. No separate
+capability frame or tool callback is needed.
+
+Match the top-level tool call to its successful result by call ID. Render the
+persisted input, e.g. `{"title":"Plot","html":"<canvas></canvas>"}`, on both
+live completion and history replay. Both fields are required nonblank strings.
+`html` is limited to 262144 UTF-8 bytes. The output is just `Interactive preview
+ready.` Never render partial, failed or unmatched calls. Unsupported clients
+can show a normal tool row.
+
+Treat HTML as untrusted even on replay. Isolate it from app data and native
+bridges in a sandbox with no network access, file access or external navigation.
+Display the title as plain text.

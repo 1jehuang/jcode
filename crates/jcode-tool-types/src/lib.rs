@@ -1,3 +1,7 @@
+#![deny(unsafe_code)]
+
+pub mod recovery;
+
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub output: String,
@@ -57,6 +61,53 @@ impl ToolOutput {
     }
 }
 
+/// A dispatched action has no authoritative result. It is not an ordinary
+/// tool error: nested tools and all turn owners must stop automatic execution.
+pub struct UnknownToolOutcome {
+    reason: String,
+    // Keep partial tool data out of transport errors and diagnostic logs.
+    partial: Option<ToolOutput>,
+}
+
+impl UnknownToolOutcome {
+    /// Stable across serialized task failures and transport error chains.
+    pub const MARKER: &'static str = "tool outcome unknown:";
+
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            partial: None,
+        }
+    }
+
+    pub fn with_partial(mut self, partial: ToolOutput) -> Self {
+        self.partial = Some(partial);
+        self
+    }
+
+    pub fn take_partial(&mut self) -> Option<ToolOutput> {
+        self.partial.take()
+    }
+}
+
+impl std::fmt::Debug for UnknownToolOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::fmt::Display for UnknownToolOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} Verify the effects before repeating the tool.",
+            Self::MARKER,
+            self.reason
+        )
+    }
+}
+impl std::error::Error for UnknownToolOutcome {}
+
 /// Resolve tool name aliases to their canonical internal names.
 ///
 /// Providers can present tools with Claude Code aliases (e.g. `file_grep`,
@@ -95,9 +146,6 @@ pub fn resolve_tool_name(name: &str) -> &str {
         // work as-is.
         "grep" | "file_grep" => "agentgrep",
         "skill" | "Skill" => "skill_manage",
-        // The integration catalog tool was renamed from `discover_tools`;
-        // models trained on or resuming from the old vocabulary still emit it.
-        "discover_tools" => "integration_tools",
         "todoread" | "todowrite" | "todo_read" | "todo_write" | "todos" => "todo",
         // The Anthropic OAuth surface advertises PascalCase tool names and
         // reverse-maps them provider-side for top-level calls, but nested

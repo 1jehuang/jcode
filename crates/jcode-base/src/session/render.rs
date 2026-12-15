@@ -65,7 +65,10 @@ fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
             ContentBlock::Text { text, .. } => Some(text.trim_start()),
             _ => None,
         })
-        .is_some_and(|text| text.starts_with("<system-reminder>"))
+        .is_some_and(|text| {
+            // Tagged auto-pokes still render as a system notice on reload.
+            text.starts_with("<system-reminder>") && !crate::todo::is_auto_poke_message(text)
+        })
 }
 
 /// True when a stored user message is a synthetic auto-poke continuation
@@ -77,7 +80,7 @@ fn is_internal_system_reminder(msg: &super::StoredMessage) -> bool {
 /// system role.
 fn is_auto_poke_user_message(msg: &super::StoredMessage) -> bool {
     matches!(msg.role, Role::User)
-        && msg.display_role.is_none()
+        && matches!(msg.display_role, None | Some(StoredDisplayRole::System))
         && msg
             .content
             .iter()
@@ -124,6 +127,18 @@ const COMPACTED_HISTORY_MIN_RENDERABLE_TO_TRUNCATE: usize = 80;
 /// fewer. This guarantees a single very long turn (1 turn, possibly hundreds of
 /// tool messages) is never cut off, and short multi-turn histories stay whole.
 const COMPACTED_HISTORY_MIN_TURNS_TO_TRUNCATE: usize = 5;
+
+/// A relayed wait is stored as a standalone user text block. Restore its
+/// display role before counting prompt ordinals for images and turn footers.
+fn is_hosted_swarm_wait(msg: &super::StoredMessage) -> bool {
+    msg.role == Role::User
+        && msg.display_role.is_none()
+        && matches!(
+            msg.content.as_slice(),
+            [ContentBlock::Text { text, .. }]
+                if crate::message::hosted_swarm_wait_outcome(text).is_some()
+        )
+}
 
 fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
     if !matches!(msg.role, Role::User)
@@ -495,6 +510,7 @@ pub fn render_messages_and_images_with_compacted_history(
             Some(StoredDisplayRole::System) => "system",
             Some(StoredDisplayRole::BackgroundTask) => "background_task",
             Some(StoredDisplayRole::FileActivity) => "file_activity",
+            None if is_hosted_swarm_wait(msg) => "background_task",
             None if is_auto_poke_user_message(msg) => "system",
             None if super::is_scheduled_task_message(msg) => "system",
             None => match msg.role {
@@ -622,6 +638,13 @@ pub fn render_messages_and_images_with_compacted_history(
                     reasoning.push_str(&format_reasoning_markup(t));
                 }
                 ContentBlock::AnthropicThinking { .. } | ContentBlock::OpenAIReasoning { .. } => {}
+                ContentBlock::Video { .. } => {
+                    // Do not send video bytes to image renderers. Keep attachment-only
+                    // turns visible even when the submitting client had no marker.
+                    if current_tool.is_none() && !msg.content.iter().any(|b| matches!(b, ContentBlock::Text {text, ..} if text.contains("[video "))) {
+                        text.push_str("[Video] ");
+                    }
+                }
                 ContentBlock::Image { media_type, data } => {
                     let current_tool =
                         current_tool.and_then(|index| rendered[index].tool_data.as_ref());

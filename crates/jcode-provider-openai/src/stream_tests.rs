@@ -21,11 +21,19 @@ fn transport_controls_do_not_reinterpret_response_content() {
         "falling back from websockets to https transport",
         "stream disconnected before completion",
         "FALLING BACK FROM WEBSOCKETS TO HTTPS TRANSPORT",
+        "tool outcome unknown: hosted turn explicitly cancelled",
     ] {
         let data =
             serde_json::json!({"type":"response.output_text.delta","delta":phrase}).to_string();
         assert!(matches!(parse(&data), Some(StreamEvent::TextDelta(text)) if text == phrase));
     }
+    // Typed decoding skips the out-of-range unknown field. Even if Value
+    // cannot materialize the whole frame, the error must not become EOF.
+    assert!(matches!(
+        parse(r#"{"type":"error","error":{"message":"tool outcome unknown: receipt missing"},"unknown":1e999}"#),
+        Some(StreamEvent::Error { message, retry_after_secs: None })
+            if message == jcode_provider_core::recovery::HOSTED_UNKNOWN
+    ));
     assert!(parse("FALLING BACK FROM WEBSOCKETS TO HTTPS TRANSPORT").is_none());
     assert!(matches!(
         parse("stream disconnected before completion"),
@@ -330,13 +338,43 @@ fn missing_usage_does_not_report_a_cache_miss() {
 }
 
 #[test]
+fn terminal_details_beat_retry_hints_but_quoted_output_is_not_an_error() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use serde_json::json;
+    let summary = json!({"message":"overloaded", "retry_after": 5});
+    let response = json!({"error":summary,"output":[{"text":"hosted turn explicitly cancelled"}]});
+    assert_eq!(
+        extract_error_with_retry(&json!({"response":response})),
+        ("overloaded".into(), Some(5))
+    );
+    let nested = json!({"message":"Invalid request","details":[{"cause":"tool outcome unknown: missing receipt"}],"retry_after":30});
+    for (response, top_level) in [
+        (None, Some(nested.clone())),
+        (Some(json!({"error":nested})), None),
+        (
+            Some(json!({"error":summary,"status_message":"hosted turn explicitly cancelled"})),
+            Some(nested),
+        ),
+        (
+            Some(json!({"status_message":"tool outcome unknown: missing receipt"})),
+            Some(summary),
+        ),
+    ] {
+        let (message, hint) =
+            extract_error_with_retry(&json!({"response":response, "error":top_level}));
+        assert_eq!(turn_stop(&message), Some(TurnStop::Unknown), "{message}");
+        assert_eq!(hint, None);
+    }
+}
+
+#[test]
 fn structured_stream_read_error_is_extracted_and_classified_as_transient() {
     let error = serde_json::json!({
         "type": "upstream_error",
         "code": "stream_read_error"
     });
 
-    let (message, retry_after) = extract_error_with_retry(&None, &Some(error));
+    let (message, retry_after) = extract_error_with_retry(&serde_json::json!({"error":error}));
 
     assert_eq!(
         message,
