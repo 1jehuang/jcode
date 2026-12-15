@@ -142,3 +142,33 @@ fn routing_review_preferred_provider_matches_sort_order_and_pin_precedence() {
         }
     }
 }
+
+#[tokio::test]
+async fn empty_configured_order_preserves_sort_and_observed_pin() {
+    let _lock = ENV_LOCK.lock();
+    let _env = isolate_routing_env();
+    let config = jcode_base::config::ProviderConfig {
+        openrouter_provider: Some(vec![]),
+        openrouter_sort: Some("price".into()),
+        ..Default::default()
+    };
+    let model = "vendor/empty-order";
+    let provider = routing_review_cached_provider(model);
+    *provider.provider_routing.write().await =
+        OpenRouterProvider::provider_routing_with_config(&config);
+    let routing = provider.effective_routing(model).await;
+    assert_eq!(routing.sort.as_deref(), Some("price"));
+    assert!(routing.order.is_none());
+
+    *provider.provider_pin.lock().unwrap() = Some(ProviderPin {
+        model: model.into(),
+        provider: "Warm".into(),
+        source: PinSource::Observed,
+        allow_fallbacks: false,
+        last_cache_read: None,
+    });
+    let pinned = provider.effective_routing(model).await;
+    assert_eq!(pinned.order, Some(vec!["Warm".to_string()]));
+    assert!(pinned.sort.is_none());
+    assert!(!pinned.allow_fallbacks);
+}

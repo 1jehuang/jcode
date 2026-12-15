@@ -12,7 +12,10 @@ impl OpenRouterProvider {
         pc: &jcode_base::config::ProviderConfig,
     ) -> ProviderRouting {
         let mut routing = ProviderRouting {
-            order: pc.openrouter_provider.clone(),
+            order: pc
+                .openrouter_provider
+                .clone()
+                .filter(|order| !order.is_empty()),
             allow_fallbacks: !pc.openrouter_no_fallback.unwrap_or(false),
             sort: pc
                 .openrouter_sort
