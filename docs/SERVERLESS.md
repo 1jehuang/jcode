@@ -155,8 +155,8 @@ Because the disk image persists per account, workspace persistence becomes
 "reattach the image", not "restore a snapshot or re-clone". Snapshots to EBS
 or S3 are backups and the path for moving an account between hosts.
 
-Long-term target: the sandbox is Framekernel (`~/rust-kernel`,
-github.com/1jehuang/framekernel), a Rust kernel running directly on AWS
+Long-term target: the sandbox is [Frame Kernel](https://github.com/1jehuang/framekernel),
+a Rust kernel running directly on AWS
 `.metal` hosts with tenants isolated by the kernel instead of per-tenant VMs.
 It gives ~0-5 MB idle RAM per tenant, one shared page cache, and CoW
 snapshots for freeze/thaw. It is not production ready (P0 isolation not
