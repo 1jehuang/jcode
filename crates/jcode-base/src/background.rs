@@ -148,10 +148,35 @@ impl BackgroundTaskManager {
         serde_json::from_str(&content).ok()
     }
 
-    async fn write_status_file(&self, path: &std::path::Path, status: &TaskStatusFile) {
-        if let Ok(json) = serde_json::to_string_pretty(status) {
-            let _ = fs::write(path, json).await;
+    async fn write_status_file(path: &std::path::Path, status: &TaskStatusFile) {
+        if let Err(error) = Self::replace_status_file(path, status).await {
+            crate::logging::warn(&format!("Cannot update {}: {error}", path.display()));
         }
+    }
+
+    // Readers (including other processes) must see either complete snapshot.
+    // A truncate-and-write lets wait() mistake an empty file for a missing task.
+    async fn replace_status_file(path: &std::path::Path, status: &TaskStatusFile) -> Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing status directory"))?
+            .to_owned();
+        let json = serde_json::to_vec_pretty(status)?;
+        let mut staged = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            use std::io::Write;
+            // Use a regular file, not Windows' FILE_ATTRIBUTE_TEMPORARY.
+            let mut tmp =
+                tempfile::Builder::new().make_in(dir, |p| std::fs::File::create_new(p))?;
+            tmp.write_all(&json)?;
+            Ok(tmp.into_temp_path())
+        })
+        .await??;
+        // Commit under the caller's update lock, not in an uncancellable worker
+        // that could overwrite a later cancellation. std supports open readers
+        // on modern Windows via FileRenameInfoEx.
+        std::fs::rename(&staged, path)?;
+        staged.disable_cleanup(true);
+        Ok(())
     }
 
     async fn finalize_detached_status_if_needed(
@@ -203,7 +228,7 @@ impl BackgroundTaskManager {
             terminal_event_record(final_status.clone(), exit_code, final_error.as_deref()),
         );
 
-        self.write_status_file(status_path, &status).await;
+        Self::write_status_file(status_path, &status).await;
 
         let output_preview = if output.len() > 500 {
             format!("{}...", crate::util::truncate_str(&output, 500))
@@ -296,7 +321,7 @@ impl BackgroundTaskManager {
             &mut status,
             terminal_event_record(BackgroundTaskStatus::Failed, None, Some(&error)),
         );
-        self.write_status_file(status_path, &status).await;
+        Self::write_status_file(status_path, &status).await;
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
@@ -407,7 +432,7 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        self.write_status_file(&info.status_file, &status).await;
+        Self::write_status_file(&info.status_file, &status).await;
         self.arm_elapsed_review(tool_name, &info.task_id);
         Self::publish_task_started_activity(
             &info.task_id,
@@ -481,9 +506,7 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        if let Ok(json) = serde_json::to_string_pretty(&initial_status) {
-            let _ = std::fs::write(&status_path, json);
-        }
+        Self::write_status_file(&status_path, &initial_status).await;
         Self::publish_task_started_activity(
             &task_id,
             tool_name,
@@ -563,9 +586,7 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
-            if let Ok(json) = serde_json::to_string_pretty(&final_status) {
-                let _ = tokio::fs::write(&status_path_clone, json).await;
-            }
+            Self::write_status_file(&status_path_clone, &final_status).await;
 
             // Drop this task from the live map now that its terminal status is
             // persisted. Order matters: pruning only after the status-file
@@ -704,9 +725,7 @@ impl BackgroundTaskManager {
             event_history: Vec::new(),
             stall_wake_seconds: None,
         };
-        if let Ok(json) = serde_json::to_string_pretty(&initial_status) {
-            let _ = std::fs::write(&status_path, json);
-        }
+        Self::write_status_file(&status_path, &initial_status).await;
         Self::publish_task_started_activity(
             &task_id,
             tool_name,
@@ -759,8 +778,13 @@ impl BackgroundTaskManager {
                 }
             };
 
-            if let Ok(mut file) = File::create(&output_path_clone).await {
-                let _ = file.write_all(output_text.as_bytes()).await;
+            let write_output = async {
+                let mut file = File::create(&output_path_clone).await?;
+                file.write_all(output_text.as_bytes()).await?;
+                file.flush().await
+            };
+            if let Err(error) = write_output.await {
+                crate::logging::warn(&format!("Cannot persist adopted task output: {error}"));
             }
 
             let status_guard = status_updates.lock().await;
@@ -807,18 +831,7 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
-            match serde_json::to_string_pretty(&final_status) {
-                Ok(json) => {
-                    if let Err(error) = tokio::fs::write(&status_path_clone, json).await {
-                        crate::logging::warn(&format!(
-                            "Cannot persist adopted task completion: {error}"
-                        ));
-                    }
-                }
-                Err(error) => crate::logging::warn(&format!(
-                    "Cannot serialize adopted task completion: {error}"
-                )),
-            }
+            Self::write_status_file(&status_path_clone, &final_status).await;
 
             // Prune the live-map entry only after the terminal status file is
             // persisted (and after registration below, so instant completions
@@ -1191,7 +1204,7 @@ impl BackgroundTaskManager {
                 progress: event_progress,
             },
         );
-        self.write_status_file(&status_path, &status).await;
+        Self::write_status_file(&status_path, &status).await;
 
         if let Some(task) = self.tasks.read().await.get(task_id) {
             let _ = task.delivery_flags.send((notify, wake));
@@ -1251,9 +1264,7 @@ impl BackgroundTaskManager {
                 &mut final_status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            if let Ok(json) = serde_json::to_string_pretty(&final_status) {
-                let _ = fs::write(&task.status_path, json).await;
-            }
+            Self::write_status_file(&task.status_path, &final_status).await;
             let output_path = self.output_path_for(&final_status.task_id);
             Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
                 task_id: final_status.task_id,
@@ -1314,7 +1325,7 @@ impl BackgroundTaskManager {
                 &mut status,
                 terminal_event_record(event_status, event_exit_code, event_error.as_deref()),
             );
-            self.write_status_file(&status_path, &status).await;
+            Self::write_status_file(&status_path, &status).await;
             let output_path = self.output_path_for(&status.task_id);
             Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
                 task_id: status.task_id,
