@@ -259,6 +259,7 @@ async fn byok_mock(
             native_endpoint: Some(format!("{endpoint}/v1/messages")),
             routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
             vault_sync: Default::default(),
+            vault_routes: Default::default(),
             exact_route: std::sync::Mutex::new(None),
             served_account: Arc::default(),
             reasoning_effort: std::sync::RwLock::new(None),
@@ -948,6 +949,9 @@ async fn byok_legacy_manual_disabled_and_unknown_versions_never_guess_alternates
         server.await.unwrap();
     }
 }
+
+#[path = "serverless_runtime/live_routes_tests.rs"]
+mod live_routes_tests;
 
 #[path = "serverless_vault_revision_tests.rs"]
 mod vault_revision;

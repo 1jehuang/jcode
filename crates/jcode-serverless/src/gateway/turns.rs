@@ -212,7 +212,7 @@ pub(super) async fn resume_checkpoint(
         prompt: checkpoint.prompt.clone(),
         provider: checkpoint.provider.clone(),
     };
-    lease.admit(token, None)?;
+    lease.admit(token, None).await?;
     let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
     // Register the original cancellation identity before waiting for admission.
     let mut active = {
@@ -419,7 +419,7 @@ pub(super) async fn handle_live_turn(
         }
     };
     let resume = migration.resume.as_deref().map(|receipt| (receipt, body));
-    let Ok(resumed) = lease.admit(token, resume) else {
+    let Ok(resumed) = lease.admit(token, resume).await else {
         return errors
             .plain(stream, "409 Conflict", "invalid or unavailable handoff")
             .await;
@@ -546,11 +546,13 @@ pub(super) async fn handle_live_turn(
             }
         };
         handoff::merge_usage(prior_usage, &mut result);
-        if let Some(state) = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let outgoing_state = outgoing.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(state) = outgoing_state {
             seal_dispatch(ctx, &checkpoint, false).map_err(|e| ("500 Internal Server Error", e))?;
             receipt = Some(
                 lease
                     .publish(token, &req, body, state, result.usage)
+                    .await
                     .map_err(|e| ("500 Internal Server Error", e))?,
             );
             return Ok((String::new(), 0, None, None));

@@ -10,6 +10,116 @@ pub(super) struct Completion<'a> {
 }
 
 impl ByokTenantProvider {
+    pub(super) async fn fetch_secret_slot_with(
+        &self,
+        slot: &str,
+        revision: Option<u64>,
+        oauth_hint: Option<bool>,
+        rejected_secret: Option<&str>,
+    ) -> Result<TenantCredential> {
+        let url = format!(
+            "{}/v1/vault/credential{}",
+            self.proxy_endpoint.trim_end_matches('/'),
+            if rejected_secret.is_some() {
+                "/refresh"
+            } else {
+                ""
+            },
+        );
+        let request = if let Some(rejected_secret) = rejected_secret {
+            self.client
+                .post(&url)
+                .json(&serde_json::json!({"rejected_secret": rejected_secret}))
+        } else {
+            self.client.get(&url)
+        };
+        let resp = request
+            .header(jcode_serverless::auth_proxy::GRANT_HEADER, &self.grant)
+            .header(jcode_serverless::auth_proxy::PROVIDER_HEADER, slot)
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("auth proxy credential unavailable"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            // A concurrent snapshot can remove this slot entirely. Unlike a
+            // successful lookup the 404 carries no revision, so prove that
+            // the manifest advanced before treating this as a reorder.
+            if status == reqwest::StatusCode::NOT_FOUND
+                && let Some(old) = revision
+                && let Ok(Some(fresh)) = self.fetch_routing().await
+                && fresh.routing_revision > old
+                && fresh.routing.is_some_and(|m| {
+                    m.version == jcode_provider_core::VAULT_ROUTING_MANIFEST_VERSION
+                })
+            {
+                return Err(VaultRouteError::RevisionChanged.into());
+            }
+            anyhow::bail!("no BYOK credential in AuthProxy for provider `{slot}` ({status})");
+        }
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|_| anyhow::anyhow!("malformed AuthProxy credential response"))?;
+        if revision.is_some_and(|revision| val["routing_revision"].as_u64() != Some(revision)) {
+            return Err(VaultRouteError::RevisionChanged.into());
+        }
+        let secret = val["secret"]
+            .as_str()
+            .filter(|secret| !secret.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("malformed AuthProxy credential response"))?
+            .to_owned();
+        let jwt_account = (self.provider_name == "openai")
+            .then(|| crate::auth::codex::extract_account_id(&secret))
+            .flatten();
+        let oauth = oauth_hint.unwrap_or_else(|| {
+            secret.starts_with("sk-ant-oat")
+                || val["expires_at_unix_ms"].as_i64().is_some()
+                || val["id_token"].as_str().is_some()
+                || jwt_account.is_some()
+        });
+        anyhow::ensure!(
+            self.provider_name != "openai"
+                || oauth_hint.is_some()
+                || oauth
+                || secret.starts_with("sk-"),
+            "OpenAI credential authentication type requires vault routing metadata"
+        );
+        Ok(TenantCredential {
+            secret,
+            oauth,
+            account_id: val["account_id"]
+                .as_str()
+                .map(str::to_owned)
+                .or(jwt_account),
+            slot: slot.to_owned(),
+            routing_revision: revision,
+        })
+    }
+
+    /// Reserve only after verifying the proxy revision, before allowing the
+    /// next upload, and never hold the short read gate during model I/O.
+    pub(super) async fn fetch_route(
+        &self,
+        route: &jcode_provider_core::VaultAccountRoute,
+        source: Option<&jcode_provider_core::VaultAccountRoute>,
+        revision: Option<u64>,
+    ) -> Result<TenantCredential> {
+        let read = self.vault_routes.read().await?;
+        let credential = self
+            .fetch_secret_slot_with(
+                &route.slot,
+                revision,
+                Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
+                None,
+            )
+            .await?;
+        read.reserve(Some(route))?;
+        if let Some(source) = source {
+            read.reserve(Some(source))?;
+        }
+        Ok(credential)
+    }
+
     /// Manual pins and a primary outside a pool share health policy. Neither
     /// may bypass a known cooldown or infer permission to switch accounts.
     pub(super) async fn complete_single_route(
@@ -28,14 +138,7 @@ impl ByokTenantProvider {
                 .healthy(route, request_started_at),
             VaultRouteError::CoolingDown
         );
-        let secret = self
-            .fetch_secret_slot_with(
-                &route.slot,
-                revision,
-                Some(account_oauth_mode(&self.provider_name, &route.account_key)?),
-                None,
-            )
-            .await?;
+        let secret = self.fetch_route(route, None, revision).await?;
         if let Some(oauth) = exact.as_ref().and_then(|pin| pin.oauth) {
             let actual_oauth = secret.oauth;
             anyhow::ensure!(
@@ -78,6 +181,7 @@ impl ByokTenantProvider {
         // Native preflight returns errors only before substantive output. Once
         // a stream is returned, neither refresh nor account failover may replay
         // its messages/tools. Refresh tokens remain exclusively in AuthProxy.
+        let read = self.vault_routes.read().await?;
         let renewed = match self
             .fetch_secret_slot_with(
                 &credential.slot,
@@ -91,6 +195,7 @@ impl ByokTenantProvider {
             Err(error) if error.is::<VaultRouteError>() => return Err(error),
             Err(_) => return Err(error.context("auth proxy OAuth renewal unavailable")),
         };
+        drop(read);
         if renewed.secret == credential.secret {
             return Err(error.context("auth proxy did not replace rejected credential"));
         }

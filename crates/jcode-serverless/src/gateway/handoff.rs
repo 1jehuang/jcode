@@ -26,6 +26,8 @@ pub(super) struct Pending {
     turn: String,
     token: String,
     expires: u64,
+    #[serde(default)]
+    reserved_routes: bool,
     // A typed round trip drops fields unknown to the draining generation.
     // Bind the receipt to the original bytes, but execute only the saved policy.
     #[serde(default)]
@@ -58,6 +60,7 @@ impl Pending {
 pub(super) struct Lease {
     lock: std::fs::File,
     store: crate::TenantStore,
+    routes: LiveVaultRoutes,
     session: String,
     path: PathBuf,
 }
@@ -85,11 +88,16 @@ impl Lease {
         Ok(Some(Self {
             lock,
             store: ctx.store().clone(),
+            routes: ctx.vault_routes().clone(),
             session: session.to_owned(),
             path: PathBuf::from(format!("handoffs/{session}.json")),
         }))
     }
-    pub fn admit(&self, turn: &str, resume: Option<(&str, &[u8])>) -> Result<Option<Pending>> {
+    pub async fn admit(
+        &self,
+        turn: &str,
+        resume: Option<(&str, &[u8])>,
+    ) -> Result<Option<Pending>> {
         let Some(raw) = self.store.read_optional(&self.path)? else {
             ensure!(resume.is_none(), "no pending handoff");
             return Ok(None);
@@ -120,10 +128,17 @@ impl Lease {
             crate::isolation::Handoff::Resume => {}
         }
         // Consume under the exclusive lease before admitting any new side effects.
-        self.store.remove_scoped(&self.path)?;
+        let consume = || self.store.remove_scoped(&self.path);
+        if pending.reserved_routes {
+            self.routes
+                .reclaim(&pending.token, pending.expires, consume)
+                .await?;
+        } else {
+            consume()?;
+        }
         Ok(Some(pending))
     }
-    pub fn publish(
+    pub async fn publish(
         &self,
         turn: &str,
         request: &TurnRequest,
@@ -132,12 +147,14 @@ impl Lease {
         usage: Option<TurnUsage>,
     ) -> Result<String> {
         let token = uuid::Uuid::new_v4().to_string();
+        let expires = now_unix_s() + RECEIPT_TTL_SECS;
         let pending = Pending {
             tenant: self.store.tenant_id().as_key().into(),
             session: self.session.clone(),
             turn: turn.into(),
             token: token.clone(),
-            expires: now_unix_s() + RECEIPT_TTL_SECS,
+            expires,
+            reserved_routes: self.routes.bridge(&token, expires).await?,
             request_sha256: Some(Sha256::digest(body).into()),
             request: request.clone(),
             state,

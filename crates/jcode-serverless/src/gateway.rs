@@ -40,6 +40,7 @@ mod turn_stream;
 mod turns;
 pub use turns::VaultRouteError;
 mod usage;
+mod vault_routes;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, LiveVaultSync, live_event_reporter,
     live_interleave_taker, live_text_reporter, live_usage_reporter, live_video_preview_reporter,
@@ -55,6 +56,7 @@ use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
 pub use usage::meter as meter_worker;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
+pub use vault_routes::LiveVaultRoutes;
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 /// Lifetime of gateway-minted Auth Proxy grants used while executing a turn.
@@ -179,10 +181,11 @@ pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
 mod capabilities;
 pub use capabilities::{
     CAP_ACCOUNT_ROUTING_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1,
-    CAP_JARVIS_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1,
-    CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1,
-    CAP_TURN_STREAM_V1, CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1,
-    CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+    CAP_JARVIS_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_OUTPUT_CHUNK_V1, CAP_PROBE_ENV_V1,
+    CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1, CAP_TURN_CONTROLS_V1,
+    CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1, CAP_TURNS_V1,
+    CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1, HOSTED_NO_REPLAY,
+    SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
 };
 
 mod turn_types;
@@ -1051,6 +1054,23 @@ async fn handle_request(
             .await;
         }
         if !req.credentials.is_empty() || req.routing.is_some() {
+            // An exchange replaces the entire vault, even when the caller
+            // only has one login. Hold the gate through AuthProxy's reply.
+            let _import = match vault_routes::begin_import(&store, &req).await {
+                Ok(Some(guard)) => guard,
+                Ok(None) => return respond(
+                    &mut stream,
+                    "409 Conflict",
+                    "text/plain",
+                    b"Sign-in would remove an account in use by a hosted turn. Sync all active logins or wait for the turn to finish. No credentials changed.",
+                ).await,
+                Err(_) => return respond(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    b"Could not verify active hosted accounts. No credentials changed.",
+                ).await,
+            };
             let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
                 return respond(
                     &mut stream,

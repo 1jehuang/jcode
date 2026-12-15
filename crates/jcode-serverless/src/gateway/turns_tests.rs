@@ -859,8 +859,8 @@ async fn recovery_rejects_foreign_and_completed_checkpoints_before_execution() {
     assert!(!ctx.store().root().exists());
 }
 
-#[test]
-fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
+#[tokio::test]
+async fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let root = tempfile::tempdir().unwrap();
     let a = context(root.path());
     let b = TenantContext::remote(
@@ -877,24 +877,25 @@ fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let body = serde_json::to_vec(&request).unwrap();
     let token = lease_a
         .publish("turn", &request, &body, secret.clone(), None)
+        .await
         .unwrap();
     let resume = Some((token.as_str(), body.as_slice()));
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();
-    assert!(lease_b.admit("turn", resume).is_err());
+    assert!(lease_b.admit("turn", resume).await.is_err());
     assert_eq!(b.store().read_scoped(path).unwrap(), bytes);
     let mut stale: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     stale["expires"] = 0.into();
     let stale = serde_json::to_vec(&stale).unwrap();
     b.store().replace_scoped(path, &stale).unwrap();
-    assert!(lease_b.admit("new", None).is_err());
+    assert!(lease_b.admit("new", None).await.is_err());
     assert_eq!(b.store().read_scoped(path).unwrap(), stale);
     assert_eq!(
-        lease_a.admit("turn", resume).unwrap().unwrap().state,
+        lease_a.admit("turn", resume).await.unwrap().unwrap().state,
         secret
     );
-    assert!(lease_a.admit("turn", resume).is_err());
+    assert!(lease_a.admit("turn", resume).await.is_err());
 }
 
 #[test]
