@@ -88,6 +88,40 @@ fn related_directions_offer_only_new_work_once_before_final_handoff() {
 }
 
 #[test]
+fn related_directions_deliver_each_name_once_across_batches_and_reload() {
+    let mut state = snapshot(vec![todo("Ship", "completed")]);
+    state.plan.future_work = (0..=crate::GATE_NAMED_TODO_LIMIT)
+        .map(|i| suggestion(&format!("Check {i}")))
+        .collect();
+    let mut policy = FollowUpPolicy::new(true);
+    let first = policy.decide_after_turn(&state, true).follow_up.unwrap();
+    assert_eq!(first.kind, FollowUpKind::RelatedDirections);
+    assert_eq!(
+        first.message.matches("- [related]").count(),
+        crate::GATE_NAMED_TODO_LIMIT
+    );
+    let last = &state.plan.future_work.last().unwrap().name;
+    assert!(!first.message.contains(last));
+    let mut restored: FollowUpPolicy = serde_json::from_value(serde_json::json!(policy)).unwrap();
+    let next = restored.decide_after_turn(&state, true).follow_up.unwrap();
+    assert_eq!(next.kind, FollowUpKind::RelatedDirections);
+    assert_eq!(next.message.matches("- [related]").count(), 1);
+    assert!(next.message.contains(last));
+    assert!(restored.decide_after_turn(&state, true).follow_up.is_none());
+}
+
+#[test]
+fn original_related_review_remains_a_synthetic_reminder() {
+    let old = crate::wrap_auto_poke_reminder(
+        "Review these related directions against the original user request. Use the todo tool's add field for unfinished, authorized actions that directly advance it. Keep their names and continue the work. Skip duplicates, optional extras and new scope.\n- [related] \"Check readback\"",
+    );
+    assert_eq!(
+        crate::auto_poke_display_summary(&old),
+        Some(crate::directions::REVIEW_NOTICE)
+    );
+}
+
+#[test]
 fn related_directions_wait_for_open_work_and_do_not_override_stops() {
     let mut s = snapshot(vec![todo("Finish", "pending")]);
     s.plan.future_work.push(suggestion("Follow up"));

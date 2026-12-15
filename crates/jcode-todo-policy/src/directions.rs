@@ -1,5 +1,5 @@
-//! Turn-end review of adjacent work. Requested and necessary work is already
-//! on the checklist. A related suggestion still needs a scope decision.
+//! Requested and necessary work is already on the checklist. Prompt the model
+//! to add and complete the related work within the user's scope.
 use crate::{
     GATE_NAMED_TODO_LIMIT, IntentRelevance, TodoGoal, TodoItem, TodoPlan, goal_cannot_complete,
     is_incomplete_todo, todo_status_is_completed, wrap_auto_poke_reminder,
@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const MAX_EXPANSIONS: u8 = 5;
-pub const REVIEW_NOTICE: &str = "Reviewing related directions for the todo list...";
-pub(crate) const REVIEW_PROMPT: &str = "Review these related directions against the original user request. Use the todo tool's add field for unfinished, authorized actions that directly advance it. Keep their names and continue the work. Skip duplicates, optional extras and new scope.";
+pub const REVIEW_NOTICE: &str = "Following up on related directions...";
+// Shared with the original review prompt so saved reminders stay synthetic on reload.
+pub(crate) const REVIEW_PREFIX: &str = "Review these related directions against the original user request. Use the todo tool's add field";
+pub const WORK_BALANCE: &str = "Balance independent work between yourself and available swarm workers by estimated effort, not task count. Give each a distinct lane and keep dependent steps in order.";
 
 pub fn key(name: &str) -> String {
     name.split_whitespace()
@@ -62,6 +64,11 @@ impl RelatedReview {
             let name = key(&direction.name);
             if !name.is_empty() && !existing.contains(&name) && self.seen.insert(name) {
                 names.push(&direction.name);
+                // Only mark names actually sent. Later batches can follow once
+                // the current todos finish, within the same expansion budget.
+                if names.len() == GATE_NAMED_TODO_LIMIT {
+                    break;
+                }
             }
         }
         if names.is_empty() {
@@ -69,15 +76,11 @@ impl RelatedReview {
         }
         self.anchor.clone_from(&completed.id);
         self.rounds += 1;
-        let mut body = REVIEW_PROMPT.to_owned();
-        for name in names.iter().take(GATE_NAMED_TODO_LIMIT) {
+        let mut body = format!(
+            "{REVIEW_PREFIX} to add every unfinished, authorized item below that directly advances the request. Use the exact names as pending todos in the next phase, then complete and verify them all. Skip duplicates and new scope. Leave optional directions as notes. {WORK_BALANCE}"
+        );
+        for name in names {
             body.push_str(&format!("\n- [related] {}", serde_json::json!(name)));
-        }
-        if names.len() > GATE_NAMED_TODO_LIMIT {
-            body.push_str(&format!(
-                "\n- {} more related directions in plan.future_work",
-                names.len() - GATE_NAMED_TODO_LIMIT
-            ));
         }
         Some(wrap_auto_poke_reminder(&body))
     }

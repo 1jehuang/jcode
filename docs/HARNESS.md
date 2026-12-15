@@ -233,11 +233,20 @@ When a write completes the last open todo, include `future_work` in **that same 
 }
 ```
 
-`requested` means explicitly asked for. `necessary` means required to deliver that request. Both become pending todos in a new phase, with an instruction to act now. `optional` is a nice-to-have and stays a note.
+The completed transcript shows **Future directions** below the lane rows. The default theme uses a cyan heading and colors each relevance label by urgency:
 
-`related` is a suggestion, not an automatic assignment. With auto-poke enabled, once existing work and higher-priority checks finish, Jcode asks the model to review new related suggestions against the original request. Use `add` with the same names only for unfinished actions that directly advance the request and are authorized. Skip duplicates and new scope. Unchanged suggestions do not trigger another review. Auto-poke settings and turn limits still apply.
+| Relevance | Default color | Follow-through |
+| --- | --- | --- |
+| `requested` | Red | The user explicitly asked for it. Jcode automatically adds a pending todo in a new phase. |
+| `necessary` | Orange | The work is essential to deliver the request. Jcode automatically adds it as a pending todo. |
+| `related` | Yellow | The model checks scope before adding work. Jcode does not assign it automatically. |
+| `optional` | Green | A nice-to-have stays a note, even after the other directions are completed. |
 
-The completed transcript shows **Future directions** below the lane rows. Each direction has its own row and color-coded relevance label, such as `[related]`. The symbol shows status separately: `↳` for work added to the checklist, `·` for suggestions and `!` for in-scope work held back by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
+The todo tool tells the model to start `requested` and `necessary` work immediately. With auto-poke enabled, once existing work and higher-priority checks finish, Jcode asks the model to review new `related` directions against the original request. Use the todo tool's `add` field with the original names for **every** unfinished, authorized action that directly advances the request, then complete those todos. Skip duplicates and new scope. Unchanged suggestions do not trigger another review. Auto-poke settings and turn limits still apply.
+
+Both reminders call for balanced workloads across the coordinator and swarm workers. Split independent work into lanes of comparable effort, not necessarily equal item counts. Keep dependent steps in order.
+
+Each direction's symbol shows status separately: `↳` for work added to the checklist, `·` for suggestions and `!` for in-scope work held back by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
 
 ## Cancelling a todo
 

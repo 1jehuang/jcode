@@ -951,7 +951,7 @@ pub fn is_auto_poke_message(message: &str) -> bool {
             || first_line.ends_with(LEGACY_AUTO_POKE_CONTINUE))
         && (trimmed == first_line
             || trimmed[first_line.len()..].starts_with("\nActionable todos:")))
-        || trimmed.starts_with(directions::REVIEW_PROMPT)
+        || trimmed.starts_with(directions::REVIEW_PREFIX)
         || trimmed.starts_with(TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
         || trimmed.starts_with(PRE_COMPACT_TODO_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
         || trimmed.starts_with(PRE_TODO_REMINDER_CLOSED_FEEDBACK_LOOP_CONTINUATION_MESSAGE)
@@ -998,7 +998,7 @@ pub fn auto_poke_display_summary(message: &str) -> Option<&'static str> {
     if !is_auto_poke_message(trimmed) {
         return None;
     }
-    if trimmed.starts_with(directions::REVIEW_PROMPT) {
+    if trimmed.starts_with(directions::REVIEW_PREFIX) {
         return Some(directions::REVIEW_NOTICE);
     }
     if trimmed.starts_with("You have ") && trimmed.contains("\nActionable todos:") {

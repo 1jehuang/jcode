@@ -1,6 +1,6 @@
 //! Review the outcome when the checklist closes, before committing the write.
 use super::*;
-use crate::todo::directions::{MAX_EXPANSIONS, key};
+use crate::todo::directions::{MAX_EXPANSIONS, WORK_BALANCE, key};
 use crate::todo::{
     ConfidenceState, FutureDirection, IntentRelevance, is_incomplete_todo, todo_status_is_completed,
 };
@@ -57,7 +57,7 @@ pub(super) fn review(
                     .is_none_or(|old| !todo_status_is_completed(&old.status))
         }) {
             bail!(
-                "Retry the completion with future_work: [{{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}}]. Compare remaining work to the original request: requested/necessary become pending, related gets a scope review, optional stays a note. Use [] if none remain."
+                "Retry the completion with future_work: [{{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}}]. Compare remaining work to the original request. Requested/necessary become pending automatically. Add and complete all in-scope related work. Optional stays a note. Use [] if none remain."
             );
         }
         return Ok(None);
@@ -147,7 +147,7 @@ pub(super) fn review(
         )));
     }
     Ok((!promoted.is_empty()).then(|| format!(
-        "Continue now with the new pending todos. Verify these against the original request before finishing:\n{}",
+        "Continue now with the new pending todos. {WORK_BALANCE} Complete and verify each against the original request:\n{}",
         promoted.join("\n")
     )))
 }
