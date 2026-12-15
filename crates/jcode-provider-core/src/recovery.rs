@@ -1,8 +1,20 @@
 //! Re-export the wire contract shared with the lightweight SDK.
 pub use jcode_tool_types::recovery::{
     CANCELLED, HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, HOSTED_UNKNOWN, INFERENCE_NO_REPLAY,
-    TurnStop, turn_stop, turn_stop_lowercase,
+    TurnStop, error_envelope_stop, turn_stop, turn_stop_lowercase,
 };
+
+/// Inspect an error envelope before a transport drops fields or formats a
+/// status. JSON allows any character in the marker to be Unicode-escaped.
+/// Do not use this on successful responses, tool arguments or text deltas.
+pub fn error_body_stop(body: &str) -> Option<TurnStop> {
+    if body.contains(r"\u")
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+    {
+        return turn_stop(&value.to_string());
+    }
+    turn_stop(body)
+}
 
 #[cfg(test)]
 mod tests {
@@ -10,6 +22,27 @@ mod tests {
     use crate::{failover, retry_after, transport};
     use jcode_tool_types::UnknownToolOutcome;
     use std::time::Duration;
+
+    #[test]
+    fn structured_causes_ignore_echoed_output_and_tool_arguments() {
+        let mut frame = serde_json::json!({
+            "error": {"message":"503", "arguments":{"message":HOSTED_UNKNOWN}},
+            "response":{"output":[{"message":CANCELLED}]},
+            "input":[{"error":HOSTED_NO_REPLAY}]
+        });
+        assert_eq!(error_envelope_stop(&frame), None);
+        frame["response"]["status_message"] = CANCELLED.into();
+        assert_eq!(error_envelope_stop(&frame), Some(TurnStop::Cancelled));
+        frame["details"] = serde_json::json!([{"cause": UnknownToolOutcome::MARKER}]);
+        assert_eq!(error_envelope_stop(&frame), Some(TurnStop::Unknown));
+    }
+
+    #[test]
+    fn decoded_uncertainty_precedes_outer_stop_and_retry_status() {
+        let body = r#"{"error":{"message":"hosted turn explicitly cancelled","cause":"tool outcome unknown\u003a 503"}}"#;
+        assert_eq!(error_body_stop(body), Some(TurnStop::Unknown));
+        assert_eq!(error_body_stop("503 service unavailable"), None);
+    }
 
     #[test]
     fn terminal_causes_are_not_provider_failures_even_inside_http_errors() {

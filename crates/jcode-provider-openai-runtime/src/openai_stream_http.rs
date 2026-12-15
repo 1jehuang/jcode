@@ -249,6 +249,14 @@ async fn stream_one(
         else {
             return Ok(());
         };
+        // A stop can be in a sibling detail field that quota formatting or
+        // request-shape recovery would discard. Never turn it into a retry.
+        if let Some(stop) = jcode_provider_core::recovery::turn_stop(&body) {
+            return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
+                "{} OpenAI API error {status}: {body}",
+                stop.marker()
+            )));
+        }
         let retry_after =
             retry_after.or_else(|| jcode_provider_core::retry_after::retry_after_body(&body));
         log_openai_stream_lifecycle(
@@ -455,6 +463,13 @@ async fn stream_one(
                     saw_message_end = true;
                 }
                 if let StreamEvent::Error { message, .. } = &event {
+                    // An error frame ends the response. Do not wait for EOF
+                    // or turn a terminal failure into a second timeout error.
+                    if jcode_provider_core::recovery::turn_stop(message).is_some() {
+                        return Err(OpenAIStreamFailure::Other(anyhow::Error::msg(
+                            message.clone(),
+                        )));
+                    }
                     if !tenant
                         && let Some(model_name) = request.get("model").and_then(|m| m.as_str())
                     {
@@ -489,6 +504,8 @@ async fn stream_one(
                             message
                         )));
                     }
+                    drop(tx.send(Ok(event)).await);
+                    return Ok(());
                 }
                 if let Some(recorder) = &mut usage_recorder {
                     recorder.observe(&event).await;

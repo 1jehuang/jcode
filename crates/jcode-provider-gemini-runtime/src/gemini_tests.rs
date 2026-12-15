@@ -7,21 +7,30 @@ pub(super) struct EnvVarGuard {
 }
 
 impl EnvVarGuard {
+    fn invalidate(key: &str) {
+        if matches!(key, "JCODE_GEMINI_FORCE_OAUTH" | "JCODE_HOME") {
+            jcode_base::config::Config::invalidate_cache();
+        }
+    }
+
     pub(super) fn set_path(key: &'static str, value: &std::path::Path) -> Self {
         let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
+        Self::invalidate(key);
         Self { key, previous }
     }
 
     pub(super) fn set_value(key: &'static str, value: &str) -> Self {
         let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
+        Self::invalidate(key);
         Self { key, previous }
     }
 
     pub(super) fn unset(key: &'static str) -> Self {
         let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
+        Self::invalidate(key);
         Self { key, previous }
     }
 }
@@ -33,6 +42,7 @@ impl Drop for EnvVarGuard {
         } else {
             jcode_base::env::remove_var(self.key);
         }
+        Self::invalidate(self.key);
     }
 }
 
@@ -521,7 +531,6 @@ fn auth_mode_prefers_api_key_when_present() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
-    jcode_base::config::Config::invalidate_cache();
 
     match GeminiProvider::auth_mode() {
         GeminiAuthMode::ApiKey(key) => assert_eq!(key, "test-developer-key"),
@@ -537,7 +546,6 @@ fn auth_mode_force_oauth_overrides_api_key() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "1");
-    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -550,7 +558,6 @@ fn auth_mode_defaults_to_oauth_without_api_key() {
     let _key = EnvVarGuard::unset("GEMINI_API_KEY");
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
-    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -1066,7 +1073,6 @@ fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
     let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "false");
-    jcode_base::config::Config::invalidate_cache();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

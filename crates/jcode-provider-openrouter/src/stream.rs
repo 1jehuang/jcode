@@ -392,12 +392,13 @@ impl OpenRouterStream {
             }
 
             // Check for error
-            if let Some(error) = parsed.get("error") {
-                let message = error
-                    .get("message")
-                    .and_then(|v| v.as_str())
+            if let Some(error) = parsed.get("error").filter(|value| !value.is_null()) {
+                let message = jcode_tool_types::recovery::error_envelope_stop(&parsed)
+                    .map(|stop| stop.marker())
+                    .or_else(|| error["message"].as_str())
+                    .or_else(|| error.as_str())
                     .unwrap_or("OpenRouter error")
-                    .to_string();
+                    .to_owned();
                 return Some(StreamEvent::Error {
                     message,
                     retry_after_secs: None,

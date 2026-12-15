@@ -36,6 +36,46 @@ pub fn turn_stop(message: &str) -> Option<TurnStop> {
     turn_stop_lowercase(&message.to_ascii_lowercase())
 }
 
+/// Inspect a decoded error frame before reducing it to a single display
+/// message. Response output and echoed requests can quote these markers as
+/// ordinary data. Only descend into diagnostics, never into those payloads.
+pub fn error_envelope_stop(envelope: &serde_json::Value) -> Option<TurnStop> {
+    use serde_json::Value;
+
+    fn collect(value: &Value, causes: &mut String) {
+        match value {
+            Value::String(text) => {
+                if !causes.is_empty() {
+                    causes.push('\n');
+                }
+                causes.push_str(text);
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect(item, causes);
+                }
+            }
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    match key.as_str() {
+                        "error" | "errors" | "innererror" | "inner_error" | "cause" | "causes"
+                        | "detail" | "details" | "message" | "reason" | "status_message"
+                        | "status_details" | "error_description" | "response" => {
+                            collect(field, causes)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut causes = String::new();
+    collect(envelope, &mut causes);
+    turn_stop(&causes)
+}
+
 /// Same decision for callers that already normalized their error to ASCII lowercase.
 pub fn turn_stop_lowercase(lower: &str) -> Option<TurnStop> {
     if lower.contains(UnknownToolOutcome::MARKER)

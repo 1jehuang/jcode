@@ -434,6 +434,31 @@ fn developer_api_streams_thoughts_live_over_sse() {
 
 #[test]
 fn developer_api_retries_without_thinking_config_when_rejected() {
+    developer_rejection_case(
+        "Unknown name \"thinkingConfig\" at 'generation_config'",
+        false,
+        false,
+    );
+}
+
+#[test]
+fn terminal_gemini_rejections_do_not_repair_or_learn_schema() {
+    for message in [
+        "Unknown name \"thinkingConfig\" at 'generation_config'",
+        "Unknown name \"dependentRequired\" at 'request.tools[0].function_declarations[1].parameters': Cannot find field.",
+    ] {
+        developer_rejection_case(message, true, false);
+    }
+    developer_rejection_case("503 resource unavailable", true, true);
+    assert!(is_vpc_sc_error(&anyhow::anyhow!(
+        "SECURITY_POLICY_VIOLATED"
+    )));
+    assert!(!is_vpc_sc_error(
+        &anyhow::anyhow!("hosted turn explicitly cancelled").context("SECURITY_POLICY_VIOLATED")
+    ));
+}
+
+fn developer_rejection_case(message: &'static str, terminal: bool, inline: bool) {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio_stream::StreamExt;
     let _lock = jcode_base::storage::lock_test_env();
@@ -451,10 +476,11 @@ fn developer_api_retries_without_thinking_config_when_rejected() {
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let _endpoint = EnvVarGuard::set_value("GEMINI_API_ENDPOINT", &endpoint);
             let server = tokio::spawn(async move {
-                for attempt in 0..2 {
+                for attempt in 0..if terminal { 1 } else { 2 } {
                     let mut reader = BufReader::new(listener.accept().await.unwrap().0);
                     let mut line = String::new();
                     reader.read_line(&mut line).await.unwrap();
+                    assert!(line.starts_with("POST /v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse "));
                     let mut length = 0usize;
                     loop {
                         line.clear();
@@ -475,9 +501,17 @@ fn developer_api_retries_without_thinking_config_when_rejected() {
                             req_json["generationConfig"]["thinkingConfig"]["includeThoughts"],
                             serde_json::json!(true)
                         );
-                        let err_body = r#"{"error":{"code":400,"message":"Invalid JSON payload received. Unknown name \"thinkingConfig\" at 'generation_config'"}}"#;
+                        let mut error = json!({"error":{"code":400,"message":format!("Invalid JSON payload received. {message}")}});
+                        if terminal {
+                            error["error"]["details"] = json!([{"cause":"tool outcome unknown: receipt missing"}]);
+                        }
+                        let (status, content_type, err_body) = if inline {
+                            ("200 OK", "text/event-stream", format!("data: {error}\n\n"))
+                        } else {
+                            ("400 Bad Request", "application/json", error.to_string())
+                        };
                         let resp = format!(
-                            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             err_body.len(),
                             err_body
                         );
@@ -496,19 +530,37 @@ fn developer_api_retries_without_thinking_config_when_rejected() {
                     }
                     stream.flush().await.unwrap();
                 }
+                listener
             });
 
             let mut provider = GeminiProvider::new();
             provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
             provider.set_model("gemini:gemini-2.5-flash").unwrap();
-            let mut events = provider.complete(&[], &[], "test", None).await.unwrap();
-            let mut texts = Vec::new();
-            while let Some(ev) = events.next().await {
-                if let StreamEvent::TextDelta(delta) = ev.unwrap() {
-                    texts.push(delta);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut events = provider.complete(&[], &[], "test", None).await.unwrap();
+                let mut texts = Vec::new();
+                let mut errors = Vec::new();
+                let listener = server.await.unwrap();
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = listener.accept() => panic!("unexpected Gemini replay"),
+                        event = events.next() => match event {
+                            Some(Ok(StreamEvent::TextDelta(delta))) => texts.push(delta),
+                            Some(Ok(_)) => (),
+                            Some(Err(err)) => errors.push(jcode_provider_core::recovery::turn_stop(&err.to_string())),
+                            None => break,
+                        }
+                    }
                 }
-            }
-            assert_eq!(texts, vec!["Fallback ok"]);
-            server.await.unwrap();
+                if terminal {
+                    assert_eq!(errors, [Some(jcode_provider_core::recovery::TurnStop::Unknown)]);
+                    assert!(texts.is_empty());
+                    assert!(!home.path().join("schema-quirks.json").exists());
+                } else {
+                    assert!(errors.is_empty());
+                    assert_eq!(texts, vec!["Fallback ok"]);
+                }
+            }).await.expect("Gemini rejection fixture stalled or missed an expected request");
         });
 }

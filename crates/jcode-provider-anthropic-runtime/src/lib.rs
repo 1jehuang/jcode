@@ -2238,8 +2238,9 @@ async fn stream_response(
                 {
                     anyhow::bail!("Retryable stream error: {}", message);
                 }
-                if tx.send(Ok(stream_event)).await.is_err() {
-                    return Ok(()); // Receiver dropped
+                let failed = matches!(stream_event, StreamEvent::Error { .. });
+                if tx.send(Ok(stream_event)).await.is_err() || failed {
+                    return Ok(());
                 }
             }
         }

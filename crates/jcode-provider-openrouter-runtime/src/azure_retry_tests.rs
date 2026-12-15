@@ -232,7 +232,7 @@ fn azure_saved_image_then_lost_end_never_reposts_or_rolls_back() {
 
 #[test]
 fn azure_nested_stop_overrides_typed_transient_and_retry_hint() {
-    let body = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"message\":\"tool outcome unknown: connection reset\",\"retry_after\":1}}}\n\n";
+    let body = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"message\":\"connection reset\",\"details\":[{\"cause\":\"tool outcome unknown: missing receipt\"}],\"retry_after\":1}}}\n\n";
     let server = Server::new(vec![body.into(), COMPLETE.into()]);
     let events = run_azure(server.base.clone());
     assert_eq!(server.finish().len(), 1);
