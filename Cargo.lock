@@ -4594,6 +4594,7 @@ dependencies = [
  "jcode-logging",
  "jcode-message-types",
  "jcode-schema-dialect",
+ "jcode-tool-types",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
