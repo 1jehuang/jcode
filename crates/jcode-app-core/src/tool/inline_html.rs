@@ -40,7 +40,7 @@ impl Tool for InlineHtml {
         NAME
     }
     fn description(&self) -> &str {
-        "Show a self-contained interactive HTML preview inline. Use a top-level call, not batch or codemode. Include CSS and JavaScript inline, without external resources."
+        "Show a self-contained interactive HTML preview inline. Use a top-level call, not batch or codemode. Keep JavaScript and CSS inline, without external resources. Prefer the client's default typography and controls. For custom styles, use theme variables --jc-bg, --jc-surface, --jc-text, --jc-muted, --jc-border, --jc-accent, --jc-link, --jc-font and --jc-mono with CSS fallbacks."
     }
     fn parameters_schema(&self) -> Value {
         json!({"type":"object","additionalProperties":false,"properties":{

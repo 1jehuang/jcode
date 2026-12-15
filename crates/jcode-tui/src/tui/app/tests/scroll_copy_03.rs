@@ -1530,13 +1530,15 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
         });
     };
 
-    // A click on the token text (left of the badge) must NOT toggle.
-    click(&mut app, badge_col.saturating_sub(6), badge_row);
-    assert!(
-        jcode_tui_messages::parse_collapsible_swarm_content(&app.display_messages[1].content)
-            .is_some_and(|parsed| !parsed.expanded),
-        "click left of the badge must not expand the card"
-    );
+    // Neither the token text nor the blank space after the badge is a button.
+    for col in [badge_col - 6, badge_col + 1] {
+        click(&mut app, col, badge_row);
+        assert!(
+            jcode_tui_messages::parse_collapsible_swarm_content(&app.display_messages[1].content)
+                .is_some_and(|parsed| !parsed.expanded),
+            "click at {col} outside the badge at {badge_col} must not expand the card"
+        );
+    }
 
     click(&mut app, badge_col, badge_row);
     let parsed =
@@ -1575,6 +1577,12 @@ fn test_click_on_swarm_expand_badge_toggles_tldr_collapse() {
     }
     let (collapse_col, collapse_row) =
         collapse_badge.expect("collapse badge must be visible in the frame");
+    click(&mut app, collapse_col + 1, collapse_row);
+    assert!(
+        jcode_tui_messages::parse_collapsible_swarm_content(&app.display_messages[1].content)
+            .is_some_and(|parsed| parsed.expanded),
+        "click right of the badge must not collapse the card"
+    );
     click(&mut app, collapse_col, collapse_row);
     assert!(
         jcode_tui_messages::parse_collapsible_swarm_content(&app.display_messages[1].content)

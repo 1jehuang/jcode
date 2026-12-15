@@ -231,9 +231,8 @@ impl App {
         true
     }
 
-    /// If a left-click landed on a swarm notification's `▸ expand` /
-    /// `▾ collapse` badge, toggle that notification between its tldr line and
-    /// its full body. Returns `false` when the click was elsewhere.
+    /// Toggle a notification or DM group only on a click on its expand or
+    /// collapse badge. Returns `false` when the click was elsewhere.
     pub(super) fn try_toggle_swarm_expand_at(&mut self, column: u16, row: u16) -> bool {
         let Some(msg_idx) = super::super::ui::swarm_expand_target_from_screen(column, row) else {
             return false;

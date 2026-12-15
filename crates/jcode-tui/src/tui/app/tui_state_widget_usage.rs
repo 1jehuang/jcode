@@ -62,7 +62,75 @@ pub(super) fn remote_oauth_widget_usage(
 }
 
 impl App {
-    pub(super) fn widget_usage_info_inner(
+    /// Masked email of the OAuth account this session's requests use. Comes
+    /// from the session's own credential, never the global active login.
+    fn widget_account_hint(&self, provider: WidgetProviderKind) -> Option<String> {
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        let email = if self.is_remote {
+            self.remote_provider_oauth_email
+                .as_ref()
+                .map(|email| email.as_str().to_string())
+        } else if provider == WidgetProviderKind::OpenAI {
+            // Same lookup the local OpenAI usage path already performs.
+            self.openai_widget_account_email()
+        } else {
+            None
+        };
+        email
+            .filter(|email| !email.trim().is_empty())
+            .map(|email| crate::tui::app::helpers::mask_email(&email))
+    }
+
+    pub(super) fn widget_usage_info(
+        &self,
+        route: WidgetRouteInfo,
+        auth_method: crate::tui::info_widget::AuthMethod,
+    ) -> Option<crate::tui::info_widget::UsageInfo> {
+        let mut info = self.widget_usage_info_inner(route, auth_method)?;
+        if self.is_remote && !self.is_replay && !info.available && !info.limit_reached {
+            use crate::tui::info_widget::UsageProvider;
+            let provider = match info.provider {
+                UsageProvider::OpenAI => Some("openai"),
+                UsageProvider::Anthropic => Some("claude"),
+                _ => None,
+            };
+            if let Some(provider) = provider
+                && let Some(label) = remote_oauth_account_label(
+                    self.remote_provider_oauth_account_label.as_deref(),
+                    self.session.route_api_method.as_deref(),
+                )
+                && let Some(snapshot) = crate::tui::ui::header::startup_limits::for_overview(
+                    provider,
+                    label,
+                    self.remote_provider_oauth_email
+                        .as_ref()
+                        .map(|email| email.as_str()),
+                )
+            {
+                info = remote_oauth_widget_usage(
+                    info.provider,
+                    Some(&snapshot),
+                    false,
+                    info.output_tps,
+                );
+                info.account_hint = Some("cached".into());
+                return Some(info);
+            }
+        }
+        if matches!(
+            info.provider,
+            crate::tui::info_widget::UsageProvider::OpenAI
+                | crate::tui::info_widget::UsageProvider::Anthropic
+        ) && let Some(hint) = self.widget_account_hint(route.provider)
+        {
+            info.account_hint = Some(hint);
+        }
+        Some(info)
+    }
+
+    fn widget_usage_info_inner(
         &self,
         route: WidgetRouteInfo,
         auth_method: crate::tui::info_widget::AuthMethod,

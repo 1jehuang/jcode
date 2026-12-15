@@ -43,6 +43,12 @@ fn test_grouped_dm_badge_expands_all_and_any_expanded_badge_collapses_run() {
         .unwrap();
     assert_eq!(dm_row.matches(" tok").count(), 1, "{collapsed}");
     let (column, row) = badges[0];
+    for col in (0..area.width).filter(|&col| col != column) {
+        assert!(
+            !app.try_toggle_swarm_expand_at(col, row),
+            "only the shared badge at {column} should expand DMs, not column {col}"
+        );
+    }
     assert!(app.try_toggle_swarm_expand_at(column, row));
     for message in &app.display_messages[1..] {
         assert!(

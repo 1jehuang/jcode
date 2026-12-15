@@ -1,6 +1,133 @@
 // First-frame session facts seeded from the last launch (`remote_header_hint`).
 
 #[test]
+fn serverless_startup_limits_render_until_the_first_live_report() {
+    use crate::tui::{info_widget_overview::render_overview_usage, ui::header};
+    with_temp_jcode_home(|| {
+        let _render = crate::tui::ui::render_state_test_lock();
+        let _env = EnvRestoreGuard::capture(["JCODE_SSH_REMOTE", "JCODE_SOCKET"]);
+        crate::env::remove_var("JCODE_SSH_REMOTE");
+        crate::env::remove_var("JCODE_SOCKET");
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                header::set_test_logins(&[]);
+                crate::usage::clear_remote_account_usage();
+            }
+        }
+        let _reset = Reset;
+        let mut app = provisional_facts_app("gpt-6.1-sol");
+        app.remote_provider_name = Some("OpenAI".into());
+        app.remote_provider_oauth_account_label = Some("work".into());
+        app.remote_session_facts_provisional = false;
+        app.clear_remote_startup_phase();
+        let report = |ratio| {
+            let mut row = remote_account_fixture("work");
+            row.email = Some("alice@example.test".into());
+            row.primary_label = Some("5-hour".into());
+            row.five_hour_ratio = Some(ratio);
+            row
+        };
+        let receive = |app: &mut App, openai| {
+            // Dropping the runtime also joins the background cache writer.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let _guard = runtime.enter();
+            let event = crate::protocol::ServerEvent::AccountUsage {
+                id: 1,
+                anthropic: vec![],
+                openai,
+            };
+            assert!(
+                app.handle_server_event(event, &mut crate::tui::backend::RemoteConnection::dummy())
+            );
+        };
+        let overview = |app: &App| {
+            let mut data = app.info_widget_data();
+            data.usage_display_used = false;
+            render_overview_usage(&data, 32)
+                .into_iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let header = |app: &App| {
+            let (main, extra) = header::build_header_sections(app, 100);
+            main.iter()
+                .chain(&extra)
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let launch = || {
+            crate::usage::clear_remote_account_usage();
+            header::set_test_logins(&[("openai", "work", "alice@example.test")]);
+        };
+        launch();
+        assert!(overview(&app).contains("Loading…"));
+        assert!(header(&app).contains("limits pending"));
+        receive(&mut app, vec![report(0.25)]);
+
+        crate::server::set_socket_path("/unrelated/custom.sock");
+        launch();
+        assert!(overview(&app).contains("Loading…"));
+        assert!(header(&app).contains("limits pending"));
+
+        // A fresh serverless daemon has a new socket and no daemon mirror.
+        crate::server::set_socket_path(&format!(
+            "/tmp/jcode-serverless-{}.sock",
+            std::process::id()
+        ));
+        app.remote_provider_name = Some("serverless".into());
+        launch();
+        let pending = header(&app);
+        assert!(
+            pending.contains("75% left") && pending.contains("cached"),
+            "{pending}"
+        );
+        assert!(!pending.contains("limits pending"));
+        let sidebar = overview(&app);
+        assert!(
+            sidebar.contains("75% left") && sidebar.contains("cached"),
+            "{sidebar}"
+        );
+        assert!(!crate::usage::remote_account_usage_received());
+        assert!(crate::usage::remote_account_list().is_none());
+        app.remote_provider_oauth_account_label = Some("other".into());
+        assert!(overview(&app).contains("Loading…"));
+        app.remote_provider_oauth_account_label = Some("work".into());
+        app.remote_provider_oauth_email = Some(crate::protocol::ProviderOAuthEmail::new(
+            "mismatch@example.test",
+        ));
+        assert!(overview(&app).contains("Loading…"));
+        app.remote_provider_oauth_email = None;
+        app.usage_reset.openai_quota_rejected = true;
+        assert!(overview(&app).contains("Usage limit reached"));
+        app.usage_reset.openai_quota_rejected = false;
+
+        receive(&mut app, vec![report(0.6)]);
+        for text in [header(&app), overview(&app)] {
+            assert!(text.contains("40% left"), "{text}");
+            assert!(
+                !text.contains("cached") && !text.contains("75% left"),
+                "{text}"
+            );
+        }
+        let mut error = report(0.6);
+        error.five_hour_ratio = None;
+        error.error = Some("Usage authentication failed (401)".into());
+        receive(&mut app, vec![error]);
+        assert!(header(&app).contains("usage fetch needs login"));
+        assert!(overview(&app).is_empty());
+        receive(&mut app, vec![]);
+        assert!(!header(&app).contains("75% left"));
+        assert!(overview(&app).is_empty());
+    });
+}
+
+#[test]
 fn ssh_account_header_uses_daemon_identity() {
     with_ssh_remote_test_home(|| {
         let mut app = App::new_for_remote(None);
