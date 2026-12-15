@@ -254,7 +254,7 @@ fn persistent_header_labels_server_and_client_versions() {
     let lines = rendered_header_lines(&app, 120);
     let server_line = lines
         .iter()
-        .find(|line| line.contains("server:"))
+        .find(|line| line.contains("srv "))
         .expect("server line");
     let client_line = lines
         .iter()
@@ -262,7 +262,7 @@ fn persistent_header_labels_server_and_client_versions() {
         .expect("client line");
 
     assert!(
-        server_line.contains("server: Blazing 🔥 · v0.14.2-dev"),
+        server_line.contains("srv Blazing 🔥 v0.14.2-dev"),
         "server line should carry the server version: {server_line}"
     );
     let client_version = compact_version_label(jcode_build_meta::version());
@@ -271,7 +271,7 @@ fn persistent_header_labels_server_and_client_versions() {
         "client line should keep the session name: {client_line}"
     );
     assert!(
-        client_line.contains(&format!("· {}", client_version)),
+        client_line.contains(&client_version),
         "client line should carry the client version: {client_line}"
     );
 }
@@ -291,7 +291,7 @@ fn persistent_header_keeps_git_hash_when_semvers_match_but_builds_differ() {
     let lines = rendered_header_lines(&app, 160);
     let server_line = lines
         .iter()
-        .find(|line| line.contains("server:"))
+        .find(|line| line.contains("srv "))
         .expect("server line");
     let client_line = lines
         .iter()
@@ -303,7 +303,7 @@ fn persistent_header_keeps_git_hash_when_semvers_match_but_builds_differ() {
         "same-semver mismatch should keep the server git hash: {server_line}"
     );
     assert!(
-        client_line.contains(&format!("· {}", jcode_build_meta::version())),
+        client_line.contains(&jcode_build_meta::version().to_string()),
         "same-semver mismatch should keep the client git hash: {client_line}"
     );
 }
@@ -321,7 +321,7 @@ fn persistent_header_omits_version_suffix_when_too_narrow() {
     let lines = rendered_header_lines(&app, 18);
     let server_line = lines
         .iter()
-        .find(|line| line.contains("server:"))
+        .find(|line| line.contains("srv "))
         .expect("server line");
     assert!(
         !server_line.contains("v0.14.2"),
@@ -334,13 +334,13 @@ fn persistent_header_local_mode_has_no_version_labels() {
     let app = create_test_app();
     let lines = rendered_header_lines(&app, 120);
     assert!(
-        !lines.iter().any(|line| line.contains("server:")),
+        !lines.iter().any(|line| line.contains("srv ")),
         "local mode should not render a server line: {lines:?}"
     );
     assert!(
         !lines
             .iter()
-            .any(|line| line.contains("client:") && line.contains(" · v")),
+            .any(|line| line.contains("client:") && line.contains(" v")),
         "local mode client line should not carry a version label: {lines:?}"
     );
 }

@@ -1,7 +1,8 @@
 use super::box_utils::render_rounded_box;
 use super::changelog::get_unseen_changelog_entries;
 use super::{
-    TuiState, dim_color, header_name_color, is_running_stable_release, semver, shorten_model_name,
+    TuiState, asap_color, border_color, dim_color, header_name_color, header_session_color,
+    is_running_stable_release, semver, shorten_model_name,
 };
 use crate::auth::{AuthState, AuthStatus};
 use crate::tui::color_support::rgb;
@@ -39,6 +40,13 @@ fn fit_header_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>>
         .collect()
 }
 
+/// The first header row of the shell: `jcode` (+ `self-dev` when running a
+/// dev/canary build), then every remaining status badge, then a trailing rule
+/// that closes the row.
+///
+/// The Centre Rail world wants a ruled sheet, not a plain list, so the badges
+/// join with `·` inside parentheses and the row is capped at one line by the
+/// caller. Chrome never wraps: the row truncates with an ellipsis instead.
 fn product_header_line(is_canary: bool, status_items: &[&str]) -> Line<'static> {
     let mut spans = vec![Span::styled(
         "jcode",
@@ -47,13 +55,36 @@ fn product_header_line(is_canary: bool, status_items: &[&str]) -> Line<'static> 
     if is_canary {
         spans.push(Span::styled(" self-dev", Style::default().fg(dim_color())));
     }
-    if !status_items.is_empty() {
-        spans.push(Span::styled(
-            format!(" · {}", status_items.join(" · ")),
-            Style::default().fg(dim_color()),
-        ));
-    }
+    spawn_badges(&mut spans, status_items);
     Line::from(spans).alignment(Alignment::Left)
+}
+
+/// Append the trailing status badges as one dim `(a · b · c)` group.
+fn spawn_badges(spans: &mut Vec<Span<'static>>, status_items: &[&str]) {
+    if status_items.is_empty() {
+        return;
+    }
+    let label = format!(" ({})", status_items.join(" · "));
+    spans.push(Span::styled(label, Style::default().fg(asap_color())));
+}
+
+/// A hairline rule the width of the shell. The Centre Rail world rules each
+/// block instead of drawing boxes, so the separator never costs a column of
+/// transcript width. Chrome never wraps: a too-narrow shell just renders a
+/// shorter rule rather than a second row.
+fn header_rule(width: u16) -> Line<'static> {
+    let budget = usize::from(width.saturating_sub(1));
+    Line::from(Span::styled(
+        "\u{2500}".repeat(budget),
+        Style::default().fg(border_role_color()),
+    ))
+    .alignment(Alignment::Left)
+}
+
+/// Centre Rail keeps the rule colour on the `Border` role so `/colors border`
+/// still retunes it everywhere.
+fn border_role_color() -> Color {
+    border_color()
 }
 
 fn client_header_text(name: &str, icon: &str, connection: Option<&str>) -> String {
@@ -776,63 +807,70 @@ fn build_persistent_header_with_auth(
         .map(|version| header_version_label(version, include_hash));
 
     // First line: `jcode` (+ `self-dev` when running a dev/canary build),
-    // followed by any remaining status badges rendered dimly.
+    // followed by any remaining status badges rendered as one pill group.
     {
         lines.push(product_header_line(is_canary, &status_items));
     }
 
-    if let Some(server_name) = server_name.as_deref() {
-        let server_icon = app.server_display_icon().unwrap_or_default();
-        let server_text = if server_icon.is_empty() {
-            format!("server: {}", capitalize(server_name))
-        } else {
-            format!("server: {} {}", capitalize(server_name), server_icon)
-        };
-        let mut spans = vec![Span::styled(
-            server_text.clone(),
-            Style::default().fg(dim_color()),
-        )];
-        if let Some(version) = server_version_label.as_deref() {
-            let suffix = format!(" · {}", version);
-            if server_text.chars().count() + suffix.chars().count() <= w {
-                spans.push(Span::styled(suffix, version_style));
+    // Transport row. The Centre Rail sheet keeps density, so the server and
+    // client identities share one row (each trimmed to its own half) instead
+    // of stacking two rows that each carry a single label. With only one side
+    // present the row is that side alone, so standalone and remote layouts
+    // keep the same shape.
+    {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut pushed = false;
+        if let Some(server_name) = server_name.as_deref() {
+            let server_icon = app.server_display_icon().unwrap_or_default();
+            let server_text = if server_icon.is_empty() {
+                format!("srv {}", capitalize(server_name))
+            } else {
+                format!("srv {} {}", capitalize(server_name), server_icon)
+            };
+            spans.push(Span::styled(
+                server_text,
+                Style::default().fg(header_session_color()),
+            ));
+            if let Some(version) = server_version_label.as_deref() {
+                spans.push(Span::styled(
+                    format!(" {version}"),
+                    version_style,
+                ));
             }
+            pushed = true;
         }
-        lines.push(Line::from(spans).alignment(align));
-    }
-
-    if !session_name.is_empty() {
-        let client_text = client_header_text(&session_name, icon, connection_icon);
-        let mut spans = vec![Span::styled(
-            client_text.clone(),
-            Style::default().fg(dim_color()),
-        )];
-        if let Some(version) = client_version_label.as_deref() {
-            let suffix = format!(" · {}", version);
-            if client_text.chars().count() + suffix.chars().count() <= w {
-                spans.push(Span::styled(suffix, version_style));
+        if !session_name.is_empty() {
+            if pushed {
+                spans.push(Span::styled(" · ", Style::default().fg(dim_color())));
             }
-        }
-        lines.push(Line::from(spans).alignment(align));
-    } else if is_remote && server_name.is_some() && app.remote_startup_phase_active() {
-        // The session name arrives with the server's History event. Hold the
-        // row now so the header does not grow by a line (and shove the whole
-        // layout down) when it lands a few dozen milliseconds later.
-        lines.push(
-            Line::from(Span::styled(
+            let client_text = client_header_text(&session_name, icon, connection_icon);
+            spans.push(Span::styled(client_text, Style::default().fg(dim_color())));
+            if let Some(version) = client_version_label.as_deref() {
+                spans.push(Span::styled(format!(" {version}"), version_style));
+            }
+            pushed = true;
+        } else if is_remote && server_name.is_some() && app.remote_startup_phase_active() {
+            // The session name arrives with the server's History event. Hold the
+            // row now so the header does not grow by a line (and shove the whole
+            // layout down) when it lands a few dozen milliseconds later.
+            if pushed {
+                spans.push(Span::styled(" · ", Style::default().fg(dim_color())));
+            }
+            spans.push(Span::styled(
                 "client: connecting…".to_string(),
                 Style::default().fg(dim_color()),
-            ))
-            .alignment(align),
-        );
-    } else if server_name.is_none() {
-        lines.push(
-            Line::from(Span::styled(
+            ));
+            pushed = true;
+        } else if server_name.is_none() {
+            spans.push(Span::styled(
                 "JCode".to_string(),
                 Style::default().fg(header_name_color()),
-            ))
-            .alignment(align),
-        );
+            ));
+            pushed = true;
+        }
+        if pushed {
+            lines.push(Line::from(spans).alignment(align));
+        }
     }
 
     // Single model line: dim active-route method on the left, styled model
@@ -874,6 +912,11 @@ fn build_persistent_header_with_auth(
     if client_version_label.is_none() {
         lines.push(standalone_version_line());
     }
+
+    // Close the sheet with a hairline rule so the header reads as one ruled
+    // block rather than a stack of loose labels. It occupies its own row, so
+    // it never competes with a content row for width.
+    lines.push(header_rule(width));
 
     lines
 }
