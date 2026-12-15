@@ -77,8 +77,7 @@ pub(crate) fn workers(id: &str) -> Arc<Workers> {
     LIVE.lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(id)
-        .cloned()
-        .unwrap_or_default()
+        .map_or_else(Arc::default, Arc::clone)
 }
 
 impl WorkerSnapshot {

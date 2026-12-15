@@ -80,8 +80,8 @@ fn main() -> Result<()> {
                 renderer.frame(cells(b)?, args.after_crop_rows.as_deref(), args.sanitize)?,
             ),
             (None, None, None, None, Some(a), Some(b)) => (
-                renderer.frame(Frame::plain(&fs::read_to_string(a)?), None, args.sanitize)?,
-                renderer.frame(Frame::plain(&fs::read_to_string(b)?), None, args.sanitize)?,
+                renderer.frame(Frame::plain(&fs::read_to_string(a)?)?, None, args.sanitize)?,
+                renderer.frame(Frame::plain(&fs::read_to_string(b)?)?, None, args.sanitize)?,
             ),
             _ => anyhow::bail!(
                 "Supply --cells or one matching --before/--after pair (PNG, -cells or -text)"
@@ -245,14 +245,10 @@ mod tests {
     }
 
     #[test]
-    fn unequal_heights_and_ansi_text() {
-        let mut renderer = Renderer::new().unwrap();
-        let a = renderer
-            .frame(Frame::plain("\x1b[31mold\x1b[0m"), None, false)
-            .unwrap();
-        let b = renderer
-            .frame(Frame::plain("new\nrow"), None, false)
-            .unwrap();
+    fn unequal_heights_and_ansi_text() -> Result<()> {
+        let mut renderer = Renderer::new()?;
+        let a = renderer.frame(Frame::plain("\x1b[31mold\x1b[0m")?, None, false)?;
+        let b = renderer.frame(Frame::plain("new\nrow")?, None, false)?;
         assert_eq!(a.width(), b.width());
         let args = Args::parse_from([
             "test",
@@ -262,7 +258,8 @@ mod tests {
             "--title",
             "TUI header",
         ]);
-        let out = compose(&mut renderer, a, b, &args).unwrap();
+        let out = compose(&mut renderer, a, b, &args)?;
         assert_eq!(out.get_pixel(20, out.height() - 31).0, BG);
+        Ok(())
     }
 }

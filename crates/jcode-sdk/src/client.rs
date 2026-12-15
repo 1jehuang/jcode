@@ -127,20 +127,10 @@ impl UnixTransport {
 
 impl Transport for UnixTransport {
     fn shutdown_handle(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
-        #[cfg(unix)]
-        {
-            let socket = self.0.try_clone().ok()?;
-            Some(Arc::new(move || {
-                let _ = socket.shutdown(std::net::Shutdown::Both);
-            }))
-        }
-        #[cfg(windows)]
-        {
-            let pipe = self.0.try_clone().ok()?;
-            Some(Arc::new(move || {
-                let _ = pipe.shutdown(std::net::Shutdown::Both);
-            }))
-        }
+        let stream = self.0.try_clone().ok()?;
+        Some(Arc::new(move || {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }))
     }
 
     fn split(self: Box<Self>) -> Result<(Box<dyn BufRead + Send>, Box<dyn Write + Send>)> {

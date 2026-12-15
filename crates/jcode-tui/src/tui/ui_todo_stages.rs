@@ -827,14 +827,12 @@ fn lane_note_spans(
         // Gateway exit can precede the coordinator closing its own task.
         return assigned
             .iter()
-            .find_map(|agent| {
-                (agent.session_id.starts_with("gateway-swarm:::")
-                    && matches!(agent.status.as_str(), "completed" | "stopped"))
-                .then(|| agent.activity.clone())
-                .flatten()
+            .filter(|agent| {
+                agent.session_id.starts_with("gateway-swarm:::")
+                    && matches!(agent.status.as_str(), "completed" | "stopped")
             })
-            .map(|note| vec![Span::styled(note, meta)])
-            .unwrap_or_default();
+            .find_map(|agent| agent.activity.clone())
+            .map_or_else(Vec::new, |note| vec![Span::styled(note, meta)]);
     };
     let mut spans = Vec::new();
     if let Some(activity) = agent

@@ -391,7 +391,7 @@ where
     };
     let reply_to = hello["id"].as_u64().unwrap_or(0);
     let named_usage = hello["named_token_usage"].as_bool().unwrap_or(false);
-    let client_name = hello["client"].as_str().unwrap_or_default();
+    let client_name = hello_client_name(&hello);
     let compatible = hello["req"] == "hello"
         && hello["min_version"].as_u64().unwrap_or(0) <= u64::from(API_VERSION_MAJOR)
         && hello["max_version"].as_u64().unwrap_or(0) >= u64::from(API_VERSION_MAJOR);
@@ -1057,15 +1057,17 @@ mod fragmented_reply_tests {
     }
 }
 
+fn hello_client_name(hello: &Value) -> &str {
+    hello["client"].as_str().unwrap_or_default()
+}
+
 // Use the existing daemon client_name extension mechanism. Older daemons
 // simply ignore this segment and older clients remain opted out.
-fn daemon_client_name(hello: &serde_json::Value) -> Option<String> {
+fn daemon_client_name(hello: &Value) -> Option<String> {
     const TOKEN: &str = "inline_html_v1";
     // The public API requires explicit consent, even for a client whose
     // version string happens to contain the private daemon marker.
-    let mut parts: Vec<_> = hello["client"]
-        .as_str()
-        .unwrap_or_default()
+    let mut parts: Vec<_> = hello_client_name(hello)
         .split('/')
         .filter(|part| *part != TOKEN)
         .collect();

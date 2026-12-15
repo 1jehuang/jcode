@@ -174,6 +174,11 @@ fn store_result(
     })
 }
 
+/// Turns submitted without an ID must use the same registry key after recovery.
+fn cancellation_token(turn_id: Option<&str>) -> &str {
+    turn_id.unwrap_or("")
+}
+
 pub(super) async fn resume_checkpoint(
     ctx: TenantContext,
     checkpoint: TurnCheckpoint,
@@ -200,7 +205,7 @@ pub(super) async fn resume_checkpoint(
         "stale checkpoint"
     );
     let checkpoint = saved;
-    let token = checkpoint.pending_turn_id.as_deref().unwrap_or_default();
+    let token = cancellation_token(checkpoint.pending_turn_id.as_deref());
     let request = TurnRequest {
         plan_title: None,
         context: checkpoint.context.clone(),
@@ -373,7 +378,7 @@ pub(super) async fn handle_live_turn(
             .unwrap_or_else(|error| error.into_inner())
             .cancellations,
     );
-    let (tenant_key, token) = (ctx.tenant_id().as_key(), turn_id.unwrap_or(""));
+    let (tenant_key, token) = (ctx.tenant_id().as_key(), cancellation_token(turn_id));
     let registered = if supersede_stale {
         cancellations
             .register_superseding(tenant_key, session_id, token)

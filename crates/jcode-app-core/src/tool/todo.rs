@@ -57,65 +57,6 @@ fn patch_lane_after(todos: &mut [Value], id: &str, value: Value) -> Result<()> {
     patch_lane_field(todos, id, "lane_after", value)
 }
 
-/// Resolve the item pause fields at the tool boundary. `waiting_on` arrives as
-/// `{ids, reason}` (a bare ID list is still accepted) and is stored as the ID
-/// list plus `waiting_reason`. Items have no block of their own, so the removed
-/// blocker fields are rejected with the replacement spelled out.
-fn normalize_item_pauses(input: &mut Value) -> Result<()> {
-    let Some(obj) = input.as_object_mut() else {
-        return Ok(());
-    };
-    for key in ["update", "add", "todos"] {
-        let Some(items) = obj.get_mut(key).and_then(Value::as_array_mut) else {
-            continue;
-        };
-        for item in items {
-            let Some(fields) = item.as_object_mut() else {
-                continue;
-            };
-            for removed in ["external_blocker", "completely_blocked"] {
-                if fields.get(removed).is_some_and(|value| !value.is_null()) {
-                    bail!(
-                        "{removed} was removed: todos cannot be blocked. Use waiting_on for \
-                         running tasks or other agents, requires_user_auth when the step needs a login \
-                         or credential only the user has, or the goal's cannot_complete when the goal \
-                         is impossible. Otherwise keep working."
-                    );
-                }
-                fields.remove(removed);
-            }
-            let Some(waiting) = fields.get_mut("waiting_on") else {
-                continue;
-            };
-            if let Value::String(raw) = waiting
-                && let Ok(parsed @ (Value::Object(_) | Value::Array(_) | Value::Null)) =
-                    serde_json::from_str::<Value>(raw.trim())
-            {
-                *waiting = parsed;
-            }
-            // Writing `{ids, reason}` replaces the reason. A bare list is
-            // either a model write without a reason (clears it) or an already
-            // normalized item, whose resolved reason must survive a second pass.
-            match waiting {
-                Value::Object(wait) => {
-                    let reason = wait
-                        .get("reason")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|reason| !reason.is_empty())
-                        .map(|reason| json!(reason));
-                    *waiting = wait.remove("ids").unwrap_or(Value::Null);
-                    fields.insert("waiting_reason".into(), reason.unwrap_or(Value::Null));
-                }
-                _ => {
-                    fields.entry("waiting_reason").or_insert(Value::Null);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Validate the entire replacement before touching either todo storage or
 /// background delivery. A terminal dependency remains valid but needs no wake.
 async fn prepare_background_dependencies(
@@ -1023,7 +964,7 @@ fn build_todo_output(
 
 #[path = "todo_normalize.rs"]
 mod normalize;
-use normalize::normalize_todo_input;
+use normalize::{normalize_item_pauses, normalize_todo_input};
 
 #[async_trait]
 impl Tool for TodoTool {

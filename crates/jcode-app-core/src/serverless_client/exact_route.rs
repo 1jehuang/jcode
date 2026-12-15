@@ -284,6 +284,13 @@ mod tests {
             assert_eq!(saved.route_api_method.as_deref(), Some("openai-oauth@a"));
             assert!(!saved.allow_account_failover);
         }
+        relay.set_model("openai-oauth@a:gpt-future").unwrap();
+        let mut missing = agent.session_for_split().clone();
+        missing.model = None;
+        let err = missing.enable_account_failover(relay.as_ref()).unwrap_err();
+        assert!(err.to_string().contains("Select a serverless model"));
+        assert!(!relay.automatic_account_failover());
+        assert!(!missing.allow_account_failover);
     }
 
     #[tokio::test]

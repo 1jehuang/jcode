@@ -29,9 +29,10 @@ impl Document {
 
     /// Decode the accumulated input after a successful ToolDone event.
     pub fn parse(input: &str) -> Option<Self> {
-        let document: Self = serde_json::from_str(input).ok()?;
-        document.validate().ok()?;
-        Some(document)
+        match serde_json::from_str::<Self>(input) {
+            Ok(document) if document.validate().is_ok() => Some(document),
+            _ => None,
+        }
     }
 }
 

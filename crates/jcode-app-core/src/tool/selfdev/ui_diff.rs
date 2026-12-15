@@ -69,13 +69,17 @@ fn sanitize_slug(raw: &str) -> String {
 }
 
 fn composer(repo_dir: Option<&Path>) -> Result<tokio::process::Command> {
-    let manifest = repo_dir
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain(std::env::current_dir().ok())
-        .map(|root| root.join("crates/jcode-compose/Cargo.toml"))
-        .find(|path| path.is_file())
-        .context("jcode-compose not found in repo")?;
+    const MANIFEST: &str = "crates/jcode-compose/Cargo.toml";
+    let manifest = match repo_dir.map(|root| root.join(MANIFEST)) {
+        Some(path) if path.is_file() => path,
+        _ => {
+            let path = std::env::current_dir()
+                .context("cannot resolve repo directory for jcode-compose")?
+                .join(MANIFEST);
+            anyhow::ensure!(path.is_file(), "jcode-compose not found in repo");
+            path
+        }
+    };
     let mut cmd = jcode_env::tokio_command("cargo");
     cmd.args(["run", "--quiet", "--locked", "--manifest-path"])
         .arg(manifest)
@@ -184,12 +188,11 @@ pub(super) async fn do_before_after(
     let png_path = if let Some(explicit) = args.output {
         PathBuf::from(explicit)
     } else if attach_to_discord {
-        let root = repo_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("cannot resolve repo directory for attach_to_discord")
-            })?;
+        let root = match &repo_dir {
+            Some(root) => root.clone(),
+            None => std::env::current_dir()
+                .context("cannot resolve repo directory for attach_to_discord")?,
+        };
         let slug = sanitize_slug(
             args.label
                 .as_deref()

@@ -26,6 +26,25 @@ fn claim_preview(path: &std::path::Path, session: &str) -> std::io::Result<bool>
     Ok(true)
 }
 
+fn claim_local_preview(session: &str) -> bool {
+    let dir = match crate::storage::jcode_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot locate feedback preview: {error}"));
+            return false;
+        }
+    };
+    match claim_preview(&dir.join("feedback-preview"), session) {
+        Ok(claimed) => claimed,
+        // Most users have not opted in to the local override.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            crate::logging::debug(&format!("Cannot claim feedback preview: {error}"));
+            false
+        }
+    }
+}
+
 impl App {
     pub(super) fn maybe_offer_experience_feedback(&mut self) {
         if self.is_replay
@@ -44,20 +63,23 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.experience.pending = Some(rx);
         tokio::spawn(async move {
-            let preview = session.clone();
-            let preview = tokio::task::spawn_blocking(move || {
-                crate::storage::jcode_dir().ok().is_some_and(|dir| {
-                    claim_preview(&dir.join("feedback-preview"), &preview).unwrap_or(false)
-                })
-            })
-            .await
-            .unwrap_or(false);
-            if preview
+            let preview_session = session.clone();
+            let preview =
+                tokio::task::spawn_blocking(move || claim_local_preview(&preview_session))
+                    .await
+                    .unwrap_or_else(|error| {
+                        crate::logging::debug(&format!("Feedback preview task failed: {error}"));
+                        false
+                    });
+            let invited = preview
                 || crate::serverless_client::claim_feedback_invitation(&session)
                     .await
-                    .unwrap_or(false)
-            {
-                let _ = tx.send(session);
+                    .unwrap_or_else(|_| {
+                        crate::logging::debug("Could not claim a feedback invitation");
+                        false
+                    });
+            if invited && tx.send(session).is_err() {
+                crate::logging::debug("Feedback invitation receiver has closed");
             }
         });
     }
@@ -86,14 +108,15 @@ impl App {
 }
 
 #[test]
-fn feedback_preview_is_local_opt_in_and_expires() {
-    let dir = tempfile::tempdir().unwrap();
+fn feedback_preview_is_local_opt_in_and_expires() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
     let file = dir.path().join("feedback-preview");
     assert!(claim_preview(&file, "a").is_err());
-    std::fs::write(&file, "").unwrap();
+    std::fs::write(&file, "")?;
     for id in ["a", "b", "c"] {
-        assert!(claim_preview(&file, id).unwrap());
-        assert!(!claim_preview(&file, id).unwrap());
+        assert!(claim_preview(&file, id)?);
+        assert!(!claim_preview(&file, id)?);
     }
-    assert!(!claim_preview(&file, "d").unwrap());
+    assert!(!claim_preview(&file, "d")?);
+    Ok(())
 }

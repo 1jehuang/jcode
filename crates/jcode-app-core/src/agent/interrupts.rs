@@ -35,7 +35,7 @@ impl Default for SwarmNudge {
 
 impl SwarmNudge {
     pub(crate) fn watch(&self, count: impl Fn() -> Option<usize> + Send + Sync + 'static) {
-        let _ = self.active_workers.set(Box::new(count));
+        self.active_workers.get_or_init(|| Box::new(count));
     }
 
     fn take_if_due(&self, session_id: &str, tools: &[ToolDefinition]) -> bool {

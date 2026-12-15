@@ -319,12 +319,10 @@ impl Submission<'_> {
         })?;
         let status = resp.status();
         let (status, body) = if status == StatusCode::OK
-            && resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.split(';').next())
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+            && let Some(value) = resp.headers().get(reqwest::header::CONTENT_TYPE)
+            && let Ok(content_type) = value.to_str()
+            && let Some(mime) = content_type.split(';').next()
+            && mime.trim().eq_ignore_ascii_case("text/event-stream")
         {
             let can_lookup = resp
                 .headers()

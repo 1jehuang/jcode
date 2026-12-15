@@ -101,7 +101,10 @@ impl Session {
             AccountPool::load().is_member(&key, default_member(&key, false)),
             "The selected account is outside the auto-switch pool. Check /account first."
         );
-        let model = self.model.clone().unwrap_or_default();
+        let model = self
+            .model
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("Select a serverless model with /model first"))?;
         let was_automatic = provider.automatic_account_failover();
         ensure!(
             provider.set_account_failover_for(&model, &method, true),

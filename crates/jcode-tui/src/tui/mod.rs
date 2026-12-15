@@ -2218,23 +2218,7 @@ pub fn display_messages_from_session(session: &crate::session::Session) -> Vec<D
     messages
 }
 
-pub fn transcript_memory_profile(
-    session: &crate::session::Session,
-    resident_provider_messages: &[crate::message::Message],
-    materialized_provider_messages: &[crate::message::Message],
-    provider_view_source: &str,
-    display_messages: &[DisplayMessage],
-    side_panel: &crate::side_panel::SidePanelSnapshot,
-) -> serde_json::Value {
-    memory_profile::build_transcript_memory_profile(
-        session,
-        resident_provider_messages,
-        materialized_provider_messages,
-        provider_view_source,
-        display_messages,
-        side_panel,
-    )
-}
+pub use memory_profile::build_transcript_memory_profile as transcript_memory_profile;
 
 pub fn side_panel_debug_stats() -> SidePanelDebugStats {
     ui::side_panel_debug_stats()

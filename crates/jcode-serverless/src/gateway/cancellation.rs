@@ -157,6 +157,11 @@ const MAX_LIVE_TOOL_OUTPUT: usize = 64 * 1024;
 
 tokio::task_local! { static LIVE_PROGRESS: Arc<StdMutex<LiveTurnProgress>>; }
 
+/// Outside a gateway turn the task-local is intentionally unbound.
+fn current_progress() -> Option<Arc<StdMutex<LiveTurnProgress>>> {
+    LIVE_PROGRESS.try_with(Arc::clone).ok()
+}
+
 /// Spawned workers do not inherit task locals. They can request a sync from
 /// their own coordinator, but must not keep its stream alive or write to it.
 #[derive(Clone, Default)]
@@ -223,7 +228,7 @@ pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static
 /// must never write their tokens or text to the coordinator's own counters.
 pub fn live_worker_reporter()
 -> Option<impl Fn(BTreeMap<String, jcode_protocol::SwarmLiveStatus>) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move |workers| {
         let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
         if p.worker_live != workers {
@@ -236,7 +241,7 @@ pub fn live_worker_reporter()
 /// Capture the current turn's live progress sink so streams polled on other
 /// tasks can still report. `None` outside a gateway turn.
 pub fn live_usage_reporter() -> Option<impl Fn(Option<u64>, Option<u64>) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(
         move |input_tokens: Option<u64>, output_tokens: Option<u64>| {
             let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
@@ -252,7 +257,7 @@ pub fn live_usage_reporter() -> Option<impl Fn(Option<u64>, Option<u64>) + Send 
 /// Capture a sink that appends streamed assistant text to the current turn's
 /// live progress. `None` outside a gateway turn.
 pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move |delta: &str| {
         if delta.is_empty() {
             return;
@@ -265,7 +270,7 @@ pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
 /// Capture a sink that appends display events to the current turn's live
 /// progress. `None` outside a gateway turn.
 pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 'static> {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move |mut event: LiveTurnEvent| {
         if let LiveTurnEvent::ToolDone { output, .. } = &mut event
             && output.len() > MAX_LIVE_TOOL_OUTPUT
@@ -295,7 +300,7 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
 /// outside a gateway turn.
 pub fn live_interleave_taker() -> Option<impl Fn() -> Vec<InterleaveRequest> + Send + Sync + 'static>
 {
-    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    let progress = current_progress()?;
     Some(move || std::mem::take(&mut progress.lock().unwrap_or_else(|e| e.into_inner()).inbox))
 }
 

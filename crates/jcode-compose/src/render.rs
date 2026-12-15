@@ -39,17 +39,17 @@ pub struct Frame {
 }
 
 // Search the entire line, not individual runs: credentials may span style boundaries.
-fn redact(row: &mut [Run]) {
-    static PRIVATE: LazyLock<Regex> = LazyLock::new(|| {
+fn redact(row: &mut [Run]) -> Result<()> {
+    static PRIVATE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
         Regex::new(concat!(
             r"[\w.%+-]+@[\w.…-]*|/(?:home|Users)/[\w.-]+|",
             r"sk-[\w-]{8,}|gh[pousr]_\w{8,}|AIza[\w-]{12,}|xox[baprs]-[\w-]{8,}|AKIA[0-9A-Z]{12,}"
         ))
-        .unwrap()
     });
+    let private = PRIVATE.as_ref().context("compile redaction pattern")?;
     let line: String = row.iter().map(|r| r.0.as_str()).collect();
     let mut offset = 0;
-    let mut matches = PRIVATE.find_iter(&line).peekable();
+    let mut matches = private.find_iter(&line).peekable();
     for run in row {
         let mut clean = String::new();
         for g in run.0.graphemes(true) {
@@ -65,22 +65,23 @@ fn redact(row: &mut [Run]) {
         }
         run.0 = clean;
     }
+    Ok(())
 }
 
 impl Frame {
-    pub fn plain(text: &str) -> Self {
-        let ansi = Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap();
+    pub fn plain(text: &str) -> Result<Self> {
+        let ansi = Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").context("compile ANSI pattern")?;
         let text = ansi.replace_all(text, "");
         let width = text.lines().map(|l| l.width()).max().unwrap_or(0).max(1) as u32;
         let rows: Vec<_> = text
             .lines()
             .map(|l| vec![Run(l.into(), None, None, 0)])
             .collect();
-        Self {
+        Ok(Self {
             width,
             height: rows.len() as u32,
             rows,
-        }
+        })
     }
     fn crop(&mut self, spec: &str) -> Result<()> {
         let (a, b) = spec
@@ -189,7 +190,7 @@ impl Renderer {
             .enumerate()
         {
             if sanitize {
-                redact(row);
+                redact(row)?;
             }
             let y = PAD + i as u32 * LINE;
             // Live captures include a blank continuation cell after wide glyphs.
@@ -267,13 +268,14 @@ mod tests {
     }
 
     #[test]
-    fn masks_across_style_boundaries() {
+    fn masks_across_style_boundaries() -> Result<()> {
         let mut row = vec![
             Run("/home/alice a@".into(), None, None, 0),
             Run("example.org sk-123456789".into(), None, None, 1),
         ];
-        redact(&mut row);
+        redact(&mut row)?;
         assert_eq!(row[0].0, "••••••••••• ••");
         assert!(row[1].0.chars().all(|c| c == '•' || c == ' '));
+        Ok(())
     }
 }

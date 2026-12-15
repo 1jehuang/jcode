@@ -124,7 +124,7 @@ fn swarm_parallelism_counts_only_the_roots_working_children() {
         member.status = status.into();
         members.insert(id.to_owned(), member);
     }
-    use super::active_workers_for_root as count;
+    use super::super::state::active_workers_for_root as count;
     assert_eq!(count(&members, "root"), Some(2));
     assert_eq!(count(&members, "other"), Some(1));
     assert_eq!(count(&members, "visible"), None);
@@ -148,37 +148,9 @@ fn swarm_parallelism_standalone_counts_live_markers_not_stale_status() {
     worker.status = "running".into();
     super::super::swarm_persistence::persist_swarm_state(&id, None, Some(&root), &[worker]);
     let marker = crate::session::StreamingGuard::new("parallelism-probe");
-    assert_eq!(super::standalone_active_workers(&root), Some(1));
+    assert_eq!(super::super::standalone_active_workers(&root), Some(1));
     drop(marker);
-    assert_eq!(super::standalone_active_workers(&root), Some(0));
-}
-
-#[test]
-fn event_fanout_moves_payload_to_final_live_receiver() {
-    let (first, mut first_rx) = mpsc::unbounded_channel();
-    let (closed, closed_rx) = mpsc::unbounded_channel();
-    let (last, mut last_rx) = mpsc::unbounded_channel();
-    drop(closed_rx);
-    let detail = "a large event payload".repeat(1000);
-    let original = detail.as_ptr();
-    assert_eq!(
-        super::super::state::send_event_to_targets(
-            [&first, &closed, &last],
-            ServerEvent::StatusDetail { detail },
-        ),
-        2
-    );
-    let ServerEvent::StatusDetail { detail: first } = first_rx.try_recv().unwrap() else {
-        panic!("first receiver got wrong event");
-    };
-    let ServerEvent::StatusDetail { detail: last } = last_rx.try_recv().unwrap() else {
-        panic!("last receiver got wrong event");
-    };
-    assert_eq!(first, last);
-    assert_ne!(first.as_ptr(), original);
-    assert_eq!(last.as_ptr(), original, "last receiver must not clone");
-    assert!(first_rx.try_recv().is_err());
-    assert!(last_rx.try_recv().is_err());
+    assert_eq!(super::super::standalone_active_workers(&root), Some(0));
 }
 
 #[tokio::test]

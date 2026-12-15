@@ -1425,11 +1425,6 @@ impl App {
         }
     }
 
-    /// Create an App instance for remote mode (connecting to server)
-    pub fn new_for_remote(resume_session: Option<String>) -> Self {
-        Self::new_for_remote_with_options(resume_session, false)
-    }
-
     /// Mark that a server was just spawned - run_remote will retry initial connection
     /// instead of failing fatally, allowing the TUI to show while the server starts.
     pub fn set_server_spawning(&mut self) {
