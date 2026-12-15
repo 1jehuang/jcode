@@ -270,6 +270,77 @@ class ReleaseCITests(unittest.TestCase):
             with self.assertRaises(gate.Rejected):
                 gate.gh_api("repos/owner/repo/actions/runs")
 
+    def test_queued_mac_survives_one_unavailable_read_then_rechecks_every_job(self):
+        api = FakeAPI(detail=run(status="queued", conclusion=None))
+        mac = next(j for j in api.jobs if j["name"] == "Build & Test (macos-latest)")
+        mac.update(status="queued", conclusion=None)
+        messages, sleeps = [], []
+
+        def read(endpoint, paginated=False):
+            if len(sleeps) == 1:
+                error = subprocess.CalledProcessError(1, "gh", stderr="connection reset: secret")
+                with patch.object(gate.subprocess, "run", side_effect=error):
+                    return gate.gh_api(endpoint, paginated)
+            if len(sleeps) == 2:
+                api.detail, api.jobs = run(), jobs()
+            return api(endpoint, paginated)
+
+        gate.authorize(REPO, SHA, timeout=90, api=read, clock=lambda: sum(sleeps),
+                       sleep=sleeps.append, emit=messages.append)
+        self.assertEqual(sleeps, [30, 30])
+        self.assertIn("macos-latest", messages[0])
+        self.assertNotIn("secret", str(messages))
+        self.assertEqual(sum("/jobs?" in url for url, _ in api.calls), 2)
+        self.assertTrue(messages[-1].startswith("AUTHORIZED:"))
+
+    def test_confirmation_outage_cannot_reuse_previous_success(self):
+        api = FakeAPI()
+        sleeps = []
+
+        def read(endpoint, paginated=False):
+            if len(api.calls) == 3 and not sleeps:
+                api.detail = run(run_attempt=2, conclusion="failure")
+                with patch.object(gate.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 60)):
+                    return gate.gh_api(endpoint, paginated)
+            return api(endpoint, paginated)
+
+        with self.assertRaisesRegex(gate.Rejected, "attempt 2.*failure"):
+            gate.authorize(REPO, SHA, timeout=90, api=read, sleep=sleeps.append, emit=lambda _: None)
+        self.assertEqual(sleeps, [30])
+        self.assertEqual(api.calls[0], api.calls[3])
+
+    def test_read_outages_are_bounded_and_never_relax_the_immediate_tag_gate(self):
+        for timeout, error, attempts in (
+                (600, subprocess.TimeoutExpired("gh", 60), 5),
+                (0, subprocess.TimeoutExpired("gh", 60), 1),
+                (600, subprocess.CalledProcessError(1, "gh", stderr="denied (HTTP 403)"), 1),
+                (600, FileNotFoundError("gh"), 1)):
+            with self.subTest(error=error, timeout=timeout), patch.object(
+                    gate.subprocess, "run", side_effect=error) as process:
+                sleeps = []
+                with self.assertRaises(gate.Rejected):
+                    gate.authorize(REPO, SHA, timeout=timeout, clock=lambda: sum(sleeps),
+                                   sleep=sleeps.append, emit=lambda _: None)
+                self.assertEqual(process.call_count, attempts)
+        with patch.object(gate.subprocess, "run", return_value=Mock(stdout="invalid")) as process:
+            with self.assertRaises(gate.Rejected):
+                gate.authorize(REPO, SHA, timeout=600, sleep=self.fail, emit=lambda _: None)
+            process.assert_called_once()
+
+    def test_recovered_read_resets_failure_streak_but_never_extends_deadline(self):
+        sleeps = []
+        pending = FakeAPI(detail=run(status="queued", conclusion=None))
+
+        def read(endpoint, paginated=False):
+            if len(sleeps) != 4:
+                raise gate.ReadUnavailable("offline")
+            return pending(endpoint, paginated)
+
+        with self.assertRaisesRegex(gate.WaitExpired, "offline"):
+            gate.authorize(REPO, SHA, timeout=161, api=read, clock=lambda: sum(sleeps),
+                           sleep=sleeps.append, emit=lambda _: None)
+        self.assertEqual(sleeps, [30] * 5 + [11])
+
     def test_process_fixed_gh_inherits_environment(self):
         with patch.object(gate.subprocess, "run", return_value=Mock(stdout='[{"jobs": []}]')) as process:
             gate.gh_api("repos/owner/repo/actions/runs/1/jobs", paginated=True)

@@ -27,6 +27,7 @@ MANDATORY_JOBS = (
     "Linux Release Build",
 )
 PENDING = {"queued", "in_progress", "waiting", "pending", "requested"}
+MAX_READ_FAILURES = 5
 
 # Preview-only maintenance debt. Compilation, Clippy, lockfile consistency,
 # safety ratchets, SDK parity and tests deliberately remain release-blocking.
@@ -106,6 +107,10 @@ class Rejected(RuntimeError):
     """CI or its API response cannot authorize a release."""
 
 
+class ReadUnavailable(Rejected):
+    """A timed wait may start a new poll, never reuse a partial response."""
+
+
 class WaitExpired(RuntimeError):
     """Required CI evidence was not available within the wait budget."""
 
@@ -130,7 +135,11 @@ def gh_api(endpoint, paginated=False, request_timeout=60):
         return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         # Do not echo stderr, which may contain authentication information.
-        raise Rejected(f"GitHub API error ({type(exc).__name__})") from exc
+        unavailable = isinstance(exc, subprocess.TimeoutExpired) or (
+            isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 1
+            and not re.search(r"\bHTTP 4\d\d\b", exc.stderr or ""))
+        error = ReadUnavailable if unavailable else Rejected
+        raise error(f"GitHub API error ({type(exc).__name__})") from exc
 
 
 def objects(api, endpoint, key):
@@ -251,8 +260,19 @@ def authorize(repository, sha, timeout=7200, poll_interval=30, api=gh_api,
     validate_inputs(repository, sha, timeout, poll_interval)
     sha = sha.lower()
     deadline = clock() + timeout
+    failures = 0
     while True:
-        reason = check_once(repository, sha, api, preview=preview)
+        try:
+            reason = check_once(repository, sha, api, preview=preview)
+        except ReadUnavailable as exc:
+            # Only repeat reads. In particular, the final --timeout 0 gate in
+            # quick-release.sh still rejects every API error immediately.
+            failures += 1
+            if not timeout or failures >= MAX_READ_FAILURES:
+                raise
+            reason = f"{exc}, retrying full CI check ({failures}/{MAX_READ_FAILURES})"
+        else:
+            failures = 0
         if reason is None:
             policy = "preview policy satisfied" if preview else "mandatory jobs succeeded"
             emit(f"AUTHORIZED: exact-SHA main push CI and {policy} for {sha}")
