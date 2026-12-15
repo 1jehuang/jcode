@@ -156,7 +156,7 @@ impl Exchange {
                 cache_creation_input_tokens,
             ]) {
                 if let Some(count) = *value {
-                    *total = Some(total.unwrap_or_default().saturating_add(count));
+                    *total = Some(total.map_or(count, |prior| prior.saturating_add(count)));
                 }
                 *value = *total;
             }

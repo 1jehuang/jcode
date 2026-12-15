@@ -1733,19 +1733,7 @@ impl Provider for MultiProvider {
         ))
     }
     async fn prewarm(&self, tools: &[ToolDefinition], system_static: &str) {
-        let provider = match self.active_provider() {
-            ActiveProvider::Claude => self.anthropic_provider(),
-            ActiveProvider::OpenAI => self.openai_provider(),
-            ActiveProvider::Copilot => self.copilot_provider(),
-            ActiveProvider::Antigravity => self.antigravity_provider(),
-            ActiveProvider::Gemini => self.gemini_provider(),
-            ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self
-                .bedrock_provider()
-                .map(|provider| provider as Arc<dyn Provider>),
-            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        };
-        if let Some(provider) = provider {
+        if let Some(provider) = self.active_execution_provider() {
             self.bind_provider_session(provider.as_ref());
             provider.prewarm(tools, system_static).await;
         }
@@ -1971,17 +1959,8 @@ impl Provider for MultiProvider {
     }
 
     fn active_oauth_account_email(&self) -> Option<String> {
-        let runtime = match self.active_provider() {
-            ActiveProvider::Claude => self.anthropic_provider(),
-            ActiveProvider::OpenAI => self.openai_provider(),
-            ActiveProvider::Copilot => self.copilot_provider(),
-            ActiveProvider::Antigravity => self.antigravity_provider(),
-            ActiveProvider::Gemini => self.gemini_provider(),
-            ActiveProvider::Cursor => self.cursor_provider(),
-            ActiveProvider::Bedrock => self.bedrock_provider().map(|p| p as Arc<dyn Provider>),
-            ActiveProvider::OpenRouter => self.active_openrouter_execution_provider(),
-        }?;
-        runtime.active_oauth_account_email()
+        self.active_execution_provider()?
+            .active_oauth_account_email()
     }
 
     fn set_oauth_account(&self, label: Option<&str>) -> Result<()> {
@@ -2028,55 +2007,13 @@ impl Provider for MultiProvider {
     }
 
     fn supports_video_input(&self) -> bool {
-        match self.active_provider() {
-            ActiveProvider::OpenAI => self
-                .openai_provider()
-                .is_some_and(|p| p.supports_video_input()),
-            ActiveProvider::Gemini => self
-                .gemini_provider()
-                .is_some_and(|p| p.supports_video_input()),
-            ActiveProvider::OpenRouter => self
-                .active_openrouter_execution_provider()
-                .is_some_and(|p| p.supports_video_input()),
-            _ => false,
-        }
+        self.active_execution_provider()
+            .is_some_and(|p| p.supports_video_input())
     }
 
     fn supports_image_input(&self) -> bool {
-        match self.active_provider() {
-            ActiveProvider::Claude => self
-                .anthropic_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::OpenAI => self
-                .openai_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Copilot => self
-                .copilot_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Antigravity => self
-                .antigravity_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Gemini => self
-                .gemini_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Cursor => self
-                .cursor_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::Bedrock => self
-                .bedrock_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-            ActiveProvider::OpenRouter => self
-                .active_openrouter_execution_provider()
-                .map(|provider| provider.supports_image_input())
-                .unwrap_or(false),
-        }
+        self.active_execution_provider()
+            .is_some_and(|p| p.supports_image_input())
     }
 
     fn supports_deferred_tools(&self) -> bool {

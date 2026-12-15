@@ -82,6 +82,21 @@ async fn empty_and_oversized_input_rejected_before_launch() {
     }
 }
 
+#[test]
+fn video_probe_falls_back_to_track_duration_but_never_wraps_dimensions() {
+    let mut probe = json!({"format":{"duration":"N/A"}, "streams":[{
+        "index":0,"codec_type":"video","width":128,"height":72,"duration":"3.5",
+        "avg_frame_rate":"N/A","r_frame_rate":"24/1","sample_aspect_ratio":"N:A"
+    }]});
+    let source = Source::from_probe(&probe).unwrap();
+    assert_eq!(
+        (source.duration, source.fps, source.size.width),
+        (3.5, 24.0, 128)
+    );
+    probe["streams"][0]["width"] = json!((1u64 << 32) + 128);
+    assert!(Source::from_probe(&probe).is_err());
+}
+
 // No checked-in media or network fixtures. Hosted builds without ffmpeg still
 // exercise the parser tests. Local runs exercise the real executable boundary.
 async fn fixture(silent: bool) -> Option<Vec<u8>> {

@@ -221,19 +221,22 @@ impl Source {
                 .min_by_key(|s| s["disposition"]["default"] != 1)
         };
         let video = track("video").context("The file has no video track.")?;
-        let duration = [&metadata["format"]["duration"], &video["duration"]]
-            .into_iter()
-            .filter_map(|v| v.as_str()?.parse::<f64>().ok())
-            .find(|d| *d > 0.0 && *d <= 86_400.0)
-            .context(UNREADABLE)?;
+        // Containers without a duration can still report it on the stream.
+        let duration = |v: &Value| -> Result<f64> {
+            let d = v
+                .as_str()
+                .context(UNREADABLE)?
+                .parse::<f64>()
+                .context(UNREADABLE)?;
+            ensure!(d > 0.0 && d <= 86_400.0, UNREADABLE);
+            Ok(d)
+        };
+        let duration =
+            duration(&metadata["format"]["duration"]).or_else(|_| duration(&video["duration"]))?;
         let fps = ratio(&video["avg_frame_rate"], '/')
             .or_else(|| ratio(&video["r_frame_rate"], '/'))
             .context(UNREADABLE)?;
-        let number = |v: &Value| {
-            v.as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .context(UNREADABLE)
-        };
+        let number = |v: &Value| u32::try_from(v.as_u64().context(UNREADABLE)?).context(UNREADABLE);
         let mut size = Size {
             width: number(&video["width"])?,
             height: number(&video["height"])?,
@@ -263,6 +266,11 @@ impl Source {
 
 fn ratio(value: &Value, separator: char) -> Option<f64> {
     let (a, b) = value.as_str()?.split_once(separator)?;
-    let ratio = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
+    // ffprobe uses N/A and 0/0 for unspecified ratios. Fall back to the
+    // alternate frame rate or square pixels only when this ratio is unusable.
+    let (Ok(a), Ok(b)) = (a.parse::<f64>(), b.parse::<f64>()) else {
+        return None;
+    };
+    let ratio = a / b;
     (ratio.is_finite() && ratio > 0.0).then_some(ratio)
 }

@@ -170,8 +170,8 @@ impl FramePlan {
         let mut previous = -1.0;
         for line in stats.lines() {
             let (pts, size) = line.split_once(':').context(UNREADABLE)?;
-            let stamp = pts.parse::<u64>().ok().context(UNREADABLE)? as f64 / 1_000_000.0;
-            let size = size.parse::<usize>().ok().context(UNREADABLE)?;
+            let stamp = pts.parse::<u64>().context(UNREADABLE)? as f64 / 1_000_000.0;
+            let size = size.parse::<usize>().context(UNREADABLE)?;
             let (jpeg, rest) = images.split_at_checked(size).context(UNREADABLE)?;
             ensure!(
                 jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]),

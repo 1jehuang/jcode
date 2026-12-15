@@ -55,7 +55,10 @@ impl Agent {
                     && message.content.iter().any(|block| {
                         matches!(block, ContentBlock::Text { text, .. }
                     if !text.trim().is_empty() && !text.starts_with("[System reminder:"))
-                            || matches!(block, ContentBlock::Image { .. } | ContentBlock::Video { .. })
+                            || matches!(
+                                block,
+                                ContentBlock::Image { .. } | ContentBlock::Video { .. }
+                            )
                     })
             })
             .map(|message| message.id.clone())

@@ -133,10 +133,12 @@ fn check_call(call: Option<&Value>) -> Result<()> {
 
 // Check the base64 envelope and container signatures only. Never invoke a
 // media codec on the gateway, even to validate a worker response.
-fn inline_bytes(value: &Value, prefix: &str, remaining: &mut usize) -> Option<Vec<u8>> {
-    let url = value.as_str()?;
-    *remaining = remaining.checked_sub(url.len())?;
-    STANDARD.decode(url.strip_prefix(prefix)?).ok()
+fn inline_bytes(value: &Value, prefix: &str, remaining: &mut usize) -> Result<Vec<u8>> {
+    let url = value.as_str().context(INVALID)?;
+    *remaining = remaining.checked_sub(url.len()).context(INVALID)?;
+    STANDARD
+        .decode(url.strip_prefix(prefix).context(INVALID)?)
+        .context(INVALID)
 }
 
 // A reverse worker is not trusted to provide URLs for the gateway or the
@@ -155,7 +157,7 @@ fn inline_reply(value: &Value, call: Option<&Value>) -> bool {
                             "data:image/jpeg;base64,",
                             &mut remaining,
                         )
-                        .is_some_and(|jpeg| {
+                        .is_ok_and(|jpeg| {
                             jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9])
                         })
                 })
@@ -195,7 +197,7 @@ fn inline_reply(value: &Value, call: Option<&Value>) -> bool {
             v.as_object().is_some_and(|o| o.len() == 2)
                 && time(&v["start_seconds"])
                 && inline_bytes(&v["audio_url"], "data:audio/wav;base64,", &mut remaining)
-                    .is_some_and(|wav| wav.starts_with(b"RIFF") && wav.get(8..12) == Some(b"WAVE"))
+                    .is_ok_and(|wav| wav.starts_with(b"RIFF") && wav.get(8..12) == Some(b"WAVE"))
         })
 }
 
