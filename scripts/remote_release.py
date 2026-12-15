@@ -157,7 +157,9 @@ def publish(tag, sha):
 
     check_checkout()
     progress(f'{tag}: waiting for exact-SHA CI on {sha}')
-    ci.authorize(REPO, sha, timeout=10800, emit=progress)
+    # A burst of pushes can leave native macOS queued for hours. This is
+    # only the outer wait. Failed jobs still stop it on the next poll.
+    ci.authorize(REPO, sha, timeout=8 * 3600, emit=progress)
     check_checkout()
     check_tag(allow_new=True)
     # The helper independently rechecks the gate, version, local and remote
