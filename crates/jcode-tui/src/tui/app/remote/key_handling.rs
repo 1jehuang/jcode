@@ -210,6 +210,17 @@ mod recovery_queue_guard_tests {
     }
 }
 
+/// The composer can hot-reload independently of its daemon. Catch a stale
+/// connection before dispatching a turn, queueing or steering with a clip.
+fn take_remote_draft(app: &mut App, remote: &RemoteConnection) -> Option<input::PreparedInput> {
+    input::promote_dropped_images(app);
+    if let Some(reason) = remote.video_send_error(&app.pending_images) {
+        app.push_display_message(DisplayMessage::error(reason));
+        return None;
+    }
+    Some(input::take_promoted_input(app))
+}
+
 /// Everything a plain Enter does with the composer contents in a remote
 /// session: slash commands, shell commands, and prompts. Shared by the key
 /// handler and by the turn-end dispatcher for commands queued with Ctrl+Enter.
@@ -235,7 +246,9 @@ pub(in crate::tui::app) async fn submit_remote_enter_input(
             );
             return Ok(());
         }
-        let prepared = input::take_prepared_input(app);
+        let Some(prepared) = take_remote_draft(app, remote) else {
+            return Ok(());
+        };
         return submit_prepared_remote_enter_input(app, remote, prepared).await;
     }
     Ok(())

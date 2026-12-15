@@ -668,7 +668,9 @@ pub(super) async fn handle_remote_key_internal(
         }
 
         if !app.input.is_empty() {
-            let prepared = input::take_prepared_input(app);
+            let Some(prepared) = take_remote_draft(app, remote) else {
+                return Ok(());
+            };
 
             if app.route_next_prompt_to_new_session {
                 route_prepared_input_to_new_remote_session(app, remote, prepared).await?;

@@ -56,13 +56,20 @@ fn done(output: Value) -> String {
 }
 
 async fn run(provider: &TenantOpenAIProvider) -> Result<Vec<StreamEvent>> {
+    run_messages(provider, &input()).await
+}
+
+async fn run_messages(
+    provider: &TenantOpenAIProvider,
+    messages: &[ChatMessage],
+) -> Result<Vec<StreamEvent>> {
     use futures::TryStreamExt;
     assert!(provider.supports_video_input());
     // The task-local ends before the spawned HTTP loop makes its first read.
     let stream = SUBMITTER
         .scope(
             Arc::new(Fixture),
-            provider.complete(&input(), &[], "instructions", None),
+            provider.complete(messages, &[], "instructions", None),
         )
         .await?;
     timeout(Duration::from_secs(10), stream.try_collect())
@@ -186,6 +193,36 @@ async fn codex_video_preview_is_labelled_and_preserves_mixed_input() {
     assert_eq!(parts[5]["text"], "explain");
     for pattern in [CLIP, "video_read", "input_video_reference", "audio_url"] {
         assert!(!body.to_string().contains(pattern));
+    }
+}
+
+#[tokio::test]
+async fn codex_legacy_video_uses_preview_on_first_send_and_replay() {
+    let legacy = json!({"role":"user", "content":[
+        {"type":"image", "media_type":"video/mp4", "data":CLIP},
+        {"type":"text", "text":"[video 1]"}
+    ]});
+    for replay in [false, true] {
+        let mut messages = vec![serde_json::from_value(legacy.clone()).unwrap()];
+        if replay {
+            messages.push(ChatMessage::user("what changed?"));
+        }
+        let (endpoint, server) = mock(200, sse()).await;
+        run_messages(&provider(true, endpoint), &messages)
+            .await
+            .unwrap();
+        let (_, body) = server.await.unwrap();
+        let user = body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "user")
+            .unwrap();
+        let parts = &user["content"];
+        assert_eq!(parts[1]["text"], "[1.250s]");
+        assert_eq!(parts[2]["image_url"], FRAME);
+        assert_eq!(parts[4]["text"], "[video 1]");
+        assert!(!body.to_string().contains(CLIP));
     }
 }
 

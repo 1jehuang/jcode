@@ -230,6 +230,11 @@ impl RemoteConnection {
         request: Request,
         interrupt_trigger: Option<&str>,
     ) -> Result<()> {
+        if let Request::Message { images, .. } | Request::SoftInterrupt { images, .. } = &request
+            && let Some(reason) = self.video_send_error(images)
+        {
+            anyhow::bail!(reason);
+        }
         let control_id = match &request {
             Request::Subscribe { id, .. }
             | Request::GetHistory { id }

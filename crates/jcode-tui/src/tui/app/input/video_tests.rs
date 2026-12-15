@@ -14,6 +14,92 @@ fn clip() -> (String, String) {
     )
 }
 
+fn enable_video(remote: &mut RemoteConnection) {
+    remote.note_server_capabilities(&[crate::protocol::VIDEO_INPUT_CAPABILITY.into()]);
+    remote.note_server_capabilities(&[]); // streaming keepalive
+}
+
+#[tokio::test]
+async fn video_does_not_reach_an_image_only_daemon() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut remote = RemoteConnection::dummy();
+    let mut peer = BufReader::new(remote.take_dummy_peer().unwrap());
+    let image = ("image/png".to_string(), "still".to_string());
+    let mixed = vec![image.clone(), clip()];
+    assert!(
+        remote
+            .send_message_with_images("unconfirmed".into(), mixed.clone())
+            .await
+            .is_err()
+    );
+    remote.note_server_capabilities(&["session_tools".into()]);
+    let err = remote
+        .soft_interrupt("steer".into(), mixed.clone(), false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("/server-reload"));
+    assert!(!err.to_string().contains(&clip().1));
+    remote
+        .send_message_with_images("image".into(), vec![image])
+        .await
+        .unwrap();
+    enable_video(&mut remote);
+    remote
+        .send_message_with_images("mixed".into(), mixed.clone())
+        .await
+        .unwrap();
+    // No rejected frame was written ahead of the two valid messages.
+    for (expected, count) in [("image", 1), ("mixed", 2)] {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), peer.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        let crate::protocol::Request::Message {
+            content, images, ..
+        } = serde_json::from_str(&line).unwrap()
+        else {
+            panic!("unexpected request");
+        };
+        assert_eq!(content, expected);
+        assert_eq!(images, mixed[..count]);
+    }
+}
+
+#[test]
+fn video_old_daemon_keeps_drafts_and_queued_clips_until_supported() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    remote.note_server_capabilities(&["session_tools".into()]);
+    app.pending_images.push(clip());
+    app.set_input_for_test("[video 1]");
+    rt.block_on(remote::handle_remote_key(
+        &mut app,
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+        &mut remote,
+    ))
+    .unwrap();
+    assert_eq!(app.input, "[video 1]");
+    assert_eq!(app.pending_images, [clip()]);
+    assert!(app.rate_limit_pending_message.is_none());
+    queue_message(&mut app);
+    let before = app.display_messages().len();
+    for _ in 0..2 {
+        rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
+        assert_eq!(app.queued_images, [clip()]);
+        assert_eq!(app.display_messages().len(), before);
+    }
+    enable_video(&mut remote);
+    rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
+    assert!(app.queued_images.is_empty());
+    assert_eq!(app.rate_limit_pending_message.unwrap().images, [clip()]);
+}
+
 fn fixtures() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let video = dir.path().join("screen recording.MP4");
@@ -184,6 +270,7 @@ fn video_remote_enter_queue_and_fork_keep_the_wire_payload() {
             app.is_remote = true;
             app.is_processing = busy;
             let mut remote = RemoteConnection::dummy();
+            enable_video(&mut remote);
             remote.mark_history_loaded();
             if prefix.is_empty() {
                 app.set_input_for_test(video.display().to_string());
@@ -294,6 +381,7 @@ fn video_failed_remote_send_restores_compact_slots_without_duplicate_markers() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut remote = RemoteConnection::dummy();
+        enable_video(&mut remote);
         remote.mark_history_loaded();
         drop(remote.take_dummy_peer());
         rt.block_on(remote::handle_remote_key(

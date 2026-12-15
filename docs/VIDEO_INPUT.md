@@ -30,6 +30,16 @@ If the selected route cannot accept a new video, switch models or remove it.
 When you switch to an incompatible model, Jcode omits older clips from that
 model's requests without deleting the originals from the session.
 
+## If an older server treated a video as an image
+
+If a video caused an `image_url` error, update Jcode and resume the same
+session. Ask about the clip already in the conversation. Jcode recognizes
+the saved video by its MIME type, so you don't need to attach it again.
+
+If the terminal says the server cannot receive video, the draft has not
+been sent. Stash it with Ctrl+S, run `/server-reload` after updating the
+server, then press Ctrl+S again to restore the draft and send it.
+
 ## Setup and limits
 
 - For either Astra route, install **FFmpeg 6 or later** with `ffmpeg` and

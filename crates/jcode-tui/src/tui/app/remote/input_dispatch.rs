@@ -555,6 +555,10 @@ async fn submit_remote_transcript_input(
     remote: &mut RemoteConnection,
 ) -> Result<()> {
     input::promote_dropped_images(app);
+    if let Some(reason) = remote.video_send_error(&app.pending_images) {
+        app.push_display_message(DisplayMessage::error(reason));
+        return Ok(());
+    }
     let trimmed = app.input.trim().to_string();
     if trimmed.is_empty() {
         app.set_status_notice("Transcript was empty");

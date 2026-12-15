@@ -262,6 +262,13 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if app.interleave_message.is_some()
+        && let Some(reason) = remote.video_send_error(&app.interleave_images)
+    {
+        app.set_status_notice(reason);
+        return;
+    }
+
     if app.is_processing {
         if let Some(interleave_msg) = app.interleave_message.take()
             && !interleave_msg.trim().is_empty()
@@ -291,6 +298,9 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if hold_unsupported_video(app, remote) {
+        return;
+    }
     if !app.queued_commands.is_empty() {
         run_next_queued_remote_command(app, remote).await;
         return;
