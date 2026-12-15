@@ -585,7 +585,8 @@ impl Endpoint {
                             .lock()
                             .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?
                             .active
-                            .contains_key(caller))),
+                            .get(caller)
+                            .is_some_and(|token| !token.is_cancelled()))),
             "unauthorized swarm request"
         );
         Ok(())
@@ -834,7 +835,12 @@ impl Endpoint {
             "session worker history limit reached"
         );
         let mut todos = crate::todo::load_todos(&room.root)?;
-        crate::server::swarm_todo_link::apply_assignment(&mut todos, &lane, "", &child);
+        // A manual retry can name an existing lane after it finished. Linking
+        // alone would return its historical tasks even if none are open.
+        ensure!(
+            crate::server::swarm_todo_link::apply_assignment(&mut todos, &lane, "", &child),
+            "worker lane has no open tasks"
+        );
         let tasks = crate::todo::link_worker_lane(&room.root, &child, &lane)?;
         ensure!(!tasks.is_empty(), "empty worker lane");
         let input = format!(
@@ -867,12 +873,16 @@ impl Endpoint {
         state.active.insert(child.clone(), token.clone());
         drop(state);
         let ctx = ctx.clone();
-        let provider = provider.fork();
+        let provider = provider.clone();
         let id = child.clone();
         tokio::spawn(async move {
             use futures::FutureExt;
             let (_binding, _permit) = (binding, permit);
             let work = async {
+                // Setup must be inside catch_unwind too. The assignment is
+                // already durable, so a panic must finish this worker, not
+                // strand it as active or cause the scheduler to replay it.
+                let provider = provider.fork();
                 let registry = serverless_registry(provider.clone()).await;
                 let _endpoint = Endpoint {
                     room: room.clone(),
@@ -925,6 +935,10 @@ impl Endpoint {
         Ok(child)
     }
 }
+
+#[cfg(test)]
+#[path = "swarm_recovery_tests.rs"]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {
