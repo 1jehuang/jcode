@@ -27,6 +27,15 @@ fn mime_type(block: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+fn video_mime_type(resource: &Value) -> Option<String> {
+    let mime = mime_type(resource)?
+        .split(';')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    mime.starts_with("video/").then_some(mime)
+}
+
 pub(super) fn prompt_from_params(
     params: &Value,
 ) -> std::result::Result<(String, Vec<(String, String)>), String> {
@@ -57,14 +66,7 @@ pub(super) fn prompt_from_params(
                 if let Some(resource) = block.get("resource") {
                     // ACP represents video as an embedded resource, not an image
                     // block. Only use the supplied blob, never open its URI.
-                    let mime = mime_type(resource)
-                        .unwrap_or_default()
-                        .split(';')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .to_ascii_lowercase();
-                    if mime.starts_with("video/") {
+                    if let Some(mime) = video_mime_type(resource) {
                         let blob = resource
                             .get("blob")
                             .and_then(Value::as_str)

@@ -793,9 +793,7 @@ fn video_attachments_survive_translation_and_keep_pending_message_correlation() 
         "req": "send_message", "id": 2, "session_id": "s1", "content": "first",
         "images": images
     }));
-    let Outbound::Legacy(normal) = &normal[0] else {
-        panic!("expected legacy message");
-    };
+    let normal = legacy_out(&normal);
     let normal_id = normal["id"].as_u64().unwrap();
     assert_eq!(normal["images"], images);
 
@@ -803,9 +801,7 @@ fn video_attachments_survive_translation_and_keep_pending_message_correlation() 
         "req": "soft_interrupt", "id": 3, "session_id": "s1", "content": "look",
         "images": images, "urgent": true
     }));
-    let Outbound::Legacy(interrupt) = &interrupt[0] else {
-        panic!("expected legacy soft interrupt");
-    };
+    let interrupt = legacy_out(&interrupt);
     assert_eq!(interrupt["type"], "soft_interrupt");
     assert_eq!(interrupt["images"], images);
     let interrupt_id = interrupt["id"].as_u64().unwrap();

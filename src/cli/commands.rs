@@ -1,6 +1,6 @@
 #![cfg_attr(test, allow(clippy::await_holding_lock))]
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -15,6 +15,7 @@ mod menubar;
 mod provider_setup;
 mod report_info;
 mod restart;
+mod run_prompt;
 
 pub(crate) use super::auth_test::run_post_login_validation;
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub use restart::{
 };
 
 pub use ambient::{AmbientSubcommand, run_ambient_command};
+pub use run_prompt::RunPrompt;
 
 pub enum CloudSubcommand {
     Sessions(CloudSessionsSubcommand),
@@ -2295,37 +2297,6 @@ Re-run with `--force` if you really want to stop the server.";
     }
 
     Ok(())
-}
-
-/// Local and hosted runs both send file contents, never local file paths.
-pub struct RunPrompt {
-    message: String,
-    attachments: Vec<(String, String)>,
-}
-
-impl<T: Into<String>> From<T> for RunPrompt {
-    fn from(message: T) -> Self {
-        Self {
-            message: message.into(),
-            attachments: Vec::new(),
-        }
-    }
-}
-
-impl RunPrompt {
-    pub fn load(message: impl Into<String>, videos: &[PathBuf]) -> Result<Self> {
-        let attachments = videos
-            .iter()
-            .map(|path| {
-                crate::message::video::load(path)
-                    .with_context(|| format!("Could not attach --video {}", path.display()))
-            })
-            .collect::<Result<_>>()?;
-        Ok(Self {
-            message: message.into(),
-            attachments,
-        })
-    }
 }
 
 /// Run a standalone, in-process agent, including its local continuation loop.
