@@ -124,6 +124,45 @@ impl Client {
     async fn follow_up(&mut self) {
         remote::process_remote_followups(&mut self.app, &mut self.remote).await;
     }
+
+    async fn control(&mut self, command: &str) -> String {
+        remote::handle_debug_command(&mut self.app, command, &mut self.remote).await
+    }
+}
+
+#[test]
+fn targeted_jarvis_control_preserves_the_composer_and_requires_the_idle_owner() {
+    isolated(true, async |client| {
+        client.app.input = "unfinished draft".into();
+        client.app.cursor_pos = 2;
+        client.app.pending_images = vec![("image/png".into(), "draft-image".into())];
+        let next = client.remote.next_request_id_for_test();
+        for wrong in ["jarvis:on:", "jarvis:on:second"] {
+            assert!(client.control(wrong).await.starts_with("ERR:"));
+        }
+        client.app.is_processing = true;
+        assert!(client.control("jarvis:on:first").await.starts_with("ERR:"));
+        client.app.is_processing = false;
+        assert!(!jarvis::enabled());
+        assert_eq!(client.remote.next_request_id_for_test(), next);
+
+        assert!(client.control("jarvis:on:first").await.starts_with("OK:"));
+        let id = client.registration(true).await;
+        assert!(!client.remote.jarvis_tools_configured);
+        assert!(client.control("jarvis:on:first").await.starts_with("ERR:"));
+        client.ack(id);
+        let state: serde_json::Value =
+            serde_json::from_str(&client.control("state").await).unwrap();
+        assert_eq!(state["jarvis_ready"], true);
+        assert_eq!(state["jarvis_always_on"], false);
+        assert_eq!(state["jarvis_screen"], false);
+        assert!(jarvis::session_only());
+        assert_eq!(client.app.input, "unfinished draft");
+        assert_eq!(client.app.cursor_pos, 2);
+        assert_eq!(client.app.pending_images[0].1, "draft-image");
+        assert!(client.app.queued_messages.is_empty() && !client.app.pending_turn);
+        assert_eq!(client.remote.next_request_id_for_test(), id + 1);
+    });
 }
 
 #[test]
@@ -179,6 +218,7 @@ fn connected_enter_reports_ready_only_after_ack_and_off_removes_speech() {
 fn missing_player_never_advertises_speech() {
     isolated(false, async |client| {
         let next = client.remote.next_request_id_for_test();
+        assert!(client.control("jarvis:on:first").await.starts_with("ERR:"));
         client.enter("/jarvis on", "Cannot enable Jarvis").await;
         assert_eq!(client.app.display_messages().last().unwrap().role, "error");
         assert!(!jarvis::enabled() && client.app.jarvis_speech.is_none());
