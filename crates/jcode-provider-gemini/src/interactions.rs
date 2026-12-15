@@ -136,7 +136,7 @@ pub fn build_interaction_steps(messages: &[Message]) -> Vec<Value> {
                         ContentBlock::Video { media_type, data } => {
                             content.push(json!({
                                 "type": "video",
-                                "mime_type": media_type,
+                                "mime_type": crate::inline_mime_type(media_type),
                                 "data": data,
                             }));
                         }

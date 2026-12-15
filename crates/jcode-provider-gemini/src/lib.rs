@@ -413,6 +413,17 @@ pub struct InlineData {
     pub data: String,
 }
 
+// The Gemini video MIME enum uses these container names rather than the
+// aliases typically reported by local file pickers. The bytes are unchanged.
+fn inline_mime_type(media_type: &str) -> &str {
+    match media_type {
+        "video/quicktime" => "video/mov",
+        "video/x-msvideo" => "video/avi",
+        "video/x-ms-wmv" => "video/wmv",
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GeminiFunctionCall {
     pub name: String,
@@ -619,7 +630,7 @@ pub fn build_contents_with_signature_policy(
                     | ContentBlock::Video { media_type, data } => {
                         parts.push(GeminiPart {
                             inline_data: Some(InlineData {
-                                mime_type: media_type.clone(),
+                                mime_type: inline_mime_type(media_type).to_string(),
                                 data: data.clone(),
                             }),
                             ..Default::default()

@@ -334,6 +334,13 @@ fn developer_api_streams_thoughts_live_over_sse() {
                 reader.read_exact(&mut body).await.unwrap();
                 let req_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(
+                    req_json["contents"][0]["parts"],
+                    json!([
+                        {"inlineData":{"mimeType":"video/mp4", "data":"AAAAAGZ0eXA="}},
+                        {"text":"Watch this"}
+                    ])
+                );
+                assert_eq!(
                     req_json["generationConfig"]["thinkingConfig"]["includeThoughts"],
                     serde_json::json!(true),
                     "request must enable includeThoughts: {req_json}"
@@ -377,7 +384,11 @@ fn developer_api_streams_thoughts_live_over_sse() {
             let mut provider = GeminiProvider::new();
             provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
             provider.set_model("gemini:gemini-2.5-pro").unwrap();
-            let mut events = provider.complete(&[], &[], "test", None).await.unwrap();
+            let messages = [Message::user_with_images(
+                "Watch this",
+                vec![("video/mp4".into(), "AAAAAGZ0eXA=".into())],
+            )];
+            let mut events = provider.complete(&messages, &[], "test", None).await.unwrap();
 
             let mut release_tx = Some(release_chunk2_tx);
             let mut thoughts = Vec::new();

@@ -71,6 +71,28 @@ fn generate_content_preserves_video_bytes_on_replay_and_recovery() {
 }
 
 #[test]
+fn video_mime_aliases_match_gemini_container_names_on_both_transports() {
+    for (local, wire) in [
+        ("video/quicktime", "video/mov"),
+        ("video/x-msvideo", "video/avi"),
+        ("video/x-ms-wmv", "video/wmv"),
+    ] {
+        let messages = [Message::user_with_images(
+            "",
+            vec![(local.into(), "+/8=".into())],
+        )];
+        let contents = build_contents(&messages);
+        let inline = contents[0].parts[0].inline_data.as_ref().unwrap();
+        assert_eq!(inline.mime_type, wire);
+        assert_eq!(inline.data, "+/8=");
+        assert_eq!(
+            interactions::build_interaction_steps(&messages)[0]["content"][0],
+            json!({"type": "video", "mime_type": wire, "data": "+/8="})
+        );
+    }
+}
+
+#[test]
 fn response_usage_counts_tool_use_prompts_without_inventing_input() {
     for (metadata, expected) in [
         (json!({}), None),
