@@ -1463,6 +1463,8 @@ async fn read_turn_events(
             text: Option<String>,
             #[serde(default)]
             events: Vec<serde_json::Value>,
+            worker_live:
+                Option<std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>>,
             input_tokens: Option<u64>,
             output_tokens: Option<u64>,
         },
@@ -1513,9 +1515,13 @@ async fn read_turn_events(
             Some(Event::Progress {
                 text,
                 events,
+                worker_live,
                 input_tokens,
                 output_tokens,
             }) => {
+                if let Some(workers) = worker_live {
+                    live.worker_live = workers;
+                }
                 if let Some(text) = text {
                     live.text.push_str(&text);
                 }

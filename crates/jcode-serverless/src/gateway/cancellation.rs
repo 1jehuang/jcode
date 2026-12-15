@@ -1,5 +1,6 @@
 //! Turn-token cancellation, separate from transport connection lifetime.
 use super::*;
+use std::collections::BTreeMap;
 use tokio::sync::watch;
 
 type Key = (String, String, String);
@@ -36,6 +37,10 @@ pub struct LiveTurnProgress {
     /// stays for older clients; clients that see `events` render from them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<LiveTurnEvent>,
+    /// Replaceable display state, not replayable events. Never accumulate an
+    /// entire todo card per second or mistake a worker update for model output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     /// Bumped on every update so clients can skip unchanged snapshots.
     #[serde(default)]
     pub seq: u64,
@@ -154,6 +159,20 @@ pub fn report_live_usage(input_tokens: Option<u64>, output_tokens: Option<u64>) 
     if let Some(report) = live_usage_reporter() {
         report(input_tokens, output_tokens);
     }
+}
+
+/// Bind the coordinator's worker telemetry to this turn only. Spawned workers
+/// must never write their tokens or text to the coordinator's own counters.
+pub fn live_worker_reporter()
+-> Option<impl Fn(BTreeMap<String, jcode_protocol::SwarmLiveStatus>) + Send + Sync + 'static> {
+    let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
+    Some(move |workers| {
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if p.worker_live != workers {
+            p.worker_live = workers;
+            p.seq += 1;
+        }
+    })
 }
 
 /// Capture the current turn's live progress sink so streams polled on other
@@ -331,6 +350,7 @@ impl TurnCancellations {
         Some(LiveTurnProgress {
             text: p.text.clone(),
             events: p.events.clone(),
+            worker_live: p.worker_live.clone(),
             input_tokens: p.input_tokens,
             output_tokens: p.output_tokens,
             seq: p.seq,

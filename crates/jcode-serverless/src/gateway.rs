@@ -41,7 +41,7 @@ mod turns;
 mod usage;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_interleave_taker,
-    live_text_reporter, live_usage_reporter, report_live_usage,
+    live_text_reporter, live_usage_reporter, live_worker_reporter, report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{

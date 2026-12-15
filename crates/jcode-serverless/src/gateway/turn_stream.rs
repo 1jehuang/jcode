@@ -8,6 +8,7 @@
 //! The terminal `end` event carries exactly what a non-streaming turn would
 //! have returned, so clients share one outcome parser for both transports.
 use super::LiveTurnProgress;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
@@ -24,6 +25,7 @@ pub(super) struct Emitter {
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
+    worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     /// The client went away. The turn still runs to completion and persists.
     dead: bool,
 }
@@ -36,6 +38,7 @@ impl Emitter {
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
+            worker_live: BTreeMap::new(),
             dead: false,
         }
     }
@@ -85,7 +88,7 @@ impl Emitter {
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
-        let (delta, events, tokens) = {
+        let (delta, events, tokens, workers_changed) = {
             let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
@@ -99,14 +102,22 @@ impl Emitter {
                 .unwrap_or_default()
                 .to_vec();
             self.sent_events = p.events.len().max(self.sent_events);
-            (delta, events, (p.input_tokens, p.output_tokens))
+            let changed = self.worker_live != p.worker_live;
+            if changed {
+                self.worker_live.clone_from(&p.worker_live);
+            }
+            (delta, events, (p.input_tokens, p.output_tokens), changed)
         };
         let tokens_changed = tokens != self.tokens;
-        if delta.is_empty() && events.is_empty() && !tokens_changed {
+        if delta.is_empty() && events.is_empty() && !tokens_changed && !workers_changed {
             return false;
         }
         self.tokens = tokens;
         let mut event = serde_json::json!({ "type": "progress" });
+        if workers_changed {
+            // Empty is an explicit clear. Missing means unchanged.
+            event["worker_live"] = serde_json::json!(&self.worker_live);
+        }
         if !delta.is_empty() {
             event["text"] = delta.into();
         }
@@ -131,5 +142,62 @@ impl Emitter {
         if stream.write_all(bytes).await.is_err() || stream.flush().await.is_err() {
             self.dead = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::{
+        cancellation::with_live_progress, live_worker_reporter, report_live_usage,
+    };
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn worker_live_is_replaceable_and_not_replayed_as_coordinator_work() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let mut emitter = Emitter::new(p.clone());
+        with_live_progress(p.clone(), async {
+            let report = live_worker_reporter().unwrap();
+            let live = BTreeMap::from([(
+                "worker".into(),
+                jcode_protocol::SwarmLiveStatus {
+                    phase: "thinking".into(),
+                    output_tokens: Some(22),
+                    ..Default::default()
+                },
+            )]);
+            report(live.clone());
+            assert!(emitter.flush_progress(&mut stream).await);
+            report(live);
+            assert!(!emitter.flush_progress(&mut stream).await);
+            assert!(!p.lock().unwrap().observed_work());
+            report_live_usage(Some(10), Some(2));
+            assert!(emitter.flush_progress(&mut stream).await);
+            report(BTreeMap::new());
+            assert!(emitter.flush_progress(&mut stream).await);
+        })
+        .await;
+        stream.shutdown().await.unwrap();
+        let mut wire = String::new();
+        reader.read_to_string(&mut wire).await.unwrap();
+        let frames: Vec<serde_json::Value> = wire
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0]["worker_live"]["worker"]["output_tokens"], 22);
+        assert!(frames[0].get("output_tokens").is_none());
+        assert!(frames[1].get("worker_live").is_none());
+        assert_eq!(frames[2]["worker_live"], serde_json::json!({}));
+        let p = p.lock().unwrap();
+        assert!(p.events.is_empty() && p.worker_live.is_empty());
+        assert_eq!(p.seq, 3);
     }
 }

@@ -4692,6 +4692,7 @@ dependencies = [
  "hex",
  "jcode-build-meta",
  "jcode-env",
+ "jcode-protocol",
  "jcode-provider-core",
  "reqwest 0.12.28",
  "rustix 1.1.3",
