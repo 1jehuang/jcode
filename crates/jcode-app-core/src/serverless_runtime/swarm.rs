@@ -28,28 +28,10 @@ struct Snapshot {
     #[serde(default)]
     waits: BTreeMap<String, Wait>,
 }
-#[derive(Serialize, Deserialize)]
-struct Wait {
-    ids: Vec<String>,
-    targets: Vec<String>,
-    any: bool,
-    wake: bool,
-}
-impl Wait {
-    fn satisfied(&self, members: &BTreeMap<String, AgentInfo>) -> bool {
-        let mut matches = self.ids.iter().map(|id| {
-            members
-                .get(id)
-                .and_then(|m| m.status.as_ref())
-                .is_some_and(|s| self.targets.contains(s))
-        });
-        if self.any {
-            matches.any(|b| b)
-        } else {
-            matches.all(|b| b)
-        }
-    }
-}
+#[path = "swarm_waits.rs"]
+mod waits;
+use waits::Wait;
+
 struct WorkerActivity {
     call_id: String,
     tool: String,
@@ -144,20 +126,16 @@ impl Hub {
             if member.status.as_deref() == Some("running") {
                 recovered = true;
                 member.status = Some("failed".into());
-                member.detail = Some("gateway interrupted; check work before retrying".into());
+                member.latest_completion_report =
+                    Some("gateway interrupted; check work before retrying".into());
                 saved.notices.push(format!(
                     "{} interrupted by gateway restart",
                     member.session_id
                 ));
             }
         }
-        for (id, wait) in std::mem::take(&mut saved.waits) {
-            if wait.wake {
-                saved.notices.push(format!(
-                    "Swarm wait {id} interrupted by gateway restart. Check worker status."
-                ));
-            }
-        }
+        let wait_notices = saved.resolve_waits(true);
+        saved.notices.extend(wait_notices);
         if recovered {
             ctx.store()
                 .replace_scoped(&path, &serde_json::to_vec(&saved)?)?;
@@ -379,18 +357,7 @@ impl Room {
                 report.chars().take(2048).collect::<String>()
             ),
         );
-        let saved = &mut state.saved;
-        let mut fired = Vec::new();
-        saved.waits.retain(|id, wait| {
-            let ready = wait.satisfied(&saved.members);
-            if ready && wait.wake {
-                fired.push(id.clone());
-            }
-            !ready
-        });
-        for id in fired {
-            self.notify(&mut state, format!("Swarm wait {id} satisfied"));
-        }
+        self.resolve_waits(&mut state);
         self.changed();
         self.save(&state)
     }
@@ -433,19 +400,49 @@ impl Tool for HostedTool {
         "swarm"
     }
     fn description(&self) -> &str {
-        "Gateway swarm. Root can spawn named todo lanes in the attached workspace and stop workers. Use list, status, direct message or await_members. Completion reports reach the running parent or its next turn."
+        "Gateway swarm. Root can spawn named todo lanes in the attached workspace, stop workers and await_members. All members can list, check status and send direct messages. Completion reports reach the running parent or its next turn."
     }
     fn parameters_schema(&self) -> Value {
         let mut schema = self.1.parameters_schema();
-        schema["properties"]["action"]["enum"] = serde_json::json!(self.2);
+        let properties = &mut schema["properties"];
+        properties["action"]["enum"] = serde_json::json!(self.2);
+        if self.2.contains(&"await_members") {
+            properties["session_ids"]["description"] = "await_members: omit to follow the whole room, including workers joining during the wait.".into();
+            properties["target_status"]["items"]["enum"] =
+                serde_json::json!(["running", "completed", "stopped", "failed"]);
+            properties["target_status"]["description"] =
+                "await_members: defaults to completed/stopped/failed.".into();
+            properties["timeout_minutes"]["maximum"] = 60.into();
+            properties["timeout_minutes"]["description"] =
+                "await_members: 1-60 minutes. Hosted wait IDs track notices only.".into();
+            for field in ["notify", "wake"] {
+                properties[field]["description"] = "await_members: set both notify and wake false to suppress wait notices. Never starts an idle turn.".into();
+            }
+        } else if let Some(properties) = properties.as_object_mut() {
+            for key in [
+                "session_ids",
+                "mode",
+                "target_status",
+                "timeout_minutes",
+                "notify",
+                "wake",
+            ] {
+                properties.remove(key);
+            }
+        }
         schema
     }
-    async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
+    async fn execute(&self, mut input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let endpoint = self.0.upgrade().context("swarm turn ended")?;
         ensure!(ctx.session_id == endpoint.caller, "swarm session mismatch");
         let action = input["action"].as_str().context("swarm action required")?;
         ensure!(self.2.contains(&action), "unsupported hosted swarm action");
         if action != "spawn" {
+            if action == "await_members"
+                && let Some(minutes) = input["timeout_minutes"].as_u64()
+            {
+                input["timeout_minutes"] = minutes.min(60).into();
+            }
             return HOSTED.scope(endpoint, self.1.execute(input, ctx)).await;
         }
         // CommunicateTool seeds the requested lane before asking the gateway
@@ -475,7 +472,12 @@ impl Tool for HostedTodo {
         self.1.description()
     }
     fn parameters_schema(&self) -> Value {
-        self.1.parameters_schema()
+        let mut schema = self.1.parameters_schema();
+        // Gateway room wait IDs are not process-backed or daemon-local tasks.
+        let fields = &mut schema["properties"]["add"]["items"]["properties"];
+        fields["waiting_on"]["description"] = "Pause on this session's background task IDs only. Hosted swarm wait IDs are not task IDs. null clears.".into();
+        fields["requires_user_auth"]["description"] = "Pause only for user authentication you cannot complete. Approvals, decisions, retries and waits on other agents do not qualify. null clears.".into();
+        schema
     }
     async fn execute(&self, input: Value, ctx: ToolContext) -> Result<ToolOutput> {
         let endpoint = self.0.upgrade().context("todo turn ended")?;
@@ -823,77 +825,13 @@ impl Endpoint {
                 ..
             } => {
                 self.check(&session_id, true)?;
-                let mut state = room
-                    .state
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
-                let map = &state.saved.members;
-                ensure!(
-                    session_ids.iter().all(|key| map.contains_key(key)),
-                    "unknown worker"
+                let wait = Wait::new(
+                    session_ids,
+                    target_status,
+                    mode.as_deref() == Some("any"),
+                    wake || notify,
                 );
-                let members: Vec<_> = map
-                    .values()
-                    .filter(|m| session_ids.is_empty() || session_ids.contains(&m.session_id))
-                    .map(|m| {
-                        let status = m.status.clone().unwrap_or_else(|| "unknown".into());
-                        AwaitedMemberStatus {
-                            session_id: m.session_id.clone(),
-                            friendly_name: m.friendly_name.clone(),
-                            done: target_status.contains(&status),
-                            status,
-                            completion_report: m.latest_completion_report.clone(),
-                        }
-                    })
-                    .collect();
-                let wait = Wait {
-                    ids: members.iter().map(|m| m.session_id.clone()).collect(),
-                    targets: target_status,
-                    any: mode.as_deref() == Some("any"),
-                    wake: wake || notify,
-                };
-                let completed = members.is_empty() || wait.satisfied(map);
-                let mut summary = "Member status snapshot".to_owned();
-                if !completed {
-                    ensure!(state.saved.waits.len() < 32, "too many pending waits");
-                    let key = uuid::Uuid::new_v4().to_string();
-                    summary =
-                        format!("Swarm wait {key} registered. Idle delivery is on the next turn.");
-                    state.saved.waits.insert(key.clone(), wait);
-                    room.save(&state)?;
-                    let weak = Arc::downgrade(room);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_secs(
-                            timeout_secs.unwrap_or(3600).min(3600),
-                        ))
-                        .await;
-                        if let Some(room) = weak.upgrade() {
-                            let Ok(mut state) = room.state.lock() else {
-                                crate::logging::warn(
-                                    "cannot expire swarm wait: state lock poisoned",
-                                );
-                                return;
-                            };
-                            if let Some(wait) = state.saved.waits.remove(&key) {
-                                if wait.wake {
-                                    room.notify(&mut state, format!("Swarm wait {key} timed out"));
-                                }
-                                if let Err(e) = room.save(&state) {
-                                    crate::logging::warn(&format!(
-                                        "swarm wait persistence failed: {e}"
-                                    ));
-                                }
-                            }
-                        }
-                    });
-                }
-                Ok(ServerEvent::CommAwaitMembersResponse {
-                    id,
-                    completed,
-                    members,
-                    summary,
-                    background_started: !completed,
-                })
+                room.await_members(id, wait, timeout_secs)
             }
             _ => bail!("unsupported hosted swarm request"),
         }
@@ -965,6 +903,14 @@ impl Endpoint {
             return Err(e);
         }
         state.active.insert(child.clone(), token.clone());
+        // An implicit room-wide wait may be watching for a new running
+        // worker. Only resolve after the assignment is committed. A notice
+        // write failure must not turn a committed launch into a retry.
+        if room.resolve_waits(&mut state)
+            && let Err(e) = room.save(&state)
+        {
+            crate::logging::warn(&format!("swarm wait persistence failed: {e}"));
+        }
         drop(state);
         let ctx = coordinator.ctx.clone();
         let provider = coordinator.provider.clone();
@@ -1370,6 +1316,13 @@ mod tests {
         }
         .install(&child)
         .await;
+        let child_tools = child.definitions(None).await;
+        let child_swarm = child_tools.iter().find(|t| t.name == "swarm").unwrap();
+        assert!(
+            child_swarm.input_schema["properties"]
+                .get("timeout_minutes")
+                .is_none()
+        );
         child.execute("todo",json!({"intent":"finish lane", "update":[{"name":first,"status":"completed","completion_confidence":"verified"}]}),call(worker)).await?;
         wait(3).await?;
         let todos = crate::todo::load_todos(root)?;
@@ -1407,6 +1360,13 @@ mod tests {
         let _endpoint = hub
             .attach(&ctx, "real", &registry, &provider, queue.clone())
             .await?;
+        let tools = registry.definitions(None).await;
+        let swarm = tools.iter().find(|t| t.name == "swarm").unwrap();
+        let waits = &swarm.input_schema["properties"];
+        assert_eq!(waits["timeout_minutes"]["maximum"], 60);
+        assert!(!waits.to_string().contains("todo.waiting_on"));
+        let todo = tools.iter().find(|t| t.name == "todo").unwrap();
+        assert!(!todo.input_schema.to_string().contains("await_members"));
         let (client, _peer) = tokio::io::duplex(8192);
         let (reader, writer) = tokio::io::split(client);
         let _disconnected = remote_exec::attach_named_session_worker_stream(

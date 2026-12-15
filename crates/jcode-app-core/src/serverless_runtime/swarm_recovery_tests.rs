@@ -233,3 +233,246 @@ async fn stale_turns_cannot_dispatch_or_restore_old_tool_activity() -> Result<()
     assert!(weak.upgrade().is_none());
     Ok(())
 }
+
+fn watch(
+    room: &Room,
+    ids: &[&str],
+    targets: &[&str],
+    any: bool,
+    timeout: u64,
+    wake: bool,
+) -> Request {
+    Request::CommAwaitMembers {
+        id: 1,
+        session_id: room.root.clone(),
+        session_ids: ids.iter().map(|s| s.to_string()).collect(),
+        target_status: targets.iter().map(|s| s.to_string()).collect(),
+        mode: Some(if any { "any" } else { "all" }.into()),
+        timeout_secs: Some(timeout),
+        background: true,
+        notify: false,
+        wake,
+    }
+}
+
+fn pending_id(response: ServerEvent) -> String {
+    let ServerEvent::CommAwaitMembersResponse {
+        completed: false,
+        background_started: true,
+        summary,
+        ..
+    } = response
+    else {
+        panic!("expected background watch")
+    };
+    summary
+        .strip_prefix("Swarm wait ")
+        .unwrap()
+        .split_once(' ')
+        .unwrap()
+        .0
+        .into()
+}
+
+#[tokio::test]
+async fn duplicate_wait_preserves_deadline_and_whole_room_wait_includes_late_joiners() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let room = Hub::default().room(&ctx, "watch")?;
+    let endpoint = coordinator(&room, &ctx)?;
+    start_member(&room, "one")?;
+    start_member(&room, "two")?;
+    let terminal = &["completed", "failed", "stopped"];
+    let all = pending_id(
+        endpoint
+            .dispatch(watch(&room, &[], terminal, false, 60, true))
+            .await?,
+    );
+    let any = pending_id(
+        endpoint
+            .dispatch(watch(&room, &["two", "one"], terminal, true, 60, false))
+            .await?,
+    );
+    let deadline = || {
+        serde_json::to_value(&room.state.lock().unwrap().saved.waits[&any]).unwrap()["deadline_unix_ms"].as_u64().unwrap()
+    };
+    let original = deadline();
+    let retry = watch(
+        &room,
+        &["one", "one", "two"],
+        &["stopped", "failed", "completed"],
+        true,
+        3600,
+        true,
+    );
+    assert_eq!(pending_id(endpoint.dispatch(retry).await?), any);
+    assert_eq!(deadline(), original);
+    assert_eq!(room.state.lock().unwrap().saved.waits.len(), 2);
+    assert!(
+        endpoint
+            .dispatch(watch(&room, &["foreign"], terminal, true, 60, true))
+            .await
+            .is_err()
+    );
+    start_member(&room, "late")?;
+    room.finish("one", "failed", "worker error".into())?;
+    room.finish("two", "stopped", String::new())?;
+    {
+        let state = room.state.lock().unwrap();
+        assert_eq!(state.saved.waits.len(), 1);
+        assert!(state.saved.waits.contains_key(&all));
+        assert!(
+            state
+                .saved
+                .notices
+                .contains(&format!("Swarm wait {any} satisfied"))
+        );
+    }
+    room.finish("late", "completed", "done".into())?;
+    let response = endpoint
+        .dispatch(watch(&room, &[], terminal, false, 60, true))
+        .await?;
+    let ServerEvent::CommAwaitMembersResponse {
+        completed: true,
+        background_started: false,
+        members,
+        ..
+    } = response
+    else {
+        panic!("expected terminal snapshot")
+    };
+    assert_eq!(members.len(), 3);
+    assert!(members.iter().all(|m| m.done));
+    assert!(
+        members
+            .iter()
+            .any(|m| m.completion_report.as_deref() == Some("worker error"))
+    );
+    let state = room.state.lock().unwrap();
+    assert!(state.saved.waits.is_empty());
+    assert!(
+        state
+            .saved
+            .notices
+            .contains(&format!("Swarm wait {all} satisfied"))
+    );
+    assert_eq!(
+        state
+            .saved
+            .notices
+            .iter()
+            .filter(|n| n.starts_with("Swarm wait"))
+            .count(),
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn restart_reconciles_terminal_expired_and_legacy_waits_once_before_attach() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let room = Hub::default().room(&ctx, "recovery")?;
+    start_member(&room, "worker")?;
+    {
+        let mut state = room.state.lock().unwrap();
+        state.saved.waits = serde_json::from_value(serde_json::json!({
+            "legacy": {"ids":["worker"],"targets":["failed"],"any":false,"wake":true},
+            "success": {"ids":[],"targets":["completed"],"any":false,"wake":true},
+            "expired": {"ids":["worker"],"targets":["failed"],"any":true,"wake":true,"deadline_unix_ms":0},
+            "missing": {"ids":["missing"],"targets":["failed"],"any":false,"wake":true},
+            "silent": {"ids":[],"targets":["failed"],"any":true,"wake":false}
+        }))?;
+        room.save(&state)?;
+    }
+    drop(room);
+    let recovered = Hub::default().room(&ctx, "recovery")?;
+    let disk: Snapshot = serde_json::from_slice(&ctx.store().read_scoped(&recovered.path)?)?;
+    assert!(disk.waits.is_empty());
+    assert_eq!(disk.members["worker"].status.as_deref(), Some("failed"));
+    assert!(
+        disk.members["worker"]
+            .latest_completion_report
+            .as_deref()
+            .unwrap()
+            .contains("check work")
+    );
+    assert_eq!(disk.notices.len(), 5);
+    assert!(
+        disk.notices
+            .contains(&"Swarm wait legacy satisfied".to_string())
+    );
+    assert!(
+        disk.notices
+            .contains(&"Swarm wait expired timed out".to_string())
+    );
+    for key in ["success", "missing"] {
+        assert!(
+            disk.notices
+                .iter()
+                .any(|n| n.starts_with(&format!("Swarm wait {key} interrupted")))
+        );
+    }
+    drop(recovered);
+    let again = Hub::default().room(&ctx, "recovery")?;
+    assert_eq!(again.state.lock().unwrap().saved.notices, disk.notices);
+    Ok(())
+}
+
+#[tokio::test]
+async fn timer_fires_once_without_pin_or_duplicate_on_late_finish() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let hub = Hub::default();
+    let room = hub.room(&ctx, "timeout")?;
+    let endpoint = coordinator(&room, &ctx)?;
+    start_member(&room, "slow")?;
+    let wait = |timeout| watch(&room, &["slow"], &["completed"], false, timeout, true);
+    assert!(matches!(
+        endpoint.dispatch(wait(0)).await?,
+        ServerEvent::CommAwaitMembersResponse {
+            completed: false,
+            background_started: false,
+            ..
+        }
+    ));
+    let key = pending_id(endpoint.dispatch(wait(1)).await?);
+    assert!(!hub.can_move(&room.root));
+    drop(endpoint);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !room.state.lock().unwrap().saved.waits.is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    room.finish("slow", "completed", "too late".into())?;
+    assert!(hub.can_move(&room.root));
+    drop(room);
+    let next = Hub::default().room(&ctx, "timeout")?;
+    let state = next.state.lock().unwrap();
+    assert_eq!(state.saved.notices.len(), 2);
+    assert_eq!(
+        state.saved.notices[0],
+        format!("Swarm wait {key} timed out")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_wait_persistence_never_leaves_a_phantom_watcher() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let mut room = Hub::default().room(&ctx, "save-error")?;
+    start_member(&room, "one")?;
+    Arc::get_mut(&mut room).unwrap().path = PathBuf::new(); // rejected by the scoped store
+    let endpoint = coordinator(&room, &ctx)?;
+    assert!(
+        endpoint
+            .dispatch(watch(&room, &[], &["completed"], false, 60, true))
+            .await
+            .is_err()
+    );
+    assert!(room.state.lock().unwrap().saved.waits.is_empty());
+    Ok(())
+}
