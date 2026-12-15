@@ -629,7 +629,7 @@ fn effort_display_label_with_root<'a>(effort: &'a str, root: Option<&str>) -> &'
     match effort {
         "swarm" => swarm_label!("Swarm", "parallel agents"),
         "max" => "Max",
-        "persistent" => "Persistent (up to 24h) [Beta]",
+        "persistent" => "Persistent (up to 24h)",
         "xhigh" => "xHigh",
         "high" => "High",
         "medium" => "Medium",
