@@ -20,6 +20,7 @@ MANDATORY_JOBS = (
     "Build & Test (macos-latest)",
     "Build & Test (windows-latest)",
     "Windows ARM64 Release Configuration",
+    "Linux Release Build",
 )
 FAKE_GH = r'''#!/usr/bin/env python3
 import json

@@ -24,6 +24,7 @@ MANDATORY_JOBS = (
     "Build & Test (macos-latest)",
     "Build & Test (windows-latest)",
     "Windows ARM64 Release Configuration",
+    "Linux Release Build",
 )
 PENDING = {"queued", "in_progress", "waiting", "pending", "requested"}
 
@@ -50,6 +51,7 @@ PREVIEW_ADVISORY_JOBS = {
 PREVIEW_OPTIONAL_SKIPS = {
     "Quality Guardrails": frozenset({"Post Run Swatinem/rust-cache@v2"}),
     "Build & Test (ubuntu-latest)": frozenset({
+        "Build macOS release",
         "Check PowerShell script syntax (Windows)",
         "Post Run Swatinem/rust-cache@v2",
     }),

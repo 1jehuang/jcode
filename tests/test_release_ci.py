@@ -332,6 +332,8 @@ class ReleaseCITests(unittest.TestCase):
         self.assertIn("os: [ubuntu-latest, macos-latest]", workflow)
         self.assertIn("name: Build & Test (windows-latest)", workflow)
         self.assertIn("name: Windows ARM64 Release Configuration", workflow)
+        self.assertIn("name: Linux Release Build", workflow)
+        self.assertIn("Linux Release Build", gate.MANDATORY_JOBS)
 
 
 if __name__ == "__main__":
