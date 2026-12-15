@@ -98,14 +98,25 @@ fn sync_directory(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn drain(dir: &Path, mut deliver: impl FnMut(Value) -> bool) -> io::Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeliveryOutcome {
+    Delivered,
+    /// Permanent event-level rejection (e.g. HTTP 400): retain on disk for
+    /// inspection without blocking valid reports behind it.
+    Rejected,
+    /// Endpoint outage (transport error, timeout, 5xx, 429): stop this pass so
+    /// remaining backlog items do not hammer a down endpoint.
+    EndpointFailure,
+}
+
+fn drain(dir: &Path, mut deliver: impl FnMut(Value) -> DeliveryOutcome) -> io::Result<()> {
     drain_at(dir, Utc::now(), &mut deliver)
 }
 
 fn drain_at(
     dir: &Path,
     now: DateTime<Utc>,
-    mut deliver: impl FnMut(Value) -> bool,
+    mut deliver: impl FnMut(Value) -> DeliveryOutcome,
 ) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     // Separate from publishing: slow HTTP never holds up a newly recorded event.
@@ -138,9 +149,21 @@ fn drain_at(
             warn_expired();
             continue;
         }
-        if deliver(payload) {
-            std::fs::remove_file(path)?;
-            sync_directory(dir)?;
+        match deliver(payload) {
+            DeliveryOutcome::Delivered => {
+                std::fs::remove_file(path)?;
+                sync_directory(dir)?;
+            }
+            DeliveryOutcome::Rejected => {
+                // Keep the rejected report on disk for inspection, but continue
+                // draining other valid reports in the outbox.
+                continue;
+            }
+            DeliveryOutcome::EndpointFailure => {
+                // Stop draining remaining queued files on first endpoint outage so an
+                // outage (e.g. HTTP 503) does not hammer the endpoint once per backlog item.
+                break;
+            }
         }
     }
     Ok(())
@@ -182,24 +205,51 @@ pub(super) fn wake() {
         std::thread::Builder::new()
             .name("jcode-usage-outbox".into())
             .spawn(move || {
+                let mut consecutive_failures: u32 = 0;
                 loop {
                     if !is_enabled() {
                         // Opt-out intentionally deletes unsent telemetry rather
                         // than retaining it for a future opt-in.
                         clear_pending();
+                        consecutive_failures = 0;
                     }
+                    let mut failed_this_pass = false;
                     if is_enabled()
                         && let Ok(dir) = directory()
                         && let Err(error) = drain(&dir, |payload| {
-                            is_enabled() && post_payload_with_retry(payload, ASYNC_SEND_TIMEOUT)
+                            if !is_enabled() {
+                                return DeliveryOutcome::EndpointFailure;
+                            }
+                            match post_payload_with_retry_outcome(payload, ASYNC_SEND_TIMEOUT) {
+                                PostOutcome::Delivered => DeliveryOutcome::Delivered,
+                                PostOutcome::Rejected => DeliveryOutcome::Rejected,
+                                PostOutcome::TransientFailure => {
+                                    failed_this_pass = true;
+                                    DeliveryOutcome::EndpointFailure
+                                }
+                            }
                         })
                     {
+                        failed_this_pass = true;
                         logging::warn(&format!("usage telemetry outbox replay failed: {error}"));
                     }
+                    let wait = if failed_this_pass {
+                        consecutive_failures = consecutive_failures.saturating_add(1).min(6);
+                        // Exponential backoff on endpoint outage: 60s -> 120s -> 240s -> ... -> 1800s.
+                        Duration::from_secs((60u64 << (consecutive_failures - 1)).min(1800))
+                    } else {
+                        consecutive_failures = 0;
+                        Duration::from_secs(60)
+                    };
                     // A bounded notification channel cannot lose events: events are
                     // already on disk, and a periodic scan also covers process restarts.
-                    if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
-                        receiver.recv_timeout(Duration::from_secs(30))
+                    // When backing off after an outage, ignore immediate wake signals until
+                    // the backoff window expires.
+                    if failed_this_pass {
+                        std::thread::sleep(wait);
+                        while receiver.try_recv().is_ok() {}
+                    } else if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                        receiver.recv_timeout(wait)
                     {
                         break;
                     }
@@ -314,7 +364,7 @@ mod tests {
         let mut delivered = Vec::new();
         drain_at(dir.path(), now, |event| {
             delivered.push(event);
-            true
+            DeliveryOutcome::Delivered
         })
         .unwrap();
         assert_eq!(delivered, vec![fresh]);
@@ -333,17 +383,53 @@ mod tests {
         let mut attempts = Vec::new();
         drain(dir.path(), |value| {
             attempts.push(value);
-            false
+            DeliveryOutcome::EndpointFailure
         })
         .unwrap();
         // Reconstruct from disk, just as a new process does after a crash.
         drain(dir.path(), |value| {
             attempts.push(value);
-            true
+            DeliveryOutcome::Delivered
         })
         .unwrap();
         drain(dir.path(), |_| panic!("acknowledged event replayed")).unwrap();
         assert_eq!(attempts, vec![event.clone(), event]);
+    }
+
+    #[test]
+    fn rejected_report_stays_on_disk_without_blocking_valid_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = payload();
+        let good = payload();
+        let bad_id = bad["event_id"].as_str().unwrap().to_string();
+        persist(dir.path(), &bad).unwrap();
+        persist(dir.path(), &good).unwrap();
+        let mut delivered = Vec::new();
+        drain(dir.path(), |value| {
+            if value["event_id"].as_str() == Some(bad_id.as_str()) {
+                DeliveryOutcome::Rejected
+            } else {
+                delivered.push(value);
+                DeliveryOutcome::Delivered
+            }
+        })
+        .unwrap();
+        assert_eq!(delivered, vec![good]);
+        assert!(dir.path().join(format!("{bad_id}.json")).exists());
+    }
+
+    #[test]
+    fn endpoint_failure_stops_remaining_backlog_items_for_this_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        persist(dir.path(), &payload()).unwrap();
+        persist(dir.path(), &payload()).unwrap();
+        let mut attempts = 0usize;
+        drain(dir.path(), |_| {
+            attempts += 1;
+            DeliveryOutcome::EndpointFailure
+        })
+        .unwrap();
+        assert_eq!(attempts, 1);
     }
 
     #[test]
@@ -357,7 +443,7 @@ mod tests {
         let mut delivered = Vec::new();
         drain(dir.path(), |value| {
             delivered.push(value);
-            true
+            DeliveryOutcome::Delivered
         })
         .unwrap();
         assert_eq!(delivered.len(), 2);
@@ -386,7 +472,7 @@ mod tests {
         let mut delivered = Vec::new();
         drain(dir.path(), |value| {
             delivered.push(value);
-            true
+            DeliveryOutcome::Delivered
         })
         .unwrap();
         assert_eq!(delivered, vec![event]);
@@ -404,7 +490,7 @@ mod tests {
                     drain(dir.path(), |_| {
                         attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(20));
-                        true
+                        DeliveryOutcome::Delivered
                     })
                     .unwrap();
                 });
@@ -478,13 +564,17 @@ mod tests {
         persist(dir.path(), &event).unwrap();
         drain(dir.path(), |value| {
             assert_eq!(telemetry_endpoint(&value), TELEMETRY_USAGE_ENDPOINT);
-            acknowledged(response("404 Not Found", &receipt.to_string()), &value)
+            if acknowledged(response("404 Not Found", &receipt.to_string()), &value) {
+                DeliveryOutcome::Delivered
+            } else {
+                DeliveryOutcome::EndpointFailure
+            }
         })
         .unwrap();
         let mut retained = Vec::new();
         drain(dir.path(), |value| {
             retained.push(value);
-            true
+            DeliveryOutcome::Delivered
         })
         .unwrap();
         assert_eq!(retained, vec![event]);
@@ -497,5 +587,24 @@ mod tests {
         event["event_id"] = Value::String("../escape".into());
         assert!(persist(dir.path(), &event).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn drain_stops_on_first_delivery_failure_to_avoid_outage_storms() {
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..3 {
+            let p = payload();
+            persist(dir.path(), &p).unwrap();
+        }
+        let mut attempts = 0usize;
+        drain(dir.path(), |_| {
+            attempts += 1;
+            DeliveryOutcome::EndpointFailure
+        })
+        .unwrap();
+        assert_eq!(
+            attempts, 1,
+            "drain must fail fast after the first delivery failure"
+        );
     }
 }

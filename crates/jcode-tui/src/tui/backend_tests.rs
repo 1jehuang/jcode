@@ -348,18 +348,15 @@ async fn cloud_expiry_revokes_without_midturn_protocol_write() {
 fn account_usage_poll_is_immediate_then_throttled() {
     let now = Instant::now();
     let focused = account_usage_poll_interval(true);
+    assert_eq!(focused, Duration::from_secs(120));
     assert!(account_usage_poll_due(None, now, focused));
     assert!(!account_usage_poll_due(Some(now), now, focused));
     assert!(!account_usage_poll_due(
         Some(now),
-        now + Duration::from_secs(29),
+        now + focused - Duration::from_secs(1),
         focused
     ));
-    assert!(account_usage_poll_due(
-        Some(now),
-        now + Duration::from_secs(30),
-        focused
-    ));
+    assert!(account_usage_poll_due(Some(now), now + focused, focused));
 }
 
 #[test]
