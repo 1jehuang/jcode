@@ -5,7 +5,11 @@ use std::sync::Mutex;
 type InputLog = Arc<Mutex<Vec<Value>>>;
 
 #[derive(Clone)]
-struct ChannelProvider(Arc<Mutex<Option<tokio_mpsc::Receiver<Result<StreamEvent>>>>>);
+struct ChannelProvider(
+    Arc<Mutex<Option<tokio_mpsc::Receiver<Result<StreamEvent>>>>>,
+    Option<crate::provider::NativeToolResultSender>,
+    bool,
+);
 
 #[async_trait]
 impl Provider for ChannelProvider {
@@ -26,6 +30,12 @@ impl Provider for ChannelProvider {
                 }),
             ])))
         }
+    }
+    fn native_result_sender(&self) -> Option<crate::provider::NativeToolResultSender> {
+        self.1.clone()
+    }
+    fn handles_tools_internally(&self) -> bool {
+        self.2
     }
     fn name(&self) -> &str {
         "keyed-stream-test"
@@ -57,8 +67,18 @@ impl crate::tool::Tool for CaptureTool {
 }
 
 async fn setup() -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
+    setup_with(None, false).await
+}
+
+#[path = "tool_receipts.rs"]
+mod receipts;
+
+async fn setup_with(
+    sender: Option<crate::provider::NativeToolResultSender>,
+    sdk: bool,
+) -> (Agent, tokio_mpsc::Sender<Result<StreamEvent>>, InputLog) {
     let (tx, rx) = tokio_mpsc::channel(32);
-    let provider = Arc::new(ChannelProvider(Arc::new(Mutex::new(Some(rx)))));
+    let provider = Arc::new(ChannelProvider(Arc::new(Mutex::new(Some(rx))), sender, sdk));
     let log = Arc::new(Mutex::new(Vec::new()));
     let registry = Registry::empty();
     registry

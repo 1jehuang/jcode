@@ -56,7 +56,7 @@ pub(super) const PROMPT_REASON: &str = "to respond to a new user message";
 /// Stop only the waiter, never the underlying task. This also covers a
 /// prompt queued before bg wait could subscribe to the session signal.
 pub(super) fn stop_wait(
-    work: &tokio::task::JoinHandle<Result<crate::tool::ToolOutput>>,
+    work: &tokio_util::task::AbortOnDropHandle<Result<crate::tool::ToolOutput>>,
 ) -> crate::tool::ToolOutput {
     work.abort();
     crate::tool::ToolOutput::new(
@@ -88,10 +88,11 @@ async fn execute_with_background_budget(
     let session_id = ctx.session_id.clone();
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
-    let mut work = crate::runtime_activity::spawn_session(&session_id, async move {
+    let work = crate::runtime_activity::spawn_session(&session_id, async move {
         registry.execute(&tool_name, input, ctx).await
     })
     .ok_or_else(|| anyhow::anyhow!("Session transfer in progress; tool not accepted"))?;
+    let mut work = tokio_util::task::AbortOnDropHandle::new(work);
     let reason = tokio::select! {
         biased;
         result = &mut work => return result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
@@ -104,7 +105,7 @@ async fn execute_with_background_budget(
         _ = tokio::time::sleep(budget), if auto_background && !budget.is_zero() => automatic_handoff_reason(budget),
     };
     let info = crate::background::global()
-        .adopt_with_options(&name, display_name, &session_id, true, false, work)
+        .adopt_with_options(&name, display_name, &session_id, true, false, work.detach())
         .await;
     Ok(crate::tool::ToolOutput::new(format!(
         "Tool '{}' was moved to background {} (task_id: {}).\n\n{}",
@@ -156,7 +157,7 @@ pub(super) fn reload_interrupted_tool_result(tc: &ToolCall, elapsed_secs: f64) -
         };
         return (
             format!(
-                "[Tool '{}' wait interrupted by server reload after {:.1}s. {} Rerun the same tool call to resume the wait and see the final status. Input: {}]",
+                "[Tool '{}' wait interrupted by server reload after {:.1}s. {} Resume the wait with the same input to check the final status. Do not restart the underlying work. Input: {}]",
                 tc.name, elapsed_secs, fate, input
             ),
             false,

@@ -96,7 +96,10 @@ impl Agent {
     }
 
     pub(super) fn record_failed_account_route(&mut self, error: &str) {
-        if self.provider.owns_agent_loop()
+        // Tenant account health is stored by the gateway's vault router. Its
+        // account labels and provider names need not be unique on this host.
+        if crate::tool::remote_exec::reserved_worker_scope(&self.session.id)
+            || self.provider.owns_agent_loop()
             || crate::network_retry::hosted_turn_stop(error).is_some()
         {
             return;
@@ -145,6 +148,9 @@ impl Agent {
     }
 
     pub(super) fn record_model_turn_usage(&mut self, turn_id: &str) {
+        if crate::tool::remote_exec::reserved_worker_scope(&self.session.id) {
+            return;
+        }
         self.sync_bound_account_route();
         if self.session.is_debug {
             return;

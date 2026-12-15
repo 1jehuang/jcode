@@ -42,6 +42,7 @@ impl Agent {
         let mut turn_tool_calls = 0usize;
         let mut todo_nudge_sent = false;
         let mut consecutive_malformed_tool_rounds = 0u32;
+        let mut receipts = super::streaming::ToolReceipts::default();
         let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
         'turn_loop: loop {
@@ -198,22 +199,26 @@ impl Agent {
             self.provider.set_session_id(&self.session.id);
             self.provider
                 .set_soft_interrupt_queue(self.soft_interrupt_queue());
-            let completion = self
-                .provider
-                .complete_split(
+            let completion = tokio::select! {
+                biased;
+                _ = self.graceful_shutdown.notified() => break 'turn_loop,
+                result = self.provider.complete_split(
                     send_messages,
                     &tools,
                     &split_prompt.static_part,
                     &split_prompt.dynamic_part,
                     self.provider_session_id.as_deref(),
-                )
-                .await;
+                ) => result,
+            };
             self.sync_bound_account_route();
             let mut stream = match completion {
                 Ok(stream) => stream,
                 Err(e) if self.provider.owns_agent_loop() => {
                     self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
                     return Err(e);
+                }
+                Err(e) if self.provider.handles_tools_internally() => {
+                    return Err(e.context(crate::network_retry::INFERENCE_NO_REPLAY));
                 }
                 Err(e) => {
                     let err_chain = crate::util::format_error_chain(&e);
@@ -303,7 +308,11 @@ impl Agent {
             let mut retry_after_compaction = false;
             let mut retry_after_network_recovery = false;
             let mut executed_native_tool = false;
-            while let Some(event) = stream.next().await {
+            while let Some(event) = tokio::select! {
+                biased;
+                _ = self.graceful_shutdown.notified() => None,
+                event = stream.next() => event,
+            } {
                 let event = match self.prepare_stream_item(
                     event,
                     executed_native_tool || saw_message_end,
@@ -371,6 +380,7 @@ impl Agent {
                     }
                 };
 
+                receipts.observe(&event, saw_message_end)?;
                 executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
@@ -427,11 +437,18 @@ impl Agent {
                         }
                     }
                     StreamEvent::ToolUseStart { id, name } => {
-                        if streaming_tools.contains_key(&id)
-                            || tool_calls.iter().any(|tool: &ToolCall| tool.id == id)
+                        if streaming_tools
+                            .get(&id)
+                            .is_some_and(|(tc, _)| tc.name == name)
                         {
                             continue;
                         }
+                        anyhow::ensure!(
+                            !streaming_tools.contains_key(&id)
+                                && !tool_calls.iter().any(|tool: &ToolCall| tool.id == id),
+                            "{}: duplicate tool ID",
+                            crate::network_retry::INFERENCE_NO_REPLAY
+                        );
                         if trace {
                             eprintln!("\n[trace] tool_use_start name={} id={}", name, id);
                         }
@@ -534,6 +551,11 @@ impl Agent {
                             );
                         }
                         sdk_tool_results.insert(tool_use_id, (content, is_error));
+                        self.checkpoint_receipts(
+                            &mut text_content,
+                            &mut tool_calls,
+                            &mut sdk_tool_results,
+                        )?;
                     }
                     StreamEvent::GeneratedImage {
                         id,
@@ -724,8 +746,7 @@ impl Agent {
                         if reason.is_some() {
                             stop_reason = reason;
                         }
-                        // Don't break yet - wait for SessionId which comes after MessageEnd
-                        // (but stream close will also end the loop for providers without SessionId)
+                        // A provider may still send accounting and tool receipts.
                     }
                     StreamEvent::SessionId(sid) => {
                         if trace {
@@ -733,10 +754,6 @@ impl Agent {
                         }
                         self.provider_session_id = Some(sid.clone());
                         self.session.provider_session_id = Some(sid);
-                        // We've received session_id, can exit the loop now
-                        if saw_message_end {
-                            break;
-                        }
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         // Log upstream provider for local trace output
@@ -785,43 +802,14 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
-                        executed_native_tool = true;
-                        // Execute native tool and send result back to SDK bridge
-                        if trace {
-                            eprintln!(
-                                "[trace] native_tool_call request_id={} tool={}",
-                                request_id, tool_name
-                            );
-                        }
-                        let ctx = ToolContext {
-                            session_id: self.session.id.clone(),
-                            message_id: self.session.id.clone(),
-                            tool_call_id: request_id.clone(),
-                            working_dir: self.working_dir().map(PathBuf::from),
-                            stdin_request_tx: self.stdin_request_tx.clone(),
-                            graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
-                            execution_mode: ToolExecutionMode::AgentTurn,
-                        };
-                        crate::telemetry::record_tool_call();
-                        let tool_result = super::turn_streaming_mpsc::execute_with_background(
-                            self.registry.clone(),
-                            tool_name.clone(),
-                            ToolCall::normalize_input_to_object(input),
-                            ctx,
-                            self.soft_interrupt_queue(),
-                        )
-                        .await;
-                        if tool_result.is_err() {
-                            crate::telemetry::record_tool_failure();
-                        }
-                        let native_result = match tool_result {
-                            Ok(output) => NativeToolResult::success(request_id, output.output),
-                            Err(e) => NativeToolResult::error(request_id, e.to_string()),
-                        };
-                        // Send result back to SDK bridge
-                        if let Some(sender) = self.provider.native_result_sender() {
-                            let _ = sender.send(native_result).await;
-                        }
+                        anyhow::ensure!(
+                            !streaming_tools.contains_key(&request_id)
+                                && !tool_calls.iter().any(|tc| tc.id == request_id),
+                            "{}: native call duplicates a drafted tool",
+                            crate::network_retry::INFERENCE_NO_REPLAY
+                        );
+                        self.run_native_callback(&mut receipts, request_id, tool_name, input)
+                            .await?;
                     }
                     // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
@@ -849,11 +837,7 @@ impl Agent {
                 && !saw_message_end
                 && !executed_native_tool
                 && !self.is_graceful_shutdown()
-                && text_content.is_empty()
-                && tool_calls.is_empty()
-                && streaming_tools.is_empty()
-                && reasoning_content.is_empty()
-                && provider_native_items.is_empty()
+                && !self.provider.handles_tools_internally()
             {
                 match self
                     .wait_for_network_recovery_blocking(
@@ -862,7 +846,7 @@ impl Agent {
                         "stream EOF before message_end",
                         true,
                         print_output,
-                        false,
+                        !text_content.is_empty(),
                     )
                     .await
                 {
@@ -883,6 +867,17 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
+            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            if self.is_graceful_shutdown() {
+                break 'turn_loop;
+            }
+            receipts.finish_attempt(
+                self.provider.as_ref(),
+                &mut tool_calls,
+                saw_message_end,
+                !streaming_tools.is_empty() || !sdk_tool_results.is_empty(),
+                stop_reason.as_deref(),
+            )?;
             // Opening a stream is not success: the provider can reject the
             // context in a later SSE error or terminate the body early.
             context_limit_retries = 0;
@@ -977,11 +972,6 @@ impl Agent {
                 cache_creation_input_tokens: usage_cache_creation,
             };
 
-            if self.provider.relays_remote_agent_activity() {
-                // Completed remote rounds were committed at their boundaries.
-                // Never store an unmatched call or execute it locally.
-                tool_calls.clear();
-            }
             let visible_text_is_empty = text_content.trim().is_empty();
 
             // Add assistant message to history. Avoid persisting whitespace-only text as a
@@ -1039,19 +1029,12 @@ impl Agent {
                 let _ = self.apply_openai_native_compaction(encrypted_content, compacted_count)?;
             }
 
-            if self.provider.owns_agent_loop() {
+            if self.provider.owns_agent_loop()
+                || (tool_calls.is_empty() && self.provider.handles_tools_internally())
+            {
                 final_text = text_content;
                 break;
             }
-
-            // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls
-            // with null/empty inputs since they were likely truncated mid-generation.
-            // This prevents executing broken tool calls and instead requests a continuation.
-            self.filter_truncated_tool_calls(
-                stop_reason.as_deref(),
-                &mut tool_calls,
-                assistant_message_id.as_ref(),
-            );
 
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {
@@ -1117,26 +1100,6 @@ impl Agent {
                 "Turn has {} tool calls to execute",
                 tool_calls.len()
             ));
-
-            // If provider handles tools internally (like Claude Code CLI), only run native tools locally
-            if self.provider.handles_tools_internally() {
-                tool_calls.retain(|tc| JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
-                if tool_calls.is_empty() {
-                    if !generated_image_contexts.is_empty() {
-                        for blocks in generated_image_contexts.drain(..) {
-                            self.add_message(Role::User, blocks);
-                        }
-                        self.session.save()?;
-                        logging::info(
-                            "Continuing turn so model can inspect generated image visual context",
-                        );
-                        continue;
-                    }
-                    logging::info("Provider handles tools internally - task complete");
-                    break;
-                }
-                logging::info("Provider handles tools internally - executing native tools locally");
-            }
 
             turn_tool_calls += tool_calls.len();
             let used_batch = tool_calls.iter().any(|tc| tc.name == "batch");
@@ -1207,63 +1170,6 @@ impl Agent {
                 // bound in handle_malformed_tool_round below.
                 executed_valid_call = true;
                 self.validate_tool_allowed(&tc.name)?;
-
-                let is_native_tool = JCODE_NATIVE_TOOLS.contains(&tc.name.as_str());
-
-                // Check if SDK already executed this tool
-                if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
-                    // For native tools, ignore SDK errors and execute locally
-                    if is_native_tool && sdk_is_error {
-                        if trace {
-                            eprintln!(
-                                "[trace] sdk_error_for_native_tool name={} id={}, executing locally",
-                                tc.name, tc.id
-                            );
-                        }
-                        // Fall through to local execution below
-                    } else {
-                        if trace {
-                            eprintln!(
-                                "[trace] using_sdk_result name={} id={} is_error={}",
-                                tc.name, tc.id, sdk_is_error
-                            );
-                        }
-                        if print_output {
-                            print!("\n  → ");
-                            let preview = if sdk_content.len() > 200 {
-                                format!("{}...", crate::util::truncate_str(&sdk_content, 200))
-                            } else {
-                                sdk_content.clone()
-                            };
-                            println!("{}", preview.lines().next().unwrap_or("(done via SDK)"));
-                        }
-
-                        Bus::global().publish(BusEvent::ToolUpdated(ToolEvent {
-                            session_id: self.session.id.clone(),
-                            message_id: message_id.clone(),
-                            tool_call_id: tc.id.clone(),
-                            tool_name: tc.name.clone(),
-                            status: if sdk_is_error {
-                                ToolStatus::Error
-                            } else {
-                                ToolStatus::Completed
-                            },
-                            intent: tc.intent.clone(),
-                            title: None,
-                        }));
-
-                        self.add_message(
-                            Role::User,
-                            vec![ContentBlock::ToolResult {
-                                tool_use_id: tc.id,
-                                content: sdk_content,
-                                is_error: if sdk_is_error { Some(true) } else { None },
-                            }],
-                        );
-                        tool_results_dirty = true;
-                        continue;
-                    }
-                }
 
                 // SDK didn't execute this tool, run it locally
                 if print_output {

@@ -499,7 +499,7 @@ pub async fn unregister_session_worker(session_id: &str) {
 }
 
 mod policy;
-pub(super) use policy::scoped as reserved_worker_scope;
+pub(crate) use policy::scoped as reserved_worker_scope;
 
 mod dispatch;
 use dispatch::{Target, session_worker_config};

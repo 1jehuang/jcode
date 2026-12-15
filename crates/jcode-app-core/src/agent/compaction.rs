@@ -78,7 +78,10 @@ impl Agent {
     // The gateway may have executed tools before rejecting the next inference.
     // Prepare the next continuation, never replay the failed turn here.
     pub(super) fn checkpoint_relay_error(&mut self, message: &str) {
-        if self.provider.name() == "serverless" && Self::is_context_limit_error(message) {
+        if self.provider.name() == "serverless"
+            && crate::network_retry::hosted_turn_stop(message).is_none()
+            && Self::is_context_limit_error(message)
+        {
             self.checkpoint_relay("context rejection");
         }
     }
