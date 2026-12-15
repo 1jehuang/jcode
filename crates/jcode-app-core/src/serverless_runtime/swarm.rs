@@ -65,6 +65,12 @@ struct State {
     queues: HashMap<String, Weak<Mutex<Vec<SoftInterruptMessage>>>>,
 }
 impl State {
+    fn attached(&self, id: &str, queue: &SoftInterruptQueue) -> bool {
+        self.queues
+            .get(id)
+            .is_some_and(|current| current.ptr_eq(&Arc::downgrade(queue)))
+    }
+
     fn member_info(&self, member: &AgentInfo) -> AgentInfo {
         let mut info = member.clone();
         if self.active.contains_key(&member.session_id) {
@@ -86,7 +92,7 @@ struct Room {
     _lease: std::fs::File,
     state: Mutex<State>,
     limit: Arc<Semaphore>,
-    spawn_lock: tokio::sync::Mutex<()>,
+    spawn_lock: Arc<tokio::sync::Mutex<()>>,
     rescan: tokio::sync::watch::Sender<()>,
 }
 
@@ -133,8 +139,10 @@ impl Hub {
             None => Snapshot::default(),
         };
         // Never replay a side-effecting turn on restart.
+        let mut recovered = !saved.waits.is_empty();
         for member in saved.members.values_mut() {
             if member.status.as_deref() == Some("running") {
+                recovered = true;
                 member.status = Some("failed".into());
                 member.detail = Some("gateway interrupted; check work before retrying".into());
                 saved.notices.push(format!(
@@ -149,6 +157,10 @@ impl Hub {
                     "Swarm wait {id} interrupted by gateway restart. Check worker status."
                 ));
             }
+        }
+        if recovered {
+            ctx.store()
+                .replace_scoped(&path, &serde_json::to_vec(&saved)?)?;
         }
         let mut limits = self
             .limits
@@ -218,14 +230,9 @@ impl Hub {
         // Live turns already hold this room via admission. Recovery and tests
         // without an admission guard must still respect the journal lock.
         let room = self.room(ctx, session)?;
-        room.attach(&room.root, queue)?;
-        let endpoint = Endpoint {
-            caller: room.root.clone(),
-            room,
-            launch: Some((ctx.clone(), provider.clone())),
-        }
-        .install(registry)
-        .await;
+        let endpoint = Endpoint::coordinator(room, ctx.clone(), provider.clone(), queue)?
+            .install(registry)
+            .await;
         endpoint.schedule_lanes();
         Ok(endpoint)
     }
@@ -273,24 +280,64 @@ impl Room {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
-        state.queues.insert(id.into(), Arc::downgrade(&queue));
-        if id == self.root && !state.saved.notices.is_empty() {
-            for notice in state.saved.notices.drain(..) {
-                deliver(&queue, notice)
+        if id == self.root {
+            if let Some(previous) = state.queues.get(id).and_then(Weak::upgrade) {
+                if Arc::ptr_eq(&previous, &queue) {
+                    return Ok(());
+                }
+                self.detach(&mut state, &previous)?;
             }
-            self.save(&state)?;
+            for notice in &state.saved.notices {
+                deliver(&queue, notice.clone())
+            }
+        }
+        state.queues.insert(id.into(), Arc::downgrade(&queue));
+        Ok(())
+    }
+    // Enqueueing is not delivery: cancellation or the last safe point can
+    // leave a report in a queue the next turn will never see. Journal notices
+    // until detach and retain exactly the unconsumed ones in queue order.
+    fn detach(&self, state: &mut State, queue: &SoftInterruptQueue) -> Result<()> {
+        if !state.attached(&self.root, queue) {
+            return Ok(()); // An older turn must not detach its replacement.
+        }
+        state.queues.remove(&self.root);
+        // No listener covers the gap between turns. A tool can finish while
+        // offline, so its previous intent is no longer reliable on reconnect.
+        state.activity.clear();
+        let mut delivered = std::mem::take(&mut state.saved.notices);
+        if delivered.is_empty() {
+            return Ok(());
+        }
+        // Never journal user interleaves or unrelated background messages.
+        // Matching consumes one entry so identical reports survive separately.
+        queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|msg| {
+                if msg.source == SoftInterruptSource::BackgroundTask
+                    && msg.client_id.is_none()
+                    && let Some(i) = delivered.iter().position(|text| *text == msg.content)
+                {
+                    state.saved.notices.push(delivered.swap_remove(i));
+                    false
+                } else {
+                    true
+                }
+            });
+        if !delivered.is_empty() {
+            self.save(state)?;
         }
         Ok(())
     }
     fn notify(&self, state: &mut State, notice: String) {
-        if let Some(q) = state.queues.get(&self.root).and_then(Weak::upgrade) {
-            deliver(&q, notice)
-        } else {
-            if state.saved.notices.len() >= 64 {
-                state.saved.notices.remove(0);
-            }
-            state.saved.notices.push(notice);
+        if state.saved.notices.len() >= 64 {
+            state.saved.notices.remove(0);
         }
+        if let Some(q) = state.queues.get(&self.root).and_then(Weak::upgrade) {
+            deliver(&q, notice.clone())
+        }
+        state.saved.notices.push(notice);
     }
     fn finish(&self, worker: &str, status: &str, report: String) -> Result<()> {
         let mut state = self
@@ -354,11 +401,28 @@ impl Room {
     }
 }
 
+struct Coordinator {
+    ctx: TenantContext,
+    provider: Arc<dyn Provider>,
+    // Keep the queue alive until detach, even if the agent was cancelled.
+    queue: SoftInterruptQueue,
+}
+
 pub(crate) struct Endpoint {
     caller: String,
     room: Arc<Room>,
     // Child endpoints do not possess a launch capability.
-    launch: Option<(TenantContext, Arc<dyn Provider>)>,
+    launch: Option<Coordinator>,
+}
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        if let Some(coordinator) = &self.launch {
+            let mut state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(e) = self.room.detach(&mut state, &coordinator.queue) {
+                crate::logging::warn(&format!("gateway swarm notice persistence failed: {e}"));
+            }
+        }
+    }
 }
 // Registry clones may outlive an agent. Only live turns and workers should
 // pin the journal lease across a gateway upgrade.
@@ -388,6 +452,7 @@ impl Tool for HostedTool {
         // to launch. A rejected launch must not leave a phantom lane or append
         // duplicate tasks to an existing one when the caller retries.
         let _guard = endpoint.room.spawn_lock.lock().await;
+        endpoint.check(&ctx.session_id, true)?;
         let before = crate::todo::load_todos(&endpoint.caller)?;
         let result = HOSTED
             .scope(endpoint.clone(), self.1.execute(input, ctx))
@@ -423,11 +488,35 @@ impl Tool for HostedTodo {
 }
 
 impl Endpoint {
+    fn coordinator(
+        room: Arc<Room>,
+        ctx: TenantContext,
+        provider: Arc<dyn Provider>,
+        queue: SoftInterruptQueue,
+    ) -> Result<Self> {
+        room.attach(&room.root, queue.clone())?;
+        Ok(Self {
+            caller: room.root.clone(),
+            room,
+            launch: Some(Coordinator {
+                ctx,
+                provider,
+                queue,
+            }),
+        })
+    }
+
+    fn current_coordinator(&self, state: &State) -> bool {
+        self.launch
+            .as_ref()
+            .is_some_and(|coordinator| state.attached(&self.room.root, &coordinator.queue))
+    }
+
     // The bus is process-wide. Only show events from active members of this
     // authenticated room. Late results must not clear a newer tool's intent.
     pub(super) fn tool_activity(&self, event: &crate::bus::ToolEvent) -> bool {
         let mut state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.active.contains_key(&event.session_id) {
+        if !self.current_coordinator(&state) || !state.active.contains_key(&event.session_id) {
             return false;
         }
         if matches!(event.status, crate::bus::ToolStatus::Running) {
@@ -466,12 +555,10 @@ impl Endpoint {
     }
 
     pub(super) fn clear_activity(&self) {
-        self.room
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .activity
-            .clear();
+        let mut state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.current_coordinator(&state) {
+            state.activity.clear();
+        }
     }
 
     pub(super) fn statuses(&self) -> BTreeMap<String, String> {
@@ -496,17 +583,22 @@ impl Endpoint {
     // or provider alive while idle. Re-read on attach, worker saves and exits.
     fn schedule_lanes(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
+        let spawn_lock = self.room.spawn_lock.clone();
         let mut rescan = self.room.rescan.subscribe();
         tokio::spawn(async move {
             loop {
-                let Some(endpoint) = weak.upgrade() else {
-                    break;
-                };
                 let queued = {
-                    let _guard = endpoint.room.spawn_lock.lock().await;
+                    // Waiting behind a worker save must not keep an ended
+                    // coordinator alive long enough to dispatch another lane.
+                    let _guard = spawn_lock.lock().await;
+                    let Some(endpoint) = weak.upgrade() else {
+                        break;
+                    };
+                    if endpoint.check(&endpoint.caller, true).is_err() {
+                        break;
+                    }
                     endpoint.dispatch_ready()
                 };
-                drop(endpoint);
                 tokio::select! {
                     result = rescan.changed() => if result.is_err() { break },
                     // Another room can free a tenant slot, without notifying us.
@@ -575,15 +667,16 @@ impl Endpoint {
         endpoint
     }
     fn check(&self, caller: &str, root: bool) -> Result<()> {
+        let state = self
+            .room
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
         ensure!(
             self.caller == caller
-                && (caller == self.room.root
+                && ((caller == self.room.root && self.current_coordinator(&state))
                     || (!root
-                        && self
-                            .room
-                            .state
-                            .lock()
-                            .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?
+                        && state
                             .active
                             .get(caller)
                             .is_some_and(|token| !token.is_cancelled()))),
@@ -806,7 +899,7 @@ impl Endpoint {
         }
     }
     fn spawn(&self, label: String, lane: String, prompt: &str) -> Result<String> {
-        let (ctx, provider) = self
+        let coordinator = self
             .launch
             .as_ref()
             .context("only a coordinator can spawn")?;
@@ -823,6 +916,7 @@ impl Endpoint {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("swarm lock poisoned"))?;
+        ensure!(self.current_coordinator(&state), "swarm turn ended");
         ensure!(
             !state
                 .active
@@ -872,8 +966,8 @@ impl Endpoint {
         }
         state.active.insert(child.clone(), token.clone());
         drop(state);
-        let ctx = ctx.clone();
-        let provider = provider.clone();
+        let ctx = coordinator.ctx.clone();
+        let provider = coordinator.provider.clone();
         let id = child.clone();
         tokio::spawn(async move {
             use futures::FutureExt;
@@ -1026,13 +1120,14 @@ mod tests {
             state.active.insert(worker.into(), token.clone());
             r.save(&state)?;
         }
-        for other in [foreign, sibling] {
+        for (ctx, other) in [(&b, foreign), (&a, sibling)] {
             let session_id = other.root.clone();
-            let endpoint = Endpoint {
-                caller: session_id.clone(),
-                room: other,
-                launch: None,
-            };
+            let endpoint = Endpoint::coordinator(
+                other,
+                ctx.clone(),
+                Arc::new(Mock),
+                SoftInterruptQueue::default(),
+            )?;
             for request in [
                 Request::CommList {
                     id: 1,

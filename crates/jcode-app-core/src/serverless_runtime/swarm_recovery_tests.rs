@@ -26,12 +26,28 @@ impl Provider for PanicOnFork {
     }
 }
 
-fn coordinator(room: &Arc<Room>, ctx: &TenantContext) -> Endpoint {
-    Endpoint {
-        caller: room.root.clone(),
-        room: room.clone(),
-        launch: Some((ctx.clone(), Arc::new(PanicOnFork))),
-    }
+fn coordinator(room: &Arc<Room>, ctx: &TenantContext) -> Result<Endpoint> {
+    Endpoint::coordinator(
+        room.clone(),
+        ctx.clone(),
+        Arc::new(PanicOnFork),
+        SoftInterruptQueue::default(),
+    )
+}
+
+fn start_member(room: &Room, worker: &str) -> Result<()> {
+    let mut state = room.state.lock().unwrap();
+    state.active.insert(worker.into(), CancellationToken::new());
+    state.saved.members.insert(
+        worker.into(),
+        AgentInfo {
+            session_id: worker.into(),
+            status: Some("running".into()),
+            task_label: Some(worker.into()),
+            ..Default::default()
+        },
+    );
+    room.save(&state)
 }
 
 #[tokio::test]
@@ -58,7 +74,7 @@ async fn setup_panic_releases_capacity_but_never_replays_the_lane() -> Result<()
     };
     let lane = todo::stages::lane_id(&task);
     todo::save_todos(&root, &[task])?;
-    let endpoint = coordinator(&room, &ctx);
+    let endpoint = coordinator(&room, &ctx)?;
     let mut changes = room.rescan.subscribe();
     assert!(!endpoint.dispatch_ready());
     tokio::time::timeout(Duration::from_secs(5), changes.changed()).await??;
@@ -72,7 +88,7 @@ async fn setup_panic_releases_capacity_but_never_replays_the_lane() -> Result<()
     drop(room);
 
     let resumed = Hub::default().room(&ctx, "failed-setup")?;
-    let endpoint = coordinator(&resumed, &ctx);
+    let endpoint = coordinator(&resumed, &ctx)?;
     assert!(!endpoint.dispatch_ready());
     assert_eq!(
         endpoint.statuses(),
@@ -104,13 +120,9 @@ async fn stop_revokes_the_worker_before_its_future_exits() -> Result<()> {
         room: room.clone(),
         launch: None,
     };
-    room.state
-        .lock()
-        .unwrap()
-        .active
-        .insert(worker.into(), CancellationToken::new());
+    start_member(&room, worker)?;
     child.check(worker, false)?;
-    coordinator(&room, &ctx)
+    coordinator(&room, &ctx)?
         .dispatch(Request::CommStop {
             id: 1,
             session_id: room.root.clone(),
@@ -119,5 +131,105 @@ async fn stop_revokes_the_worker_before_its_future_exits() -> Result<()> {
         })
         .await?;
     assert!(child.check(worker, false).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconnect_keeps_only_undrained_swarm_notices_even_after_a_cancel() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let room = Hub::default().room(&ctx, "reports")?;
+    let old = coordinator(&room, &ctx)?;
+    let old_queue = old.launch.as_ref().unwrap().queue.clone();
+    start_member(&room, "first")?;
+    room.finish("first", "completed", "already consumed".into())?;
+    old_queue.lock().unwrap().clear(); // agent's last safe point
+    start_member(&room, "second")?;
+    room.finish("second", "failed", "late report".into())?;
+    deliver(&old_queue, "unrelated background task".into());
+    let dm = "DM from sender: repeat";
+    old_queue.lock().unwrap().push(SoftInterruptMessage {
+        content: dm.into(),
+        images: vec![],
+        urgent: false,
+        source: SoftInterruptSource::User,
+        client_id: None,
+    });
+    {
+        let mut state = room.state.lock().unwrap();
+        room.notify(&mut state, dm.into());
+        room.save(&state)?;
+    }
+
+    // The next turn can attach before the old relay's last reference drops.
+    let replacement = coordinator(&room, &ctx)?;
+    drop(old);
+    assert_eq!(old_queue.lock().unwrap().len(), 2);
+    {
+        let mut state = room.state.lock().unwrap();
+        room.notify(&mut state, dm.into());
+        room.save(&state)?;
+    }
+    assert_eq!(
+        replacement
+            .launch
+            .as_ref()
+            .unwrap()
+            .queue
+            .lock()
+            .unwrap()
+            .len(),
+        3
+    );
+    drop(replacement); // cancelled before its first injection
+    drop(room);
+
+    let room = Hub::default().room(&ctx, "reports")?;
+    let resumed = coordinator(&room, &ctx)?;
+    let pending = std::mem::take(&mut *resumed.launch.as_ref().unwrap().queue.lock().unwrap());
+    assert_eq!(pending.len(), 3);
+    assert!(pending[0].content.contains("late report"));
+    assert_eq!(pending[1].content, dm);
+    assert_eq!(pending[2].content, dm);
+    drop(resumed);
+    drop(room);
+
+    let room = Hub::default().room(&ctx, "reports")?;
+    assert!(room.state.lock().unwrap().saved.notices.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_turns_cannot_dispatch_or_restore_old_tool_activity() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = TenantContext::local(dir.path().to_owned());
+    let room = Hub::default().room(&ctx, "activity")?;
+    let old = coordinator(&room, &ctx)?;
+    start_member(&room, "busy")?;
+    let event = crate::bus::ToolEvent {
+        session_id: "busy".into(),
+        message_id: "msg".into(),
+        tool_call_id: "call".into(),
+        tool_name: "read".into(),
+        status: crate::bus::ToolStatus::Running,
+        intent: Some("Reviewing file".into()),
+        title: None,
+    };
+    assert!(old.tool_activity(&event));
+    let current = Arc::new(coordinator(&room, &ctx)?);
+    assert!(old.check(&room.root, true).is_err());
+    assert!(!old.tool_activity(&event));
+    assert_eq!(current.statuses()["busy"], "running");
+    assert!(current.tool_activity(&event));
+    old.clear_activity();
+    drop(old);
+    assert_eq!(current.statuses()["busy"], "running:Reviewing file");
+
+    let _saving = room.spawn_lock.lock().await;
+    let weak = Arc::downgrade(&current);
+    current.schedule_lanes();
+    tokio::task::yield_now().await;
+    drop(current);
+    assert!(weak.upgrade().is_none());
     Ok(())
 }
