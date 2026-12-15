@@ -214,17 +214,32 @@ fn live_processing_line_uses_real_tokens_transport_and_tool_intent() {
         "stale websocket-opening detail should not show once streaming: {streaming_text}"
     );
     let stalled_line = live_processing_status_line(&status, Some(5.0), "⠋");
-    assert_eq!(stalled_line.spans[1].style.fg, Some(rgb(255, 193, 7)));
+    assert_eq!(
+        stalled_line.spans[1].style.fg,
+        Some(warning_color()),
+        "a stalled stream must read as a warning, not neutral telemetry"
+    );
     status.stream_message_ended = true;
     let finalizing_text = live_processing_status_line(&status, Some(5.0), "⠋").to_string();
     assert!(!finalizing_text.contains("finalizing"), "{finalizing_text}");
     assert!(
-        finalizing_text.contains("response received, waiting for server…"),
+        finalizing_text.contains("response received, waiting for server"),
         "{finalizing_text}"
+    );
+    assert!(
+        !finalizing_text.contains("waiting for server…"),
+        "a finished stream is a settled state, not an ongoing one, so it takes no ellipsis: {finalizing_text}"
     );
     status.status_detail = Some(crate::protocol::turn_step_detail("saving response"));
     let step_text = live_processing_status_line(&status, Some(5.0), "⠋").to_string();
-    assert!(step_text.contains("saving response…"), "{step_text}");
+    assert!(
+        step_text.contains("saving response"),
+        "{step_text}"
+    );
+    assert!(
+        !step_text.contains("saving response…"),
+        "a finished turn step is settled, so it takes no ellipsis: {step_text}"
+    );
     assert!(!step_text.contains("turn-step"), "{step_text}");
     status.stream_message_ended = false;
     status.status_detail = None;
@@ -452,19 +467,19 @@ fn swarm_effort_model_status_uses_shared_label() {
 }
 
 #[test]
-fn running_tool_header_emphasizes_detail_over_tool_name() {
-    let accent = Color::Rgb(12, 34, 56);
-    let spans = running_tool_header_spans("*", "bash", Some("cargo test"), accent);
+fn running_tool_header_marks_the_phase_live_and_the_intent_hush() {
+    // Centre Rail: the phase reads live green, the tool name carries the
+    // operator's answer, and its intent is hush rather than a bold accent.
+    let spans = running_tool_header_spans("*", "bash", Some("cargo test"));
 
     assert_eq!(spans.len(), 3);
     assert_eq!(spans[0].content.as_ref(), "*");
-    assert_eq!(spans[0].style.fg, Some(accent));
+    assert_eq!(spans[0].style.fg, Some(ai_color()));
     assert_eq!(spans[1].content.as_ref(), " running bash");
-    assert_eq!(spans[1].style.fg, Some(dim_color()));
-    assert!(!spans[1].style.add_modifier.contains(Modifier::BOLD));
+    assert_eq!(spans[1].style.fg, Some(ai_color()));
     assert_eq!(spans[2].content.as_ref(), " · cargo test");
-    assert_eq!(spans[2].style.fg, Some(accent));
-    assert!(spans[2].style.add_modifier.contains(Modifier::BOLD));
+    assert_eq!(spans[2].style.fg, Some(hush_color()));
+    assert!(!spans[2].style.add_modifier.contains(Modifier::BOLD));
 }
 
 #[test]

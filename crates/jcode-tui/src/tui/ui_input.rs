@@ -19,8 +19,8 @@ use super::selection_highlight::highlight_line_selection;
 use super::tools_ui::{get_tool_activity_detail, summarize_batch_running_tools_compact};
 use super::visual_debug::{self, FrameCaptureBuilder};
 use super::{
-    ProcessingStatus, TuiState, accent_color, ai_color, asap_color, dim_color, pending_color,
-    queued_color, rainbow_prompt_color, user_color,
+    ProcessingStatus, TuiState, accent_color, ai_color, asap_color, dim_color, hush_color,
+    pending_color, queued_color, rainbow_prompt_color, warning_color,
 };
 use crate::message::ConnectionPhase;
 use crate::tui::app;
@@ -256,11 +256,6 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     u16::from(shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed())
 }
 
-pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
-    let (icon, _) = send_mode_indicator(app);
-    if icon.is_empty() { 0 } else { icon.len() + 1 }
-}
-
 /// Composer prompt label and its color.
 ///
 /// The trailing space is part of the label so cursor/click geometry matches the
@@ -268,6 +263,10 @@ pub(super) fn send_mode_reserved_width(app: &dyn TuiState) -> usize {
 /// structural: they tell the user what Enter will do, so they are never
 /// replaced by the configured `display.prompt_glyph`, which only restyles the
 /// ordinary chat prompt.
+/// The composer's control rail: the prompt number lives in the live green
+/// the shared prompt ink uses, while the prompt glyph itself is hush. Both
+/// marks sit in the same 2-3 cell gutter on every row, so the operator reads
+/// "this is where I type" without the glyph fighting the text.
 pub(super) fn input_prompt(app: &dyn TuiState) -> (String, Color) {
     if app.login_input_hint().is_some() {
         return (" login> ".to_string(), accent_color());
@@ -280,8 +279,17 @@ pub(super) fn input_prompt(app: &dyn TuiState) -> (String, Color) {
     } else if app.active_skill().is_some() {
         ("» ".to_string(), accent_color())
     } else {
-        (crate::config::config().display.prompt_glyph_with_space(), user_color())
+        (crate::config::config().display.prompt_glyph_with_space(), hush_color())
     }
+}
+
+/// The colour of the composer's leading prompt number, e.g. the `2` in `2›`.
+///
+/// Live green (`#8fbf6a` in the reference) marks the row as the current turn
+/// position. The operator's answer to "which turn am I on" must be the first
+/// thing the eye lands on in the footer, so it is the one bright mark there.
+fn composer_prompt_number_color() -> Color {
+    ai_color()
 }
 
 pub(crate) fn input_prompt_len(app: &dyn TuiState, next_prompt: usize) -> usize {
@@ -295,13 +303,25 @@ pub(crate) fn next_input_prompt_number(app: &dyn TuiState) -> usize {
         .saturating_add(1)
 }
 
+/// Minimum typed-text width a composer row must keep before the Enter pill
+/// is dropped: chrome never steals typing space.
+const MIN_COMPOSER_TEXT_CELLS: usize = 8;
+
+/// Cells reserved at the right of a composer row of `area_width` cells.
+///
+/// Same call for layout math and drawing, so the wrapped text and the drawn
+/// pill can never disagree about where the text ends.
+pub(super) fn composer_right_reserved(app: &dyn TuiState, area_width: usize, prompt_len: usize) -> usize {
+    send_mode_reserved_width_for_composer(app, area_width, prompt_len, MIN_COMPOSER_TEXT_CELLS)
+}
+
 pub(super) fn wrapped_input_line_count(
     app: &dyn TuiState,
     area_width: u16,
     next_prompt: usize,
 ) -> usize {
-    let reserved_width = send_mode_reserved_width(app);
     let prompt_len = input_prompt_len(app, next_prompt);
+    let reserved_width = composer_right_reserved(app, area_width as usize, prompt_len);
     let line_width = (area_width as usize).saturating_sub(prompt_len + reserved_width);
     if line_width == 0 {
         return 1;
@@ -696,24 +716,22 @@ pub(super) fn live_processing_status_line(
     };
     let mut spans = match status.phase.as_str() {
         "serverless_wait" => vec![
-            Span::styled(spinner, Style::default().fg(ai_color())),
+            Span::styled(spinner, Style::default().fg(dim_color())),
             Span::styled(
                 format!(" waiting for serverless reply… {elapsed}"),
-                Style::default().fg(dim_color()),
+                Style::default().fg(hush_color()),
             ),
         ],
         "running" => {
             let mut spans = vec![
                 Span::styled(spinner, Style::default().fg(ai_color())),
-                Span::styled(
-                    format!(" working… {elapsed}"),
-                    Style::default().fg(dim_color()),
-                ),
+                Span::styled(" working…", Style::default().fg(ai_color())),
+                Span::styled(format!(" {elapsed}"), Style::default().fg(hush_color())),
             ];
             if let Some(activity) = &status.tool_intent {
                 spans.push(Span::styled(
                     format!(" · {}", single_line(activity)),
-                    Style::default().fg(ai_color()),
+                    Style::default().fg(hush_color()),
                 ));
             }
             spans
@@ -722,7 +740,6 @@ pub(super) fn live_processing_status_line(
             spinner,
             &single_line(status.tool_name.as_deref().unwrap_or("tool")),
             status.tool_intent.as_deref().map(single_line).as_deref(),
-            ai_color(),
         ),
         "streaming" => {
             let phase_label = if status.stream_message_ended {
@@ -731,7 +748,7 @@ pub(super) fn live_processing_status_line(
                     .as_deref()
                     .and_then(crate::protocol::parse_turn_step_detail)
                     .unwrap_or("response received, waiting for server");
-                format!("{}…", single_line(step))
+                single_line(step)
             } else {
                 "streaming…".to_string()
             };
@@ -756,11 +773,9 @@ pub(super) fn live_processing_status_line(
                 status.phase.as_str()
             };
             vec![
-                Span::styled(spinner, Style::default().fg(ai_color())),
-                Span::styled(
-                    format!(" {}… {elapsed}", single_line(label)),
-                    Style::default().fg(dim_color()),
-                ),
+                Span::styled(spinner, Style::default().fg(dim_color())),
+                Span::styled(format!(" {}…", single_line(label)), Style::default().fg(hush_color())),
+                Span::styled(format!(" {elapsed}"), Style::default().fg(hush_color())),
             ]
         }
         _ => {
@@ -789,26 +804,26 @@ pub(super) fn live_processing_status_line(
             };
             return Line::from(vec![Span::styled(
                 format!("{glyph} {} · {elapsed}", single_line(reason)),
-                Style::default().fg(rgb(225, 165, 90)),
+                Style::default().fg(hush_color()),
             )]);
         }
     };
     if let Some(tokens) = tokens {
         spans.push(Span::styled(
             format!(" · {tokens}"),
-            Style::default().fg(dim_color()),
+            Style::default().fg(hush_color()),
         ));
     }
     for label in transport {
         spans.push(Span::styled(
             format!(" · {}", single_line(&label)),
-            Style::default().fg(dim_color()),
+            Style::default().fg(hush_color()),
         ));
     }
     if status.phase == "running_tool" {
         spans.push(Span::styled(
             format!(" · {elapsed}"),
-            Style::default().fg(dim_color()),
+            Style::default().fg(hush_color()),
         ));
     }
     Line::from(spans)
@@ -874,19 +889,17 @@ fn running_tool_header_spans(
     spinner: &'static str,
     name: &str,
     detail: Option<&str>,
-    anim_color: Color,
 ) -> Vec<Span<'static>> {
+    // Centre Rail: the running phase reads live (green mark), the tool name is
+    // the operator's answer, and its intent is hush.
     let mut spans = vec![
-        Span::styled(spinner, Style::default().fg(anim_color)),
-        Span::styled(
-            format!(" running {}", name),
-            Style::default().fg(dim_color()),
-        ),
+        Span::styled(spinner, Style::default().fg(ai_color())),
+        Span::styled(format!(" running {name}"), Style::default().fg(ai_color())),
     ];
     if let Some(detail) = detail {
         spans.push(Span::styled(
-            format!(" · {}", detail),
-            Style::default().fg(anim_color).bold(),
+            format!(" · {detail}"),
+            Style::default().fg(hush_color()),
         ));
     }
     spans
@@ -914,11 +927,11 @@ fn streaming_status_spans(
     let mut spans = Vec::new();
     spans.push(Span::styled(spinner, Style::default().fg(ai_color())));
     spans.push(Span::styled(
-        format!(" {}", status_text),
+        format!(" {status_text}"),
         Style::default().fg(if has_warning {
-            rgb(255, 193, 7)
+            warning_color()
         } else {
-            dim_color()
+            hush_color()
         }),
     ));
     push_queued_suffix(&mut spans, queued_suffix);
@@ -1774,7 +1787,7 @@ pub(crate) fn draw_preview_input(frame: &mut Frame, area: Rect, next_prompt: usi
         line_width,
         &number,
         prompt.to_string(),
-        user_color(),
+        hush_color(),
         prompt_len,
         &|_| false,
     );
@@ -1957,8 +1970,8 @@ pub(crate) fn input_cursor_pos_from_screen(
     }
 
     let input_text = app.input();
-    let reserved_width = send_mode_reserved_width(app);
     let prompt_len = input_prompt_len(app, next_prompt);
+    let reserved_width = composer_right_reserved(app, area.width as usize, prompt_len);
     let line_width = (area.width as usize).saturating_sub(prompt_len + reserved_width);
     if line_width == 0 {
         return Some(app.cursor_pos().min(input_text.len()));
@@ -2124,9 +2137,8 @@ fn wrap_input_text_with_ghost(
         }
 
         let mut spans = if idx == 0 {
-            let num_color = rainbow_prompt_color(0);
             vec![
-                Span::styled(num_str.to_string(), Style::default().fg(num_color)),
+                Span::styled(num_str.to_string(), Style::default().fg(composer_prompt_number_color())),
                 Span::styled(prompt_char.to_string(), Style::default().fg(caret_color)),
             ]
         } else {
@@ -2184,7 +2196,7 @@ use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
 
 #[path = "send_mode_indicator.rs"]
 mod send_mode_indicator;
-use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
+use send_mode_indicator::{draw_send_mode_indicator, send_mode_reserved_width_for_composer};
 
 /// The usable text width of one composer row, i.e. the width used by
 /// `wrap_input_segments` when the composer is rendered into `area_width`.
@@ -2195,7 +2207,7 @@ pub(crate) fn composer_line_width(
     next_prompt: usize,
 ) -> Option<usize> {
     let prompt_len = input_prompt_len(app, next_prompt);
-    let reserved = send_mode_reserved_width(app);
+    let reserved = composer_right_reserved(app, area_width as usize, prompt_len);
     let width = (area_width as usize).saturating_sub(prompt_len + reserved);
     (width > 0).then_some(width)
 }
