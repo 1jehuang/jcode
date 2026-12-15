@@ -202,17 +202,29 @@ pub fn track_attempt_output(
     (attempt_tx, AttemptGuard { forwarder })
 }
 
+/// Only race cancellable work against consumer closure. A credential rotation
+/// already in flight must finish persistence before entering this boundary.
+pub async fn while_consumer_open<T>(
+    outer: &mpsc::Sender<Result<StreamEvent>>,
+    operation: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = outer.closed() => None,
+        result = operation => Some(result),
+    }
+}
+
 /// Backoff belongs to the request. Stop must not leave a sleeping retry
 /// task that opens a new connection after its consumer has gone away.
 pub async fn wait_to_retry(
     outer: &mpsc::Sender<Result<StreamEvent>>,
     delay: std::time::Duration,
 ) -> bool {
-    tokio::select! {
-        biased;
-        _ = outer.closed() => false,
-        _ = tokio::time::sleep(delay) => !outer.is_closed(),
-    }
+    while_consumer_open(outer, tokio::time::sleep(delay))
+        .await
+        .is_some()
+        && !outer.is_closed()
 }
 
 /// Exponential backoff with +/-20% jitter for provider retry loops.
