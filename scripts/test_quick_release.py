@@ -119,7 +119,13 @@ elif endpoint.endswith('/releases/tags/v1.2.3'):
                       if scenario == 'unsigned' else ''}))
 elif "/workflows/ci.yml/runs?" in endpoint:
     missing = scenario in ('missing', 'need_ci', 'old_head', 'moving_head', 'dispatch_error', 'dispatched_red')
-    print(json.dumps([{"workflow_runs": [] if missing and not dispatched.exists() else [run]}]))
+    if scenario == 'delayed_index':
+        missing = 'head_sha=' in endpoint
+        run.update(event='workflow_dispatch', head_repository={'full_name': '1jehuang/jcode'},
+                   status='queued', conclusion=None)
+    page = {"workflow_runs": [] if missing and not dispatched.exists() else [run]}
+    assert ('--paginate' in args) == ('head_sha=' in endpoint)
+    print(json.dumps([page] if '--paginate' in args else page))
 elif "/jobs?" in endpoint:
     jobs = [dict(name=name, status="completed", conclusion="success")
             for name in config["jobs"]]
@@ -293,7 +299,7 @@ class QuickReleaseTests(unittest.TestCase):
                 self.assert_no_tag()
 
     def test_nightly_request_reuses_running_finished_and_failed_ci_without_tagging(self):
-        for scenario in ('pending', 'success', 'failure', 'need_ci', 'need_ci'):
+        for scenario in ('pending', 'success', 'failure', 'delayed_index', 'need_ci', 'need_ci'):
             with self.subTest(scenario=scenario):
                 self.config.write_text(json.dumps(dict(scenario=scenario, sha=self.sha)))
                 result = subprocess.run(['python3', str(ROOT / 'scripts/remote_release.py'),

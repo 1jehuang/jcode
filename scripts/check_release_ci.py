@@ -144,18 +144,19 @@ def gh_api(endpoint, paginated=False, request_timeout=60):
         raise error(f"GitHub API error ({type(exc).__name__})") from exc
 
 
+def page_objects(page, key):
+    if not isinstance(page, dict) or not isinstance(page.get(key), list):
+        raise Rejected(f"Malformed API {key} response")
+    if not all(isinstance(item, dict) for item in page[key]):
+        raise Rejected(f"Malformed API {key} item")
+    return page[key]
+
+
 def objects(api, endpoint, key):
     pages = api(endpoint, paginated=True)
     if not isinstance(pages, list) or not pages:
         raise Rejected("Malformed paginated API response")
-    result = []
-    for page in pages:
-        if not isinstance(page, dict) or not isinstance(page.get(key), list):
-            raise Rejected(f"Malformed API {key} response")
-        if not all(isinstance(item, dict) for item in page[key]):
-            raise Rejected(f"Malformed API {key} item")
-        result.extend(page[key])
-    return result
+    return [item for page in pages for item in page_objects(page, key)]
 
 
 def run_identity(run, repository, sha):
@@ -190,11 +191,16 @@ def run_order(run):
     return run["run_number"], run["id"], run["run_attempt"]
 
 
-def latest_source_run(repository, sha, api):
+def latest_source_run(repository, sha, api, *, recent=False):
     # Use one ordered set across event types. A newer failed dispatch must
     # never fall back to an older green push (or vice versa).
-    endpoint = f"repos/{repository}/actions/workflows/ci.yml/runs?head_sha={sha}&per_page=100"
-    runs = objects(api, endpoint, "workflow_runs")
+    endpoint = f"repos/{repository}/actions/workflows/ci.yml/runs"
+    if recent:
+        # The head_sha search index missed a queued dispatch for over a minute
+        # while the workflow feed already showed it. Never paginate that feed.
+        runs = page_objects(api(f"{endpoint}?per_page=20"), "workflow_runs")
+    else:
+        runs = objects(api, f"{endpoint}?head_sha={sha}&per_page=100", "workflow_runs")
     candidates = [run for run in runs if run.get("head_sha", "").lower() == sha
                   and run.get("event") in SOURCE_EVENTS and run.get("head_branch") in {"main", "master"}]
     for run in candidates:
@@ -273,6 +279,12 @@ def check_once(repository, sha, api, preview=False, *, observe=lambda _: None):
     confirmation = run_status(current, "CI run confirmation")
     if current["run_attempt"] != run["run_attempt"]:
         return "CI run attempt changed during verification"
+    # A fresh dispatch has a different ID, so checking just the old run's
+    # attempt would allow it to authorize while a newer run is pending.
+    recent = latest_source_run(repository, sha, api, recent=True)
+    if recent and run_order(recent) > run_order(current):
+        observe(recent)
+        return "Newer CI run or attempt appeared during verification"
     return confirmation
 
 

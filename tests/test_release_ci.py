@@ -39,7 +39,8 @@ class FakeAPI:
     def __call__(self, endpoint, paginated=False):
         self.calls.append((endpoint, paginated))
         if "/workflows/ci.yml/runs?" in endpoint:
-            return [{"workflow_runs": copy.deepcopy(self.runs)}]
+            page = {"workflow_runs": copy.deepcopy(self.runs)}
+            return [page] if paginated else page
         if "/jobs?" in endpoint:
             return [{"jobs": copy.deepcopy(self.jobs)}]
         self.details += 1
@@ -84,6 +85,22 @@ class ReleaseCITests(unittest.TestCase):
         with self.assertRaisesRegex(gate.Rejected, 'CI run 101'):
             self.authorize(api)
         self.assertTrue(api.calls[1][0].endswith('/runs/101'))
+
+    def test_new_dispatch_missing_from_sha_search_blocks_old_green_run(self):
+        api = FakeAPI()
+        pending = run(id=101, run_number=11, event='workflow_dispatch',
+                      head_repository={'full_name': REPO}, status='queued', conclusion=None)
+
+        def delayed_index(endpoint, paginated=False):
+            if endpoint.endswith('/workflows/ci.yml/runs?per_page=20'):
+                self.assertFalse(paginated)
+                return {'workflow_runs': [pending, run()]}
+            return api(endpoint, paginated)
+
+        with self.assertRaisesRegex(gate.WaitExpired, 'Newer CI run'):
+            self.authorize(delayed_index)
+        pending['head_sha'] = 'b' * 40
+        self.authorize(delayed_index)
 
     def advisory_jobs(self, step="Check formatting"):
         items = jobs()

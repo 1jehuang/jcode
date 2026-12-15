@@ -55,7 +55,8 @@ def request_ci(sha):
     """Request one missing run, never rerun failed CI or treat dispatch as approval."""
     ci.validate_inputs(REPO, sha, 0, 0)
     sha = sha.lower()
-    existing = ci.latest_source_run(REPO, sha, ci.gh_api)
+    existing = (ci.latest_source_run(REPO, sha, ci.gh_api)
+                or ci.latest_source_run(REPO, sha, ci.gh_api, recent=True))
     if existing is not None:
         progress(f'CI run {existing["id"]} already exists for {sha}, not dispatching again')
         return
