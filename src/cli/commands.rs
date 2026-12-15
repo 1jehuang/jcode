@@ -2430,16 +2430,6 @@ async fn run_single_message_with_agent(
     result
 }
 
-fn run_command_auto_poke_enabled() -> bool {
-    jcode_env::var("JCODE_RUN_AUTO_POKE")
-        .ok()
-        .map(|value| {
-            let value = value.trim().to_ascii_lowercase();
-            !matches!(value.as_str(), "0" | "false" | "off" | "no")
-        })
-        .unwrap_or_else(|| crate::config::config().features.auto_poke)
-}
-
 /// Whether headless `jcode run` should load MCP servers from `~/.jcode/mcp.json`.
 /// Enabled by default; set `JCODE_RUN_MCP=0` (or `false`/`off`/`no`) to skip MCP
 /// registration for latency-sensitive scripting. (#390)
@@ -2531,25 +2521,14 @@ async fn wait_for_cold_cache_mcp_tools(registry: &crate::tool::Registry) {
     }
 }
 
-fn run_command_auto_poke_max_turns() -> Option<usize> {
-    jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
-}
-
-fn run_command_auto_poke_limit_reached(turns_completed: usize, max_turns: Option<usize>) -> bool {
-    max_turns
-        .map(|max_turns| turns_completed >= max_turns)
-        .unwrap_or(false)
-}
-
 mod todo_followup;
 use crate::todo::directions::{REVIEW_NOTICE, RelatedReview};
 use todo_followup::{
     RunAutoPokeFollowUp, build_run_auto_poke_follow_up_from_todos, prepare_run_todo_follow_up,
-    run_actionable_poke_message, run_blocked_notice, run_cannot_complete_notice, run_goals,
-    run_todos, run_user_auth_notice, take_run_gate_digest_if_turn_ended, take_run_related_review,
+    run_actionable_poke_message, run_blocked_notice, run_cannot_complete_notice,
+    run_command_auto_poke_enabled, run_command_auto_poke_limit_reached,
+    run_command_auto_poke_max_turns, run_goals, run_todos, run_user_auth_notice,
+    take_run_gate_digest_if_turn_ended, take_run_related_review,
 };
 #[cfg(test)]
 use todo_followup::{run_actionable_todos, take_run_gate_digest};
