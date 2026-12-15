@@ -38,10 +38,10 @@ impl IdleCheckpoint {
         {
             return None;
         }
-        let at = state
-            .timestamp
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .ok()?;
+        let Ok(at) = state.timestamp.parse::<chrono::DateTime<chrono::Utc>>() else {
+            crate::logging::warn("Ignoring an idle upgrade checkpoint with an invalid timestamp");
+            return None;
+        };
         if !(chrono::Duration::zero()..=chrono::Duration::seconds(60)).contains(&(now - at)) {
             return None;
         }
@@ -61,8 +61,9 @@ pub(super) fn prewarm_owned_sessions() {
     if !owned.is_empty()
         && let Some(state) = super::ReloadState::load()
         && let Some(checkpoint) = IdleCheckpoint::capture(&state, &owned, chrono::Utc::now())
+        && IDLE_CHECKPOINT.set(checkpoint).is_err()
     {
-        let _ = IDLE_CHECKPOINT.set(checkpoint);
+        crate::logging::warn("Keeping the original idle upgrade checkpoint on duplicate prewarm");
     }
     crate::session::prewarm::spawn_prewarm(owned);
 }

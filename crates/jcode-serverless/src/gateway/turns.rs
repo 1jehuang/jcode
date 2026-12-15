@@ -780,6 +780,15 @@ impl std::fmt::Display for VaultRouteError {
 impl std::error::Error for VaultRouteError {}
 
 fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, anyhow::Error) {
+    // A dispatched tool may already have changed the workspace. Losing its
+    // receipt (now or in an earlier background task) is a session conflict,
+    // not a transient upstream failure. Never infer this from provider prose.
+    if error.is::<jcode_tool_types::UnknownToolOutcome>() {
+        return (
+            "409 Conflict",
+            error.context(HOSTED_NO_REPLAY.trim_end_matches(':')),
+        );
+    }
     if committed {
         // A 429 here could trigger a whole-turn retry on an older client. Keep
         // the stop marker AND distinguish a local conflict from a broken gateway.

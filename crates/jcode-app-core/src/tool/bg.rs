@@ -236,7 +236,8 @@ fn task_metadata(
         "tool_name": task.tool_name,
         "status": status_label(&task.status),
         "is_terminal": is_terminal(&task.status),
-        "is_success": is_success(&task.status, task.exit_code),
+        "outcome_unknown": task.outcome_unknown(),
+        "is_success": if task.outcome_unknown() { None } else { is_success(&task.status, task.exit_code) },
         "exit_code": task.exit_code,
         "error": task.error,
         "session_id": task.session_id,
@@ -353,7 +354,7 @@ fn require_receipt(ctx: &ToolContext, task: &background::TaskStatusFile) -> Resu
         && task.outcome_unknown()
     {
         return Err(super::remote_exec::UnknownToolOutcome::new(format!(
-            "Background task {} did not return a receipt.",
+            "Background task {} did not return a receipt. The command may have completed. Check the workspace and logs. Do not rerun it automatically.",
             task.task_id
         ))
         .into());
@@ -584,13 +585,20 @@ impl BgTool {
                         task.task_id,
                         crate::util::truncate_str(&display_name, 28),
                         task.tool_name,
-                        status_label(&task.status),
+                        if task.outcome_unknown() {
+                            "unknown"
+                        } else {
+                            status_label(&task.status)
+                        },
                         duration,
                         crate::util::truncate_str(&progress, 28),
                         &task.session_id[..8.min(task.session_id.len())]
                     ));
                 }
 
+                if tasks.iter().any(|task| task.outcome_unknown()) {
+                    output.push_str("\nUnknown: no receipt. Check the workspace and logs before taking further action. Do not rerun these tasks.\n");
+                }
                 Ok(ToolOutput::new(output).with_title("bg list").with_metadata(json!({
                     "tasks": tasks.iter().map(|task| task_metadata(manager, task)).collect::<Vec<_>>(),
                     "count": tasks.len(),

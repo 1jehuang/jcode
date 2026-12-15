@@ -56,12 +56,23 @@ async fn lost_background_receipt_notifies_without_waking_or_auto_continuing() ->
         .await;
     let mut agent = ctx(session);
     agent.execution_mode = ToolExecutionMode::AgentTurn;
+    let listing = BgTool::execute_with_manager(
+        &manager,
+        json!({"action":"list", "intent":"inspect"}),
+        agent.clone(),
+    )
+    .await?;
+    assert!(listing.output.contains("Do not rerun"));
+    let meta = task_metadata(&manager, &saved);
+    assert_eq!(meta["outcome_unknown"], true);
+    assert!(meta["is_success"].is_null());
     for action in ["wait", "status", "output", "tail"] {
         let input = json!({"action":action, "intent":"inspect", "task_id":task.task_id});
         let error = BgTool::execute_with_manager(&manager, input.clone(), agent.clone())
             .await
             .unwrap_err();
         assert!(error.is::<UnknownToolOutcome>(), "{action}: {error}");
+        assert!(!error.to_string().contains("missing reply"));
         let direct = BgTool::execute_with_manager(&manager, input, ctx(session)).await?;
         assert!(direct.output.contains(UnknownToolOutcome::MARKER));
     }

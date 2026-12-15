@@ -2,6 +2,15 @@
 //! probes inside the execution environment.
 
 use super::*;
+use tokio_util::sync::CancellationToken;
+
+/// Retirement is only for a turn rotation within one unchanged binding. The
+/// owner still cancels the whole connection by dropping its task on revocation.
+#[derive(Default)]
+pub(crate) struct WorkerLifecycle {
+    pub(crate) ready: Option<oneshot::Sender<()>>,
+    pub(crate) retire: CancellationToken,
+}
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
 ///
@@ -23,7 +32,14 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    run_worker_bound(reader, writer, set_global_worker_mode, None, None).await
+    run_worker_bound(
+        reader,
+        writer,
+        set_global_worker_mode,
+        None,
+        WorkerLifecycle::default(),
+    )
+    .await
 }
 
 /// Run a routed call so Alt+B/Ctrl+B can hand it off to the background.
@@ -94,7 +110,7 @@ pub(super) async fn run_worker_bound<R, W>(
     writer: W,
     set_global_worker_mode: bool,
     binding: Option<(String, Option<PathBuf>)>,
-    ready: Option<oneshot::Sender<()>>,
+    lifecycle: WorkerLifecycle,
 ) -> Result<()>
 where
     R: AsyncRead + Unpin,
@@ -111,20 +127,36 @@ where
     let mut tasks = tokio::task::JoinSet::<u64>::new();
     let mut seen = std::collections::HashSet::new();
     let callbacks = worker_callbacks::ReturnPaths::default();
-    if let Some(ready) = ready {
+    if let Some(ready) = lifecycle.ready {
         ready
             .send(())
             .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
     }
     let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
     let mut reader = BufReader::new(reader);
+    let mut draining = false;
+    let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
     loop {
         // Pin across task completions. Recreating a partially read frame here
         // could discard its prefix or accidentally accept a different request.
         let mut next = std::pin::pin!(transport::read_frame(&mut reader));
         let frame = loop {
+            if draining && tasks.is_empty() {
+                // Joining a request only means its reply was queued. Close the
+                // last sender and let write_frames flush through the old socket.
+                drop(results);
+                return tokio::time::timeout_at(deadline.deadline(), write_task)
+                    .await
+                    .context("execution worker drain timed out")?
+                    .context("execution worker writer task failed")?;
+            }
             tokio::select! {
-                frame = &mut next => break frame?,
+                biased;
+                _ = lifecycle.retire.cancelled(), if !draining => {
+                    draining = true;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + TOOL_REPLY_TIMEOUT);
+                }
+                _ = &mut deadline, if draining => anyhow::bail!("execution worker drain timed out"),
                 result = &mut write_task => {
                     result.context("execution worker writer task failed")??;
                     anyhow::bail!("execution worker writer disconnected");
@@ -133,11 +165,17 @@ where
                     Ok(id) => { running.remove(&id); }
                     Err(err) if err.is_cancelled() => {}
                     Err(err) => return Err(err).context("execution worker request task failed"),
-                }
+                },
+                frame = &mut next => break frame?,
             }
         };
         let Some(frame) = frame else { break };
         if let Some(id) = frame.request_id() {
+            // Check at admission too: retirement can race a ready frame. Only
+            // cancels and inference receipts for existing RPCs may still pass.
+            if lifecycle.retire.is_cancelled() {
+                continue;
+            }
             // IDs may arrive out of order under parallel dispatch. Retain the
             // ledger after completion and cancellation, not just while running.
             anyhow::ensure!(
@@ -530,6 +568,28 @@ pub async fn connect_worker_to_gateway_ready(
     client_env: uuid::Uuid,
     ready: Option<oneshot::Sender<()>>,
 ) -> Result<()> {
+    connect_worker_to_gateway_controlled(
+        gateway_addr,
+        session_id,
+        grant,
+        working_dir,
+        client_env,
+        WorkerLifecycle {
+            ready,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(crate) async fn connect_worker_to_gateway_controlled(
+    gateway_addr: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
+    lifecycle: WorkerLifecycle,
+) -> Result<()> {
     if session_id.is_empty()
         || !session_id
             .bytes()
@@ -594,7 +654,7 @@ pub async fn connect_worker_to_gateway_ready(
             grant,
             working_dir,
             client_env,
-            ready,
+            lifecycle,
         )
         .await
     } else {
@@ -605,7 +665,7 @@ pub async fn connect_worker_to_gateway_ready(
             grant,
             working_dir,
             client_env,
-            ready,
+            lifecycle,
         )
         .await
     }
@@ -618,7 +678,7 @@ async fn upgrade_and_serve_ready<S>(
     grant: &str,
     working_dir: Option<&std::path::Path>,
     client_env: uuid::Uuid,
-    ready: Option<oneshot::Sender<()>>,
+    lifecycle: WorkerLifecycle,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -626,7 +686,7 @@ where
     let addr = host_header;
     // Only the on-demand application worker signals readiness. The standalone
     // CLI retries on EOF, so it must never advertise idle-close support.
-    let idle = if ready.is_some() {
+    let idle = if lifecycle.ready.is_some() {
         format!(",{}", jcode_serverless::gateway::CAP_IDLE_CLOSE_V1)
     } else {
         String::new()
@@ -690,7 +750,7 @@ where
             session_id.to_string(),
             working_dir.map(std::path::Path::to_path_buf),
         )),
-        ready,
+        lifecycle,
     )
     .await
 }
@@ -713,4 +773,53 @@ pub(super) fn worker_env_name() -> Option<String> {
 
 pub async fn run_worker_stdio() -> Result<()> {
     run_worker(tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn retiring_worker_flushes_a_backpressured_terminal_reply_before_eof() {
+        let (mut input, reader) = tokio::io::duplex(1024);
+        let (writer, mut output) = tokio::io::duplex(1);
+        let lifecycle = WorkerLifecycle::default();
+        let retire = lifecycle.retire.clone();
+        let mut worker = tokio::spawn(run_worker_bound(reader, writer, false, None, lifecycle));
+        // An unsupported tool gives a deterministic terminal result without
+        // invoking any local tools. Only one byte can reach the peer at a time.
+        let call = serde_json::json!({
+            "type": "call", "id": 7, "name": "unsupported", "input": {},
+            "session_id": "s", "message_id": "m", "tool_call_id": "t"
+        });
+        input
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut bytes = vec![0];
+        timeout(Duration::from_secs(5), output.read_exact(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        retire.cancel();
+        tokio::time::pause();
+        assert!(timeout(Duration::from_secs(1), &mut worker).await.is_err());
+        tokio::time::resume();
+        timeout(Duration::from_secs(5), output.read_to_end(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        worker.await.unwrap().unwrap();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert!(matches!(
+            serde_json::from_slice::<Frame>(&bytes).unwrap(),
+            Frame::Result {
+                id: 7,
+                error: Some(_),
+                ..
+            }
+        ));
+    }
 }

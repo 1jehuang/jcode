@@ -23,6 +23,10 @@ fn packaged_checkpoint_only_covers_existing_messages_on_our_own_idle_exec() {
     assert!(!checkpoint.covers("attached", Some(now + chrono::Duration::seconds(1))));
     for ineligible in [
         ReloadState {
+            timestamp: "invalid".into(),
+            ..marker.clone()
+        },
+        ReloadState {
             pid: 0,
             ..marker.clone()
         },

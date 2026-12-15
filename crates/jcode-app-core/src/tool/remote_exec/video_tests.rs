@@ -140,7 +140,13 @@ async fn bound_worker_returns_local_native_receipts_and_rejects_wrong_bindings()
         let peer = attach(key, "client", ORIGIN).await;
         let (r, w) = split(peer);
         let binding = session.map(|s| (s.to_string(), None));
-        let task = tokio::spawn(worker::run_worker_bound(r, w, false, binding, None));
+        let task = tokio::spawn(worker::run_worker_bound(
+            r,
+            w,
+            false,
+            binding,
+            Default::default(),
+        ));
         let result = timeout(LIMIT, reader(key).sample(MIME, CLIP, Some(&call)))
             .await
             .unwrap();
@@ -209,7 +215,7 @@ async fn real_video_preview_metadata_and_audio_round_trip_when_ffmpeg_is_availab
         w,
         false,
         Some(("clip".into(), None)),
-        None,
+        Default::default(),
     ));
     let client = reader(key);
     let metadata = json!({"type":"video_metadata_call","id":"m1","call_id":"c1","video_id":"v1","execution":"client"});

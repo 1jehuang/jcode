@@ -671,6 +671,65 @@ async fn late_vault_conflicts_preserve_completed_tools_and_do_not_masquerade_as_
 }
 
 #[tokio::test]
+async fn typed_missing_tool_receipts_are_conflicts_not_transient_upstream_failures() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use jcode_tool_types::{ToolOutput, UnknownToolOutcome};
+    for streaming in [false, true] {
+        for committed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                Box::pin(async move {
+                    if committed {
+                        live_event_reporter().unwrap()(LiveTurnEvent::ToolExec {
+                            id: "inspect".into(),
+                        });
+                    }
+                    Err(anyhow::Error::new(
+                        UnknownToolOutcome::new(if committed {
+                            "execution worker disconnected"
+                        } else {
+                            "Missing batch receipts for 3 (bg). Do not repeat the batch."
+                        })
+                        .with_partial(ToolOutput::new("private completed sibling")),
+                    )
+                    .context("tool completion"))
+                })
+            });
+            let (response, metrics) =
+                live_turn_with(context(root.path()), Some(executor), streaming).await;
+            let body = if streaming {
+                let end = sse_events(&response).pop().unwrap();
+                assert_eq!(end["status"], "409 Conflict");
+                end["body"].as_str().unwrap().to_owned()
+            } else {
+                assert!(response.starts_with("HTTP/1.1 409 Conflict"));
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            };
+            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+            assert!(body.contains(HOSTED_NO_REPLAY));
+            assert!(body.contains(if committed {
+                "execution worker disconnected"
+            } else {
+                "Do not repeat the batch"
+            }));
+            assert!(!body.contains("private completed sibling"));
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+            assert_eq!(
+                metrics.lock().unwrap().recent_turns[0].status,
+                "409 Conflict"
+            );
+        }
+    }
+    let imitation = UnknownToolOutcome::new("execution worker disconnected").to_string();
+    for committed in [false, true] {
+        assert_eq!(
+            execution_failure(anyhow::Error::msg(imitation.clone()), committed).0,
+            "502 Bad Gateway"
+        );
+    }
+}
+
+#[tokio::test]
 async fn failure_after_tool_is_never_a_preflight_rejection() {
     for streaming in [false, true] {
         let root = tempfile::tempdir().unwrap();
