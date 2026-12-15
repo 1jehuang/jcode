@@ -226,7 +226,8 @@ pub enum HostedTurnStop {
 
 pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
     let lower = message.to_ascii_lowercase();
-    if lower.contains("hosted turn outcome unknown:")
+    if lower.contains(jcode_tool_types::UnknownToolOutcome::MARKER)
+        || lower.contains("hosted turn outcome unknown:")
         || [
             "session already has an active turn",
             "session already owned or unavailable",
@@ -758,6 +759,8 @@ mod tests {
     #[test]
     fn gateway_completion_fence_beats_network_source_chain() {
         for marker in [
+            jcode_tool_types::UnknownToolOutcome::MARKER,
+            INFERENCE_NO_REPLAY,
             "hosted turn outcome unknown:",
             HOSTED_NO_REPLAY,
             HOSTED_RETRIES_EXHAUSTED,

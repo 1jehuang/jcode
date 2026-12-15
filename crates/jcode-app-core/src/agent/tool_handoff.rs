@@ -8,6 +8,17 @@ pub(super) fn automatic_handoff_reason(budget: Duration) -> String {
     format!("automatically after {} seconds", budget.as_secs_f64())
 }
 
+/// A handle in the runtime is not a receipt from an SDK client or worker. Keep
+/// the waiter alive until the owner confirms the result (or reports loss).
+/// Explicit background bash is admitted by the task manager itself, and an
+/// execution worker may still acknowledge its own user-requested handoff.
+pub(super) fn requires_receipt(session: &str, name: &str) -> bool {
+    let name = Registry::resolve_tool_name_for_session(session, name);
+    matches!(name, "batch" | "codemode")
+        || crate::tool::sdk::custom(session, name)
+        || crate::tool::remote_exec::routes(name, session)
+}
+
 pub(super) fn auto_background_allowed(name: &str, input: &serde_json::Value) -> bool {
     // Human decisions belong to the live turn that owns the response channel.
     name != "ask_user" && !is_bg_wait(name, input)
@@ -83,9 +94,10 @@ async fn execute_with_background_budget(
     queue: SoftInterruptQueue,
     budget: Duration,
 ) -> Result<crate::tool::ToolOutput> {
-    let auto_background = auto_background_allowed(&name, &input);
-    let waiting = is_bg_wait(&name, &input);
     let session_id = ctx.session_id.clone();
+    let foreground = requires_receipt(&session_id, &name);
+    let auto_background = !foreground && auto_background_allowed(&name, &input);
+    let waiting = !foreground && is_bg_wait(&name, &input);
     let tool_name = name.clone();
     let display_name = handoff_display_name(&input);
     let work = crate::runtime_activity::spawn_session(&session_id, async move {
@@ -95,7 +107,7 @@ async fn execute_with_background_budget(
     let mut work = tokio_util::task::AbortOnDropHandle::new(work);
     let reason = tokio::select! {
         biased;
-        result = &mut work => return result.map_err(|e| anyhow::anyhow!("Tool task panicked: {}", e))?,
+        result = &mut work => return joined_tool(result),
         _ = user_prompt(&session_id, &queue), if auto_background || waiting => {
             if waiting {
                 return Ok(stop_wait(&work));
@@ -114,6 +126,18 @@ async fn execute_with_background_budget(
         info.task_id,
         crate::tool::BACKGROUND_WAIT_GUIDANCE
     )))
+}
+
+/// A panic or abort is not proof that a tool failed before its side effect.
+pub(super) fn joined_tool(
+    result: std::result::Result<Result<crate::tool::ToolOutput>, tokio::task::JoinError>,
+) -> Result<crate::tool::ToolOutput> {
+    result.unwrap_or_else(|_| {
+        Err(crate::tool::remote_exec::UnknownToolOutcome::new(
+            "The tool task stopped before returning a result.",
+        )
+        .into())
+    })
 }
 
 /// Returns true for an automatic handoff, false for a user/reload signal.

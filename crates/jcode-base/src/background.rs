@@ -728,28 +728,35 @@ impl BackgroundTaskManager {
         let tasks_for_prune = Arc::clone(&self.tasks);
         let (registered_tx, registered_rx) = tokio::sync::oneshot::channel::<()>();
         let wrapper_handle = tokio::spawn(runtime_activity.scope(async move {
-            let tool_result = (&mut handle.0).await;
+            let tool_result = (&mut handle.0).await.unwrap_or_else(|_| {
+                Err(jcode_tool_types::UnknownToolOutcome::new(
+                    "Background task stopped before returning a result.",
+                )
+                .into())
+            });
             let duration_secs = started_at.elapsed().as_secs_f64();
 
             let (status, exit_code, error, output_text) = match tool_result {
-                Ok(Ok(output)) => (
+                Ok(output) => (
                     BackgroundTaskStatus::Completed,
                     Some(0),
                     None,
                     output.output,
                 ),
-                Ok(Err(e)) => (
-                    BackgroundTaskStatus::Failed,
-                    None,
-                    Some(e.to_string()),
-                    e.to_string(),
-                ),
-                Err(e) => (
-                    BackgroundTaskStatus::Failed,
-                    None,
-                    Some(e.to_string()),
-                    format!("Task panicked: {}", e),
-                ),
+                Err(error) => {
+                    // Keep the marker at the front, even through outer contexts.
+                    let reason = match error.downcast_ref::<jcode_tool_types::UnknownToolOutcome>()
+                    {
+                        Some(unknown) => unknown.to_string(),
+                        None => error.to_string(),
+                    };
+                    (
+                        BackgroundTaskStatus::Failed,
+                        None,
+                        Some(reason.clone()),
+                        reason,
+                    )
+                }
             };
 
             if let Ok(mut file) = File::create(&output_path_clone).await {
@@ -790,12 +797,27 @@ impl BackgroundTaskManager {
                 event_history: prior_event_history,
                 stall_wake_seconds: None,
             };
+            // The task ID acknowledges admission, not the eventual workspace
+            // effect. Notify the user but never start another autonomous turn.
+            if final_status.outcome_unknown() {
+                final_status.wake = false;
+            }
+            let wake_flag = final_status.wake;
             push_task_event(
                 &mut final_status,
                 terminal_event_record(status.clone(), exit_code, error.as_deref()),
             );
-            if let Ok(json) = serde_json::to_string_pretty(&final_status) {
-                let _ = tokio::fs::write(&status_path_clone, json).await;
+            match serde_json::to_string_pretty(&final_status) {
+                Ok(json) => {
+                    if let Err(error) = tokio::fs::write(&status_path_clone, json).await {
+                        crate::logging::warn(&format!(
+                            "Cannot persist adopted task completion: {error}"
+                        ));
+                    }
+                }
+                Err(error) => crate::logging::warn(&format!(
+                    "Cannot serialize adopted task completion: {error}"
+                )),
             }
 
             // Prune the live-map entry only after the terminal status file is
@@ -1152,6 +1174,7 @@ impl BackgroundTaskManager {
         let Some(mut status) = self.read_status_file(&status_path).await else {
             return Ok(None);
         };
+        let wake = wake && !status.outcome_unknown();
         status.notify = notify;
         status.wake = wake;
         let event_status = status.status.clone();

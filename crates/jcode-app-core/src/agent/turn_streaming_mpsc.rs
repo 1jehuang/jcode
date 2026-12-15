@@ -1656,7 +1656,8 @@ impl Agent {
                 }
                 let tool_start = Instant::now();
 
-                // Spawn independently so automatic and Alt+B handoffs keep it running.
+                let foreground = tool_handoff::requires_receipt(self.session_id(), &tc.name);
+                // Spawn independently so eligible Alt+B handoffs keep running.
                 let registry_clone = self.registry.clone();
                 let tool_name_for_spawn = tc.name.clone();
                 let tool_input_for_spawn = tc.input.clone();
@@ -1673,29 +1674,32 @@ impl Agent {
                 // Reset background signal before waiting
                 self.background_tool_signal.reset();
 
-                // All tools share the same default foreground budget, including
-                // tools without their own background execution support.
+                // A caller-side handoff cannot acknowledge a pending external effect.
                 let bg_signal = self.background_tool_signal.clone();
                 let shutdown_signal = self.graceful_shutdown.clone();
                 let foreground_budget = tool_handoff::foreground_budget();
-                let allow_background = auto_background_allowed(&tc.name, &tc.input);
-                let waiting = tool_handoff::is_bg_wait(&tc.name, &tc.input);
+                let allow_background = !foreground && auto_background_allowed(&tc.name, &tc.input);
+                let waiting = !foreground && tool_handoff::is_bg_wait(&tc.name, &tc.input);
                 let allow_reload_handoff = tc.name == "bash";
                 let tool_result;
                 let mut automatic_background = false;
                 let mut prompt_background = false;
                 let mut tool_handle = tokio_util::task::AbortOnDropHandle::new(tool_handle);
-                let running_tool_guard =
-                    crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name);
+                let running_tool_guard = (!foreground).then(|| {
+                    crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name)
+                });
                 tokio::select! {
                     biased;
                     res = &mut tool_handle => {
-                        tool_result = Some(match res {
-                            Ok(r) => r,
-                            Err(e) => Err(anyhow::anyhow!("Tool task panicked: {}", e)),
-                        });
+                        tool_result = Some(tool_handoff::joined_tool(res));
                     }
-                    automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, allow_background, foreground_budget) => {
+                    _ = shutdown_signal.notified(), if foreground => {
+                        tool_handle.abort();
+                        tool_result = Some(Err(crate::tool::remote_exec::UnknownToolOutcome::new(
+                            "Tool wait interrupted before its receipt arrived."
+                        ).into()));
+                    }
+                    automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, allow_background, foreground_budget), if !foreground => {
                         automatic_background = automatic;
                         if self.is_graceful_shutdown() && allow_reload_handoff {
                             tool_result = match tokio::time::timeout(
@@ -1704,10 +1708,7 @@ impl Agent {
                             )
                             .await
                             {
-                                Ok(res) => Some(match res {
-                                    Ok(r) => r,
-                                    Err(e) => Err(anyhow::anyhow!("Tool task panicked: {}", e)),
-                                }),
+                                Ok(res) => Some(tool_handoff::joined_tool(res)),
                                 Err(_) => None,
                             };
                         } else {

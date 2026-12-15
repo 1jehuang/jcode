@@ -396,6 +396,8 @@ mod tests {
     #[test]
     fn usage_limits_and_router_prompts_want_failover() {
         for marker in [
+            jcode_tool_types::UnknownToolOutcome::MARKER,
+            crate::network_retry::INFERENCE_NO_REPLAY,
             "hosted turn outcome unknown:",
             crate::network_retry::HOSTED_NO_REPLAY,
             crate::network_retry::HOSTED_RETRIES_EXHAUSTED,

@@ -761,48 +761,8 @@ async fn call(name: &str, input: Value, ctx: &ToolContext) -> Result<ToolOutput>
     })
 }
 
-/// A dispatched action has no authoritative result. It is not an ordinary
-/// tool error: nested tools and all turn owners must stop automatic execution.
-pub struct UnknownToolOutcome {
-    reason: String,
-    // Keep partial tool data out of transport errors and diagnostic logs.
-    partial: Option<ToolOutput>,
-}
-
-impl UnknownToolOutcome {
-    pub(super) fn new(reason: impl Into<String>) -> Self {
-        Self {
-            reason: reason.into(),
-            partial: None,
-        }
-    }
-
-    pub(super) fn with_partial(mut self, partial: ToolOutput) -> Self {
-        self.partial = Some(partial);
-        self
-    }
-
-    pub(crate) fn take_partial(&mut self) -> Option<ToolOutput> {
-        self.partial.take()
-    }
-}
-
-impl std::fmt::Debug for UnknownToolOutcome {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(self, f)
-    }
-}
-
-impl std::fmt::Display for UnknownToolOutcome {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "hosted turn outcome unknown: {} Verify the workspace before repeating the tool.",
-            self.reason
-        )
-    }
-}
-impl std::error::Error for UnknownToolOutcome {}
+// Keep the original public path for runtime and TUI callers.
+pub use jcode_tool_types::UnknownToolOutcome;
 
 /// Probe the remote execution environment's OS, arch, hostname, cwd, and git branch.
 pub async fn probe_env(session_id: &str, working_dir: Option<PathBuf>) -> Result<WorkerEnvInfo> {

@@ -228,7 +228,9 @@ async fn sdk_callbacks_owner_scoped_override_errors_and_disconnect() {
         .unwrap();
         let result = task.await.unwrap();
         if error.is_some() {
-            assert!(result.unwrap_err().to_string().contains("callback failed"));
+            let failure = result.unwrap_err();
+            assert!(failure.to_string().contains("callback failed"));
+            assert!(!failure.is::<remote_exec::UnknownToolOutcome>());
         } else {
             assert_eq!(result.unwrap().output, "callback output");
         }
@@ -248,21 +250,15 @@ async fn sdk_callbacks_owner_scoped_override_errors_and_disconnect() {
         tokio::spawn(async move { run_registry.execute("read", json!({}), ctx(session)).await });
     rx.recv().await.unwrap();
     drop(sdk::ConnectionGuard("callback-owner".into()));
-    assert!(
-        task.await
-            .unwrap()
-            .unwrap_err()
-            .to_string()
-            .contains("disconnected")
-    );
-    assert!(
-        registry
-            .execute("read", json!({}), ctx(session))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("disconnected")
-    );
+    let dispatched = task.await.unwrap().unwrap_err();
+    assert!(dispatched.to_string().contains("disconnected"));
+    assert!(dispatched.is::<remote_exec::UnknownToolOutcome>());
+    let rejected = registry
+        .execute("read", json!({}), ctx(session))
+        .await
+        .unwrap_err();
+    assert!(rejected.to_string().contains("disconnected"));
+    assert!(!rejected.is::<remote_exec::UnknownToolOutcome>());
 }
 
 #[tokio::test]
