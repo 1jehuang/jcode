@@ -15,6 +15,12 @@ struct Worker {
     retire: CancellationToken,
 }
 
+enum Attach<'a> {
+    Reuse,
+    NewTurn,
+    Recover { session: &'a str, generation: u64 },
+}
+
 struct State {
     session_id: String,
     working_dir: PathBuf,
@@ -92,7 +98,7 @@ impl ExecutionWorker {
     /// Recheck after a capability probe or account sync. A dead connection
     /// can still be safely replaced before submitting the request.
     pub(super) async fn ensure_ready(&self, gateway: &str, grant: &str) -> Result<String> {
-        self.ensure_ready_inner(gateway, grant, false).await
+        self.ensure_ready_inner(gateway, grant, Attach::Reuse).await
     }
 
     /// A surviving TCP socket can still point to a draining gateway generation.
@@ -100,14 +106,37 @@ impl ExecutionWorker {
     /// discovering missing tools after inference has already started. Never
     /// retry or replay an already submitted turn here.
     pub(super) async fn ensure_ready_for_turn(&self, gateway: &str, grant: &str) -> Result<String> {
-        self.ensure_ready_inner(gateway, grant, true).await
+        self.ensure_ready_inner(gateway, grant, Attach::NewTurn)
+            .await
+    }
+
+    /// The gateway may still be waiting for this device for its next tool.
+    /// Never put an old turn's grant back after a rebind, or replace a live
+    /// socket that might be delivering a receipt for work already dispatched.
+    pub(super) async fn reconnect_pending(
+        &self,
+        gateway: &str,
+        grant: &str,
+        session: &str,
+        generation: u64,
+    ) -> Result<()> {
+        self.ensure_ready_inner(
+            gateway,
+            grant,
+            Attach::Recover {
+                session,
+                generation,
+            },
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn ensure_ready_inner(
         &self,
         gateway: &str,
         grant: &str,
-        new_turn: bool,
+        mode: Attach<'_>,
     ) -> Result<String> {
         let _startup = self.startup.lock().await;
         let (session_id, working_dir, generation) = {
@@ -116,6 +145,19 @@ impl ExecutionWorker {
                 .attachment
                 .as_ref()
                 .is_some_and(|(url, token)| url == gateway && token == grant);
+            if let Attach::Recover {
+                session,
+                generation,
+            } = mode
+            {
+                anyhow::ensure!(
+                    same_attachment
+                        && state.generation == generation
+                        && state.session_id == session,
+                    "original execution workspace is no longer attached"
+                );
+            }
+            let new_turn = matches!(mode, Attach::NewTurn);
             state.draining.retain(|task| !task.is_finished());
             state.worker.take_if(|worker| worker.task.is_finished());
             if !same_attachment {
@@ -261,7 +303,26 @@ mod tests {
             let mut line = String::new();
             assert_eq!(previous.unwrap().read_line(&mut line).await.unwrap(), 0);
         });
-        execution.ensure_ready(&gateway, grants[0]).await.unwrap();
+        let sid = execution.ensure_ready(&gateway, grants[0]).await.unwrap();
+        let generation = execution.generation();
+        // Recovery must reuse the live socket. The server accepts exactly
+        // two connections, with the second reserved for normal rotation.
+        execution
+            .reconnect_pending(&gateway, grants[0], &sid, generation)
+            .await
+            .unwrap();
+        for (url, grant, session, epoch) in [
+            (gateway.as_str(), grants[0], "other", generation),
+            (&gateway, grants[0], &sid, generation + 1),
+            (&gateway, "different-grant", &sid, generation),
+            ("other-gateway", grants[0], &sid, generation),
+        ] {
+            let error = execution
+                .reconnect_pending(url, grant, session, epoch)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no longer attached"));
+        }
         if fresh_turn {
             execution
                 .ensure_ready_for_turn(&gateway, grants[1])

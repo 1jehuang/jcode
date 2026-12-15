@@ -349,9 +349,18 @@ exactly-once crash recovery.
 ## Recovering a disconnected turn stream
 
 `X-Jcode-Turn-Result: v1` on a streaming response permits read-only recovery
-on transport failure or early EOF. The client uses the original grant to GET
-`/v1/sessions/<session>/turns/<turn>/result`. A 202 carries cumulative live
-progress. A 200 returns the latest committed answer and served account only
+on transport failure, early EOF, or 60 seconds without a complete line (the
+gateway normally sends a heartbeat every 15 seconds). The client uses the
+original grant to GET `/v1/sessions/<session>/turns/<turn>/result`. While
+offline it waits for connectivity without spending the online retry budget.
+It also rechecks the gateway every 20 seconds in case public probes are
+blocked. Stop interrupts the wait.
+
+A 202 carries cumulative live progress. If the original execution connection
+closed, the client can reconnect the same device for subsequent tools, but
+only with the original session, workspace generation, gateway and grant. It
+never redispatches a tool whose outcome is unknown.
+A 200 returns the latest committed answer and served account only
 when the session and turn IDs match. A missing or superseded result, an
 expired grant, or an unsupported gateway leaves the outcome unknown. This
 lookup never resubmits the prompt or authorizes handoff.
