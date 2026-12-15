@@ -117,12 +117,7 @@ fn test_partial_drag_inside_tool_output_copies_only_highlighted_text() {
 /// drag must not expand to the whole formula the way rendered math does.
 #[test]
 fn test_partial_drag_inside_raw_latex_copies_only_highlighted_text() {
-    // App setup also takes the render lock, so always acquire env first.
-    let _env = LatexCommandEnv::new();
-    let _render_lock = scroll_render_test_lock();
-    crate::env::set_var("JCODE_LATEX_RENDERING", "none");
-    crate::config::Config::invalidate_cache();
-    crate::tui::markdown::install_jcode_markdown_hooks();
+    let (_env, _render_lock) = math_copy_mode("none");
 
     for needle in ["\\rho_{41}", "\\sigma^{17}"] {
         let clipboard = CapturedClipboard::new();
@@ -225,7 +220,7 @@ fn test_drag_across_soft_wrapped_quote_copies_only_highlighted_text() {
 
 #[test]
 fn test_partial_drag_inside_unicode_display_math_copies_highlighted_glyphs() {
-    let _render_lock = scroll_render_test_lock();
+    let (_env, _render_lock) = math_copy_mode("unicode");
     let clipboard = CapturedClipboard::new();
     let (mut app, mut terminal) = create_math_copy_test_app();
     let screen = render_and_snap(&app, &mut terminal);
