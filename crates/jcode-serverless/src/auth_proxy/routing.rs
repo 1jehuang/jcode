@@ -2,7 +2,7 @@
 //! alternate billing identities merely by placing secrets in the vault.
 
 use super::*;
-use jcode_provider_core::VaultRoutingManifest;
+use jcode_provider_core::{VaultAccountRoute, VaultRoutingManifest};
 
 #[derive(Default, Clone)]
 pub(super) struct VaultState {
@@ -25,8 +25,53 @@ pub(super) enum VaultImport {
     Legacy(HashMap<String, String>),
 }
 
+/// Slots describe this upload, not the lifetime of an OAuth login. Preserve an
+/// exact match, but never move state between slots on an ambiguous pool key.
+fn previous_slot<'a>(
+    previous: &'a VaultRoutingManifest,
+    next: &VaultRoutingManifest,
+    slot: &str,
+) -> Option<&'a str> {
+    let new = next.routes.iter().find(|route| route.slot == slot)?;
+    let same = |route: &VaultAccountRoute| {
+        route.provider == new.provider && route.account_key == new.account_key
+    };
+    let mut matches = previous.routes.iter().filter(|route| same(route));
+    if let Some(exact) = matches.clone().find(|route| route.slot == slot) {
+        return Some(&exact.slot);
+    }
+    let old = matches.next()?;
+    if matches.next().is_some() || next.routes.iter().any(|r| r.slot != slot && same(r)) {
+        return None;
+    }
+    Some(&old.slot)
+}
+
 impl TenantSecretVault {
+    pub(super) async fn import_snapshot(
+        &self,
+        tenant: &TenantId,
+        request: VaultImport,
+    ) -> Result<(usize, Vec<String>)> {
+        let locks = self.tenant_locks(tenant.as_key());
+        let _write = locks.snapshot.write().await;
+        let count = self.publish_import(tenant, request)?;
+        // The exclusive guard excludes both running and queued slot readers.
+        // Don't retain arbitrary slot names from old uploads indefinitely.
+        locks
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        Ok((count, self.providers_for(tenant.as_key())))
+    }
+
+    #[cfg(test)]
     pub(super) fn import(&self, tenant: &TenantId, request: VaultImport) -> Result<usize> {
+        self.publish_import(tenant, request)
+    }
+
+    fn publish_import(&self, tenant: &TenantId, request: VaultImport) -> Result<usize> {
         let (mut credentials, routing, mut oauth) = match request {
             VaultImport::Snapshot {
                 credentials,
@@ -50,20 +95,18 @@ impl TenantSecretVault {
                 hex::encode(Sha256::digest(credentials[slot].as_bytes())),
                 incoming.refresh_fingerprint(),
             );
-            let same_identity =
-                routing
-                    .as_ref()
-                    .and_then(|manifest| manifest.routes.iter().find(|route| route.slot == *slot))
-                    .zip(state.routing.get(&tenant).and_then(|manifest| {
-                        manifest.routes.iter().find(|route| route.slot == *slot)
-                    }))
-                    .is_some_and(|(new, old)| {
-                        new.account_key == old.account_key && new.provider == old.provider
-                    });
-            if same_identity
-                && state.import_origins.get(&key) == Some(&origin)
+            // Read every source from the unchanged snapshot, even on a swap.
+            // A new login replaces the old one even if only one token changed.
+            let previous = stored
+                .routing
+                .get(&tenant)
+                .zip(routing.as_ref())
+                .and_then(|(old, new)| previous_slot(old, new, slot))
+                .map(|prior| crate::isolation::credential_key(&tenant, prior));
+            if let Some(old_key) = previous
+                && stored.import_origins.get(&old_key) == Some(&origin)
                 && let (Some(current), Some(secret)) =
-                    (state.oauth.get(&key), state.secrets.get(&key))
+                    (stored.oauth.get(&old_key), stored.secrets.get(&old_key))
             {
                 *incoming = current.clone();
                 credentials.insert(slot.clone(), secret.expose().to_string());
