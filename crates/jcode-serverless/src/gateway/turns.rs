@@ -528,7 +528,11 @@ pub(super) async fn handle_live_turn(
                     seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
                 }
                 result.map_err(|error| {
-                    if error.is::<super::usage::Exhausted>() {
+                    // The usage meter can also expire after a tool has run.
+                    if error.is::<super::usage::Exhausted>()
+                        && !active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work()
+                        && jcode_provider_core::recovery::turn_stop(&format!("{error:#}")).is_none()
+                    {
                         ("402 Payment Required", error)
                     } else if migration.resume.is_some() || active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work() {
                         ("502 Bad Gateway", error.context(HOSTED_NO_REPLAY.trim_end_matches(':')))
@@ -684,7 +688,11 @@ pub(super) async fn handle_live_turn(
         }
         Err((status, error)) => {
             crate::gateway::oplog::log(format!("gateway turn failed ({status}): {error:#}"));
-            if let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>() {
+            // Only an ordinary pre-work quota rejection is a usage notice.
+            // Downcasting through a terminal context would discard the stop.
+            if status == "402 Payment Required"
+                && let Some(exhausted) = error.downcast_ref::<super::usage::Exhausted>()
+            {
                 let body = serde_json::to_vec(exhausted)?;
                 if let Some(emitter) = events.as_mut() {
                     errors.record(status, &exhausted.to_string());
@@ -727,6 +735,9 @@ pub(super) async fn handle_live_turn(
 /// over, instead of a generic 502 that only restores the prompt.
 fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     let detail = format!("{error:#}").to_ascii_lowercase();
+    if jcode_provider_core::recovery::turn_stop(&detail).is_some() {
+        return "502 Bad Gateway";
+    }
     if detail.ends_with("selected serverless account is not in the uploaded vault")
         || detail.ends_with("selected serverless account is cooling down")
     {
@@ -763,6 +774,20 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
 /// Build a client-facing error body that carries the upstream cause, with
 /// credential-looking tokens redacted and length bounded.
 fn client_error_body(detail: &str) -> String {
+    // A nested stop can be past the length limit or inside a consent offer.
+    // Promote it before redaction so older clients also see the wire marker.
+    if let Some(stop) = jcode_provider_core::recovery::turn_stop(detail) {
+        let marker = stop.marker();
+        let summary = if detail.contains("[jcode-provider-failover]") {
+            // A suppressed consent envelope is not safe to display as prose.
+            marker.to_owned()
+        } else if detail.starts_with(marker) {
+            sanitized_error_detail(detail)
+        } else {
+            sanitized_error_detail(&format!("{marker} {detail}"))
+        };
+        return format!("turn execution or persistence failed: {summary}");
+    }
     // This is a typed control message, not upstream error prose. Preserve its
     // JSON first line for the local consent UI rather than whitespace-folding
     // or truncating it. The reason still contains untrusted upstream error
@@ -841,6 +866,30 @@ mod client_error_body_tests {
             jcode_provider_core::parse_failover_prompt_message(&body),
             Some(prompt)
         );
+    }
+
+    #[test]
+    fn terminal_cause_cannot_become_failover_consent_or_vault_repair() {
+        use jcode_provider_core::recovery::{TurnStop, turn_stop};
+        for stop in [
+            TurnStop::Unknown,
+            TurnStop::Cancelled,
+            TurnStop::RetryBudget,
+            TurnStop::CommittedWork,
+        ] {
+            let detail = format!(
+                "[jcode-provider-failover]{{\"reason\":\"sk-private\"}}\n{} selected serverless account is not in the uploaded vault",
+                stop.marker()
+            );
+            let body = client_error_body(&detail);
+            assert_eq!(turn_stop(&body), Some(stop));
+            assert!(!body.contains("[jcode-provider-failover]"));
+            assert!(!body.contains("sk-private"));
+            assert_eq!(
+                upstream_failure_status(&anyhow::anyhow!(detail)),
+                "502 Bad Gateway"
+            );
+        }
     }
 
     #[test]

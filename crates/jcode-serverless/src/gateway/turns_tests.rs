@@ -642,6 +642,59 @@ async fn failure_after_tool_is_never_a_preflight_rejection() {
 }
 
 #[tokio::test]
+async fn terminal_failure_outranks_quota_even_without_a_live_progress_packet() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for streaming in [false, true] {
+        for after_tool in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                Box::pin(async move {
+                    if after_tool {
+                        live_event_reporter().unwrap()(LiveTurnEvent::ToolExec {
+                            id: "wrote".into(),
+                        });
+                        return Err(super::super::usage::Exhausted {
+                            code: "serverless_hours_exhausted",
+                            used_seconds: 1.0,
+                            limit_seconds: 1.0,
+                            remaining_seconds: 0.0,
+                            reset_at_unix_s: 42,
+                            upgrade_url: "https://jcode.sh/pricing",
+                        }
+                        .into());
+                    }
+                    anyhow::bail!(
+                        "429 Too Many Requests: sk-private {} tool outcome unknown: lost reply",
+                        "provider detail ".repeat(100)
+                    )
+                })
+            });
+            let (response, _) =
+                live_turn_with(context(root.path()), Some(executor), streaming).await;
+            let body = if streaming {
+                let end = sse_events(&response).pop().unwrap();
+                assert_eq!(end["status"], "502 Bad Gateway");
+                end["body"].as_str().unwrap().to_owned()
+            } else {
+                assert!(
+                    response.starts_with("HTTP/1.1 502 Bad Gateway"),
+                    "{response}"
+                );
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            };
+            let expected = if after_tool {
+                TurnStop::CommittedWork
+            } else {
+                TurnStop::Unknown
+            };
+            assert_eq!(turn_stop(&body), Some(expected), "{body}");
+            assert!(!body.contains("sk-private"));
+            assert!(body.len() < 700);
+        }
+    }
+}
+
+#[tokio::test]
 async fn streaming_turn_reports_failures_in_the_end_event() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
