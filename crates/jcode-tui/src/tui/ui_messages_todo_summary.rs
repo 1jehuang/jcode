@@ -85,7 +85,7 @@ pub(super) fn push_future_directions(
     inner_width: usize,
 ) {
     use crate::todo::IntentRelevance;
-    use jcode_tui_style::theme::{ai_text, header_icon_color, info_color};
+    use jcode_tui_style::theme::{ai_text, header_icon_color};
 
     if directions.is_empty() {
         return;
@@ -117,10 +117,10 @@ pub(super) fn push_future_directions(
             ("· ", todo_meta_color())
         };
         let color = match direction.relevance {
-            IntentRelevance::Requested => todo_score_color(),
-            IntentRelevance::Necessary => todo_warning_color(),
-            IntentRelevance::Related => info_color(),
-            IntentRelevance::Optional => todo_meta_color(),
+            IntentRelevance::Requested => todo_failure_color(),
+            IntentRelevance::Necessary => rgb(245, 150, 65),
+            IntentRelevance::Related => rgb(235, 210, 85),
+            IntentRelevance::Optional => rgb(105, 205, 120),
         };
         let label = direction.relevance.as_str();
         let badge = if compact {
