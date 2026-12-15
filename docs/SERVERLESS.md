@@ -260,6 +260,14 @@ Live todo snapshots include the room's worker statuses even when no todo text
 changes. The client treats these as transient telemetry, not as durable task
 progress. Ownership alone is not evidence that a worker is running.
 
+While workers run, the gateway samples their current phase, elapsed time and
+reported token counts once per second. Tool changes also refresh the row.
+`worker_live` replaces the previous sample rather than appending to the turn's
+event history. It carries no worker text, reasoning or raw tool arguments.
+The daemon and TUI use the same status row as local workers. Older gateways,
+daemons or clients fall back to `Running` or the current tool intent. Reconnect
+with updated components to get the detailed row.
+
 Membership, results, pending waits and offline coordinator notices live under
 `<tenant>/swarms/`. A room lease prevents concurrent generations writing the
 same journal. During an upgrade, a new turn waits for workers on the previous

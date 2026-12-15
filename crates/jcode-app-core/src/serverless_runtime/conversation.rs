@@ -225,15 +225,25 @@ pub(super) async fn execute(
     // Relay display events (text, reasoning, tools) to the live progress so the
     // submitting client renders the remote loop like a local turn.
     let report = jcode_serverless::gateway::live_event_reporter();
+    let report_workers = jcode_serverless::gateway::live_worker_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
     let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-        let Some(report) = report else {
+        let (Some(report), Some(report_workers)) = (report, report_workers) else {
             while rx.recv().await.is_some() {}
             return;
         };
         // Worker lane mirrors also publish here, even without a parent tool call.
         let mut last = None;
+        let sample_workers = || {
+            let workers = endpoint
+                .as_ref()
+                .map(|e| e.live_statuses())
+                .unwrap_or_default();
+            let active = !workers.is_empty();
+            report_workers(workers);
+            active
+        };
         let mut refresh = || {
             if let Some(event) = crate::serverless_todos::snapshot_with_workers(
                 &session_id,
@@ -242,21 +252,28 @@ pub(super) async fn execute(
             ) {
                 report(event);
             }
+            sample_workers()
         };
-        refresh();
+        let mut active = refresh();
+        // Worker counters replace the previous sample. Only card and tool
+        // changes append a Todos event, as required by older clients.
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tick.reset();
         loop {
             tokio::select! {
+                _ = tick.tick(), if active => active = sample_workers(),
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     if let Some(event) = live_event(event) { report(event); }
                 }
                 change = changes.recv() => match change {
-                    Ok(crate::bus::BusEvent::TodoStateStored(id)) if id == session_id => refresh(),
+                    Ok(crate::bus::BusEvent::TodoStateStored(id)) if id == session_id => active = refresh(),
                     Ok(crate::bus::BusEvent::ToolUpdated(event))
-                        if endpoint.as_ref().is_some_and(|e| e.tool_activity(&event)) => refresh(),
+                        if endpoint.as_ref().is_some_and(|e| e.tool_activity(&event)) => active = refresh(),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         if let Some(e) = &endpoint { e.clear_activity(); }
-                        refresh();
+                        active = refresh();
                     }
                     _ => {}
                 }

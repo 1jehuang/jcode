@@ -15,7 +15,23 @@ impl Provider for Mock {
         let text = serde_json::to_string(messages)?;
         ensure!(text.contains("worker-test-task"), "missing lane task");
         if text.contains("block-worker") {
-            std::future::pending::<()>().await;
+            use futures::StreamExt;
+            let stream = futures::stream::iter([
+                Ok(StreamEvent::TokenUsage {
+                    input_tokens: Some(1200),
+                    output_tokens: None,
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }),
+                Ok(StreamEvent::ThinkingDelta("private worker text".into())),
+                Ok(StreamEvent::TokenUsage {
+                    input_tokens: None,
+                    output_tokens: Some(42),
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }),
+            ]);
+            return Ok(Box::pin(stream.chain(futures::stream::pending())));
         }
         Ok(Box::pin(futures::stream::iter(vec![
             Ok(StreamEvent::TextDelta("worker-test-finished".into())),
@@ -257,6 +273,24 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
         .as_ref()
         .context("worker not assigned at launch")?;
     assert_eq!(endpoint.statuses()[worker], "running");
+    let sample = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(sample) = endpoint.live_statuses().remove(worker)
+                && sample.output_tokens.is_some()
+            {
+                break sample;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert_eq!(sample.phase, "thinking");
+    assert_eq!(
+        (sample.input_tokens, sample.output_tokens),
+        (Some(1200), Some(42))
+    );
+    assert!(!serde_json::to_string(&sample)?.contains("private worker text"));
+    assert!(!serde_json::to_string(&room.state.lock().unwrap().saved)?.contains("output_tokens"));
     let mut event = crate::bus::ToolEvent {
         session_id: "foreign".into(),
         message_id: "m".into(),
@@ -270,6 +304,11 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
     event.session_id = worker.clone();
     assert!(endpoint.tool_activity(&event));
     assert_eq!(endpoint.statuses()[worker], "running:Check packages");
+    let tool = endpoint.live_statuses().remove(worker).unwrap();
+    assert_eq!(tool.phase, "running_tool");
+    assert_eq!(tool.tool_name.as_deref(), Some("bash"));
+    assert_eq!(tool.tool_intent.as_deref(), Some("Check packages"));
+    assert_eq!(tool.output_tokens, sample.output_tokens);
     let status = registry
         .execute(
             "swarm",
@@ -300,6 +339,7 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
     event.tool_call_id = "c".into();
     assert!(endpoint.tool_activity(&event));
     assert_eq!(endpoint.statuses()[worker], "running");
+    assert_eq!(endpoint.live_statuses()[worker].phase, "thinking");
     assert!(todos[1..].iter().all(|t| t.assigned_to.is_none()));
     let denied = registry
         .execute(
@@ -370,6 +410,7 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
     })
     .await?;
     assert_eq!(endpoint.statuses()[worker], "stopped");
+    assert!(!endpoint.live_statuses().contains_key(worker));
     Ok(())
 }
 

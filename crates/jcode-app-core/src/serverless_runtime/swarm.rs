@@ -42,6 +42,8 @@ struct WorkerActivity {
 struct State {
     saved: Snapshot,
     active: HashMap<String, CancellationToken>,
+    // Room-scoped display data, independent of the coordinator's connection.
+    live: HashMap<String, Arc<crate::server::CaptureStatus>>,
     // Transient, never journal tool inputs or results.
     activity: HashMap<String, WorkerActivity>,
     queues: HashMap<String, Weak<Mutex<Vec<SoftInterruptMessage>>>>,
@@ -332,6 +334,7 @@ impl Room {
         };
         state.queues.remove(worker);
         state.activity.remove(worker);
+        state.live.remove(worker);
         let member = state
             .saved
             .members
@@ -577,6 +580,28 @@ impl Endpoint {
                     status = format!("running:{}", activity.intent);
                 }
                 Some((id.clone(), status))
+            })
+            .collect()
+    }
+
+    pub(super) fn live_statuses(&self) -> BTreeMap<String, crate::protocol::SwarmLiveStatus> {
+        let state = self.room.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.current_coordinator(&state) {
+            return BTreeMap::new();
+        }
+        state
+            .live
+            .iter()
+            .map(|(id, status)| {
+                let mut live = status.snapshot();
+                if let Some(activity) = state.activity.get(id) {
+                    live.phase = "running_tool".into();
+                    live.tool_name = Some(activity.tool.clone());
+                    if activity.intent != activity.tool {
+                        live.tool_intent = Some(activity.intent.clone());
+                    }
+                }
+                (id.clone(), live)
             })
             .collect()
     }
@@ -903,6 +928,8 @@ impl Endpoint {
             return Err(e);
         }
         state.active.insert(child.clone(), token.clone());
+        let live = Arc::new(crate::server::CaptureStatus::new());
+        state.live.insert(child.clone(), live.clone());
         // An implicit room-wide wait may be watching for a new running
         // worker. Only resolve after the assignment is committed. A notice
         // write failure must not turn a committed launch into a retry.
@@ -954,7 +981,9 @@ impl Endpoint {
                 let mut agent = Agent::new_with_session(provider, registry, session, Some(allowed));
                 crate::tool::restrict_swarm_child(&room.root, &id)?;
                 room.attach(&id, agent.soft_interrupt_queue())?;
-                agent.run_once_capture(&input).await
+                agent
+                    .run_once_capture_observed(&input, None, Some(&live))
+                    .await
             };
             let metered = jcode_serverless::gateway::meter_worker(&ctx, work);
             let (status, report) = tokio::select! {

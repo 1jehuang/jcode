@@ -6,6 +6,9 @@ use jcode_serverless::gateway::{
 use jcode_serverless::{SecretString, TenantId};
 use std::sync::Arc;
 
+#[path = "serverless_client/worker_live_tests.rs"]
+mod worker_live_tests;
+
 #[test]
 fn claude_bootstrap_refresh_selects_expired_and_near_expiry_accounts() {
     let now = 1_000_000;
@@ -390,7 +393,9 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
     };
     todo::save_goals(remote, std::slice::from_ref(&goal)).unwrap();
     let event = serverless_todos::snapshot(remote, &mut last).unwrap();
-    assert!(serverless_todos::apply("../bad", last.as_deref().unwrap()).is_err());
+    assert!(
+        serverless_todos::apply("../bad", last.as_deref().unwrap(), &Default::default()).is_err()
+    );
     assert!(serverless_todos::snapshot(remote, &mut last).is_none());
     let mut p = LiveTurnProgress::default();
     p.events

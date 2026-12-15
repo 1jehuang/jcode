@@ -16,6 +16,14 @@ mod turn_network_recovery_blocking;
 impl Agent {
     /// Run turns until no more tool calls.
     pub(super) async fn run_turn(&mut self, print_output: bool) -> Result<String> {
+        self.run_turn_observed(print_output, None).await
+    }
+
+    pub(super) async fn run_turn_observed(
+        &mut self,
+        print_output: bool,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.ensure_session_lease()?;
@@ -182,6 +190,9 @@ impl Agent {
                 tools.len()
             ));
             let api_start = Instant::now();
+            if let Some(status) = status {
+                status.request();
+            }
 
             // Publish status for TUI to show during Task execution
             Bus::global().publish(BusEvent::SubagentStatus(SubagentStatus {
@@ -380,6 +391,9 @@ impl Agent {
                 };
 
                 receipts.observe(&event, saw_message_end)?;
+                if let Some(status) = status {
+                    status.observe(&event);
+                }
                 executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }

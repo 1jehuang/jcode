@@ -51,6 +51,7 @@ mod jade_relay;
 pub(crate) mod lane_dispatch;
 mod lifecycle;
 mod live_status;
+pub(crate) use live_status::CaptureStatus;
 mod live_turn;
 mod mobile_local;
 mod provider_control;

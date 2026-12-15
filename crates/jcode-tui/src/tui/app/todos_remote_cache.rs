@@ -71,10 +71,30 @@ pub(super) fn load(cache: &RefCell<Option<RemoteTodoCache>>, raw: Option<&str>) 
                 };
                 (status, label)
             };
+            // The lifecycle map remains authoritative. Neither a stale sample
+            // nor a persisted assignment can resurrect a stopped spinner.
+            let live_status = (status == "running")
+                .then(|| payload.get("worker_live")?.get(id))
+                .flatten()
+                .and_then(|value| {
+                    serde_json::from_value::<crate::protocol::SwarmLiveStatus>(value.clone()).ok()
+                })
+                .filter(|live| {
+                    matches!(
+                        live.phase.as_str(),
+                        "sending"
+                            | "connecting"
+                            | "thinking"
+                            | "streaming"
+                            | "running_tool"
+                            | "running"
+                    )
+                });
             Some(crate::tui::ui::TodoCardAgent {
                 session_id: id.clone(),
                 status: status.to_owned(),
                 activity: Some(activity.to_owned()),
+                live_status,
                 ..Default::default()
             })
         })

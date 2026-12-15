@@ -1,0 +1,156 @@
+//! The model is scripted. The gateway, worker dispatch, SSE stream, client and
+//! submitting daemon's transient todo mirror are real.
+use super::*;
+use crate::message::{Message, StreamEvent, ToolDefinition};
+use crate::provider::{EventStream, Provider};
+use futures::StreamExt;
+
+struct LaneProvider {
+    child: bool,
+    release: tokio::sync::watch::Receiver<u8>,
+}
+
+#[async_trait::async_trait]
+impl Provider for LaneProvider {
+    fn name(&self) -> &str {
+        "lane-test"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self {
+            child: true,
+            release: self.release.clone(),
+        })
+    }
+
+    async fn complete(
+        &self,
+        _: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        let child = self.child;
+        let mut release = self.release.clone();
+        Ok(Box::pin(async_stream::try_stream! {
+            if child {
+                yield StreamEvent::ThinkingDelta("private worker text".into());
+                yield StreamEvent::TokenUsage {
+                    input_tokens: Some(1200), output_tokens: Some(42),
+                    cache_read_input_tokens: None, cache_creation_input_tokens: None,
+                };
+            }
+            let required = if child { 1 } else { 2 };
+            release.wait_for(|stage| *stage >= required).await.map(drop)?;
+            yield StreamEvent::TextDelta(if child { "finished" } else { "coordinator" }.into());
+            yield StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) };
+        }))
+    }
+}
+
+#[tokio::test]
+async fn gateway_lane_status_reaches_relay_during_a_quiet_coordinator_turn() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let storage = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let signer = TenantGrantSigner::new(SecretString::new("worker-test"));
+    let tenant = TenantId::remote("worker-test")?;
+    let grant = signer.issue(&tenant, "anthropic", 60);
+    let session = "live-worker";
+    let scoped = crate::serverless_runtime::scoped_session_id(&tenant, session);
+    crate::todo::save_todos(
+        &scoped,
+        &[crate::todo::TodoItem {
+            id: "task".into(),
+            content: "Read files".into(),
+            priority: "high".into(),
+            status: "pending".into(),
+            group: Some("checks".into()),
+            stage: Some(1),
+            lane_owner: Some("worker".into()),
+            ..Default::default()
+        }],
+    )?;
+    let (release, rx) = tokio::sync::watch::channel(0);
+    let gateway = crate::serverless_runtime::start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        Arc::new(move |_, _| {
+            Ok(Arc::new(LaneProvider {
+                child: false,
+                release: rx.clone(),
+            }))
+        }),
+    )
+    .await?;
+    let provider = ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: format!("http://{}", gateway.addr()),
+        grant: grant.expose().to_owned(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
+        execution: exec_worker::ExecutionWorker::new(workspace.path().to_owned()),
+        served_account: Default::default(),
+        interrupts: Default::default(),
+    };
+    provider.set_session_id(session);
+    let mut stream = provider
+        .complete(&[Message::user("start")], &[], "", None)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let workers = crate::serverless_todos::workers(session);
+            if let Some((id, live)) = workers.live.first_key_value()
+                && live.phase == "thinking"
+                && live.elapsed_ms >= 1000
+            {
+                assert_eq!(workers.statuses[id], "running");
+                assert_eq!(live.input_tokens, Some(1200));
+                assert_eq!(live.output_tokens, Some(42));
+                assert_eq!(
+                    crate::todo::load_todos(session)?[0].assigned_to.as_ref(),
+                    Some(id)
+                );
+                break;
+            }
+            tokio::select! {
+                Some(event) = stream.next() => panic!("unexpected coordinator event: {event:?}"),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+        release.send_replace(1);
+        loop {
+            let workers = crate::serverless_todos::workers(session);
+            if workers
+                .statuses
+                .values()
+                .any(|status| status == "completed")
+            {
+                assert!(workers.live.is_empty());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        release.send_replace(2);
+        while let Some(event) = stream.next().await {
+            match event? {
+                StreamEvent::TextDelta(text) => assert_eq!(text, "coordinator"),
+                StreamEvent::ThinkingDelta(_) | StreamEvent::TokenUsage { .. } => {
+                    panic!("worker leaked into coordinator")
+                }
+                _ => {}
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    assert!(
+        crate::serverless_todos::workers(session)
+            .statuses
+            .is_empty()
+    );
+    crate::tool::remote_exec::unregister_session_worker(&scoped).await;
+    Ok(())
+}

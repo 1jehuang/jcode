@@ -96,11 +96,14 @@ impl LiveRelay {
                     is_error,
                 }),
                 L::Todos { payload } => {
-                    self.workers = crate::serverless_todos::apply(local_session, &payload)
-                        .unwrap_or_else(|error| {
-                            crate::logging::warn(&format!("Cannot mirror gateway todos: {error}"));
-                            None
-                        });
+                    self.workers =
+                        crate::serverless_todos::apply(local_session, &payload, &p.worker_live)
+                            .unwrap_or_else(|error| {
+                                crate::logging::warn(&format!(
+                                    "Cannot mirror gateway todos: {error}"
+                                ));
+                                None
+                            });
                 }
                 L::Interleaved {
                     content,
@@ -113,6 +116,9 @@ impl LiveRelay {
                     });
                 }
             }
+        }
+        if let Some(workers) = &mut self.workers {
+            workers.update_live(&p.worker_live);
         }
         out
     }

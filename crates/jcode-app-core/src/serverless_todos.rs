@@ -59,7 +59,13 @@ fn try_snapshot(
 
 // Worker liveness belongs to a relay, never to the durable todo files. An older
 // relay dropping after a retry must not remove its replacement's snapshot.
-type Workers = BTreeMap<String, String>;
+type LiveStatuses = BTreeMap<String, crate::protocol::SwarmLiveStatus>;
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Workers {
+    pub statuses: BTreeMap<String, String>,
+    pub live: LiveStatuses,
+}
 static LIVE: Mutex<BTreeMap<String, Arc<Workers>>> = Mutex::new(BTreeMap::new());
 
 pub(crate) struct WorkerSnapshot {
@@ -67,12 +73,36 @@ pub(crate) struct WorkerSnapshot {
     workers: Arc<Workers>,
 }
 
-pub(crate) fn workers(id: &str) -> Workers {
+pub(crate) fn workers(id: &str) -> Arc<Workers> {
     LIVE.lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(id)
-        .map(|workers| workers.as_ref().clone())
+        .cloned()
         .unwrap_or_default()
+}
+
+impl WorkerSnapshot {
+    /// A status-only frame needs neither a card reload nor another disk write.
+    /// A delayed frame from a replaced relay cannot reclaim the session.
+    pub(crate) fn update_live(&mut self, statuses: &LiveStatuses) {
+        if self.workers.live == *statuses {
+            return;
+        }
+        let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(current) = live.get_mut(&self.id) else {
+            return;
+        };
+        if !Arc::ptr_eq(current, &self.workers) {
+            return;
+        }
+        self.workers = Arc::new(Workers {
+            statuses: self.workers.statuses.clone(),
+            live: statuses.clone(),
+        });
+        *current = self.workers.clone();
+        drop(live);
+        notify(&self.id);
+    }
 }
 
 fn notify(id: &str) {
@@ -93,7 +123,11 @@ impl Drop for WorkerSnapshot {
     }
 }
 
-pub(crate) fn apply(id: &str, payload: &str) -> anyhow::Result<Option<WorkerSnapshot>> {
+pub(crate) fn apply(
+    id: &str,
+    payload: &str,
+    live: &LiveStatuses,
+) -> anyhow::Result<Option<WorkerSnapshot>> {
     // Never select a local filename from remote data.
     anyhow::ensure!(
         jcode_serverless::gateway::valid_session_id(id),
@@ -115,7 +149,10 @@ pub(crate) fn apply(id: &str, payload: &str) -> anyhow::Result<Option<WorkerSnap
     }
     let snapshot = WorkerSnapshot {
         id: id.to_owned(),
-        workers: Arc::new(card.workers),
+        workers: Arc::new(Workers {
+            statuses: card.workers,
+            live: live.clone(),
+        }),
     };
     let previous = LIVE
         .lock()

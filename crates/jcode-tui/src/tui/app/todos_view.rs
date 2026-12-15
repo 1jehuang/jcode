@@ -137,6 +137,7 @@ impl App {
             && let Ok(serde_json::Value::Object(mut card)) = serde_json::from_str(raw)
             && card.remove("workers").is_some()
         {
+            card.remove("worker_live");
             self.receive_remote_todos(id.clone(), serde_json::Value::Object(card).to_string());
         }
     }

@@ -27,8 +27,10 @@ pub(super) fn side_panel_for_client(
 /// The session's stored todo card state (todos, plan, goals) as a wire event.
 /// `pushes` tells the client this daemon sends the event on every change.
 pub(super) fn todos_snapshot_event(session_id: &str) -> ServerEvent {
+    let workers = crate::serverless_todos::workers(session_id);
     let payload = serde_json::json!({
-        "workers": crate::serverless_todos::workers(session_id),
+        "workers": workers.statuses,
+        "worker_live": workers.live,
         "todos": crate::todo::load_todos(session_id).unwrap_or_else(|error| {
             crate::logging::warn(&format!("Failed to load todos for {session_id}: {error}"));
             Vec::new()
@@ -112,17 +114,44 @@ mod tests {
                 std::collections::BTreeMap::from([(worker.to_owned(), status.to_owned())]);
             assert!(snapshot_with_workers(id, &mut last, workers.clone()).is_some());
             assert!(snapshot_with_workers(id, &mut last, workers).is_none());
-            guard = apply(id, last.as_deref().unwrap()).unwrap();
+            guard = apply(id, last.as_deref().unwrap(), &Default::default()).unwrap();
             assert!(pushed());
             assert_eq!(wire(id)["workers"][worker], status);
             assert!(wire("other-session")["workers"][worker].is_null());
         }
+        let mut sample = std::collections::BTreeMap::from([(
+            worker.to_owned(),
+            crate::protocol::SwarmLiveStatus {
+                phase: "thinking".into(),
+                elapsed_ms: 12000,
+                ..Default::default()
+            },
+        )]);
+        let mut old = guard.take().unwrap();
+        old.update_live(&sample);
+        assert!(pushed());
+        assert_eq!(wire(id)["worker_live"][worker]["elapsed_ms"], 12000);
+        assert!(wire("other-session")["worker_live"][worker].is_null());
+        old.update_live(&sample);
+        assert!(!pushed());
+        sample.get_mut(worker).unwrap().phase = "streaming".into();
+        let guard = apply(id, last.as_deref().unwrap(), &sample).unwrap();
+        assert!(pushed());
+        old.update_live(&Default::default());
+        drop(old);
+        assert!(!pushed());
+        assert_eq!(wire(id)["worker_live"][worker]["phase"], "streaming");
         drop(guard);
         assert!(pushed());
         assert!(wire(id)["workers"][worker].is_null());
+        assert!(wire(id)["worker_live"][worker].is_null());
         let mut legacy = wire(id);
         legacy.as_object_mut().unwrap().remove("workers");
-        assert!(apply(id, &legacy.to_string()).unwrap().is_none());
+        assert!(
+            apply(id, &legacy.to_string(), &Default::default())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
