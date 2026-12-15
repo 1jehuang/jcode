@@ -55,6 +55,53 @@ fn persistent_activates_once_after_existing_output_not_on_fresh_requests() {
 }
 
 #[test]
+fn persistent_compaction_starts_a_new_window_and_replays_its_native_deadline() {
+    let api = astra(false);
+    let compact = ChatMessage {
+        role: Role::User,
+        content: vec![ContentBlock::OpenAICompaction {
+            encrypted_content: "opaque".into(),
+        }]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    };
+    let mut history = vec![
+        ChatMessage::assistant_text("old"),
+        compact,
+        ChatMessage::user("resume"),
+    ];
+    let tools = [ToolDefinition::new(
+        "clock",
+        "UTC",
+        json!({"type":"object"}),
+    )];
+    let first = api.request(&history, &tools, "");
+    assert_eq!(first["reasoning"], update()["reasoning"]);
+    assert_eq!(first["tools"], json!([{"type":"clock"}]));
+    assert_eq!(first["input"], json!(build_responses_input(&history)));
+    let deadline = json!({"type":"reasoning_deadline","id":"rd_1","deadline":"2026-12-16T01:00:00Z","reason":"activated"});
+    history.push(assistant(vec![native(deadline.clone())]));
+    history.push(ChatMessage::assistant_text("done"));
+    history.push(ChatMessage::user("next"));
+    let next = api.request(&history, &tools, "");
+    assert_eq!(next["reasoning"], first["reasoning"]);
+    assert_eq!(next["tools"], first["tools"]);
+    assert_eq!(next["input"][3], deadline);
+    assert!(!next["input"].as_array().unwrap().contains(&update()));
+
+    // Without a recorded activation, the visible answer blocks initial
+    // Persistent and the compaction blocks a tool update.
+    history.remove(3);
+    let resumed = api.request(&history, &tools, "");
+    assert_eq!(resumed["reasoning"]["effort"], "max");
+    assert!(!persistent_reasoning::enabled(&resumed));
+    assert_eq!(resumed["tools"], json!(build_tools(&tools)));
+    assert!(resumed["input"].to_string().contains("<persistent_mode>"));
+    assert_eq!(api.reasoning_effort().as_deref(), Some("persistent"));
+}
+
+#[test]
 fn persistent_tool_replay_keeps_deadline_and_clock_without_renewal() {
     let api = astra(false);
     let timing = [

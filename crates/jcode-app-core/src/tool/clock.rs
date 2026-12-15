@@ -1,4 +1,4 @@
-//! Local clock for Codex Persistent. The direct API uses a hosted tool instead.
+//! Local clock for Persistent when the provider cannot use the hosted tool.
 use super::{Tool, ToolContext, ToolOutput};
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
