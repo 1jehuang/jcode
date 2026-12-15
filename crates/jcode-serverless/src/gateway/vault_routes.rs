@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use jcode_provider_core::VaultAccountRoute;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs::{File, TryLockError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -82,10 +83,10 @@ impl CredentialRead<'_> {
             "invalid vault route marker"
         );
         let mut held = self.routes.held.lock().unwrap_or_else(|e| e.into_inner());
-        if !held.contains_key(&key) {
-            let file = store.scoped_lock_file(format!("{DIRECTORY}/{key}"))?;
+        if let Entry::Vacant(entry) = held.entry(key) {
+            let file = store.scoped_lock_file(format!("{DIRECTORY}/{}", entry.key()))?;
             file.try_lock_shared()?;
-            held.insert(key, file);
+            entry.insert(file);
         }
         Ok(())
     }
