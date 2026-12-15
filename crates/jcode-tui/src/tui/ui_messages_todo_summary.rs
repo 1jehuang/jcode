@@ -85,19 +85,21 @@ pub(super) fn push_future_directions(
     inner_width: usize,
 ) {
     use crate::todo::IntentRelevance;
-    use jcode_tui_style::theme::{ai_text, info_color};
+    use jcode_tui_style::theme::{ai_text, header_icon_color, info_color};
 
     if directions.is_empty() {
         return;
     }
-    lines.push(todo_card_line(
-        vec![Span::styled(
-            "Future directions",
-            Style::default().fg(todo_group_color()).bold(),
-        )],
-        base_indent,
-        inner_width,
-    ));
+    // Align with the finished lane checks, but never clip the title for the arrow.
+    let title = "Future directions";
+    let arrow = "→ ";
+    let style = Style::default().fg(header_icon_color()).bold();
+    let mut heading = Vec::with_capacity(2);
+    if inner_width >= arrow.width() + title.width() {
+        heading.push(Span::styled(arrow, style));
+    }
+    heading.push(Span::styled(title, style));
+    lines.push(todo_card_line(heading, base_indent, inner_width));
     let column = directions
         .iter()
         .map(|d| d.relevance.as_str().width())

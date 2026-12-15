@@ -270,8 +270,21 @@ mod tests {
             );
             if width == 80 {
                 assert!(lines[1].to_string().contains("finished"));
-                assert_eq!(lines[2].to_string(), "Future directions");
-                assert_eq!(compact[1].to_string().trim(), "Future directions");
+                for heading in [&lines[2], &compact[1]] {
+                    assert_eq!(heading.to_string().trim(), "→ Future directions");
+                    for span in heading
+                        .spans
+                        .iter()
+                        .filter(|s| !s.content.trim().is_empty())
+                    {
+                        assert_eq!(
+                            span.style.fg,
+                            Some(jcode_tui_style::theme::header_icon_color())
+                        );
+                        assert_ne!(span.style.fg, Some(todo_group_color()));
+                        assert!(span.style.add_modifier.contains(Modifier::BOLD));
+                    }
+                }
                 for (i, (expected, color)) in [
                     ("↳ [requested]  Check readback", todo_score_color()),
                     ("! [necessary]  Inspect hardware", todo_warning_color()),
@@ -312,6 +325,7 @@ mod tests {
                 assert!(lines[6].to_string().ends_with('…'));
             }
             if width == 18 {
+                assert_eq!(lines[2].to_string(), "Future directions");
                 assert_eq!(lines[5].to_string(), "· related Compare…");
             }
         }
