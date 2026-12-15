@@ -76,6 +76,11 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     ]);
     let output = tool.execute(input, context()).await.unwrap();
     assert!(output.output.contains("Continue now"));
+    assert!(
+        output
+            .output
+            .contains("- [requested] Check readback\n- [necessary] Verify handoff")
+    );
     let todos = load_todos(SESSION).unwrap();
     assert_eq!(todos.len(), 3);
     assert!(
@@ -105,6 +110,41 @@ async fn completion_requires_review_and_only_promotes_in_scope_directions() {
     snapshot.plan = load_plan(SESSION).unwrap();
     assert_eq!(snapshot.todos.len(), 3);
     assert_eq!(snapshot.plan.future_work.len(), 4);
+    let review = policy.decide_after_turn(&snapshot, true).follow_up.unwrap();
+    assert_eq!(review.kind, crate::todo::FollowUpKind::RelatedDirections);
+    assert!(review.message.contains("Compare alternatives"));
+    assert!(!review.message.contains("Polish charts"));
+    // A model may accept the suggestion using the ordinary named add patch.
+    tool.execute(
+        json!({"add":[{
+            "name":"Compare alternatives", "phase":3, "lane":"release",
+            "priority":"high", "status":"pending", "confidence":"plausible"
+        }]}),
+        context(),
+    )
+    .await
+    .unwrap();
+    snapshot.todos = load_todos(SESSION).unwrap();
+    snapshot.plan = load_plan(SESSION).unwrap();
+    assert_eq!(snapshot.todos.len(), 4);
+    assert_eq!(snapshot.plan.future_work[2].promoted_in, Some(2));
+    assert_eq!(
+        snapshot.plan.future_work[2].relevance,
+        crate::todo::IntentRelevance::Related
+    );
+    assert_eq!(snapshot.plan.future_work[3].promoted_in, None);
+    assert_eq!(
+        policy.decide(&snapshot).follow_up.unwrap().kind,
+        crate::todo::FollowUpKind::IncompleteTodos
+    );
+    tool.execute(
+        json!({"update":[{"name":"Compare alternatives", "status":"completed"}], "future_work":[]}),
+        context(),
+    )
+    .await
+    .unwrap();
+    snapshot.todos = load_todos(SESSION).unwrap();
+    snapshot.plan = load_plan(SESSION).unwrap();
     assert!(
         policy
             .decide_after_turn(&snapshot, true)

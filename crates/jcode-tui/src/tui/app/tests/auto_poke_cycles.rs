@@ -1,4 +1,52 @@
 #[test]
+fn related_directions_respect_poke_and_do_not_replay_after_local_reload() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.auto_poke_incomplete_todos = false;
+        app.auto_poke_default_on = false;
+        let id = app.session.id.clone();
+        crate::todo::save_todos(
+            &id,
+            &[crate::todo::TodoItem {
+                id: "initial".into(),
+                content: "Build".into(),
+                status: "completed".into(),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        let mut plan = crate::todo::TodoPlan::default();
+        plan.future_work.push(crate::todo::FutureDirection {
+            name: "Verify readback".into(),
+            relevance: crate::todo::IntentRelevance::Related,
+            promoted_in: None,
+        });
+        crate::todo::save_plan(&id, &plan).unwrap();
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        app.auto_poke_default_on = true;
+        app.auto_poke_incomplete_todos = true;
+        assert!(app.schedule_turn_end_followups_after_response(true));
+        assert_eq!(app.queued_messages.len(), 1);
+        assert!(app.queued_messages[0].contains("Verify readback"));
+        assert_eq!(
+            app.display_messages().last().unwrap().content,
+            crate::todo::directions::REVIEW_NOTICE
+        );
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        app.queued_messages.clear();
+        app.pending_queued_dispatch = false;
+        app.save_input_for_reload(&id);
+        let mut reloaded = create_test_app();
+        reloaded.session.id = id.clone();
+        reloaded.auto_poke_default_on = true;
+        reloaded.auto_poke_incomplete_todos = true;
+        reloaded.apply_restored_reload_input(App::restore_input_for_reload(&id).unwrap());
+        assert!(!reloaded.schedule_turn_end_followups_after_response(true));
+        assert!(reloaded.queued_messages.is_empty());
+    });
+}
+
+#[test]
 fn default_auto_poke_rechecks_undelivered_goal_but_not_completed_confidence() {
     with_temp_jcode_home(|| {
         assert!(!crate::config::config().features.todo_gate_digest);

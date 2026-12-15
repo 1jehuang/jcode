@@ -46,6 +46,7 @@ impl App {
         self.todo_confidence_spike_challenged = restored.todo_confidence_spike_challenged;
         self.last_todo_ownership_fingerprint = restored.last_todo_ownership_fingerprint;
         self.final_response_todo_fingerprint = restored.final_response_todo_fingerprint;
+        self.related_review = restored.related_review;
         self.peer_poke_fingerprint = restored.peer_poke_fingerprint;
         self.todo_final_response_requested = self.final_response_todo_fingerprint.is_some();
 

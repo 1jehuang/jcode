@@ -117,6 +117,7 @@ impl TodoEffects {
 #[serde(rename_all = "snake_case")]
 pub enum FollowUpKind {
     IncompleteTodos,
+    RelatedDirections,
     LongSessionReview,
     GateDigest,
     Ownership,
@@ -183,6 +184,8 @@ pub struct FollowUpPolicy {
     last_ownership_fingerprint: Option<String>,
     #[serde(default)]
     last_ownership_work: Option<CanonicalTodoWork>,
+    #[serde(default)]
+    related_review: crate::directions::RelatedReview,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
 }
@@ -469,6 +472,18 @@ impl FollowUpPolicy {
                 ),
                 ..Decision::default()
             }
+            .with_effects(effects);
+        }
+
+        if let Some(message) = self
+            .related_review
+            .take_prompt(todos, &snapshot.plan, goals)
+        {
+            return Decision::send(
+                FollowUpKind::RelatedDirections,
+                message,
+                crate::directions::REVIEW_NOTICE,
+            )
             .with_effects(effects);
         }
 

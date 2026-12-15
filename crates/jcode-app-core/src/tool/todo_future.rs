@@ -1,18 +1,10 @@
 //! Review the outcome when the checklist closes, before committing the write.
 use super::*;
-use crate::todo::{ConfidenceState, FutureDirection, is_incomplete_todo, todo_status_is_completed};
+use crate::todo::directions::{MAX_EXPANSIONS, key};
+use crate::todo::{
+    ConfidenceState, FutureDirection, IntentRelevance, is_incomplete_todo, todo_status_is_completed,
+};
 use std::collections::HashSet;
-
-// Relevance should fall away naturally. Bound chains of newly invented names
-// as well, without limiting the number of directions in a single review.
-const MAX_EXPANSIONS: u8 = 5;
-
-fn key(name: &str) -> String {
-    name.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
-}
 
 pub(super) fn review(
     previous: &[TodoItem],
@@ -25,6 +17,29 @@ pub(super) fn review(
     if !todos.iter().any(|t| prior.contains_key(&t.id)) {
         // Clearing or replacing an entire plan starts a new review history.
         plan.future_work.clear();
+    }
+    let round = plan
+        .future_work
+        .iter()
+        .filter_map(|d| d.promoted_in)
+        .max()
+        .unwrap_or(0);
+    // A scope review can result in a normal `add` write. Keep the original
+    // relevance badge, and count accepted suggestions in the same budget.
+    if !plan.future_work.is_empty() && round < MAX_EXPANSIONS {
+        let added: HashSet<_> = todos
+            .iter()
+            .filter(|t| !prior.contains_key(&t.id))
+            .map(|t| key(&t.content))
+            .collect();
+        for direction in &mut plan.future_work {
+            if direction.relevance == IntentRelevance::Related
+                && direction.promoted_in.is_none()
+                && added.contains(&key(&direction.name))
+            {
+                direction.promoted_in = Some(round + 1);
+            }
+        }
     }
     let finished = todos.iter().any(|t| todo_status_is_completed(&t.status))
         && !todos.iter().any(is_incomplete_todo);
@@ -42,7 +57,7 @@ pub(super) fn review(
                     .is_none_or(|old| !todo_status_is_completed(&old.status))
         }) {
             bail!(
-                "Retry the completion with future_work: [{{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}}]. Review remaining gaps against the original user intent: requested/necessary become pending, related/optional stay notes. Use [] if none remain."
+                "Retry the completion with future_work: [{{\"name\":\"concrete next action\",\"relevance\":\"necessary\"}}]. Compare remaining work to the original request: requested/necessary become pending, related gets a scope review, optional stays a note. Use [] if none remain."
             );
         }
         return Ok(None);
@@ -51,12 +66,6 @@ pub(super) fn review(
         return Ok(None);
     }
 
-    let round = plan
-        .future_work
-        .iter()
-        .filter_map(|d| d.promoted_in)
-        .max()
-        .unwrap_or(0);
     let stage = todos
         .iter()
         .filter_map(|t| t.stage)
@@ -105,7 +114,11 @@ pub(super) fn review(
                 held = true;
             } else {
                 direction.promoted_in = Some(round + 1);
-                promoted.push(direction.name.clone());
+                promoted.push(format!(
+                    "- [{}] {}",
+                    direction.relevance.as_str(),
+                    direction.name
+                ));
                 todos.push(TodoItem {
                     id: format!("todo_{}", uuid::Uuid::new_v4().simple()),
                     content: direction.name.clone(),
@@ -134,8 +147,8 @@ pub(super) fn review(
         )));
     }
     Ok((!promoted.is_empty()).then(|| format!(
-        "Continue now with the new pending todos: {}. Verify these against the original request before finishing.",
-        promoted.join(", ")
+        "Continue now with the new pending todos. Verify these against the original request before finishing:\n{}",
+        promoted.join("\n")
     )))
 }
 
