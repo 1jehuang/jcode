@@ -31,8 +31,11 @@ const MAX_IDLE_TODO_POKES: u8 = 2;
 
 const IDLE_TODO_POKES_NOTICE: &str = "⏸ Your agent answered twice without doing any work, so it is probably waiting for you. We stopped poking until your next message.";
 
-/// True when messages appended since `since` hold no tool call or result.
-/// A shorter history (compaction during the turn) is treated as activity.
+/// True when messages appended since `since` hold no tool call, result or
+/// provider-hosted tool item (such as a hosted web search). Native tool
+/// callbacks leave no message, so callers also compare
+/// [`Agent::native_tool_calls`]. A shorter history (compaction during the
+/// turn) is treated as activity.
 fn messages_since_hold_no_tool_activity(
     messages: &[crate::session::StoredMessage],
     since: usize,
@@ -42,7 +45,9 @@ fn messages_since_hold_no_tool_activity(
         !added.iter().flat_map(|m| m.content.iter()).any(|block| {
             matches!(
                 block,
-                ContentBlock::ToolUse { .. } | ContentBlock::ToolResult { .. }
+                ContentBlock::ToolUse { .. }
+                    | ContentBlock::ToolResult { .. }
+                    | ContentBlock::ProviderNative { .. }
             )
         })
     })
@@ -792,6 +797,7 @@ pub(super) async fn run_reserved_followups(
         ));
         let is_todo_poke = followup.kind == todo::followup::FollowUpKind::IncompleteTodos;
         let messages_before = agent.message_count();
+        let native_calls_before = agent.native_tool_calls();
         // Completion gate state is committed before dispatch so it survives reloads.
         let result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
             agent,
@@ -820,6 +826,7 @@ pub(super) async fn run_reserved_followups(
         let idle = is_todo_poke
             && current_todo_fp.is_some()
             && todo_fingerprint(&session_id) == current_todo_fp
+            && agent.native_tool_calls() == native_calls_before
             && messages_since_hold_no_tool_activity(agent.messages(), messages_before);
         idle_todo_pokes = if idle {
             idle_todo_pokes.saturating_add(1)

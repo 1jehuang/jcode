@@ -214,6 +214,18 @@ fn launch_prompts_keep_plan_and_refactor_review_semantics() {
     }
 }
 
+/// How a working (non-idle) test turn does its tool work.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Work {
+    /// A provider-executed tool: `ToolUse` and `ToolResult` in the transcript.
+    #[default]
+    ProviderTool,
+    /// A native tool callback (Cursor): runs a tool but leaves no transcript entry.
+    NativeCallback,
+    /// A hosted tool such as a web search, saved as a `ProviderNative` item.
+    Hosted,
+}
+
 #[derive(Clone, Default)]
 struct RecordingProvider {
     calls: Arc<AtomicUsize>,
@@ -223,6 +235,8 @@ struct RecordingProvider {
     /// waiting for the user. Every other turn runs a tool, as real work does
     /// even when it leaves the todo list unchanged.
     idle: Option<fn(usize) -> bool>,
+    work: Work,
+    native: Option<crate::provider::NativeToolResultSender>,
 }
 
 #[async_trait::async_trait]
@@ -248,9 +262,10 @@ impl Provider for RecordingProvider {
             }
         }
         let mut events = Vec::new();
-        if !self.idle.is_some_and(|idle| idle(call)) {
-            let id = format!("work-{call}");
-            events.extend([
+        let id = format!("work-{call}");
+        match self.work {
+            _ if self.idle.is_some_and(|idle| idle(call)) => {}
+            Work::ProviderTool => events.extend([
                 StreamEvent::ToolUseStart {
                     id: id.clone(),
                     name: "provider_owned_work".into(),
@@ -262,7 +277,21 @@ impl Provider for RecordingProvider {
                     content: "done".into(),
                     is_error: false,
                 },
-            ]);
+            ]),
+            Work::NativeCallback => events.push(StreamEvent::NativeToolCall {
+                request_id: id,
+                tool_name: "native_work".into(),
+                input: json!({}),
+            }),
+            Work::Hosted => events.push(StreamEvent::ProviderNative {
+                provider: "anthropic".into(),
+                item: json!({
+                    "type": "server_tool_use",
+                    "id": id,
+                    "name": "web_search",
+                    "input": {"query": "release notes"}
+                }),
+            }),
         }
         events.extend([
             StreamEvent::TextDelta("A real remote model turn completed.".into()),
@@ -277,6 +306,9 @@ impl Provider for RecordingProvider {
     }
     fn handles_tools_internally(&self) -> bool {
         true
+    }
+    fn native_result_sender(&self) -> Option<crate::provider::NativeToolResultSender> {
+        self.native.clone()
     }
     fn supports_compaction(&self) -> bool {
         false
@@ -314,7 +346,7 @@ async fn remote_campaign_continues_past_ten_unchanged_turns_until_clear() {
             calls: Arc::clone(&calls),
             progress_session: Arc::clone(&progress_session),
             progress_turns: 40,
-            idle: None,
+            ..Default::default()
         }),
         crate::tool::Registry::empty(),
         home.path().to_str(),
@@ -902,6 +934,64 @@ fn only_tool_calls_or_results_count_as_turn_activity() {
     assert!(!messages_since_hold_no_tool_activity(&history, 0));
     // History shrank during the turn (compaction): never call that idle.
     assert!(!messages_since_hold_no_tool_activity(&history, 4));
+    // A hosted tool (web search) is saved as a provider-native item.
+    let hosted = stored(
+        "c",
+        ContentBlock::ProviderNative {
+            provider: "anthropic".into(),
+            item: json!({"type": "server_tool_use", "id": "srv", "name": "web_search"}),
+        },
+    );
+    let history = vec![history[1].clone(), hosted];
+    assert!(!messages_since_hold_no_tool_activity(&history, 0));
+}
+
+/// Real work through a path the transcript may not show must keep poking.
+async fn assert_work_keeps_poking(work: Work) {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let (native, _results) = tokio::sync::mpsc::channel(4 * UNCHANGED_TURNS);
+    let provider = RecordingProvider {
+        work,
+        native: Some(native),
+        ..Default::default()
+    };
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session_id = agent.session_id().to_string();
+    *provider.progress_session.lock().unwrap() = Some(session_id.clone());
+    todo::save_todos(&session_id, &open_snapshot().todos).unwrap();
+    initialize_remote_session(&session_id, true).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    run_followups(&mut agent, tx).await.unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), UNCHANGED_TURNS);
+    let transcript_tools = agent
+        .messages()
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter(|block| matches!(block, ContentBlock::ToolUse { .. }))
+        .count();
+    // Each path really bypasses ToolUse, so only the new checks can see it.
+    assert_eq!(transcript_tools, 0);
+    if work == Work::NativeCallback {
+        assert_eq!(agent.native_tool_calls(), UNCHANGED_TURNS as u64);
+    }
+}
+
+#[tokio::test]
+async fn native_tool_callbacks_count_as_work() {
+    assert_work_keeps_poking(Work::NativeCallback).await;
+}
+
+#[tokio::test]
+async fn hosted_tools_count_as_work() {
+    assert_work_keeps_poking(Work::Hosted).await;
 }
 
 #[tokio::test]

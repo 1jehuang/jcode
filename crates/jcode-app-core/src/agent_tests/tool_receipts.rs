@@ -253,12 +253,14 @@ async fn native_effect_requires_live_capacity_and_can_only_happen_once() {
         let (closed, rx) = tokio_mpsc::channel(1);
         drop(rx);
         for sender in [None, Some(full), Some(closed)] {
-            let (_, result, effects) = run(streaming, vec![native(), finish()], sender, true).await;
+            let (agent, result, effects) =
+                run(streaming, vec![native(), finish()], sender, true).await;
             assert!(format!("{:#}", result.unwrap_err()).contains(INFERENCE_NO_REPLAY));
             assert_eq!(effects, 0);
+            assert_eq!(agent.native_tool_calls(), 0, "refused before running");
         }
         let (tx, mut rx) = tokio_mpsc::channel(2);
-        let (_, result, effects) = run(
+        let (agent, result, effects) = run(
             streaming,
             vec![native(), native(), finish()],
             Some(tx),
@@ -267,6 +269,11 @@ async fn native_effect_requires_live_capacity_and_can_only_happen_once() {
         .await;
         assert!(format!("{:#}", result.unwrap_err()).contains(INFERENCE_NO_REPLAY));
         assert_eq!(effects, 1);
+        assert_eq!(
+            agent.native_tool_calls(),
+            1,
+            "only the executed callback counts"
+        );
         let result = rx.try_recv().unwrap();
         assert_eq!(result.request_id, "callback");
         assert_eq!(result.result.output.as_deref(), Some("ok"));
