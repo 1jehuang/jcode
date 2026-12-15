@@ -228,6 +228,7 @@ pub fn build_compaction_conversation_text(
                 | ContentBlock::OpenAIReasoning { .. }
                 | ContentBlock::ToolReference { .. } => {}
                 ContentBlock::Image { .. } => conversation_text.push_str("[Image]\n"),
+                ContentBlock::Video { .. } => conversation_text.push_str("[Video]\n"),
                 ContentBlock::OpenAICompaction { .. } => {
                     conversation_text.push_str("[OpenAI native compaction]\n")
                 }
@@ -360,7 +361,9 @@ pub fn content_char_count(content: &[ContentBlock]) -> usize {
             // payload length. See IMAGE_TOKEN_COST: counting base64 length here
             // overestimates context by ~100x and triggers spurious repeated
             // compactions.
-            ContentBlock::Image { .. } => IMAGE_TOKEN_COST * CHARS_PER_TOKEN,
+            ContentBlock::Image { .. } | ContentBlock::Video { .. } => {
+                IMAGE_TOKEN_COST * CHARS_PER_TOKEN
+            }
             ContentBlock::OpenAICompaction { .. } => OPENAI_COMPACTION_TOKEN_COST * CHARS_PER_TOKEN,
             // The provider expands a reference into the full definition, but
             // that definition is already accounted for by the tool catalog.

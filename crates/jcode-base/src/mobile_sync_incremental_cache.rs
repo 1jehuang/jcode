@@ -152,6 +152,7 @@ impl SourceHasher {
                         content.as_bytes()[..end].hash(self);
                         is_error.hash(self);
                     }
+                    ContentBlock::Video { .. } => 5u8.hash(self),
                     ContentBlock::Image { media_type, data } => {
                         4u8.hash(self);
                         media_type.hash(self);

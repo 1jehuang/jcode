@@ -268,6 +268,11 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether this specific model and transport understand native video input.
+    fn supports_video_input(&self) -> bool {
+        false
+    }
+
     /// Whether this provider path natively supports deferred tool definitions
     /// (`ToolDefinition::defer_loading`) loaded by `ContentBlock::ToolReference`
     /// without invalidating the prompt cache. Providers that return false must

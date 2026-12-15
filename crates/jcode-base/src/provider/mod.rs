@@ -493,6 +493,8 @@ impl MultiProvider {
         // Provider capabilities are authoritative at this request chokepoint.
         // Keep images in persisted history, but replace them in the ephemeral
         // request snapshot when the selected model/provider is text-only (#755).
+        let video_messages = crate::message::video::for_provider(messages, self)?;
+        let messages = video_messages.as_ref();
         let filtered_messages =
             image_clamp::filter_unsupported_outbound_images(messages, self.supports_image_input());
         let messages: &[Message] = filtered_messages.as_deref().unwrap_or(messages);
@@ -2022,6 +2024,21 @@ impl Provider for MultiProvider {
                 openai::OpenAICredentialMode::Auto => None,
             },
             _ => None,
+        }
+    }
+
+    fn supports_video_input(&self) -> bool {
+        match self.active_provider() {
+            ActiveProvider::OpenAI => self
+                .openai_provider()
+                .is_some_and(|p| p.supports_video_input()),
+            ActiveProvider::Gemini => self
+                .gemini_provider()
+                .is_some_and(|p| p.supports_video_input()),
+            ActiveProvider::OpenRouter => self
+                .active_openrouter_execution_provider()
+                .is_some_and(|p| p.supports_video_input()),
+            _ => false,
         }
     }
 

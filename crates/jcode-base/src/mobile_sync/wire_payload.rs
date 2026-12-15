@@ -64,6 +64,7 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                         has_parts = true;
                         continue;
                     }
+                    ContentBlock::Video { .. } => std::borrow::Cow::Borrowed("[Video]"),
                     ContentBlock::ToolResult { content, .. } => {
                         std::borrow::Cow::Owned(truncate(content, MAX_TOOL_RESULT_CHARS))
                     }

@@ -84,8 +84,9 @@ async fn preflight(
         text.replace(&token, "[REDACTED]")
             .replace(&grant, "[REDACTED]")
     };
+    let outbound = crate::message::video::for_provider(messages, provider)?;
     let stream = provider
-        .complete(messages, tools, system, None)
+        .complete(&outbound, tools, system, None)
         .await
         .map_err(|error| sanitized_error(error, &redact))?;
     let mut stream = stream.map(move |event| match event {

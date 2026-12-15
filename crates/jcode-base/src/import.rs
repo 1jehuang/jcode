@@ -443,6 +443,10 @@ fn imported_message_text(blocks: &[ContentBlock], truncate_blocks: bool) -> (Str
                 changed = true;
                 format!("[Imported image: {media_type}]")
             }
+            ContentBlock::Video { media_type, .. } => {
+                changed = true;
+                format!("[Imported video: {media_type}]")
+            }
         };
 
         let text = if truncate_blocks {
