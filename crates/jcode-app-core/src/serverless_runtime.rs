@@ -447,6 +447,12 @@ impl Provider for ByokTenantProvider {
             .as_ref()
             .map(|route| route.model.clone())
             .unwrap_or_else(|| self.model());
+        let request = byok_request::Completion {
+            model: &model,
+            messages,
+            tools,
+            system,
+        };
         let snapshot = self.fetch_routing().await?;
         let revision = snapshot.as_ref().map(|snapshot| snapshot.routing_revision);
         let manifest = snapshot
@@ -490,15 +496,7 @@ impl Provider for ByokTenantProvider {
             })?;
             let route = exact.account(&self.provider_name, manifest)?;
             return self
-                .complete_single_route(
-                    route,
-                    revision,
-                    &model,
-                    Some(exact),
-                    messages,
-                    tools,
-                    system,
-                )
+                .complete_single_route(route, revision, Some(exact), &request)
                 .await;
         }
         let candidates = automatic_candidates.or_else(|| {
@@ -525,16 +523,14 @@ impl Provider for ByokTenantProvider {
             anyhow::ensure!(primary.len() <= 1, "ambiguous primary vault route");
             if let Some(route) = primary.first() {
                 return self
-                    .complete_single_route(route, revision, &model, None, messages, tools, system)
+                    .complete_single_route(route, revision, None, &request)
                     .await;
             }
             // Legacy snapshots have no stable identity for health or rotation.
             let secret = self
                 .fetch_secret_slot_with(&self.provider_name, revision, None, None)
                 .await?;
-            return self
-                .complete_with_secret(&secret, &model, true, messages, tools, system)
-                .await;
+            return self.complete_with_secret(&secret, true, &request).await;
         };
         let mut attempted = std::collections::BTreeSet::new();
         let mut last_error = None;
@@ -564,14 +560,7 @@ impl Provider for ByokTenantProvider {
                 Err(error) => return Err(last_error.unwrap_or(error)),
             };
             match self
-                .complete_with_secret(
-                    &secret,
-                    &model,
-                    allow_model_fallback,
-                    messages,
-                    tools,
-                    system,
-                )
+                .complete_with_secret(&secret, allow_model_fallback, &request)
                 .await
             {
                 Ok(stream) => {

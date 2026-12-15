@@ -1,6 +1,14 @@
 //! Request-local authentication, renewal and account health at the native boundary.
 use super::*;
 
+/// The prompt and requested model stay fixed across account and credential retries.
+pub(super) struct Completion<'a> {
+    pub(super) model: &'a str,
+    pub(super) messages: &'a [crate::message::Message],
+    pub(super) tools: &'a [crate::message::ToolDefinition],
+    pub(super) system: &'a str,
+}
+
 impl ByokTenantProvider {
     /// Manual pins and a primary outside a pool share health policy. Neither
     /// may bypass a known cooldown or infer permission to switch accounts.
@@ -8,11 +16,8 @@ impl ByokTenantProvider {
         &self,
         route: &jcode_provider_core::VaultAccountRoute,
         revision: Option<u64>,
-        model: &str,
         exact: Option<exact_route::ExactRoute>,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &str,
+        request: &Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let request_started_at = routing::now_unix_ms();
         anyhow::ensure!(
@@ -42,7 +47,7 @@ impl ByokTenantProvider {
             );
         }
         let result = self
-            .complete_with_secret(&secret, model, exact.is_none(), messages, tools, system)
+            .complete_with_secret(&secret, exact.is_none(), request)
             .await;
         match &result {
             Ok(_) => self.record_success(route, request_started_at)?,
@@ -63,21 +68,11 @@ impl ByokTenantProvider {
     pub(super) async fn complete_with_secret(
         &self,
         credential: &TenantCredential,
-        model: &str,
         allow_model_fallback: bool,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &str,
+        request: &Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let initial = self
-            .complete_native(
-                credential,
-                model,
-                allow_model_fallback,
-                messages,
-                tools,
-                system,
-            )
+            .complete_native(credential, allow_model_fallback, request)
             .await;
         let error = match initial {
             Err(error) if credential.oauth && initial_auth_rejection(&error) => error,
@@ -108,14 +103,7 @@ impl ByokTenantProvider {
             })
         };
         let stream = self
-            .complete_native(
-                &renewed,
-                model,
-                allow_model_fallback,
-                messages,
-                tools,
-                system,
-            )
+            .complete_native(&renewed, allow_model_fallback, request)
             .await
             .map_err(redact_error)?;
         let rejected_secret = credential.secret.clone();
@@ -138,15 +126,12 @@ impl ByokTenantProvider {
     async fn complete_native(
         &self,
         credential: &TenantCredential,
-        model: &str,
         allow_model_fallback: bool,
-        messages: &[crate::message::Message],
-        tools: &[crate::message::ToolDefinition],
-        system: &str,
+        request: &Completion<'_>,
     ) -> Result<crate::provider::EventStream> {
         let provider = native_transport::instantiate(
             &self.provider_name,
-            model,
+            request.model,
             allow_model_fallback,
             &credential.secret,
             credential.oauth,
@@ -160,13 +145,13 @@ impl ByokTenantProvider {
             provider,
             self.retry_recoverable_rate_limits
                 .load(std::sync::atomic::Ordering::Acquire),
-            messages,
-            tools,
-            system,
+            request.messages,
+            request.tools,
+            request.system,
             &credential.secret,
             &self.grant,
         )
         .await
-        .map(|stream| turn_usage::observe(model, stream))
+        .map(|stream| turn_usage::observe(request.model, stream))
     }
 }
