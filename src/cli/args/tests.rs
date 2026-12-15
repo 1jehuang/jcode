@@ -7,6 +7,18 @@ fn jarvis_is_explicitly_opt_in_and_supports_resume() {
     let args = Args::try_parse_from(["jcode", "--jarvis", "--resume", "voice-session"]).unwrap();
     assert!(args.jarvis);
     assert_eq!(args.resume.as_deref(), Some("voice-session"));
+    assert!(!args.jarvis_session_only);
+    let restored = Args::try_parse_from([
+        "jcode",
+        "self-dev",
+        "--resume",
+        "voice-session",
+        "--jarvis",
+        "--jarvis-session-only",
+    ])
+    .unwrap();
+    assert!(restored.jarvis_session_only && restored.jarvis);
+    assert!(Args::try_parse_from(["jcode", "--jarvis-session-only"]).is_err());
 }
 
 #[test]

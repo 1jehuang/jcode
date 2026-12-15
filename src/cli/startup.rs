@@ -328,12 +328,16 @@ fn parse_and_prepare_args(args: Args) -> Result<Args> {
     output::set_quiet_enabled(args.quiet);
     if args.jarvis || args.jarvis_always_on || args.jarvis_screen {
         anyhow::ensure!(
-            args.command.is_none(),
+            matches!(args.command, None | Some(Command::SelfDev { build: false })),
             "--jarvis currently supports the interactive TUI only"
         );
         // Validate the selected backend before entering raw terminal mode.
         drop(crate::tui::jarvis::create_speech_player()?);
-        crate::tui::jarvis::enable();
+        if args.jarvis_session_only {
+            crate::tui::jarvis::enable_for_session();
+        } else {
+            crate::tui::jarvis::enable();
+        }
         if args.jarvis_always_on {
             crate::tui::jarvis::enable_always_on();
         }

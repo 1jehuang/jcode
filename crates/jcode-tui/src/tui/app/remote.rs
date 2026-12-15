@@ -1791,6 +1791,8 @@ async fn handle_debug_command(app: &mut App, cmd: &str, remote: &mut RemoteConne
             "scroll_offset": app.scroll_offset,
             "queued_messages": app.queued_messages.len(),
             "provider_session_id": app.provider_session_id,
+            "jarvis_enabled": crate::tui::jarvis::enabled(),
+            "jarvis_ready": crate::tui::jarvis::enabled() && remote.jarvis_tools_configured,
             "provider_name": app.remote_provider_name,
             "model": app.remote_provider_model.as_deref().unwrap_or(app.provider.name()),
             "connection_type": app.connection_type,

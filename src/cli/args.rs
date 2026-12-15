@@ -28,6 +28,10 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) jarvis: bool,
 
+    /// Preserve /jarvis scope when the terminal re-execs to resume a session.
+    #[arg(long, global = true, hide = true, requires = "jarvis")]
+    pub(crate) jarvis_session_only: bool,
+
     /// Experimental continuous microphone capture with actionable-speech gating
     #[arg(long, global = true)]
     pub(crate) jarvis_always_on: bool,
