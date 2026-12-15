@@ -333,13 +333,13 @@ fi
 if [[ "$MODE" == "remote" ]]; then
     tag_and_push
     echo ""
-    echo "=== Remote release triggered in $(elapsed)s ==="
+    echo "=== Remote release tag verified in $(elapsed)s ==="
     if $TAG_PUSHED; then
-        echo "  ✅ Tag pushed; release CI started"
+        echo "  ✅ Tag pushed. Waiting for GitHub to register the release workflow is a separate step."
     else
-        echo "  ✅ Tag already existed at HEAD; release CI was already triggered"
+        echo "  ✅ Tag already existed at the verified source. No new workflow was triggered."
     fi
-    echo "  ⏳ CI will build, sign, checksum, and publish every platform"
+    echo "  Check release.yml for $VERSION at $RELEASE_COMMIT before reporting a release."
     echo ""
     echo "No local build was run. Publication remains gated on the release workflow."
     exit 0

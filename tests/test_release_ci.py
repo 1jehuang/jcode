@@ -185,6 +185,13 @@ class ReleaseCITests(unittest.TestCase):
         with self.assertRaisesRegex(gate.WaitExpired, "in_progress"):
             self.authorize(FakeAPI(detail=run(status="in_progress", conclusion=None)))
 
+    def test_red_format_fails_fast_even_while_macos_is_queued(self):
+        items = jobs() + [dict(name="Format", status="completed", conclusion="failure")]
+        items[2].update(status="queued", conclusion=None)
+        api = FakeAPI(detail=run(status="queued", conclusion=None), job_list=items)
+        with self.assertRaisesRegex(gate.Rejected, "CI run 100: Format concluded failure"):
+            self.authorize(api)
+
     def test_each_mandatory_job_missing_failed_pending(self):
         for index, name in enumerate(gate.MANDATORY_JOBS):
             with self.subTest(name=name, state="missing"), self.assertRaisesRegex(gate.Rejected, "missing mandatory job"):

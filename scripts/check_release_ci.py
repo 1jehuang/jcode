@@ -211,6 +211,14 @@ def check_once(repository, sha, api, preview=False):
         job_reason = preview_job_status(job, name) if preview else status_reason(job, name)
         if job_reason:
             pending.append(job_reason)
+    if not preview:
+        # A red Format or SDK job already rules out success, even when the
+        # workflow still says queued because macOS has not started. Do not
+        # waste the remaining platform build time before reporting the failure.
+        for job in jobs:
+            if (job.get("name") not in MANDATORY_JOBS
+                    and job.get("conclusion") not in (None, "success", "skipped", "neutral")):
+                raise Rejected(f"CI run {run['id']}: {job.get('name')} concluded {job.get('conclusion')}")
     if preview:
         if run.get("conclusion") == "failure" and not any(
                 job.get("conclusion") == "failure" for job in jobs):
