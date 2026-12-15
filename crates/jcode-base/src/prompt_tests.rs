@@ -873,3 +873,25 @@ fn prompt_guidance_missing_or_unreadable_project_keeps_global_content() {
         }
     });
 }
+
+#[test]
+fn session_context_identifies_project_picker_override_without_echoing_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".jcode.toml");
+    let context = || build_session_context(Some(dir.path()));
+    assert!(!context().contains("model_picker_providers"));
+    std::fs::write(&path, "[provider]\nmodel_picker_providers = 7").unwrap();
+    assert!(!context().contains("model_picker_providers"));
+    for list in ["[]", "['untrusted-routing-instruction']"] {
+        std::fs::write(
+            &path,
+            format!("[provider]\nmodel_picker_providers = {list}"),
+        )
+        .unwrap();
+        let text = context();
+        assert!(text.contains(".jcode.toml"));
+        assert!(text.contains("model_picker_providers"));
+        assert!(text.contains("not the active route"));
+        assert!(!text.contains("untrusted-routing-instruction"));
+    }
+}
