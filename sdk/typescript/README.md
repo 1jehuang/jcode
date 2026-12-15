@@ -112,6 +112,34 @@ console.log("tokens:", turn.usage);
 client.close();
 ```
 
+### Attach a video or image
+
+Use a video-capable model and pass the file bytes in `images`. The field keeps
+its original name for compatibility and can mix videos and images. Each entry
+is `[MIME type, standard base64]`, not a path, URL, or `data:` string. Keep each
+video at or below 16 MiB before encoding.
+
+```ts
+import { readFile } from "node:fs/promises";
+import { JcodeClient, type MediaAttachment } from "@1jehuang/jcode-sdk";
+
+const client = await JcodeClient.launch();
+try {
+  const session = await client.createSession();
+  const clip: MediaAttachment = ["video/mp4", await readFile("demo.mp4", "base64")];
+  const turn = await client.run(session.session_id, "When does the UI freeze?", {
+    images: [clip],
+  });
+  console.log(turn.finalText);
+} finally {
+  await client.close();
+}
+```
+
+For streaming, pass the same list to `sendMessage(id, prompt, { images: [clip] })`.
+While a turn is running, use `softInterruptWithImages(id, prompt, [clip])`.
+The original `ImageAttachment` type remains an alias of `MediaAttachment`.
+
 ### Headless hosts and applets
 
 The `applet` tool creates UI documents, but a successful tool call does not

@@ -4,6 +4,7 @@ import {
   JcodeClient,
   HarnessError,
   NdjsonDecoder,
+  type MediaAttachment,
   unixSocketTransport,
 } from "../dist/index.js";
 import { startMockHarness } from "./mock-harness.ts";
@@ -150,7 +151,25 @@ test("run() collects a full turn and auto-approves permissions", async (t) => {
   });
 });
 
-test("softInterrupt preserves images and the legacy text-only wire shape", async () => {
+test("run sends mixed images and video on the existing images field", async (t) => {
+  const images: MediaAttachment[] = [["image/png", "aW1hZ2U="], ["video/webm", "GkXfow=="]];
+  let received: unknown;
+  const server = await startMockHarness({
+    onRequest(request, send) {
+      if (request.req !== "send_message") return;
+      received = request.images;
+      send({ v: 1, ev: "message_accepted", session_id: "s1" });
+      send({ v: 1, ev: "turn_done", session_id: "s1" });
+    },
+  });
+  t.after(() => server.close());
+  const client = await JcodeClient.connect({ socketPath: server.socketPath });
+  t.after(() => client.close());
+  await client.run("s1", "Compare", { images });
+  assert.deepEqual(received, images);
+});
+
+test("softInterrupt preserves images, videos and the legacy text-only wire shape", async () => {
   const received: any[] = [];
   const server = await startMockHarness({
     onRequest(request, send) {
@@ -160,12 +179,13 @@ test("softInterrupt preserves images and the legacy text-only wire shape", async
   });
   const client = await JcodeClient.connect({ socketPath: server.socketPath });
   try {
-    await client.softInterruptWithImages("s1", "look", [["image/png", "aW1hZ2U="]], true);
+    const images: MediaAttachment[] = [["image/png", "aW1hZ2U="], ["video/webm", "GkXfow=="]];
+    await client.softInterruptWithImages("s1", "look", images, true);
     await client.softInterrupt("s1", "text only");
     assert.deepEqual(received.map(({ v, id, ...request }) => request), [
       {
         req: "soft_interrupt", session_id: "s1", content: "look",
-        images: [["image/png", "aW1hZ2U="]], urgent: true,
+        images, urgent: true,
       },
       { req: "soft_interrupt", session_id: "s1", content: "text only", urgent: false },
     ]);
