@@ -432,7 +432,7 @@ async fn recover_reloading_server(
     terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
 
     crate::logging::warn(&format!(
-        "Reload reconnect failed definitively ({}); spawning a replacement shared server",
+        "Reload reconnect failed definitively ({}); spawning a replacement server",
         detail
     ));
 
@@ -441,7 +441,7 @@ async fn recover_reloading_server(
             state.initial_server_start = true;
             state.last_disconnect_reason =
                 Some("replacement server started; reconnecting".to_string());
-            crate::logging::info("Replacement shared server started after stalled reload");
+            crate::logging::info("Replacement server started after stalled reload");
             Ok(true)
         }
         Err(error) => {
@@ -482,7 +482,7 @@ async fn respawn_dead_server(
     set_disconnect_status_message(app, state, reconnect_status_message(app, state, detail));
     terminal.draw(|frame| crate::tui::ui::draw(frame, app))?;
     crate::logging::warn(&format!(
-        "Reconnect: no live server after {} attempts; spawning a replacement shared server",
+        "Reconnect: no live server after {} attempts; spawning a replacement server",
         state.reconnect_attempts
     ));
 
@@ -496,7 +496,7 @@ async fn respawn_dead_server(
             state.initial_server_start = true;
             state.last_disconnect_reason =
                 Some("replacement server started; reconnecting".to_string());
-            crate::logging::info("Replacement shared server started after server loss");
+            crate::logging::info("Replacement server started after server loss");
             Ok(true)
         }
         Err(error) => {

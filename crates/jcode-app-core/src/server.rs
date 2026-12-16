@@ -452,7 +452,8 @@ use self::reload_state::{
     clear_reload_marker_if_stale_for_pid, publish_reload_socket_ready, reload_marker_policy,
 };
 
-pub use self::lifecycle::configure_temporary_server;
+pub(crate) use self::lifecycle::reserve_per_run_delivery;
+pub use self::lifecycle::{configure_temporary_server, per_run_server_owner, use_per_run_socket};
 #[cfg(unix)]
 pub use self::socket::spawn_server_notify;
 #[cfg(unix)]

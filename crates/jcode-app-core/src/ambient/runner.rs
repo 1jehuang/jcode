@@ -641,6 +641,10 @@ impl AmbientRunnerHandle {
                 }
             }
 
+            // Claiming removes items from disk before delivery starts. A
+            // private daemon must not retire between these two operations.
+            let delivery =
+                crate::server::reserve_per_run_delivery(crate::runtime_activity::global()).await;
             // Load manager to check should_run and update queue info
             let (should_run, ready_direct_items, next_direct_due) = match AmbientManager::new() {
                 Ok(mut mgr) => {
@@ -678,6 +682,7 @@ impl AmbientRunnerHandle {
                 self.deliver_ready_direct_items(&provider, ready_direct_items)
                     .await;
             }
+            drop(delivery);
 
             if !should_run {
                 let sleep_secs = if ambient_allowed {

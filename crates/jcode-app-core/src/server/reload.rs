@@ -257,7 +257,7 @@ pub(super) async fn await_reload_signal(
                 if label == "managed-cloud" {
                     cmd.args(inherited_serve_flags(std::env::args()));
                 }
-                cmd.arg("serve").arg("--socket").arg(socket.as_os_str());
+                super::lifecycle::append_reexec_serve_args(&mut cmd, &socket);
                 // Auto provider detection is dominated by credential-file probes.
                 // The replacement process is the same trusted daemon with the same
                 // environment, so carry the already-resolved, non-secret status

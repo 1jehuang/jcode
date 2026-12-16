@@ -349,9 +349,8 @@ pub(super) async fn handle(
         let request_id = crate::id::new_id("packaged_upgrade");
         super::write_reload_state(&request_id, "packaged", super::ReloadPhase::Starting, None);
         let mut command = jcode_env::command(&prepared.path);
-        command
-            .args(["--no-update", "serve", "--socket"])
-            .arg(super::socket_path());
+        command.arg("--no-update");
+        super::lifecycle::append_reexec_serve_args(&mut command, &super::socket_path());
         remove_runtime_identity(&mut command);
         command
             .stdin(Stdio::null())

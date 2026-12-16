@@ -287,10 +287,16 @@ pub(crate) enum ServerLifetime {
     /// clients.
     #[default]
     Shared,
-    /// A server owned by this process: `jcode serve --temporary-server
-    /// --owner-pid <pid>` self-destructs once the owner exits, so a one-shot
-    /// run leaves no daemon behind.
-    OwnedByThisProcess,
+    /// The originating process may differ from the client doing a reconnect.
+    OwnedBy(u32),
+}
+
+impl ServerLifetime {
+    pub(super) fn on_socket(self, socket: &std::path::Path) -> Self {
+        server::per_run_server_owner(socket)
+            .map(Self::OwnedBy)
+            .unwrap_or(self)
+    }
 }
 
 pub(super) async fn spawn_server_with_executable(
@@ -344,8 +350,8 @@ pub(crate) async fn spawn_owned_server_with_announce(
         provider_choice,
         model,
         provider_profile,
-        Some(std::env::current_exe().context("Cannot locate executable for owned server")?),
-        ServerLifetime::OwnedByThisProcess,
+        None,
+        ServerLifetime::OwnedBy(std::process::id()),
         announce,
     )
     .await
@@ -393,9 +399,9 @@ pub(super) fn register_on_demand_server_spawner_for_run(
 ///
 /// Split out so the contract with `Command::Serve` is testable without
 /// starting a process.
-pub(super) fn serve_subcommand_args(lifetime: ServerLifetime, owner_pid: u32) -> Vec<String> {
+pub(super) fn serve_subcommand_args(lifetime: ServerLifetime) -> Vec<String> {
     let mut args = vec!["serve".to_string()];
-    if lifetime == ServerLifetime::OwnedByThisProcess {
+    if let ServerLifetime::OwnedBy(owner_pid) = lifetime {
         args.push("--temporary-server".to_string());
         args.push("--owner-pid".to_string());
         args.push(owner_pid.to_string());
@@ -416,6 +422,11 @@ pub(super) async fn spawn_server_with_lifetime(
         startup_profile::mark("server_ready");
         return Ok(());
     }
+
+    // Both TUI recovery paths call the default spawner, and another attached
+    // client can get here first. The socket's explicit owner wins over either
+    // caller's default, including on-demand tools from a secondary `run`.
+    let lifetime = lifetime.on_socket(&socket_path);
 
     // The reload marker describes the shared daemon's handoff. An owned server
     // has no predecessor to wait for, and waiting on a marker written by the
@@ -443,7 +454,7 @@ pub(super) async fn spawn_server_with_lifetime(
     startup_profile::mark("server_spawn_start");
     let notice = match lifetime {
         ServerLifetime::Shared => "Starting server...".to_string(),
-        ServerLifetime::OwnedByThisProcess => format!(
+        ServerLifetime::OwnedBy(_) => format!(
             "Starting a temporary server on {} for this run...",
             socket_path.display()
         ),
@@ -454,13 +465,17 @@ pub(super) async fn spawn_server_with_lifetime(
         crate::logging::info(&notice);
     }
     let client_requested_selfdev = selfdev::client_selfdev_requested();
-    let exe = executable
-        .or_else(|| {
-            build::shared_server_update_candidate(client_requested_selfdev).map(|(path, _)| path)
-        })
-        .map(Ok)
-        .unwrap_or_else(std::env::current_exe)
-        .context("Could not determine executable path for server spawn")?;
+    let exe = match lifetime {
+        ServerLifetime::OwnedBy(_) => std::env::current_exe(),
+        ServerLifetime::Shared => executable
+            .or_else(|| {
+                build::shared_server_update_candidate(client_requested_selfdev)
+                    .map(|(path, _)| path)
+            })
+            .map(Ok)
+            .unwrap_or_else(std::env::current_exe),
+    }
+    .context("Could not determine executable path for server spawn")?;
     // Inherit the in-process env overlay (`jcode_env::set_var`), e.g. the
     // serverless grant an owned server needs to reach the gateway.
     let mut cmd = jcode_env::command(&exe);
@@ -492,7 +507,7 @@ pub(super) async fn spawn_server_with_lifetime(
     if let Some(model) = model {
         cmd.arg("--model").arg(model);
     }
-    cmd.args(serve_subcommand_args(lifetime, std::process::id()));
+    cmd.args(serve_subcommand_args(lifetime));
     cmd.stdout(Stdio::null()).stderr(Stdio::piped());
 
     #[cfg(unix)]

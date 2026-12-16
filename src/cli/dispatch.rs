@@ -172,9 +172,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // turns to the gateway. `startup` already applied `--socket`, so
             // point the client at the per-run socket here.
             if args.socket.is_none() {
-                let sock = format!("/tmp/jcode-serverless-{}.sock", std::process::id());
-                server::set_socket_path(&sock);
-                args.socket = Some(sock);
+                args.socket = Some(server::use_per_run_socket());
             }
             SERVERLESS_SERVER_PENDING.store(true, std::sync::atomic::Ordering::SeqCst);
             crate::startup_profile::mark("serverless_exchange_spawned");
