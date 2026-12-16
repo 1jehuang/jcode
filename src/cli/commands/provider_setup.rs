@@ -153,7 +153,7 @@ pub(crate) fn configure_provider_profile(
     }
     let api_key_stored = api_key.is_some() && env_file.is_some();
 
-    let profile = NamedProviderConfig {
+    let mut profile = NamedProviderConfig {
         provider_type: NamedProviderType::OpenAiCompatible,
         base_url: api_base.clone(),
         api: None,
@@ -169,7 +169,8 @@ pub(crate) fn configure_provider_profile(
         },
         headers: std::collections::BTreeMap::new(),
         random_headers: std::collections::BTreeMap::new(),
-        random_headers_rotation_requests: 0,
+        random_header_files: std::collections::BTreeMap::new(),
+        random_headers_rotation_requests: None,
         user_agent: None,
         api_key_env: api_key_env.clone(),
         api_key: None,
@@ -194,7 +195,18 @@ pub(crate) fn configure_provider_profile(
     };
 
     let config_path = Config::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
-    let content = std::fs::read_to_string(&config_path).unwrap_or_default();
+    let content = match std::fs::read_to_string(&config_path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "failed to read existing config at {}",
+                    config_path.display()
+                )
+            });
+        }
+    };
     let existing = parse_config_or_default(&content).with_context(|| {
         format!(
             "failed to parse existing config at {}",
@@ -206,6 +218,13 @@ pub(crate) fn configure_provider_profile(
             "Provider profile '{}' already exists. Re-run with --overwrite to replace it.",
             name
         );
+    }
+    if options.overwrite
+        && let Some(previous) = existing.providers.get(&name)
+    {
+        profile.random_headers = previous.random_headers.clone();
+        profile.random_header_files = previous.random_header_files.clone();
+        profile.random_headers_rotation_requests = previous.random_headers_rotation_requests;
     }
 
     let mut updated = if options.overwrite {
@@ -440,6 +459,11 @@ fn append_profile_section(
     if let Some(default_model) = profile.default_model.as_deref() {
         content.push_str(&format!("default_model = {}\n", toml_quote(default_model)));
     }
+    if let Some(rotation_requests) = profile.random_headers_rotation_requests {
+        content.push_str(&format!(
+            "random_headers_rotation_requests = {rotation_requests}\n"
+        ));
+    }
     if let Some(requires_api_key) = profile.requires_api_key {
         content.push_str(&format!("requires_api_key = {requires_api_key}\n"));
     }
@@ -448,6 +472,23 @@ fn append_profile_section(
     }
     if profile.model_catalog {
         content.push_str("model_catalog = true\n");
+    }
+    if !profile.random_headers.is_empty() {
+        content.push_str(&format!("\n[providers.{name}.random_headers]\n"));
+        for (header, values) in &profile.random_headers {
+            let values = values
+                .iter()
+                .map(|value| toml_quote(value))
+                .collect::<Vec<_>>()
+                .join(", ");
+            content.push_str(&format!("{} = [{values}]\n", toml_quote(header)));
+        }
+    }
+    if !profile.random_header_files.is_empty() {
+        content.push_str(&format!("\n[providers.{name}.random_header_files]\n"));
+        for (header, path) in &profile.random_header_files {
+            content.push_str(&format!("{} = {}\n", toml_quote(header), toml_quote(path)));
+        }
     }
 
     for model in &profile.models {
@@ -548,12 +589,12 @@ fn is_named_provider_header(line: &str, name: &str) -> bool {
     let plain = format!("providers.{name}");
     let double_quoted = format!("providers.{}", toml_quote(name));
     let single_quoted = format!("providers.'{name}'");
-    inner == plain
-        || inner == format!("{plain}.models")
-        || inner == double_quoted
-        || inner == format!("{double_quoted}.models")
-        || inner == single_quoted
-        || inner == format!("{single_quoted}.models")
+    [plain, double_quoted, single_quoted].iter().any(|prefix| {
+        inner == prefix
+            || inner
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.starts_with('.'))
+    })
 }
 
 fn is_toml_header(line: &str) -> bool {
@@ -711,6 +752,50 @@ mod tests {
             .join("provider-my-api.env");
         let env_content = std::fs::read_to_string(env_file).expect("env file");
         assert!(env_content.contains("JCODE_PROVIDER_MY_API_API_KEY=secret-test-key"));
+    }
+
+    #[test]
+    fn provider_add_overwrite_preserves_random_header_settings() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let _key = EnvVarGuard::remove("JCODE_PROVIDER_MY_API_API_KEY");
+        let config_path = temp.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+            [providers.my-api]
+            type = "openai-compatible"
+            base_url = "https://old.example.com/v1"
+            auth = "none"
+            random_headers_rotation_requests = 7
+
+            [providers.my-api.random_headers]
+            x-tenant-id = ["tenant-a", "tenant-b"]
+
+            [providers.my-api.random_header_files]
+            x-coding-tool = "users.txt"
+            "#,
+        )
+        .expect("write existing profile");
+
+        let mut options = base_options();
+        options.overwrite = true;
+        options.set_default = false;
+        configure_provider_profile(options).expect("overwrite provider");
+
+        let contents = std::fs::read_to_string(config_path).expect("read updated config");
+        let updated: Config = toml::from_str(&contents).expect("parse updated config");
+        let profile = updated.providers.get("my-api").expect("updated profile");
+        assert_eq!(profile.random_headers_rotation_requests, Some(7));
+        assert_eq!(
+            profile.random_headers.get("x-tenant-id"),
+            Some(&vec!["tenant-a".to_string(), "tenant-b".to_string()])
+        );
+        assert_eq!(
+            profile.random_header_files.get("x-coding-tool"),
+            Some(&"users.txt".to_string())
+        );
     }
 
     #[test]

@@ -32,6 +32,93 @@ pub fn merged_provider_random_header_candidates(
     merged
 }
 
+fn normalized_random_header_candidates(
+    candidates: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut normalized = BTreeMap::new();
+    for (name, values) in candidates {
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let values = values
+            .iter()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            normalized.retain(|existing: &String, _| !existing.eq_ignore_ascii_case(name));
+            normalized.insert(name.to_string(), values);
+        }
+    }
+    normalized
+}
+
+fn random_header_file_candidates(
+    files: &BTreeMap<String, String>,
+    source_label: &str,
+) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+    let mut candidates = BTreeMap::new();
+    for (name, configured_path) in files {
+        let name = name.trim();
+        let configured_path = configured_path.trim();
+        if name.is_empty() || configured_path.is_empty() {
+            continue;
+        }
+
+        let configured_path = std::path::Path::new(configured_path);
+        let path = if configured_path.is_absolute() {
+            configured_path.to_path_buf()
+        } else {
+            crate::config::Config::path()
+                .and_then(|config| config.parent().map(|parent| parent.join(configured_path)))
+                .unwrap_or_else(|| configured_path.to_path_buf())
+        };
+        let contents = std::fs::read_to_string(&path).map_err(|error| {
+            anyhow::anyhow!(
+                "{source_label} random header file for '{name}' could not be read from '{}': {error}",
+                path.display()
+            )
+        })?;
+        let values = contents
+            .lines()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        if !values.is_empty() {
+            candidates.retain(|existing: &String, _| !existing.eq_ignore_ascii_case(name));
+            candidates.insert(name.to_string(), values);
+        }
+    }
+    Ok(candidates)
+}
+
+fn merge_random_header_layer(
+    merged: &mut BTreeMap<String, Vec<String>>,
+    inline: &BTreeMap<String, Vec<String>>,
+    files: &BTreeMap<String, String>,
+    source_label: &str,
+) -> anyhow::Result<()> {
+    let inline = normalized_random_header_candidates(inline);
+    let files = random_header_file_candidates(files, source_label)?;
+    for name in inline.keys() {
+        if files
+            .keys()
+            .any(|file_name| file_name.eq_ignore_ascii_case(name))
+        {
+            anyhow::bail!(
+                "{source_label} configures random header '{name}' from both random_headers and random_header_files"
+            );
+        }
+    }
+    for (name, values) in inline.into_iter().chain(files) {
+        merged.retain(|existing: &String, _| !existing.eq_ignore_ascii_case(&name));
+        merged.insert(name, values);
+    }
+    Ok(())
+}
+
 /// Validate merged random header candidates as HTTP name/value pairs,
 /// attributing errors to the given config source label.
 pub fn resolved_provider_random_header_candidates(
@@ -39,7 +126,21 @@ pub fn resolved_provider_random_header_candidates(
     profile: Option<&crate::config::NamedProviderConfig>,
     source_label: &str,
 ) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
-    let merged = merged_provider_random_header_candidates(global, profile);
+    let mut merged = BTreeMap::new();
+    merge_random_header_layer(
+        &mut merged,
+        &global.random_headers,
+        &global.random_header_files,
+        "[provider]",
+    )?;
+    if let Some(profile) = profile {
+        merge_random_header_layer(
+            &mut merged,
+            &profile.random_headers,
+            &profile.random_header_files,
+            source_label,
+        )?;
+    }
     for (name, values) in &merged {
         reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
             anyhow::anyhow!(
@@ -112,15 +213,14 @@ impl RandomHeaderRotation {
     }
 }
 
-/// Effective rotation window: the profile value when > 0, else the global one
-/// (0 = random headers disabled).
+/// Effective rotation window: a set profile value (including 0) wins; otherwise
+/// the global value applies (0 = random headers disabled).
 pub fn effective_random_headers_rotation_requests(
     global: &crate::config::ProviderConfig,
     profile: Option<&crate::config::NamedProviderConfig>,
 ) -> u64 {
     profile
-        .map(|profile| profile.random_headers_rotation_requests)
-        .filter(|value| *value > 0)
+        .and_then(|profile| profile.random_headers_rotation_requests)
         .unwrap_or(global.random_headers_rotation_requests)
 }
 

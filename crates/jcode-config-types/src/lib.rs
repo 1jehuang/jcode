@@ -700,10 +700,15 @@ pub struct NamedProviderConfig {
     /// random per outgoing request, overriding any same-named `headers` entry.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub random_headers: std::collections::BTreeMap<String, Vec<String>>,
+    /// Header names mapped to UTF-8 files with one candidate per nonblank line.
+    /// Relative paths resolve from the config directory.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub random_header_files: std::collections::BTreeMap<String, String>,
     /// Rotate the random-header identity every N requests: 0 = disabled
-    /// (default), 1 = new pick per request, N = keep the pick for N requests.
-    #[serde(default)]
-    pub random_headers_rotation_requests: u64,
+    /// when explicitly set, 1 = new pick per request, N = keep the pick for N
+    /// requests. An omitted profile value inherits the global setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_headers_rotation_requests: Option<u64>,
     /// Override the `User-Agent` header for requests to this provider.
     /// Takes precedence over the global `[provider].user_agent` value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -757,7 +762,8 @@ impl Default for NamedProviderConfig {
             auth_header: None,
             headers: std::collections::BTreeMap::new(),
             random_headers: std::collections::BTreeMap::new(),
-            random_headers_rotation_requests: 0,
+            random_header_files: std::collections::BTreeMap::new(),
+            random_headers_rotation_requests: None,
             user_agent: None,
             api_key_env: None,
             api_key: None,
@@ -1471,9 +1477,13 @@ pub struct ProviderConfig {
     /// Provider profiles' own `random_headers` take precedence per header name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub random_headers: std::collections::BTreeMap<String, Vec<String>>,
+    /// Header names mapped to UTF-8 files with one candidate per nonblank line.
+    /// Relative paths resolve from the config directory.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub random_header_files: std::collections::BTreeMap<String, String>,
     /// Rotate the random-header identity every N requests: 0 = disabled
     /// (default), 1 = new pick per request, N = keep the pick for N requests.
-    /// Provider profiles' own value wins when > 0.
+    /// A profile value wins when set; an omitted profile value inherits this.
     #[serde(default)]
     pub random_headers_rotation_requests: u64,
 }
@@ -1511,6 +1521,7 @@ impl Default for ProviderConfig {
             user_agent: None,
             headers: std::collections::BTreeMap::new(),
             random_headers: std::collections::BTreeMap::new(),
+            random_header_files: std::collections::BTreeMap::new(),
             random_headers_rotation_requests: 0,
         }
     }
