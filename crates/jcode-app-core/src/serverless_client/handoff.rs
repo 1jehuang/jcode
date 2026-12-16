@@ -1,17 +1,11 @@
 //! A completed handoff, never a transport failure, authorizes continuation.
 use super::*;
+use futures::TryStreamExt;
 use jcode_serverless::gateway::{LiveTurnProgress, TurnRequest};
 use reqwest::StatusCode;
 
 #[path = "receipt.rs"]
 mod receipt;
-
-pub(super) enum Progress {
-    Snapshot(LiveTurnProgress),
-    Connection(crate::message::ConnectionPhase, &'static str),
-    Handoff,
-}
-pub(super) type ProgressSender = tokio::sync::mpsc::UnboundedSender<Progress>;
 
 pub(super) struct NativeTurn<'a> {
     pub execution: &'a exec_worker::ExecutionWorker,
@@ -170,7 +164,7 @@ pub(super) async fn submit(
                     tokens.insert(token.clone()),
                     "hosted turn outcome unknown: repeated handoff"
                 );
-                if native.progress.send(Progress::Handoff).is_err() {
+                if native.progress.send(Progress::Handoff).await.is_err() {
                     crate::logging::debug("Handoff progress receiver closed");
                 }
                 let worker = native.execution;
@@ -329,8 +323,12 @@ impl Submission<'_> {
                 .headers()
                 .get("x-jcode-turn-result")
                 .is_some_and(|v| v == "v1");
+            let body = resp
+                .bytes_stream()
+                .map_err(io::Error::other)
+                .into_async_read();
             match read_turn_events(
-                resp,
+                body,
                 progress,
                 &mut observed,
                 self.sync_missing_route(),

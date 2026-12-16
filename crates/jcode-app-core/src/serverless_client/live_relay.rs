@@ -1,9 +1,58 @@
+use crate::message::StreamEvent;
+use jcode_serverless::gateway::LiveTurnProgress;
+use tokio::sync::mpsc;
+
+#[cfg(test)]
+#[path = "live_relay_tests.rs"]
+mod tests;
+
+pub(super) type ProgressSender = mpsc::Sender<Progress>;
+
+// Backpressure the reader rather than queueing a turn's worth of tool output
+// while the relay is busy mirroring a card or waiting on a slow consumer.
+pub(super) fn progress_channel() -> (ProgressSender, mpsc::Receiver<Progress>) {
+    mpsc::channel(8)
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ProgressOffset {
+    events: usize,
+    text: usize,
+}
+
+impl ProgressOffset {
+    // The SSE response starts at zero, even if polling already rendered a
+    // prefix. Keep its absolute positions, not the history behind them.
+    pub(super) fn delta(&mut self, frame: LiveTurnProgress, workers_changed: bool) -> Progress {
+        let start = *self;
+        self.events += frame.events.len();
+        self.text += frame.text.len();
+        Progress::Delta {
+            start,
+            frame,
+            workers_changed,
+        }
+    }
+}
+
+pub(super) enum Progress {
+    Snapshot(LiveTurnProgress),
+    Delta {
+        start: ProgressOffset,
+        frame: LiveTurnProgress,
+        workers_changed: bool,
+    },
+    Connection(crate::message::ConnectionPhase, &'static str),
+    Handoff,
+}
+
 /// Turns gateway live progress into local stream events, rendering the remote
 /// agent loop (text, reasoning, tool calls, tool results) like a local turn.
 #[derive(Default)]
 pub(super) struct LiveRelay {
     preview_shown: bool,
     workers: Option<crate::serverless_todos::WorkerSnapshot>,
+    worker_live: std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>,
     /// Text forwarded from the legacy `text` field, before any event arrived.
     legacy_text: String,
     /// Live events already handled.
@@ -18,52 +67,59 @@ pub(super) struct LiveRelay {
 }
 
 impl LiveRelay {
-    pub(super) fn progress(
-        &mut self,
-        progress: super::Progress,
-        local_session: &str,
-    ) -> Vec<crate::message::StreamEvent> {
-        use super::Progress;
-        use crate::message::StreamEvent;
-        match progress {
+    pub(super) fn progress(&mut self, progress: Progress, local_session: &str) -> Vec<StreamEvent> {
+        let (start, p, workers_changed) = match progress {
             // Status changes must not reset cumulative stream offsets.
-            Progress::Connection(phase, detail) => vec![
-                StreamEvent::ConnectionPhase { phase },
-                StreamEvent::StatusDetail {
-                    detail: detail.into(),
-                },
-            ],
+            Progress::Connection(phase, detail) => {
+                return vec![
+                    StreamEvent::ConnectionPhase { phase },
+                    StreamEvent::StatusDetail {
+                        detail: detail.into(),
+                    },
+                ];
+            }
             Progress::Handoff => {
                 // Reset offsets after all previous snapshots, but keep per-turn notices.
                 *self = Self {
                     preview_shown: self.preview_shown,
                     ..Self::default()
                 };
-                Vec::new()
+                return Vec::new();
             }
-            Progress::Snapshot(p) => {
-                let mut events = self.advance(&p, local_session);
-                if p.input_tokens.is_some() || p.output_tokens.is_some() {
-                    events.push(StreamEvent::TokenUsage {
-                        input_tokens: p.input_tokens,
-                        output_tokens: p.output_tokens,
-                        cache_read_input_tokens: None,
-                        cache_creation_input_tokens: None,
-                    });
-                }
-                events
-            }
+            // Polling and receipt recovery always return the complete prefix.
+            Progress::Snapshot(p) => (ProgressOffset::default(), p, true),
+            Progress::Delta {
+                start,
+                frame,
+                workers_changed,
+            } => (start, frame, workers_changed),
+        };
+        let (input_tokens, output_tokens) = (p.input_tokens, p.output_tokens);
+        let mut events = self.advance(start, p, workers_changed, local_session);
+        if input_tokens.is_some() || output_tokens.is_some() {
+            events.push(StreamEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            });
         }
+        events
     }
 
-    pub(super) fn advance(
+    fn advance(
         &mut self,
-        p: &jcode_serverless::gateway::LiveTurnProgress,
+        start: ProgressOffset,
+        p: LiveTurnProgress,
+        workers_changed: bool,
         local_session: &str,
-    ) -> Vec<crate::message::StreamEvent> {
-        use crate::message::StreamEvent;
+    ) -> Vec<StreamEvent> {
         use jcode_serverless::gateway::LiveTurnEvent as L;
         let mut out = Vec::new();
+        // Missing means unchanged on SSE, whereas an empty map clears it.
+        if workers_changed {
+            self.worker_live = p.worker_live;
+        }
         if p.silent_video_preview && !self.preview_shown {
             self.preview_shown = true;
             out.push(StreamEvent::StatusDetail {
@@ -72,19 +128,19 @@ impl LiveRelay {
         }
         if self.events_seen == 0 && p.events.is_empty() {
             // Older gateway: only cumulative text is available.
-            if p.text.len() > self.legacy_text.len()
-                && p.text.starts_with(self.legacy_text.as_str())
-                && p.text.is_char_boundary(self.legacy_text.len())
+            if let Some(overlap) = self.legacy_text.get(start.text..)
+                && let Some(delta) = p.text.strip_prefix(overlap)
+                && !delta.is_empty()
             {
-                let delta = p.text[self.legacy_text.len()..].to_string();
-                self.legacy_text.push_str(&delta);
-                self.push_text(delta, &mut out);
+                self.legacy_text.push_str(delta);
+                self.push_text(delta.to_string(), &mut out);
             }
             return out;
         }
-        for event in p.events.iter().skip(self.events_seen) {
+        let skip = self.events_seen.saturating_sub(start.events);
+        for event in p.events.into_iter().skip(skip) {
             self.events_seen += 1;
-            match event.clone() {
+            match event {
                 L::Retrying {
                     attempt,
                     max,
@@ -142,7 +198,7 @@ impl LiveRelay {
                 }),
                 L::Todos { payload } => {
                     self.workers =
-                        crate::serverless_todos::apply(local_session, &payload, &p.worker_live)
+                        crate::serverless_todos::apply(local_session, &payload, &self.worker_live)
                             .unwrap_or_else(|error| {
                                 crate::logging::warn(&format!(
                                     "Cannot mirror gateway todos: {error}"
@@ -162,8 +218,8 @@ impl LiveRelay {
                 }
             }
         }
-        if let Some(workers) = &mut self.workers {
-            workers.update_live(&p.worker_live);
+        if workers_changed && let Some(workers) = &mut self.workers {
+            workers.update_live(&self.worker_live);
         }
         out
     }

@@ -1,0 +1,150 @@
+use super::*;
+use crate::message::StreamEvent as S;
+use crate::serverless_client::read_turn_events;
+use futures::io::Cursor;
+use jcode_serverless::gateway::LiveTurnEvent as L;
+use serde_json::json;
+
+const END: &str = "data: {\"type\":\"end\",\"status\":\"200 OK\",\"body\":\"done\"}\n\n";
+
+#[tokio::test]
+async fn long_sse_stream_queues_only_new_payload_and_backpressures_the_reader() {
+    const N: usize = 2048;
+    const OUTPUT: usize = 64 * 1024;
+    let first = json!({"type":"progress", "events":[
+        {"kind":"tool_done", "id":"old", "output":"x".repeat(OUTPUT)},
+        {"kind":"tool_start", "id":"next", "name":"write"}
+    ]});
+    let mut wire = format!("data: {first}\n\n");
+    for n in 0..N {
+        let update = json!({"type":"progress", "text":"x", "events":[
+            {"kind":"tool_input", "id":"next", "delta":n.to_string()}
+        ]});
+        wire.push_str(&format!("data: {update}\n\n"));
+    }
+    wire.push_str(END);
+    let (tx, mut rx) = progress_channel();
+    let read = async move {
+        let mut observed = false;
+        let (_, body) =
+            read_turn_events(Cursor::new(wire), Some(&tx), &mut observed, async {}, false)
+                .await
+                .unwrap();
+        assert!(observed);
+        assert_eq!(body, "done");
+    };
+    tokio::pin!(read);
+    // The whole input is immediately readable. A stalled consumer must stop
+    // the producer at the queue bound, well before it reaches the terminal frame.
+    assert!(futures::poll!(&mut read).is_pending());
+    assert_eq!(rx.len(), rx.max_capacity());
+    assert!(rx.len() < N);
+    let drain = async {
+        let mut relay = LiveRelay::default();
+        let (mut events, mut text, mut output, mut inputs) = (0, 0, 0, 0);
+        while let Some(progress) = rx.recv().await {
+            let Progress::Delta { frame, .. } = &progress else {
+                panic!("SSE must not enqueue cumulative snapshots");
+            };
+            events += frame.events.len();
+            text += frame.text.len();
+            for event in relay.progress(progress, "test") {
+                match event {
+                    S::ToolResult { content, .. } => output += content.len(),
+                    S::ToolUseStart { id, .. } => assert_eq!(id, "next"),
+                    S::ToolInputDeltaFor { id, delta } => {
+                        assert_eq!(id, "next");
+                        assert_eq!(delta, inputs.to_string());
+                        inputs += 1;
+                    }
+                    _ => panic!("unexpected rendered event"),
+                }
+            }
+        }
+        // A large early result appears once, not once per subsequent frame.
+        assert_eq!((events, text, output, inputs), (N + 2, N, OUTPUT, N));
+    };
+    tokio::join!(read, drain);
+}
+
+#[test]
+fn poll_sse_and_receipt_overlap_emit_each_tool_fragment_once_until_handoff() {
+    let events = [
+        L::ToolStart {
+            id: "a".into(),
+            name: "write".into(),
+        },
+        L::ToolInput {
+            id: Some("a".into()),
+            delta: "{".into(),
+        },
+        L::ToolInput {
+            id: Some("a".into()),
+            delta: "\"path\":".into(),
+        },
+        L::ToolInput {
+            id: None,
+            delta: "\"x\"}".into(),
+        },
+        L::ToolExec { id: "a".into() },
+    ];
+    let frame = |range: std::ops::Range<usize>| LiveTurnProgress {
+        events: events[range].to_vec(),
+        ..Default::default()
+    };
+    let mut relay = LiveRelay::default();
+    let mut offset = ProgressOffset::default();
+    let mut render = |p| relay.progress(p, "test");
+    assert!(matches!(&render(Progress::Snapshot(frame(0..2)))[..],
+        [S::ToolUseStart { .. }, S::ToolInputDeltaFor { id, delta }] if id == "a" && delta == "{"));
+    assert!(render(offset.delta(frame(0..1), false)).is_empty());
+    assert!(matches!(&render(offset.delta(frame(1..3), false))[..],
+        [S::ToolInputDeltaFor { id, delta }] if id == "a" && delta == "\"path\":"));
+    assert!(matches!(&render(offset.delta(frame(3..4), false))[..],
+        [S::ToolInputDelta(delta)] if delta == "\"x\"}"));
+    render(Progress::Connection(
+        crate::message::ConnectionPhase::Connecting,
+        "recovering",
+    ));
+    assert!(matches!(&render(Progress::Snapshot(frame(0..5)))[..],
+        [S::ToolUseEndFor { id }] if id == "a"));
+    assert!(render(Progress::Snapshot(frame(0..5))).is_empty());
+    assert!(render(Progress::Handoff).is_empty());
+    assert!(
+        matches!(&render(ProgressOffset::default().delta(frame(0..1), false))[..],
+        [S::ToolUseStart { id, .. }] if id == "a")
+    );
+}
+
+#[tokio::test]
+async fn legacy_text_overlap_and_sparse_frame_state_survive_sse_and_receipt() {
+    let mut relay = LiveRelay::default();
+    let snapshot = |text: &str| {
+        Progress::Snapshot(LiveTurnProgress {
+            text: text.into(),
+            ..Default::default()
+        })
+    };
+    let mut out = relay.progress(snapshot("aé"), "test");
+    let wire = concat!(
+        "data: {\"type\":\"progress\",\"text\":\"a\",\"input_tokens\":42,\"worker_live\":{\"w\":{}}}\n\n",
+        "data: {\"type\":\"progress\",\"text\":\"é!\",\"output_tokens\":7}\n\n",
+        "data: {\"type\":\"progress\",\"worker_live\":{}}\n\n",
+    ).to_owned() + END;
+    let (tx, mut rx) = progress_channel();
+    let mut observed = false;
+    read_turn_events(Cursor::new(wire), Some(&tx), &mut observed, async {}, false)
+        .await
+        .unwrap();
+    for i in 0..3 {
+        out.extend(relay.progress(rx.try_recv().unwrap(), "test"));
+        assert_eq!(relay.worker_live.contains_key("w"), i < 2);
+    }
+    out.extend(relay.progress(snapshot("aé!z"), "test"));
+    assert!(matches!(&out[..], [
+        S::TextDelta(a), S::TokenUsage { input_tokens: Some(42), .. }, S::TextDelta(b),
+        S::TokenUsage { input_tokens: Some(42), output_tokens: Some(7), .. },
+        S::TokenUsage { input_tokens: Some(42), output_tokens: Some(7), .. }, S::TextDelta(c)
+    ] if a == "aé" && b == "!" && c == "z"));
+    assert_eq!(relay.final_rest("aé!z.".into()), ".");
+}

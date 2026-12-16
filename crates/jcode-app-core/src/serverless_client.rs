@@ -270,7 +270,7 @@ mod grant_cache_tests;
 
 mod exec_worker;
 mod handoff;
-use handoff::{NativeTurn, Progress, ProgressSender, TurnOutcome};
+use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
 
@@ -495,7 +495,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         context.inference_binding = binding.as_ref().map(|b| b.0.clone());
         // The gateway replies once the whole turn finishes. Stream live token
         // counters polled from the gateway meanwhile, then the final reply.
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<StreamEvent>>();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(128);
         let gateway_url = self.gateway_url.clone();
         let served_account_slot = std::sync::Arc::clone(&self.served_account);
         let interleaves = self
@@ -507,7 +507,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         tokio::spawn(async move {
             let _binding = binding;
             let interleaves_fwd = interleaves.clone();
-            let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (progress_tx, mut progress_rx) = live_relay::progress_channel();
             let forward_tx = tx.clone();
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
@@ -524,7 +524,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         {
                             fwd.confirm(content);
                         }
-                        if forward_tx.send(Ok(event)).is_err() {
+                        if forward_tx.send(Ok(event)).await.is_err() {
                             return;
                         }
                     }
@@ -559,7 +559,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                             detail:
                                 "Message received. Checking the selected account before retrying…"
                                     .into(),
-                        }));
+                        })).await;
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
@@ -571,9 +571,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                                 }
                                 reupload.context(format!("{MISSING_VAULT_ACCOUNT} Automatic account sync failed. Check /login before sending again."))
                             })?;
-                        let _ = tx.send(Ok(StreamEvent::StatusDetail {
-                            detail: "Account synced. Retrying your message once…".into(),
-                        }));
+                        let _ = tx
+                            .send(Ok(StreamEvent::StatusDetail {
+                                detail: "Account synced. Retrying your message once…".into(),
+                            }))
+                            .await;
                         send_turn_detailed(
                             &gateway_url,
                             &sid,
@@ -620,20 +622,20 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         .unwrap_or_else(|e| e.into_inner())
                         .final_rest(reply);
                     if !rest.is_empty() {
-                        let _ = tx.send(Ok(StreamEvent::TextDelta(rest)));
+                        let _ = tx.send(Ok(StreamEvent::TextDelta(rest))).await;
                     }
-                    let _ = tx.send(Ok(StreamEvent::MessageEnd {
-                        stop_reason: Some("end_turn".to_string()),
-                    }));
+                    let _ = tx
+                        .send(Ok(StreamEvent::MessageEnd {
+                            stop_reason: Some("end_turn".to_string()),
+                        }))
+                        .await;
                 }
                 Err(error) => {
-                    let _ = tx.send(Err(error));
+                    let _ = tx.send(Err(error)).await;
                 }
             }
         });
-        Ok(Box::pin(
-            tokio_stream::wrappers::UnboundedReceiverStream::new(rx),
-        ))
+        Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 
     fn set_session_id(&self, session_id: &str) {
@@ -869,7 +871,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 }
 
 mod live_relay;
-use live_relay::LiveRelay;
+use live_relay::{LiveRelay, Progress, ProgressOffset, ProgressSender};
 
 fn is_raw_ip_https(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -1413,13 +1415,12 @@ async fn send_turn_detailed(
 /// Read a streaming turn response: forward live progress, then return the
 /// terminal event's status and body, identical to a non-streaming reply.
 async fn read_turn_events(
-    resp: reqwest::Response,
+    body: impl futures::io::AsyncRead + Unpin,
     progress: Option<&ProgressSender>,
     observed: &mut bool,
     sync_vault: impl std::future::Future<Output = ()>,
     can_lookup: bool,
 ) -> Result<(reqwest::StatusCode, String)> {
-    use futures::TryStreamExt;
     use futures::io::{AsyncBufReadExt, BufReader};
 
     #[derive(serde::Deserialize)]
@@ -1450,15 +1451,12 @@ async fn read_turn_events(
 
     // One data line per gateway frame. Wait for a complete blank-line
     // delimiter (LF or CRLF) before trusting an end event or handoff token.
-    let body = resp
-        .bytes_stream()
-        .map_err(io::Error::other)
-        .into_async_read();
     let mut reader = BufReader::new(body);
     let mut buffer = String::new();
     let mut pending = None;
     let mut sync_vault = Some(sync_vault);
-    let mut live = jcode_serverless::gateway::LiveTurnProgress::default();
+    let mut offset = ProgressOffset::default();
+    let mut tokens = (None, None);
     loop {
         buffer.clear();
         // The gateway sends a heartbeat every 15s even during long tools.
@@ -1502,28 +1500,34 @@ async fn read_turn_events(
                 input_tokens,
                 output_tokens,
             }) => {
-                live.committed |= committed;
-                live.silent_video_preview |= silent_video_preview;
+                // SSE carries deltas. Never rebuild and enqueue every prefix of
+                // a long turn: only the positions and token counters carry over.
+                tokens = (input_tokens.or(tokens.0), output_tokens.or(tokens.1));
+                let mut frame = jcode_serverless::gateway::LiveTurnProgress {
+                    committed,
+                    silent_video_preview,
+                    input_tokens: tokens.0,
+                    output_tokens: tokens.1,
+                    ..Default::default()
+                };
+                let workers_changed = worker_live.is_some();
                 if let Some(workers) = worker_live {
-                    live.worker_live = workers;
+                    frame.worker_live = workers;
                 }
                 if let Some(text) = text {
-                    live.text.push_str(&text);
+                    frame.text = text;
                 }
                 // A new or malformed display event may represent work the
                 // client cannot render. It is not permission to resubmit.
                 for item in events {
                     match serde_json::from_value(item) {
-                        Ok(event) => live.events.push(event),
+                        Ok(event) => frame.events.push(event),
                         Err(_) => *observed = true,
                     }
                 }
-                live.input_tokens = input_tokens.or(live.input_tokens);
-                live.output_tokens = output_tokens.or(live.output_tokens);
-                live.seq += 1;
-                *observed = *observed || live.observed_work();
+                *observed = *observed || frame.observed_work();
                 if let Some(progress) = progress {
-                    let _ = progress.send(Progress::Snapshot(live.clone()));
+                    let _ = progress.send(offset.delta(frame, workers_changed)).await;
                 }
                 // Only the live, fully delimited SSE frame can request sync.
                 // Receipts, polled progress, end events and tool text cannot.
@@ -1753,7 +1757,7 @@ async fn poll_turn_progress(
                 misses = 0;
                 if snapshot.seq != last_seq {
                     last_seq = snapshot.seq;
-                    if progress.send(Progress::Snapshot(snapshot)).is_err() {
+                    if progress.send(Progress::Snapshot(snapshot)).await.is_err() {
                         return;
                     }
                 }
