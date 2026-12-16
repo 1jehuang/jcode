@@ -532,7 +532,8 @@ impl McpManager {
             let connect = self.connect(server, &config);
             match tokio::time::timeout(CONNECT_ON_CALL_TIMEOUT, connect).await {
                 Ok(Ok(())) => {
-                    if config.shared
+                    if config.is_enabled()
+                        && config.shared
                         && config.is_stdio()
                         && let Some(tools) = self.server_tools(server).await
                     {

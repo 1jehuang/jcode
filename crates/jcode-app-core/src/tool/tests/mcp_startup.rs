@@ -13,7 +13,12 @@ while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*) result='{"protocolVersion":"2024-11-05","capabilities":{}}' ;;
     *'"tools/list"'*) result='{"tools":[{"name":"echo","inputSchema":{"type":"object"}}]}' ;;
-    *'"tools/call"'*) result='{"content":[{"type":"text","text":"called"}]}' ;;
+    *'"tools/call"'*)
+      tag=$(printf '%s' "$line" | sed -n 's/.*"tag":"\([a-z0-9]*\)".*/\1/p')
+      if [ -z "$tag" ]; then tag=called; fi
+      echo "$tag" >> "$1.calls"
+      if [ "$tag" = hang ]; then continue; fi
+      result=$(printf '{"content":[{"type":"text","text":"%s"}]}' "$tag") ;;
     *'"shutdown"'*) break ;;
     *) continue ;;
   esac
@@ -142,4 +147,99 @@ async fn failed_mcp_discovery_cools_down_across_pools_but_allows_config_changes(
     assert_eq!(count, 1);
     assert_eq!(std::fs::read_to_string(counter).unwrap(), "bad\nstarted\n");
     pool.disconnect_all().await;
+}
+
+fn shared_fixture(home: &Path) -> McpConfig {
+    serde_json::from_value(json!({"servers": {
+        "local": {"command":"/bin/sh", "args":["-c", SERVER, "fixture", home.join("starts")]}
+    }}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn concurrent_pools_multiplex_matching_stdio_only() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let home = sandbox.root();
+    let config = shared_fixture(home);
+    let pools = [(); 3].map(|_| SharedMcpPool::new(config.clone()));
+    let starts = || {
+        std::fs::read_to_string(home.join("starts"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    for connected in futures::future::join_all(pools.iter().map(SharedMcpPool::connect_all)).await {
+        assert_eq!(connected, (1, vec![]));
+    }
+    assert_eq!(starts(), 1);
+    // Both peers start with the same request ID. Never deliver a reply to a
+    // different request, even with multiple calls in flight on each stream.
+    futures::future::join_all((0..18).map(|n| {
+        let pool = &pools[n % 3];
+        async move {
+            let tag = n.to_string();
+            let result = pool.call_tool("local", "echo", json!({"tag":tag})).await.unwrap();
+            assert!(matches!(&result.content[..], [crate::mcp::ContentBlock::Text { text }] if text == &tag));
+        }
+    })).await;
+    let mut different = config.servers["local"].clone();
+    different.env.insert("TEST_CONTEXT".into(), "other".into());
+    let isolated = SharedMcpPool::new(config.clone());
+    isolated.connect_server("local", &different).await.unwrap();
+    assert_eq!(starts(), 2, "different launch environments must not attach");
+    let mut owned = config.servers["local"].clone();
+    owned.shared = false;
+    let first = crate::mcp::McpClient::connect("local".into(), &owned)
+        .await
+        .unwrap();
+    let second = crate::mcp::McpClient::connect("local".into(), &owned)
+        .await
+        .unwrap();
+    assert_eq!(starts(), 4, "stateful clients stay independent");
+    drop((first, second));
+    isolated.disconnect_all().await;
+    for pool in pools {
+        pool.disconnect_all().await;
+    }
+}
+
+#[tokio::test]
+async fn losing_stdio_owner_fails_pending_call_without_replay_and_recovers() {
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let home = sandbox.root();
+    let config = shared_fixture(home);
+    config.save_to_file(&home.join("mcp.json")).unwrap();
+    let owner = SharedMcpPool::new(config.clone());
+    assert_eq!(owner.connect_all().await, (1, vec![]));
+    let peer = Arc::new(SharedMcpPool::new(config));
+    let manager = crate::mcp::McpManager::with_shared_pool(peer.clone(), "test".into());
+    assert_eq!(
+        manager.config().servers["local"].args,
+        owner.config().await.servers["local"].args
+    );
+    let calls = home.join("starts.calls");
+    let (pending, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            manager.call_tool("local", "echo", json!({"tag":"hang"})),
+            async {
+                while !calls.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                owner.disconnect_all().await;
+            }
+        )
+    })
+    .await
+    .expect("losing the owner must immediately close peers");
+    assert!(pending.is_err());
+    manager
+        .call_tool("local", "echo", json!({"tag":"after"}))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(calls).unwrap(), "hang\nafter\n");
+    assert_eq!(
+        std::fs::read_to_string(home.join("starts")).unwrap(),
+        "started\nstarted\n"
+    );
+    peer.disconnect_all().await;
 }
