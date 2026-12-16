@@ -5,11 +5,13 @@ use super::helpers::{
 };
 use super::*;
 use crate::tui::{
-    AgentModelTarget, InlineInteractiveState, PickerAction, PickerEntry, PickerKind, PickerOption,
+    AgentModelTarget, InlineInteractiveState, ModelPickerTarget, PickerAction, PickerEntry,
+    PickerKind, PickerOption,
 };
 
 impl App {
     pub(crate) fn open_agents_picker(&mut self) {
+        self.model_picker_target = ModelPickerTarget::Current;
         if crate::tui::app::commands_dispatch::ssh_local_action_blocked(
             self,
             "Agent model configuration",
@@ -334,6 +336,7 @@ impl App {
     }
 
     pub(crate) fn open_agent_model_picker(&mut self, target: AgentModelTarget) {
+        self.model_picker_target = ModelPickerTarget::Current;
         if crate::tui::app::commands_dispatch::ssh_local_action_blocked(
             self,
             "Agent model configuration",

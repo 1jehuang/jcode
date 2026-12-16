@@ -1202,6 +1202,12 @@ pub trait TuiState {
     /// Interactive inline UI state (picker-like flows shown above input)
     // ---- Inline ----
     fn inline_interactive_state(&self) -> Option<&InlineInteractiveState>;
+    /// Which surface Enter applies the highlighted runtime `/model` entry to
+    /// (Ctrl+T cycles it). Only meaningful while a runtime model picker is
+    /// open.
+    fn model_picker_target(&self) -> ModelPickerTarget {
+        ModelPickerTarget::Current
+    }
     /// Passive inline UI state (informational views shown above input)
     fn inline_view_state(&self) -> Option<&InlineViewState> {
         None
@@ -1793,6 +1799,52 @@ pub enum AgentModelTarget {
     Judge,
     Memory,
     Ambient,
+}
+
+/// Which surface a highlighted `/model` entry applies to on Enter. Ctrl+T
+/// cycles through the variants while a runtime model picker is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModelPickerTarget {
+    /// Switch the active session's model (today's Enter behavior).
+    #[default]
+    Current,
+    /// Persist provider.default_model (+ effort), the Ctrl+O path.
+    Default,
+    /// Persist the swarm agent model (global config or session override).
+    Swarm,
+    /// Persist the memory extraction model; OpenAI/Claude routes only.
+    Memory,
+}
+
+impl ModelPickerTarget {
+    /// Current -> Default -> Swarm -> Memory -> Current.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Current => Self::Default,
+            Self::Default => Self::Swarm,
+            Self::Swarm => Self::Memory,
+            Self::Memory => Self::Current,
+        }
+    }
+
+    /// Short uppercase label for hints and notices.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Current => "CURRENT",
+            Self::Default => "DEFAULT",
+            Self::Swarm => "SWARM",
+            Self::Memory => "MEMORY",
+        }
+    }
+
+    /// The `/agents` target this picker target writes to, if any.
+    pub fn agent_target(self) -> Option<AgentModelTarget> {
+        match self {
+            Self::Swarm => Some(AgentModelTarget::Swarm),
+            Self::Memory => Some(AgentModelTarget::Memory),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

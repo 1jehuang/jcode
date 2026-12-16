@@ -625,6 +625,12 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Ctrl+N",
         "Toggle favorite model (in /model picker)",
     ));
+    // Ctrl+T is the global queue-mode toggle outside the picker; the runtime
+    // /model picker (and its as-you-type preview) shadows it only while open.
+    lines.push(key_entry(
+        "Ctrl+T",
+        "Cycle model target: current/default/swarm/memory (in /model picker)",
+    ));
 
     lines.push(Line::from(""));
     lines.push(separator());

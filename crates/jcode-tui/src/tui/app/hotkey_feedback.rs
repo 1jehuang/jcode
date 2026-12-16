@@ -22,6 +22,7 @@ use jcode_tui_core::keybind::format_binding;
 use serde::{Deserialize, Serialize};
 
 use super::App;
+use super::inline_interactive::picker_is_runtime_model_picker;
 use crate::tui::keybind::{
     CenteredToggleKeys, EffortSwitchKeys, KeyBinding, ModelSwitchKeys, OptionalBinding, ScrollKeys,
     SpeedSwitchKeys, ToggleKeys, WorkspaceNavigationKeys,
@@ -801,6 +802,16 @@ impl App {
         // While the slash-command suggestion list is open, Ctrl+J/K etc. move
         // the selection instead of their global meanings; stay silent.
         if !self.command_suggestions().is_empty() {
+            return;
+        }
+        // Same for the runtime model picker preview: its Ctrl+O/Ctrl+N/Ctrl+T
+        // chords act on the picker (and Ctrl+T cycles the target instead of
+        // toggling queue mode), so the global description would be wrong.
+        if self
+            .inline_interactive_state
+            .as_ref()
+            .is_some_and(|picker| picker.preview && picker_is_runtime_model_picker(picker))
+        {
             return;
         }
 

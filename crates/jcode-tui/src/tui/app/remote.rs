@@ -763,6 +763,17 @@ async fn apply_terminal_event<B: Backend>(
                         }
                     }
                 }
+                if let Some((target, model, global)) = app.pending_agent_model_selection.take() {
+                    match remote.set_agent_model(target, model, global).await {
+                        Ok(id) => app.pending_agent_model_request_id = Some(id),
+                        Err(error) => {
+                            app.push_display_message(DisplayMessage::error(format!(
+                                "Failed to request agent model save: {error}"
+                            )));
+                            app.set_status_notice("Agent model save failed");
+                        }
+                    }
+                }
                 if let Some(selection) = app.pending_account_picker_action.take() {
                     if let crate::tui::AccountPickerAction::Switch { provider_id, label } =
                         selection

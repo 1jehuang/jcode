@@ -114,6 +114,39 @@ fn render_model_suggestions(
 }
 
 #[test]
+fn model_picker_hint_stays_one_row_at_narrow_widths() {
+    // UI chrome never wraps: at narrow widths the target hint must occupy a
+    // single logical row, truncated with an ellipsis instead of wrapping.
+    for (target, name) in [
+        (crate::tui::ModelPickerTarget::Current, "CURRENT"),
+        (crate::tui::ModelPickerTarget::Default, "DEFAULT"),
+        (crate::tui::ModelPickerTarget::Swarm, "SWARM"),
+        (crate::tui::ModelPickerTarget::Memory, "MEMORY"),
+    ] {
+        for width in [20u16, 40, 80] {
+            let mut state = model_picker_state();
+            state.model_picker_target = target;
+            let lines = render_inline_picker(&state, width, 12);
+            let hint_rows = lines.iter().filter(|line| line.contains("Ctrl+T")).count();
+            assert_eq!(
+                hint_rows,
+                1,
+                "target {name} at width {width} must render the hint on exactly one row:\n{}",
+                lines.join("\n")
+            );
+            let hint_row = lines
+                .iter()
+                .find(|line| line.contains("Ctrl+T"))
+                .expect("hint row with Ctrl+T");
+            assert!(
+                hint_row.chars().count() <= width as usize,
+                "target {name} hint must be truncated to the terminal width: {hint_row}"
+            );
+        }
+    }
+}
+
+#[test]
 fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
     for preview in [true, false] {
         let mut state = model_picker_state();
@@ -234,7 +267,11 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
     let picker = state.inline_interactive_state.as_mut().unwrap();
     picker.filter = "gpt".to_string();
     picker.column = 1;
-    let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(picker, 10);
+    let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(
+        picker,
+        10,
+        Default::default(),
+    );
     let text = lines
         .iter()
         .map(ToString::to_string)

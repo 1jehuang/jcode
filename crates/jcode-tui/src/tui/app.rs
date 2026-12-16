@@ -28,6 +28,7 @@ use crate::session::{Session, StoredMessage};
 use crate::skill::SkillRegistry;
 use crate::tool::selfdev::ReloadContext;
 use crate::tool::{Registry, ToolContext};
+use crate::tui::ModelPickerTarget;
 use crate::tui::terminal_events::EventStream;
 use anyhow::Result;
 use auth::PendingLogin;
@@ -964,6 +965,9 @@ pub struct App {
     messages: Vec<Message>,
     session: Session,
     agent_models_global_scope: bool,
+    /// Which surface the highlighted entry applies to on Enter in the runtime
+    /// `/model` picker; Ctrl+T cycles it. Reset to Current on every picker open.
+    model_picker_target: ModelPickerTarget,
     pending_agent_model_request_id: Option<u64>,
     display_messages: Vec<DisplayMessage>,
     display_messages_version: u64,
@@ -1707,6 +1711,10 @@ pub struct App {
     pending_startup_prompt_echo: Option<String>,
     // Pending account switch from inline picker (for remote mode async processing)
     pending_account_picker_action: Option<crate::tui::AccountPickerAction>,
+    /// Agent-model write chosen from the runtime `/model` picker's Swarm/Memory
+    /// target. Remote sessions cannot persist it client-side, and the picker
+    /// handler has no connection, so the remote event loop sends it.
+    pending_agent_model_selection: Option<(String, Option<String>, bool)>,
     /// Last sent account switch, used only as the cycle cursor until acknowledged.
     pending_account_switch_target: Option<crate::tui::AccountPickerAction>,
     // Keybindings for model switching
