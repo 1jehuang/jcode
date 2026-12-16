@@ -3440,6 +3440,16 @@ impl App {
                         return Ok(());
                     }
                     let entry = entry.clone();
+                    // Ctrl+O routes to the same default the picker's DEFAULT
+                    // target writes, so it shares the refusal: an unavailable
+                    // row or the still-loading placeholder used to save
+                    // `Loading models…` as the configured default.
+                    if let Some(rejection) =
+                        Self::model_picker_target_rejection(ModelPickerTarget::Default, &entry)
+                    {
+                        self.set_status_notice(rejection);
+                        return Ok(());
+                    }
                     self.set_selected_model_as_default(&entry);
                 }
             }
@@ -3449,14 +3459,16 @@ impl App {
                 self.toggle_selected_model_favorite();
             }
             KeyCode::Enter => {
-                let Some(ref mut picker) = self.inline_interactive_state else {
+                // Snapshot the selection and drop the picker borrow first: the
+                // target dispatch below needs `&mut self`.
+                let Some(entry) = self
+                    .inline_interactive_state
+                    .as_ref()
+                    .filter(|picker| !picker.filtered.is_empty())
+                    .and_then(|picker| picker.selected_entry().cloned())
+                else {
                     return Ok(());
                 };
-                if picker.filtered.is_empty() {
-                    return Ok(());
-                }
-                let idx = picker.filtered[picker.selected];
-                let entry = picker.entries[idx].clone();
 
                 if crate::tui::is_ssh_remote()
                     && !matches!(
@@ -3476,7 +3488,18 @@ impl App {
                     return Ok(());
                 }
 
-                if matches!(entry.action, PickerAction::Model) {
+                // A non-Current Ctrl+T target applies the highlighted model to
+                // that surface directly. This must stay ahead of the column
+                // walk: the walk only changes display state, so leaving it first
+                // made a multi-route row swallow two Enters before the third
+                // saved the model.
+                if self.apply_model_picker_target_selection() {
+                    return Ok(());
+                }
+
+                if matches!(entry.action, PickerAction::Model)
+                    && let Some(ref mut picker) = self.inline_interactive_state
+                {
                     if picker.column == 0 && entry.options.len() > 1 {
                         picker.column = 1;
                         return Ok(());
@@ -3488,12 +3511,6 @@ impl App {
                 }
 
                 let route = &entry.options[entry.selected_option];
-
-                // A non-Current Ctrl+T target applies the highlighted model to
-                // that surface instead of running the entry's default action.
-                if self.apply_model_picker_target_selection() {
-                    return Ok(());
-                }
 
                 if !route.available {
                     let detail = if route.detail.is_empty() {

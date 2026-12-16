@@ -270,3 +270,189 @@ fn enter_on_non_current_target_refuses_unavailable_route() {
         );
     });
 }
+
+/// A row with two routes, which is the shape that made the column walk swallow
+/// Enters: `column == 0` with more than one option walked to 1 first.
+fn multi_route_picker(preview: bool) -> InlineInteractiveState {
+    let mut entry = runtime_model_entry("gpt-5.5", "OpenAI", "openai-api");
+    entry.options.push(PickerOption {
+        provider: "OpenAI".to_string(),
+        api_method: "openai-oauth".to_string(),
+        available: true,
+        detail: String::new(),
+        estimated_reference_cost_micros: None,
+    });
+    runtime_model_picker(preview, vec![entry])
+}
+
+/// The still-loading placeholder the catalog shows before routes arrive. It is
+/// marked available, which is why it used to be persisted as a model id.
+fn loading_placeholder_picker() -> InlineInteractiveState {
+    runtime_model_picker(
+        false,
+        vec![runtime_model_entry("Loading models…", "OpenAI", "current")],
+    )
+}
+
+#[test]
+fn one_enter_applies_a_multi_route_model_to_each_target() {
+    with_temp_jcode_home(|| {
+        // Swarm and Memory: one Enter each, no column walk in between.
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(multi_route_picker(false));
+        app.model_picker_target = ModelPickerTarget::Swarm;
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.session
+                .effective_agent_model("swarm", None)
+                .is_some_and(|model| model.contains("gpt-5.5")),
+            "one Enter must save the swarm model, got {:?}",
+            app.session.effective_agent_model("swarm", None)
+        );
+
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(multi_route_picker(false));
+        app.model_picker_target = ModelPickerTarget::Memory;
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.session
+                .effective_agent_model("memory", None)
+                .is_some_and(|model| model.contains("gpt-5.5")),
+            "one Enter must save the memory model, got {:?}",
+            app.session.effective_agent_model("memory", None)
+        );
+
+        // Default: one Enter persists provider.default_model.
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(multi_route_picker(false));
+        app.model_picker_target = ModelPickerTarget::Default;
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            crate::config::Config::load().provider.default_model.as_deref(),
+            Some("openai-api:gpt-5.5"),
+            "one Enter must persist the default model"
+        );
+    });
+}
+
+#[test]
+fn current_target_keeps_the_column_walk() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(multi_route_picker(false));
+        app.model_picker_target = ModelPickerTarget::Current;
+
+        // Current still walks columns so the user can pick a route first.
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            app.inline_interactive_state.as_ref().map(|p| p.column),
+            Some(1),
+            "Current must still walk to the route column first"
+        );
+    });
+}
+
+#[test]
+fn loading_placeholder_is_refused_for_preview_targets_and_ctrl_o() {
+    with_temp_jcode_home(|| {
+        for target in [
+            ModelPickerTarget::Default,
+            ModelPickerTarget::Swarm,
+            ModelPickerTarget::Memory,
+        ] {
+            let mut app = create_test_app();
+            app.inline_interactive_state = Some(loading_placeholder_picker());
+            app.model_picker_target = target;
+            app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+                .unwrap();
+
+            assert!(
+                app.session.effective_agent_model("swarm", None).is_none(),
+                "target {target:?} must not save the loading placeholder as swarm"
+            );
+            assert!(
+                app.session.effective_agent_model("memory", None).is_none(),
+                "target {target:?} must not save the loading placeholder as memory"
+            );
+            assert_eq!(
+                crate::config::Config::load().provider.default_model.as_deref(),
+                None,
+                "target {target:?} must not save the loading placeholder as default"
+            );
+            assert!(
+                app.status_notice()
+                    .is_some_and(|notice| notice.contains("still loading")),
+                "target {target:?} must explain that the list is loading, got {:?}",
+                app.status_notice()
+            );
+            assert!(
+                app.inline_interactive_state.is_some(),
+                "target {target:?} must keep the picker open so a real row can be picked"
+            );
+        }
+
+        // Ctrl+O writes the same default, so it refuses the placeholder too.
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(loading_placeholder_picker());
+        app.handle_inline_interactive_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert_eq!(
+            crate::config::Config::load().provider.default_model.as_deref(),
+            None,
+            "Ctrl+O must not save the loading placeholder as the default"
+        );
+        assert!(
+            app.status_notice()
+                .is_some_and(|notice| notice.contains("still loading")),
+            "Ctrl+O must explain that the list is loading, got {:?}",
+            app.status_notice()
+        );
+    });
+}
+
+#[test]
+fn preview_typing_flow_applies_targets_without_the_column_walk() {
+    with_temp_jcode_home(|| {
+        // The real entry point: typing /model opens the preview, Ctrl+T selects
+        // the target, and one Enter applies it.
+        let mut app = create_test_app();
+        for c in "/model".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE).unwrap();
+        }
+        assert!(
+            app.inline_interactive_state
+                .as_ref()
+                .is_some_and(|picker| picker.preview),
+            "typing /model must open the preview"
+        );
+        // Current -> Default -> Swarm
+        for _ in 0..2 {
+            app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+                .unwrap();
+        }
+        assert_eq!(app.model_picker_target, ModelPickerTarget::Swarm);
+
+        // Replace the catalog-dependent rows with a settled single-route row so
+        // the assertion is about dispatch, not about catalog timing.
+        if let Some(picker) = app.inline_interactive_state.as_mut() {
+            let mut settled = multi_route_picker(true);
+            settled.filter = picker.filter.clone();
+            *picker = settled;
+        }
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+
+        let saved = app.session.effective_agent_model("swarm", None);
+        assert!(
+            saved.as_deref().is_some_and(|model| model.contains("gpt-5.5")),
+            "preview + Ctrl+T + Enter must save the swarm model, got {saved:?}"
+        );
+        assert!(
+            !saved.unwrap_or_default().contains("Loading"),
+            "the loading placeholder must never be saved"
+        );
+    });
+}
