@@ -5,14 +5,28 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     event: KeyEvent,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
-    handle_remote_key_internal(
+    let result = handle_remote_key_internal(
         app,
         event.code,
         event.modifiers,
         remote,
         input::text_input_for_key_event(&event),
     )
-    .await
+    .await;
+    if result.is_ok()
+        && let Some((target, model, global)) = app.pending_agent_model_selection.take()
+    {
+        match remote.set_agent_model(target, model, global).await {
+            Ok(id) => app.pending_agent_model_request_id = Some(id),
+            Err(error) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to request agent model save: {error}"
+                )));
+                app.set_status_notice("Agent model save failed");
+            }
+        }
+    }
+    result
 }
 
 pub(super) async fn handle_remote_key_internal(
@@ -177,8 +191,9 @@ pub(super) async fn handle_remote_key_internal(
     }
 
     // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
-    // show "you just pressed X → does Y". Placed after the overlay handlers so
-    // overlay-local keys stay silent. Unknown chords are reported at the
+    // show "you just pressed X → does Y". Reached only after the overlay and
+    // picker-preview handlers, so their local chords are already consumed and
+    // never get a global description. Unknown chords are reported at the
     // fall-through points below.
     app.observe_known_hotkey(code, modifiers, true);
 

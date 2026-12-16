@@ -43,23 +43,22 @@ impl App {
             return Ok(());
         }
 
-        // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
-        // show "you just pressed X → does Y". Placed after the modal/overlay
-        // handlers so overlay-local keys stay silent. Unknown chords are
-        // reported at the fall-through points below.
-        self.observe_known_hotkey(code, modifiers, false);
-
-        if code == KeyCode::BackTab {
-            self.cycle_model_favorite_hotkey();
-            return Ok(());
-        }
-
         // While the model picker preview is visible, route its favorite/default
         // hotkeys (Ctrl+O set default, Ctrl+N toggle favorite) to the focused
         // picker handler before the global control shortcuts can claim them. This
         // makes the hotkeys work directly in the preview list the user always
         // sees, without colliding with the readline/tmux keys (Ctrl+B/Ctrl+F).
         if self.model_picker_preview_hotkey(code, modifiers)? {
+            return Ok(());
+        }
+
+        // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
+        // show "you just pressed X → does Y". Placed after modal and preview
+        // handlers so their local keys stay silent.
+        self.observe_known_hotkey(code, modifiers, false);
+
+        if code == KeyCode::BackTab {
+            self.cycle_model_favorite_hotkey();
             return Ok(());
         }
 
