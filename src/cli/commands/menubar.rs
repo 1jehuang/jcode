@@ -496,6 +496,9 @@ mod macos {
     impl MenuHandler {
         fn new(mtm: MainThreadMarker) -> Retained<Self> {
             let this = Self::alloc(mtm).set_ivars(());
+            // SAFETY: objc2 requires the root-object `init` to be sent from
+            // unsafe code; ivars are already set, so the object is fully formed
+            // and the returned pointer is the same allocation.
             unsafe { msg_send![super(this), init] }
         }
     }
@@ -573,6 +576,8 @@ mod macos {
         // space, which is why a verbose title appears and disappears depending
         // on which app is focused.
         let menu_bar_font_size = NSFont::menuBarFontOfSize(0.0).pointSize();
+        // SAFETY: NSFontWeightRegular is a read of an immutable framework
+        // constant; there are no preconditions on the access.
         let title_font =
             NSFont::monospacedDigitSystemFontOfSize_weight(menu_bar_font_size, unsafe {
                 NSFontWeightRegular
@@ -597,6 +602,8 @@ mod macos {
         menu.addItem(&summary_item);
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
+        // SAFETY: objc2 init constructors are unsafe; the alloc'd item is
+        // initialized exactly once and all arguments are retained objects.
         let new_window_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -605,10 +612,14 @@ mod macos {
                 ns_string!("n"),
             )
         };
+        // SAFETY: setTarget is an objc2 unsafe method; the handler outlives the
+        // menu item (kept alive for the whole process lifetime).
         unsafe { new_window_item.setTarget(Some(&handler)) };
         menu.addItem(&new_window_item);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
 
+        // SAFETY: objc2 init constructors are unsafe; the alloc'd item is
+        // initialized exactly once and all arguments are retained objects.
         let quit_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 NSMenuItem::alloc(mtm),
@@ -730,6 +741,7 @@ mod macos {
 
     /// Replace the dynamic session rows between the summary header (index 0)
     /// and the fixed tail with one clickable row per running session.
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn rebuild_session_items(
         menu: &NSMenu,
         handler: &MenuHandler,
@@ -747,6 +759,8 @@ mod macos {
         }
         for presence in sessions {
             let title = format_session_menu_item_title(&presence.session_id, presence.streaming);
+            // SAFETY: objc2 init constructors are unsafe; the alloc'd item is
+            // initialized exactly once and all arguments are retained objects.
             let item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     NSMenuItem::alloc(mtm),
@@ -756,6 +770,9 @@ mod macos {
                 )
             };
             let target: &AnyObject = handler;
+            // SAFETY: setTarget and setRepresentedObject are objc2 unsafe
+            // methods; both the handler and the retained session-id string
+            // outlive the menu item, which the menu keeps alive.
             unsafe {
                 item.setTarget(Some(target));
                 item.setRepresentedObject(Some(&NSString::from_str(&presence.session_id)));
@@ -770,6 +787,7 @@ mod macos {
     }
 
     /// Schedule a repeating timer on the main run loop that re-renders the item.
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn spawn_refresh_timer<F>(refresh: F)
     where
         F: Fn() + 'static,
@@ -783,6 +801,9 @@ mod macos {
             refresh();
         });
 
+        // SAFETY: NSTimer scheduling and run-loop registration are unsafe objc2
+        // calls; the block is 'static and the timer is intentionally leaked
+        // into the run loop for the process lifetime.
         unsafe {
             let timer = NSTimer::timerWithTimeInterval_repeats_block(interval, true, &block);
             let run_loop = NSRunLoop::currentRunLoop();
