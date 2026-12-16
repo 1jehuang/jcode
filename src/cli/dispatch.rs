@@ -293,7 +293,7 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
             if temporary_server {
                 server::configure_temporary_server(owner_pid, temp_idle_timeout_secs);
-            } else {
+            } else if !server::restore_legacy_server_lifetime(&server::socket_path()) {
                 // Clients that never launch the TUI (Jcode Desktop, SDK, headless)
                 // still talk to this daemon, so start the macOS menu bar session
                 // indicator here too, not only on interactive TUI launches.

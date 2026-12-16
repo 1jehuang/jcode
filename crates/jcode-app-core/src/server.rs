@@ -453,7 +453,10 @@ use self::reload_state::{
 };
 
 pub(crate) use self::lifecycle::reserve_per_run_delivery;
-pub use self::lifecycle::{configure_temporary_server, per_run_server_owner, use_per_run_socket};
+pub use self::lifecycle::{
+    configure_temporary_server, per_run_server_owner, restore_legacy_server_lifetime,
+    use_per_run_socket,
+};
 #[cfg(unix)]
 pub use self::socket::spawn_server_notify;
 #[cfg(unix)]
@@ -2094,7 +2097,7 @@ impl Server {
         crate::logging::info(&format!("Server listening on {:?}", self.socket_path));
         crate::logging::info(&format!("Debug socket on {:?}", self.debug_socket_path));
 
-        let temporary_server_policy = lifecycle::startup_policy(&self.socket_path);
+        let temporary_server_policy = lifecycle::temporary_server_policy_from_env();
         if let Some(policy) = temporary_server_policy.as_ref() {
             crate::logging::info(&format!(
                 "Temporary server lifecycle enabled: owner_pid={:?}, idle_timeout_secs={}",

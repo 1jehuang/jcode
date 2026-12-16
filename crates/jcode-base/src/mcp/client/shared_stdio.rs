@@ -30,6 +30,7 @@ pub(super) fn remove_private_routing(
     for key in [
         "JCODE_SOCKET",
         "JCODE_READY_FD",
+        "JCODE_RELOAD_AUTH_STATUS",
         "JCODE_CLIENT_FOCUS_KNOWN_PID",
         "JCODE_CLIENT_UNFOCUSED_PID",
         "JCODE_SPAWN_COMMAND",
@@ -55,6 +56,7 @@ fn routing_is_not_inherited_but_explicit_and_tenant_settings_survive() {
     let mut env = explicit.clone();
     env.insert("JCODE_CLIENT_FOCUS_KNOWN_PID".into(), "123".into());
     env.insert("JCODE_READY_FD".into(), "75".into());
+    env.insert("JCODE_RELOAD_AUTH_STATUS".into(), "{}".into());
     env.insert("JCODE_SERVERLESS_TENANT".into(), "test-tenant".into());
     remove_private_routing(&mut env, &explicit);
     assert_eq!(env.len(), 2);

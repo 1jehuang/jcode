@@ -134,28 +134,39 @@ fn read_run_policy(socket: &Path, path: &Path) -> std::io::Result<Option<Tempora
         }))
 }
 
-/// Pre-fix binaries exec `serve --socket` without forwarding the private
-/// lifetime. Only recover on our own in-flight exec, not an unrelated manual
-/// launch that happens to reuse a filename. The sidecar's daemon PID may be
-/// older still, since a secondary client could have replaced a crashed daemon.
-pub(super) fn startup_policy(socket: &Path) -> Option<TemporaryServerPolicy> {
-    if let Some(policy) = temporary_server_policy_from_env() {
-        return Some(policy);
+/// Legacy binaries exec `serve --socket` without forwarding the private
+/// lifetime. Concurrent reloads overwrite the one runtime-wide marker, but
+/// ordinary reloads also pass a process-local startup hint. Check its presence
+/// before provider initialization consumes it. Neither hint establishes an
+/// owner: only a validated sidecar for this exact private socket can do that.
+pub fn restore_legacy_server_lifetime(socket: &Path) -> bool {
+    if temporary_server_enabled() {
+        return true;
     }
     if super::is_shared_socket(socket) {
-        return None;
+        return false;
     }
-    let marker = super::ReloadState::load()?;
-    let policy = legacy_exec_policy(socket, &metadata_path(socket), &marker)?;
+    let reloading = jcode_env::var_os("JCODE_RELOAD_AUTH_STATUS").is_some();
+    let marker = super::ReloadState::load();
+    let Some(policy) =
+        legacy_exec_policy(socket, &metadata_path(socket), reloading, marker.as_ref())
+    else {
+        return false;
+    };
     configure_temporary_server(policy.owner_pid, Some(policy.idle_timeout_secs));
-    temporary_server_policy_from_env()
+    true
 }
 
 fn legacy_exec_policy(
     socket: &Path,
     path: &Path,
-    marker: &super::ReloadState,
+    reloading: bool,
+    marker: Option<&super::ReloadState>,
 ) -> Option<TemporaryServerPolicy> {
+    if reloading {
+        return recorded_run_policy(socket, path);
+    }
+    let marker = marker?;
     if marker.pid != std::process::id() || marker.phase != super::ReloadPhase::Starting {
         return None;
     }
@@ -595,8 +606,9 @@ mod tests {
             timestamp: chrono::Utc::now().to_rfc3339(),
             detail: None,
         };
-        let legacy =
-            |state: &crate::server::ReloadState| legacy_exec_policy(&socket, file.path(), state);
+        let legacy = |state: &crate::server::ReloadState| {
+            legacy_exec_policy(&socket, file.path(), false, Some(state))
+        };
         assert_eq!(
             legacy(&marker),
             Some(TemporaryServerPolicy {
@@ -606,6 +618,19 @@ mod tests {
         );
         marker.pid = 0;
         assert_eq!(legacy(&marker), None);
+        // Another daemon won the shared marker race. The exec hint survives
+        // and the socket sidecar still identifies the original client.
+        assert_eq!(
+            legacy_exec_policy(&socket, file.path(), true, Some(&marker))
+                .unwrap()
+                .owner_pid,
+            Some(4321)
+        );
+        assert_eq!(legacy_exec_policy(&socket, file.path(), false, None), None);
+        assert_eq!(
+            legacy_exec_policy(Path::new("/tmp/custom.sock"), file.path(), true, None),
+            None
+        );
         marker.pid = std::process::id();
         marker.phase = crate::server::ReloadPhase::SocketReady;
         assert_eq!(legacy(&marker), None);
