@@ -6,7 +6,7 @@
 //! the account API key. Uploads are incremental: per-session high-water marks
 //! (message count + snapshot/journal revisions) live in `~/.jcode/mobile_sync.json`.
 //! Successful session persistence wakes a debounced incremental pass. A 20s
-//! reconciliation also catches saves made by other processes and retries.
+//! reconciliation by one daemon per home catches external saves and retries.
 //!
 //! Only user-visible text is uploaded: user/assistant text, tool calls as a
 //! one-line summary, and tool results truncated. Assistant markdown images in
@@ -152,19 +152,8 @@ fn mark_dirty(id: &str) {
     dirty.insert(id.to_owned());
 }
 
-fn state_lock() -> Result<std::fs::File> {
-    let dir = storage::jcode_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join("mobile_sync.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)?;
-    file.lock()?;
-    Ok(file)
-}
+mod locks;
+use locks::state_lock;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct MobileSyncState {
@@ -932,7 +921,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     });
     timing.outcome = "error";
     // Keep the parsed inventory shared across unchanged passes and fences.
-    let state = load_state_snapshot();
+    let mut state = load_state_snapshot();
     if !state.enabled {
         timing.outcome = "skipped_disabled";
         return Ok(SyncReport::default());
@@ -995,33 +984,38 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         if !valid_session_id(&id) {
             continue;
         }
-        // No previous upload means a new session, not an error.
+        let revision = session_revision(&path);
+        let fresh = dirty.contains(&id);
+        let unchanged = |state: &MobileSyncState| {
+            !fresh
+                && state.sessions.get(&id).is_some_and(|progress| {
+                    progress.wire_version == WIRE_VERSION && progress.revision == Some(revision)
+                })
+        };
+        if failures.deferred(&id, revision, fresh, Instant::now()) || unchanged(&state) {
+            unchanged_count += 1;
+            continue;
+        }
+        // Reuse the generation fence for changed candidates. While an earlier
+        // upload waited, a peer may have committed this session's latest save.
+        let mut upload_timing = SyncTiming::new("upload");
+        let current = load_state_snapshot();
+        if !current.enabled || current.generation != state.generation {
+            upload_timing.outcome = "skipped_disabled";
+            break;
+        }
+        state = current;
+        if unchanged(&state) {
+            upload_timing.outcome = "skipped_unchanged";
+            unchanged_count += 1;
+            continue;
+        }
         let progress = state
             .sessions
             .get(&id)
             .cloned()
             .unwrap_or_else(SessionProgress::default);
-        let revision = session_revision(&path);
-        if failures.deferred(&id, revision, dirty.contains(&id), Instant::now()) {
-            unchanged_count += 1;
-            continue;
-        }
-        if progress.wire_version == WIRE_VERSION
-            && progress.revision == Some(revision)
-            && !dirty.contains(&id)
-        {
-            unchanged_count += 1;
-            continue;
-        }
-        // Unchanged candidates cannot upload or mutate progress. Do not reload
-        // the entire state for each one. Keep uncached generation fences for
-        // changed sessions and, crucially, immediately before every request.
-        let mut upload_timing = SyncTiming::new("upload");
-        if !sync_still_enabled(state.generation) {
-            upload_timing.outcome = "skipped_disabled";
-            break;
-        }
-        let session = match Session::load_from_path(&path) {
+        let mut session = match Session::load_from_path(&path) {
             Ok(s) => s,
             Err(_) => {
                 upload_timing.outcome = "load_error";
@@ -1045,6 +1039,9 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             continue;
         }
         let (messages, fingerprint) = incremental_messages(&session, &progress);
+        // Retain only the wire payload, not the raw transcript, across HTTP waits.
+        let uploaded = session.messages.len();
+        session.messages = Vec::new();
         let todo_title = crate::todo::load_session_title(&session.id);
         let title = synced_session_title(&session, todo_title.as_deref());
         let transcript_bytes = std::fs::metadata(&path)
@@ -1098,7 +1095,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 id,
                 SessionProgress {
                     wire_version: WIRE_VERSION,
-                    uploaded: session.messages.len(),
+                    uploaded,
                     mtime_ms: mtime,
                     revision: Some(revision),
                     fingerprint: Some(fingerprint),
@@ -1174,7 +1171,6 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
     Ok(())
 }
 
-/// Background loop used by the jcode server daemon.
 /// Match `RecentSessionMetadata::display_title` precedence:
 /// custom_title -> saved save_label -> todo plan title -> generated/prompt title.
 fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -> Option<&'a str> {
@@ -1198,12 +1194,9 @@ fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -
 
 pub fn spawn_background_sync() {
     tokio::spawn(background_sync());
-    tokio::spawn(auto_enable_loop());
 }
 
-#[path = "mobile_sync/auto_enable.rs"]
 mod auto_enable;
-use auto_enable::auto_enable_loop;
 pub(crate) use auto_enable::daemon_http_client;
 pub use auto_enable::{auto_enable_if_entitled, user_opted_out};
 
