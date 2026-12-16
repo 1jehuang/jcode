@@ -372,6 +372,51 @@ fn resolved_random_header_candidates_label_errors_by_source() {
 }
 
 #[test]
+fn resolved_random_header_candidates_read_one_value_per_file_line() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("temp home");
+    let _home = EnvGuard::save(&["JCODE_HOME"]);
+    crate::env::set_var("JCODE_HOME", temp.path());
+    let config_dir = crate::config::Config::path()
+        .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+        .expect("config directory");
+    std::fs::create_dir_all(&config_dir).expect("create config directory");
+    std::fs::write(config_dir.join("users.txt"), "user-a\n\n user-b \r\n")
+        .expect("write user list");
+
+    let mut global = crate::config::ProviderConfig::default();
+    global.random_headers.insert(
+        "x-tenant-id".to_string(),
+        vec!["global-a".to_string(), "global-b".to_string()],
+    );
+    let mut profile = crate::config::NamedProviderConfig::default();
+    profile
+        .random_header_files
+        .insert("X-TENANT-ID".to_string(), "users.txt".to_string());
+    let resolved = resolved_provider_random_header_candidates(
+        &global,
+        Some(&profile),
+        "providers.llmg-coding",
+    )
+    .expect("resolve file-backed candidates");
+    assert_eq!(
+        resolved.get("X-TENANT-ID").map(|values| values.as_slice()),
+        Some(&["user-a".to_string(), "user-b".to_string()][..])
+    );
+
+    profile
+        .random_headers
+        .insert("x-tenant-id".to_string(), vec!["inline-value".to_string()]);
+    let error = resolved_provider_random_header_candidates(
+        &global,
+        Some(&profile),
+        "providers.llmg-coding",
+    )
+    .expect_err("same-layer list and file source must be rejected");
+    assert!(format!("{error:#}").contains("both random_headers and random_header_files"));
+}
+
+#[test]
 fn effective_random_header_overrides_replace_static_entries() {
     let mut static_overrides = reqwest::header::HeaderMap::new();
     static_overrides.insert(
@@ -492,10 +537,15 @@ fn effective_random_header_rotation_prefers_profile_when_set() {
         effective_random_headers_rotation_requests(&global, Some(&profile)),
         2
     );
-    profile.random_headers_rotation_requests = 5;
+    profile.random_headers_rotation_requests = Some(5);
     assert_eq!(
         effective_random_headers_rotation_requests(&global, Some(&profile)),
         5
+    );
+    profile.random_headers_rotation_requests = Some(0);
+    assert_eq!(
+        effective_random_headers_rotation_requests(&global, Some(&profile)),
+        0
     );
 }
 

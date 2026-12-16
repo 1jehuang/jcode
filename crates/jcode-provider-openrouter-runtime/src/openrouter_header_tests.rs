@@ -739,26 +739,28 @@ fn main_fork_and_rebuilt_openrouter_providers_share_rotation_window() {
     let prev_home = jcode_env::var_os("JCODE_HOME");
     jcode_base::env::set_var("JCODE_HOME", temp.path());
     jcode_base::config::Config::invalidate_cache();
+    let users_path = temp.path().join("users.txt");
+    std::fs::write(&users_path, "tenant-a\ntenant-b\n").expect("write user candidates");
 
-    let mut random_headers = std::collections::BTreeMap::new();
-    random_headers.insert(
+    let mut random_header_files = std::collections::BTreeMap::new();
+    random_header_files.insert(
         "x-tenant-id".to_string(),
-        vec!["tenant-a".to_string(), "tenant-b".to_string()],
+        users_path.to_string_lossy().into_owned(),
     );
     let profile_a = jcode_base::config::NamedProviderConfig {
         provider_type: jcode_base::config::NamedProviderType::OpenAiCompatible,
         base_url: "https://gw-a.example.test/v1".to_string(),
         auth: jcode_base::config::NamedProviderAuth::None,
-        random_headers: random_headers.clone(),
-        random_headers_rotation_requests: 2,
+        random_header_files: random_header_files.clone(),
+        random_headers_rotation_requests: Some(2),
         ..Default::default()
     };
     let profile_b = jcode_base::config::NamedProviderConfig {
         provider_type: jcode_base::config::NamedProviderType::OpenAiCompatible,
         base_url: "https://gw-b.example.test/v1".to_string(),
         auth: jcode_base::config::NamedProviderAuth::None,
-        random_headers,
-        random_headers_rotation_requests: 2,
+        random_header_files,
+        random_headers_rotation_requests: Some(2),
         ..Default::default()
     };
 

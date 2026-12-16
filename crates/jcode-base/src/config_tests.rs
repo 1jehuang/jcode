@@ -1306,10 +1306,29 @@ fn random_headers_and_rotation_parse_from_toml() {
         [provider.random_headers]
         x-gateway-user-id = ["gw-a", "gw-b"]
 
-        [providers.corp]
+        [provider.random_header_files]
+        x-file-user-id = "users.txt"
+
+        [providers.llmg-coding]
         type = "openai-compatible"
         base_url = "https://llm.corp.example/v1"
         random_headers_rotation_requests = 5
+
+        [providers.llmg-coding.random_headers]
+        x-gateway-user-id = ["gw-c", "gw-d"]
+
+        [providers.llmg-non-coding]
+        type = "openai-compatible"
+        base_url = "https://llm.corp.example/v1"
+        random_headers_rotation_requests = 2
+
+        [providers.llmg-non-coding.random_header_files]
+        x-file-user-id = "users.txt"
+
+        [providers.corp]
+        type = "openai-compatible"
+        base_url = "https://llm.corp.example/v1"
+        random_headers_rotation_requests = 0
 
         [providers.corp.random_headers]
         x-gateway-user-id = ["gw-c", "gw-d"]
@@ -1334,7 +1353,33 @@ fn random_headers_and_rotation_parse_from_toml() {
             .map(|values| values.as_slice()),
         Some(&["gw-c".to_string(), "gw-d".to_string()][..])
     );
-    assert_eq!(profile.random_headers_rotation_requests, 5);
+    assert_eq!(profile.random_headers_rotation_requests, Some(0));
+    let coding = config
+        .providers
+        .get("llmg-coding")
+        .expect("coding profile should parse");
+    assert_eq!(coding.random_headers_rotation_requests, Some(5));
+    assert_eq!(
+        coding.random_headers.get("x-gateway-user-id"),
+        Some(&vec!["gw-c".to_string(), "gw-d".to_string()])
+    );
+    let non_coding = config
+        .providers
+        .get("llmg-non-coding")
+        .expect("non-coding profile should parse");
+    assert_eq!(non_coding.random_headers_rotation_requests, Some(2));
+    assert_eq!(
+        non_coding.random_header_files.get("x-file-user-id"),
+        Some(&"users.txt".to_string())
+    );
+    let serialized = toml::to_string(&config).expect("serialize random header config");
+    let round_trip: Config = toml::from_str(&serialized).expect("round trip random header config");
+    assert_eq!(
+        round_trip.providers["llmg-non-coding"]
+            .random_header_files
+            .get("x-file-user-id"),
+        Some(&"users.txt".to_string())
+    );
 }
 
 #[test]
@@ -1344,5 +1389,32 @@ fn random_headers_default_empty_and_disabled() {
     assert_eq!(config.provider.random_headers_rotation_requests, 0);
     let profile = crate::config::NamedProviderConfig::default();
     assert!(profile.random_headers.is_empty());
-    assert_eq!(profile.random_headers_rotation_requests, 0);
+    assert!(profile.random_header_files.is_empty());
+    assert_eq!(profile.random_headers_rotation_requests, None);
+}
+
+#[test]
+fn load_for_update_rejects_malformed_config() {
+    let _lock = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("temp home");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    struct RestoreHome(Option<OsString>);
+    impl Drop for RestoreHome {
+        fn drop(&mut self) {
+            restore_env_var("JCODE_HOME", self.0.take());
+            Config::invalidate_cache();
+        }
+    }
+    let _restore = RestoreHome(previous_home);
+    crate::env::set_var("JCODE_HOME", temp.path());
+    Config::invalidate_cache();
+    let path = Config::path().expect("config path");
+    std::fs::write(&path, "[providers.llmg-coding\n").expect("write malformed config");
+
+    let error = Config::load_for_update().expect_err("malformed config must stop a TUI save");
+    assert!(error.to_string().contains("Failed to parse config file"));
+    assert_eq!(
+        std::fs::read_to_string(path).expect("read config after failed load"),
+        "[providers.llmg-coding\n"
+    );
 }
