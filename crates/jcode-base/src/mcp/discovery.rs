@@ -81,9 +81,7 @@ impl McpManager {
             meta.len() != 0
                 && meta
                     .modified()
-                    .ok()
-                    .and_then(|time| time.elapsed().ok())
-                    .is_some_and(|age| age < FAILED_PROBE_COOLDOWN)
+                    .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < FAILED_PROBE_COOLDOWN))
         }) {
             anyhow::bail!("Recent MCP discovery failed; use mcp action=connect to retry now");
         }

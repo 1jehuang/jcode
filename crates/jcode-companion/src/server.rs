@@ -441,7 +441,7 @@ pub async fn run(options: CompanionOptions) -> Result<()> {
     // A signal or accept error can win the race with the next tick.
     #[cfg(unix)]
     if let Ok(_lock) = lock_socket_dir(&options.socket)
-        && socket_identity(&options.socket).ok().flatten() == Some(binding.identity)
+        && socket_identity(&options.socket).is_ok_and(|identity| identity == Some(binding.identity))
     {
         jcode_transport::remove_socket(&options.socket);
     }
