@@ -80,8 +80,12 @@ pub fn per_run_server_owner(socket: &Path) -> Option<u32> {
     if super::is_shared_socket(socket) {
         return None;
     }
-    match recorded_run_owner(socket, &metadata_path(socket)) {
-        Ok(owner) => owner,
+    recorded_run_policy(socket, &metadata_path(socket)).and_then(|policy| policy.owner_pid)
+}
+
+fn recorded_run_policy(socket: &Path, path: &Path) -> Option<TemporaryServerPolicy> {
+    match read_run_policy(socket, path) {
+        Ok(policy) => policy,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             crate::logging::warn(&format!(
@@ -93,7 +97,7 @@ pub fn per_run_server_owner(socket: &Path) -> Option<u32> {
     }
 }
 
-fn recorded_run_owner(socket: &Path, path: &Path) -> std::io::Result<Option<u32>> {
+fn read_run_policy(socket: &Path, path: &Path) -> std::io::Result<Option<TemporaryServerPolicy>> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -123,7 +127,47 @@ fn recorded_run_owner(socket: &Path, path: &Path) -> std::io::Result<Option<u32>
     }
     Ok(meta
         .owner_pid
-        .filter(|owner| matches_run_owner(socket, *owner)))
+        .filter(|owner| matches_run_owner(socket, *owner))
+        .map(|owner| TemporaryServerPolicy {
+            owner_pid: Some(owner),
+            idle_timeout_secs: meta.idle_timeout_secs,
+        }))
+}
+
+/// Pre-fix binaries exec `serve --socket` without forwarding the private
+/// lifetime. Only recover on our own in-flight exec, not an unrelated manual
+/// launch that happens to reuse a filename. The sidecar's daemon PID may be
+/// older still, since a secondary client could have replaced a crashed daemon.
+pub(super) fn startup_policy(socket: &Path) -> Option<TemporaryServerPolicy> {
+    if let Some(policy) = temporary_server_policy_from_env() {
+        return Some(policy);
+    }
+    if super::is_shared_socket(socket) {
+        return None;
+    }
+    let marker = super::ReloadState::load()?;
+    let policy = legacy_exec_policy(socket, &metadata_path(socket), &marker)?;
+    configure_temporary_server(policy.owner_pid, Some(policy.idle_timeout_secs));
+    temporary_server_policy_from_env()
+}
+
+fn legacy_exec_policy(
+    socket: &Path,
+    path: &Path,
+    marker: &super::ReloadState,
+) -> Option<TemporaryServerPolicy> {
+    if marker.pid != std::process::id() || marker.phase != super::ReloadPhase::Starting {
+        return None;
+    }
+    let Ok(started) = marker.timestamp.parse::<chrono::DateTime<chrono::Utc>>() else {
+        return None;
+    };
+    if !(chrono::Duration::zero()..=chrono::Duration::seconds(60))
+        .contains(&(chrono::Utc::now() - started))
+    {
+        return None;
+    }
+    recorded_run_policy(socket, path)
 }
 
 /// Keep the original owner and timeout explicit across both reload and
@@ -538,9 +582,36 @@ mod tests {
         };
         let recorded = |path: &Path, meta: &TemporaryServerMetadata| {
             std::fs::write(file.path(), serde_json::to_vec(meta).unwrap()).unwrap();
-            recorded_run_owner(path, file.path()).unwrap()
+            read_run_policy(path, file.path())
+                .unwrap()
+                .and_then(|policy| policy.owner_pid)
         };
         assert_eq!(recorded(&socket, &meta), Some(4321));
+        let mut marker = crate::server::ReloadState {
+            request_id: "packaged_upgrade_test".into(),
+            hash: "packaged".into(),
+            pid: std::process::id(),
+            phase: crate::server::ReloadPhase::Starting,
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            detail: None,
+        };
+        let legacy =
+            |state: &crate::server::ReloadState| legacy_exec_policy(&socket, file.path(), state);
+        assert_eq!(
+            legacy(&marker),
+            Some(TemporaryServerPolicy {
+                owner_pid: Some(4321),
+                idle_timeout_secs: 42
+            })
+        );
+        marker.pid = 0;
+        assert_eq!(legacy(&marker), None);
+        marker.pid = std::process::id();
+        marker.phase = crate::server::ReloadPhase::SocketReady;
+        assert_eq!(legacy(&marker), None);
+        marker.phase = crate::server::ReloadPhase::Starting;
+        marker.timestamp = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+        assert_eq!(legacy(&marker), None);
         assert_eq!(recorded(Path::new(&per_run_socket(9876)), &meta), None);
         meta.scope = "shared".into();
         assert_eq!(recorded(&socket, &meta), None);

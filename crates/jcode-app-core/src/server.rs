@@ -2094,7 +2094,7 @@ impl Server {
         crate::logging::info(&format!("Server listening on {:?}", self.socket_path));
         crate::logging::info(&format!("Debug socket on {:?}", self.debug_socket_path));
 
-        let temporary_server_policy = lifecycle::temporary_server_policy_from_env();
+        let temporary_server_policy = lifecycle::startup_policy(&self.socket_path);
         if let Some(policy) = temporary_server_policy.as_ref() {
             crate::logging::info(&format!(
                 "Temporary server lifecycle enabled: owner_pid={:?}, idle_timeout_secs={}",
