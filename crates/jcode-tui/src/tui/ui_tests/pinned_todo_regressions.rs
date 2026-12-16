@@ -77,6 +77,8 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     let name = name.split_once("::").unwrap().1;
     let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
+        // A concurrent picker preview may have temporarily disabled pinning.
+        .env_remove("JCODE_PIN_TODOS")
         .env(CHILD, "1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
