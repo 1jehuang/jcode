@@ -145,6 +145,7 @@ mod platform {
         );
     }
 
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn spawn_inbox_timer(center: Retained<UNUserNotificationCenter>, authorization: Arc<AtomicU8>) {
         let ticks = AtomicU32::new(0);
         let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
@@ -250,6 +251,7 @@ mod platform {
             })
     }
 
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn submit(
         center: &UNUserNotificationCenter,
         envelope: &crate::notifications::MacosNotificationEnvelope,
