@@ -1809,6 +1809,10 @@ async fn only_the_known_open_world_tools_are_ineligible_for_openai_strict_mode()
 #[path = "tests/mcp_collision.rs"]
 mod mcp_collision;
 
+#[cfg(unix)]
+#[path = "tests/mcp_startup.rs"]
+mod mcp_startup;
+
 #[path = "tests/sdk.rs"]
 mod sdk_tests;
 
