@@ -8,7 +8,7 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     if ignore_hosted_enter_repeat(app, &event) {
         return Ok(());
     }
-    handle_key_with_origin(
+    let result = handle_key_with_origin(
         app,
         event.code,
         event.modifiers,
@@ -18,7 +18,21 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
             && event.code == KeyCode::Enter
             && event.modifiers.is_empty(),
     )
-    .await
+    .await;
+    if result.is_ok()
+        && let Some((target, model, global)) = app.pending_agent_model_selection.take()
+    {
+        match remote.set_agent_model(target, model, global).await {
+            Ok(id) => app.pending_agent_model_request_id = Some(id),
+            Err(error) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to request agent model save: {error}"
+                )));
+                app.set_status_notice("Agent model save failed");
+            }
+        }
+    }
+    result
 }
 
 pub(super) async fn handle_remote_key_internal(
@@ -194,8 +208,9 @@ async fn handle_key_with_origin(
     }
 
     // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
-    // show "you just pressed X → does Y". Placed after the overlay handlers so
-    // overlay-local keys stay silent. Unknown chords are reported at the
+    // show "you just pressed X → does Y". Reached only after the overlay and
+    // picker-preview handlers, so their local chords are already consumed and
+    // never get a global description. Unknown chords are reported at the
     // fall-through points below.
     app.observe_known_hotkey(code, modifiers, true);
 
