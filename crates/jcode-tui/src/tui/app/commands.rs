@@ -1500,6 +1500,12 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if trimmed == "/init" || trimmed.starts_with("/init ") {
+        let rest = trimmed.strip_prefix("/init").unwrap_or_default();
+        handle_init_command_local(app, rest);
+        return true;
+    }
+
     if trimmed == "/commit" {
         handle_commit_command_local(app);
         return true;
@@ -2029,6 +2035,41 @@ pub(super) fn build_commit_push_prompt() -> String {
         "After creating the commits, push them to the remote tracking branch with git push (set the upstream with git push -u if the branch has no upstream yet). If the push fails, report the error instead of force-pushing, and never force-push or rewrite already-pushed history. Finally, report the commits created and the push result.",
     );
     prompt
+}
+
+pub(super) fn build_init_prompt(focus: &str) -> String {
+    let mut prompt = String::from(
+        "Initialize agent onboarding for the repository in the current working directory by creating or updating a concise AGENTS.md at the repository root.         First inspect the repository: README and docs, existing AGENTS.md/CLAUDE.md or other agent instruction files, build/test/lint commands, workspace layout, entry points, key modules, code style, generated files, and repo-specific gotchas. Verify facts from files instead of guessing.         If AGENTS.md already exists, improve it in place and preserve accurate project knowledge; do not delete a separate CLAUDE.md, but mention it when relevant.         Write practical, compact guidance: project overview, setup/build/test/lint commands, architecture and directory map, coding conventions, workflow rules (branching, commits, generated files, deploy steps when documented), and pointers to deeper docs. Omit secrets, personal paths, and generic filler. Do not invent commands you did not verify.         Do not commit and do not modify unrelated files. When finished, write AGENTS.md and report a short summary of what you created or changed.",
+    );
+    let focus = focus.trim();
+    if !focus.is_empty() {
+        prompt.push_str(" Additional user focus: ");
+        prompt.push_str(focus);
+    }
+    prompt
+}
+
+pub(super) fn init_launch_notice(interrupted: bool) -> String {
+    if interrupted {
+        "👉 Interrupting and starting /init repository onboarding...".to_string()
+    } else {
+        "🚀 Initializing repository agent instructions (AGENTS.md)...".to_string()
+    }
+}
+
+fn handle_init_command_local(app: &mut App, rest: &str) {
+    let prompt = build_init_prompt(rest);
+    if app.is_processing {
+        super::commands_improve::interrupt_and_queue_synthetic_message(
+            app,
+            prompt,
+            "Interrupting for /init...",
+            init_launch_notice(true),
+        );
+    } else {
+        app.push_display_message(DisplayMessage::system(init_launch_notice(false)));
+        super::commands_improve::start_synthetic_user_turn(app, prompt);
+    }
 }
 
 pub(super) fn build_triage_prompt(focus: &str) -> String {

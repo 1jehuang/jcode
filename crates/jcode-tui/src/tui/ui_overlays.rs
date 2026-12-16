@@ -374,6 +374,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Attempt recovery when model cannot continue",
     ));
     lines.push(help_entry(
+        "/init",
+        "Create or update AGENTS.md for this repository",
+    ));
+    lines.push(help_entry(
         "/poke",
         "Poke model to resume with incomplete todos (on/off/status)",
     ));
