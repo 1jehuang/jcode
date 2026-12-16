@@ -113,6 +113,43 @@ fn parse_duration_after_keyword(after: &str) -> Option<Duration> {
     None
 }
 
+/// True when `reason` reports an HTTP 429 status (bounded token, not digits
+/// inside a larger number like `14290ms` or `4294967296`).
+pub(crate) fn is_http_429_failure(reason: &str) -> bool {
+    let bytes = reason.as_bytes();
+    reason.match_indices("429").any(|(idx, _)| {
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_digit();
+        let after_ok = idx + 3 == bytes.len() || !bytes[idx + 3].is_ascii_digit();
+        before_ok && after_ok
+    })
+}
+
+/// Compact non-429 provider failures while preserving HTTP 429 responses
+/// verbatim so rate-limit reasons, metadata, and headers remain visible.
+pub(crate) fn compact_provider_failure(reason: &str) -> String {
+    if is_http_429_failure(reason) {
+        return reason.trim().to_string();
+    }
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact = reason.find('{').and_then(|start| {
+        let mut values =
+            serde_json::Deserializer::from_str(&reason[start..]).into_iter::<serde_json::Value>();
+        let value = match values.next()? {
+            Ok(value) => value,
+            Err(error) => {
+                crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
+                return None;
+            }
+        };
+        let message = value
+            .pointer("/error/message")
+            .or_else(|| value.get("message"))
+            .and_then(serde_json::Value::as_str)?;
+        Some(format!("{}{}", &reason[..start], message))
+    });
+    crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
+}
+
 /// Parse rate limit reset time from error message
 /// Returns the Duration until rate limit resets, if this is a rate limit error
 pub(crate) fn parse_rate_limit_error(error: &str) -> Option<Duration> {
@@ -246,5 +283,15 @@ mod rate_limit_parse_tests {
             parse_rate_limit_error(retry_delay),
             Some(Duration::from_secs(7774))
         );
+    }
+
+    #[test]
+    fn is_http_429_failure_matches_status_code_without_substring_false_positives() {
+        use super::is_http_429_failure;
+        assert!(is_http_429_failure("status: 429 Too Many Requests"));
+        assert!(is_http_429_failure("Anthropic API error (429): rate_limit"));
+        assert!(is_http_429_failure(r#"{"code":429,"message":"limit"}"#));
+        assert!(!is_http_429_failure("connection reset at 14290ms"));
+        assert!(!is_http_429_failure("4294967296 bytes"));
     }
 }
