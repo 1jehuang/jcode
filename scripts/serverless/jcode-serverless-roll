@@ -18,7 +18,7 @@ RELEASES = Path('/opt/jcode-serverless/releases')
 PENDING = Path('/etc/jcode-serverless/roll-next')
 HOOK = '/usr/bin/touch -c /run/jcode-serverless-roll/request'
 FRONT = 8788
-GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1'}
+GUARDED_HANDOFF = {'handoff.v1', 'handoff.guarded.v1', 'handoff.delivery.v1'}
 
 
 class Refused(Exception):
@@ -170,6 +170,14 @@ def templates(old, new, port, target, revision, previous):
             'unknown switch template')
     require('[Unit]' in switch, 'switch missing unit dependencies')
     switch = switch.replace('[Unit]', f'[Unit]\nAfter={old}-switch.service', 1)
+    # After= orders process startup, not listener readiness on automatic restarts.
+    # On later rolls clone() already retargets this check to the new private port.
+    ready = ("ExecStartPre=/usr/bin/curl --disable --noproxy '*' --fail --silent --show-error "
+             '--retry-connrefused --retry 15 --retry-delay 1 --retry-max-time 30 --max-time 3 '
+             f'--output /dev/null http://127.0.0.1:{target}/health')
+    if ready not in switch.splitlines():
+        switch, count = re.subn(r'^\[Service\]$', f'[Service]\n{ready}', switch, flags=re.M)
+        require(count == 1, 'unknown switch service section')
     return [(SYSTEMD / f'{new}.service', service, 0o600),
             (LIBEXEC / f'{new}-switch', script, 0o755),
             (SYSTEMD / f'{new}-switch.service', switch, 0o644)]
@@ -257,8 +265,8 @@ def roll(previous, revision):
                 'switch did not take effect')
         probe(FRONT, token, revision, required)
         require(pid(old) == before and pid(new) == after, 'gateway restarted')
-        # A v1-only sender can strand a turn by asking an expired client to
-        # reconnect. Leave its existing sockets and executors in place.
+        # Older senders can strand a receipt on a lost stream or hand a
+        # fallback turn to themselves. Let those connections drain naturally.
         if GUARDED_HANDOFF.issubset(retained):
             draining = True
             require(drain(port, token, True), 'gateway refused handoff')
@@ -280,7 +288,8 @@ def roll(previous, revision):
         else:
             unstage(created, new)
         raise
-    print(f'New connections: {new} on {target}. Draining: {old} on {port}.')
+    mode = 'Cooperative' if draining else 'Natural'
+    print(f'New connections: {new} on {target}. {mode} drain: {old} on {port}.')
 
 
 def main():

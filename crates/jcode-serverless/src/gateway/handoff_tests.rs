@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use tokio::sync::Notify;
 
 struct Fixture {
     _root: tempfile::TempDir,
@@ -7,6 +8,7 @@ struct Fixture {
     client: reqwest::Client,
     grant: SecretString,
     store: crate::TenantStore,
+    finish_round: Arc<Notify>,
 }
 
 const SNAPSHOT: &str = "handoffs/session.json";
@@ -18,7 +20,10 @@ impl Fixture {
         let signer = TenantGrantSigner::new(SecretString::new("test-key"));
         let grant = signer.issue(&tenant, "openai", ttl);
         let store = crate::TenantStore::for_tenant(root.path(), tenant).unwrap();
-        let executor: TurnExecutor = Arc::new(|_, _, request| {
+        let finish_round = Arc::new(Notify::new());
+        let gate = finish_round.clone();
+        let executor: TurnExecutor = Arc::new(move |_, _, request| {
+            let gate = gate.clone();
             Box::pin(async move {
                 let context = request.context.unwrap();
                 let response = if let Some(state) = take_resume() {
@@ -32,6 +37,9 @@ impl Fixture {
                         context.feedback_enabled, context.retry_recoverable_rate_limits
                     )
                 } else {
+                    tokio::time::timeout(Duration::from_secs(5), gate.notified())
+                        .await
+                        .unwrap();
                     assert_eq!(requested(), yield_state(json!({"completed": 1})));
                     "finished here".into()
                 };
@@ -62,6 +70,7 @@ impl Fixture {
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
             grant,
             store,
+            finish_round,
         }
     }
 
@@ -92,6 +101,47 @@ impl Fixture {
             .unwrap()
             .error_for_status()
             .unwrap();
+    }
+
+    // The SSE headers acknowledge admission. Hold the executor at its tool
+    // boundary until the switch or the result lookup has actually happened.
+    async fn start_round(&self, request: &Value) -> reqwest::Response {
+        self.post(None, request)
+            .header(STREAM_TURN_HEADER, "1")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+    }
+
+    async fn lookup(&self, turn: &str, endpoint: &str) -> reqwest::Response {
+        self.client
+            .get(format!(
+                "http://{}/v1/sessions/session/turns/{turn}/{endpoint}",
+                self.gateway.addr()
+            ))
+            .header(GRANT_HEADER, self.grant.expose())
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn drain_during_round(&self, request: &Value) -> Value {
+        let stream = self.start_round(request).await;
+        self.drain().await;
+        assert_eq!(self.lookup("other-turn", "result").await.status(), 404);
+        assert_eq!(self.lookup("same-turn", "progress").await.status(), 200);
+        self.finish_round.notify_one();
+        let wire = stream.text().await.unwrap();
+        let end = wire
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .next_back()
+            .unwrap();
+        let event: Value = serde_json::from_str(end).unwrap();
+        assert_eq!(event["type"], "end");
+        serde_json::from_str(event["body"].as_str().unwrap()).unwrap()
     }
 }
 
@@ -141,17 +191,9 @@ async fn legacy_handoff_keeps_original_policy_and_tool_state() {
 #[tokio::test]
 async fn handoff_binds_even_fields_the_draining_gateway_did_not_decode() {
     let f = Fixture::new(600).await;
-    f.drain().await;
     let mut original = native_request();
     original["context"]["future_policy"] = json!(true);
-    let first = f
-        .post(None, &original)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let first = f.drain_during_round(&original).await;
     let receipt = first["handoff"].as_str().unwrap();
     let resume = |body: &Value| f.post(Some(receipt), body).send();
     let mut changed = original.clone();
@@ -171,17 +213,9 @@ async fn handoff_binds_even_fields_the_draining_gateway_did_not_decode() {
 #[tokio::test]
 async fn first_inference_after_handoff_cannot_become_a_fresh_vault_retry() {
     let f = Fixture::new(600).await;
-    f.drain().await;
     let mut request = native_request();
     request["prompt"] = json!("missing after handoff");
-    let first = f
-        .post(None, &request)
-        .send()
-        .await
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let first = f.drain_during_round(&request).await;
     let receipt = first["handoff"].as_str().unwrap();
     let response = f.post(Some(receipt), &request).send().await.unwrap();
     assert_eq!(response.status(), 409);
@@ -202,10 +236,39 @@ async fn first_inference_after_handoff_cannot_become_a_fresh_vault_retry() {
 #[tokio::test]
 async fn handoff_defers_when_client_grant_cannot_cover_reconnect() {
     let f = Fixture::new(60).await;
+    let result = f.drain_during_round(&native_request()).await;
+    assert_eq!(result["response"], "finished here");
+    assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn new_turn_on_draining_fallback_does_not_handoff_to_itself() {
+    let f = Fixture::new(600).await;
     f.drain().await;
+    f.finish_round.notify_one();
     let response = f.post(None, &native_request()).send().await.unwrap();
     assert_eq!(
         response.json::<Value>().await.unwrap()["response"],
+        "finished here"
+    );
+    assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn recovery_poll_before_tool_boundary_finishes_without_stranding_a_receipt() {
+    let f = Fixture::new(600).await;
+    let stream = f.start_round(&native_request()).await;
+    f.drain().await;
+    let pending = f.lookup("same-turn", "result").await;
+    assert_eq!(pending.status(), 202);
+    assert!(!pending.text().await.unwrap().contains("handoff"));
+    f.finish_round.notify_one();
+    // Wait for the original leg to finish, but rely only on the read-only GET.
+    let _ = stream.bytes().await.unwrap();
+    let result = f.lookup("same-turn", "result").await;
+    assert_eq!(result.status(), 200);
+    assert_eq!(
+        result.json::<Value>().await.unwrap()["response"],
         "finished here"
     );
     assert!(f.store.read_optional(SNAPSHOT).unwrap().is_none());

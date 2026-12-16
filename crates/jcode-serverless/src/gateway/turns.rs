@@ -71,26 +71,27 @@ pub(super) async fn handle_result(
         .unwrap_or_else(|e| e.into_inner())
         .cancellations
         .clone();
-    let (status, body) =
-        if let Some(progress) = registry.progress(ctx.tenant_id().as_key(), session_id, turn_id) {
-            ("202 Accepted", serde_json::to_vec(&progress)?)
-        } else {
-            let transcript = load_transcript(ctx, session_id)?;
-            let Some(last) = transcript
-                .turns
-                .last()
-                .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
-            else {
-                return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
-            };
-            (
-                "200 OK",
-                serde_json::to_vec(&serde_json::json!({
-                    "session_id": session_id, "turn_id": turn_id,
-                    "response": last.response, "served_account": transcript.last_served_account,
-                }))?,
-            )
+    let (status, body) = if let Some(progress) =
+        registry.result_progress(ctx.tenant_id().as_key(), session_id, turn_id)
+    {
+        ("202 Accepted", serde_json::to_vec(&progress)?)
+    } else {
+        let transcript = load_transcript(ctx, session_id)?;
+        let Some(last) = transcript
+            .turns
+            .last()
+            .filter(|_| transcript.last_turn_id.as_deref() == Some(turn_id))
+        else {
+            return respond(stream, "404 Not Found", "text/plain", b"no matching result").await;
         };
+        (
+            "200 OK",
+            serde_json::to_vec(&serde_json::json!({
+                "session_id": session_id, "turn_id": turn_id,
+                "response": last.response, "served_account": transcript.last_served_account,
+            }))?,
+        )
+    };
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -436,13 +437,20 @@ pub(super) async fn handle_live_turn(
             .unwrap_or_else(|e| e.into_inner())
             .committed = true;
     }
+    let drain = metrics
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .draining
+        .clone();
+    // Only migrate work that predates cutover. A fresh turn or resume that
+    // reached an already draining fallback could otherwise migrate to itself
+    // after every tool round, with no healthy successor to take over.
+    let can_migrate =
+        migration.enabled && !token.is_empty() && !drain.load(std::sync::atomic::Ordering::Acquire);
     let boundary = handoff::Boundary {
-        drain: metrics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .draining
-            .clone(),
-        grant_expires: (migration.enabled && !token.is_empty()).then_some(migration.grant_expires),
+        drain,
+        progress: Arc::clone(&active.progress),
+        grant_expires: can_migrate.then_some(migration.grant_expires),
         resumed: resumed.into(),
         outgoing: outgoing.clone(),
     };

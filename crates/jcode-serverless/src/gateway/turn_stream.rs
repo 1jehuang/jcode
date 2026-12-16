@@ -177,6 +177,10 @@ impl Emitter {
         }
         if stream.write_all(bytes).await.is_err() || stream.flush().await.is_err() {
             self.dead = true;
+            self.progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .delivery_lost = true;
         }
     }
 }
@@ -188,6 +192,26 @@ mod tests {
         cancellation::with_live_progress, live_worker_reporter, report_live_usage,
     };
     use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn failed_stream_write_marks_only_local_delivery_state() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _reader = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let mut emitter = Emitter::new(p.clone());
+        stream.shutdown().await.unwrap();
+        emitter.write(&mut stream, b": keepalive\n\n").await;
+        let progress = p.lock().unwrap();
+        assert!(progress.delivery_lost);
+        assert!(!progress.observed_work());
+        assert_eq!(
+            serde_json::to_value(&*progress).unwrap(),
+            serde_json::json!({"seq": 0})
+        );
+    }
 
     #[tokio::test]
     async fn worker_live_is_replaceable_and_not_replayed_as_coordinator_work() {

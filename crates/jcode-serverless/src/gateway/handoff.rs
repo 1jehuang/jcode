@@ -169,6 +169,7 @@ impl Lease {
 tokio::task_local! {static CURRENT: Boundary;}
 pub(super) struct Boundary {
     pub drain: Arc<AtomicBool>,
+    pub progress: Arc<StdMutex<LiveTurnProgress>>,
     pub grant_expires: Option<u64>,
     pub resumed: std::cell::RefCell<Option<Value>>,
     pub outgoing: Arc<StdMutex<Option<Value>>>,
@@ -181,6 +182,11 @@ impl Boundary {
             && self
                 .grant_expires
                 .is_some_and(|expires| expires >= now_unix_s().saturating_add(RECEIPT_TTL_SECS))
+            && !self
+                .progress
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .delivery_lost
     }
 
     pub async fn run<T>(self, task: impl Future<Output = T>) -> T {

@@ -383,7 +383,10 @@ provider usage across legs. Each generation meters its own session hours.
 
 This requires shared storage supporting exclusive file locks and atomic rename.
 Older clients and servers drain naturally. A model stream or tool in progress
-is not interrupted. A switched workspace, active swarm, pending wait, live
+is not interrupted. Only turns admitted before the drain can yield. If a
+fallback route sends a new turn or resume to an already draining gateway,
+that leg finishes there instead of handing itself back after each tool round.
+A switched workspace, active swarm, pending wait, live
 background task or queued interrupt defers migration. A turn also stays on its
 current generation if the client grant no longer covers the two-minute
 reconnection window, even if the gateway can still run inference. If the client
@@ -411,6 +414,13 @@ when the session and turn IDs match. A missing or superseded result, an
 expired grant, or an unsupported gateway leaves the outcome unknown. This
 lookup never resubmits the prompt or authorizes handoff.
 
+When the executing gateway sees a failed stream write or a matching result
+lookup before the tool boundary, it finishes that leg in place. Otherwise the
+one-use receipt would have to travel over the lost stream. Ordinary progress
+polls and lookups for other turns do not suppress handoff. A disconnect after
+the gateway has already yielded can still leave an unclaimed receipt until
+expiry.
+
 ## Rolling a production gateway
 
 Use `scripts/serverless/jcode-serverless-roll`, not a restart or an in-place
@@ -423,6 +433,11 @@ review these root-owned templates before first use. The tool clones them with
 a new generation ID, port and versioned release path. Keep credentials in the
 shared environment file, not inline. Only a revision `version.conf` drop-in
 is supported. Upgrade the auth proxy first if required by the release.
+
+Generated switch units require `/usr/bin/curl` with `--retry-connrefused`.
+On automatic restarts, systemd can start the switch before the gateway binds.
+The switch waits for its own private health endpoint with bounded retries,
+then runs the original generation checks before changing the route.
 
 Install once as root on the gateway, from the repository root. Replace
 `GATEWAY_GROUP` with a dedicated group of the gateway service. The gateway
@@ -469,12 +484,12 @@ process environment and never logs headers or tenant status bodies.
 
 The candidate starts with `JCODE_SERVERLESS_RECOVER_INFLIGHT=off` to prevent
 duplicate turns. Checks cover the loopback listener and PID, recovery setting,
-zero resumed turns, retained capabilities plus `handoff.v1` and
-`handoff.guarded.v1`, anonymous admin denial and authenticated revision.
+zero resumed turns, retained capabilities plus `handoff.v1`, `handoff.guarded.v1`
+and `handoff.delivery.v1`, anonymous admin denial and authenticated revision.
 Only **new TCP connections** switch. Install the updated roll tool before the
 first guarded upgrade. After verifying the active redirect, the tool sends an
 authenticated empty `POST /v1/admin/drain` only if the old gateway also
-advertises both capabilities. Older gateways finish their existing turns in
+advertises all three capabilities. Older gateways finish their existing turns in
 place. The tool rechecks the route and never restarts the old gateway. Install the
 updated retirement script alongside it so the retirement timer shares the
 cutover lock and skips a rollout in progress.

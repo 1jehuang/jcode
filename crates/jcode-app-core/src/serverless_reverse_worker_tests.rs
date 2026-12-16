@@ -2,8 +2,10 @@ use super::*;
 
 /// Mock provider that on turn 1 invokes `write` to create `marker.txt`,
 /// and on turn 2 echoes the tool result back as the assistant's reply.
+#[derive(Default)]
 struct WriteToolProvider {
     calls: AtomicUsize,
+    first_tool: Option<Arc<tokio::sync::Barrier>>,
 }
 
 #[async_trait]
@@ -17,6 +19,10 @@ impl Provider for WriteToolProvider {
     ) -> Result<EventStream> {
         let step = self.calls.fetch_add(1, Ordering::SeqCst);
         let events: Vec<Result<StreamEvent>> = if step == 0 {
+            if let Some(gate) = &self.first_tool {
+                gate.wait().await; // The turn has been admitted.
+                gate.wait().await; // The old gateway is draining.
+            }
             vec![
                 Ok(StreamEvent::ToolUseStart {
                     id: "call_write_1".to_string(),
@@ -53,6 +59,7 @@ impl Provider for WriteToolProvider {
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self {
             calls: AtomicUsize::new(self.calls.load(Ordering::SeqCst)),
+            first_tool: self.first_tool.clone(),
         })
     }
 }
@@ -65,11 +72,8 @@ async fn gateway_turn_routes_agent_tools_over_reverse_connected_worker() {
     let tenant = TenantId::remote("tenant-local").unwrap();
     let grant = signer.issue(&tenant, "anthropic", 60);
 
-    let provider_factory: ProviderFactory = Arc::new(|_ctx, _provider| {
-        Ok(Arc::new(WriteToolProvider {
-            calls: AtomicUsize::new(0),
-        }))
-    });
+    let provider_factory: ProviderFactory =
+        Arc::new(|_ctx, _provider| Ok(Arc::new(WriteToolProvider::default())));
 
     let gw = start_agent_gateway(
         "127.0.0.1:0".parse().unwrap(),
@@ -169,9 +173,7 @@ async fn foreground_worker_eof_after_dispatch_is_a_terminal_session_conflict() -
     let tenant = TenantId::remote("foreground-test")?;
     let signer = TenantGrantSigner::new(SecretString::new("foreground-test-key"));
     let grant = signer.issue(&tenant, "anthropic", 60);
-    let provider = Arc::new(WriteToolProvider {
-        calls: AtomicUsize::new(0),
-    });
+    let provider = Arc::new(WriteToolProvider::default());
     let model = provider.clone();
     let gateway = start_agent_gateway(
         "127.0.0.1:0".parse()?,
@@ -398,9 +400,7 @@ async fn multi_tenant_concurrent_reverse_workers_and_turns_are_strictly_isolated
 
 #[tokio::test]
 async fn serverless_gateway_never_exposes_selfdev_tools() {
-    let provider: Arc<dyn Provider> = Arc::new(WriteToolProvider {
-        calls: AtomicUsize::new(0),
-    });
+    let provider: Arc<dyn Provider> = Arc::new(WriteToolProvider::default());
     let registry = serverless_registry(provider).await;
     let names = registry.tool_names().await;
     for blocked in SERVERLESS_BLOCKED_TOOLS {
@@ -423,8 +423,10 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
     let signer = || TenantGrantSigner::new(SecretString::new("roll-test-key"));
     let grant = signer().issue(&tenant, "anthropic", 600);
     let other = signer().issue(&TenantId::remote("other-tenant")?, "anthropic", 60);
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
     let provider = Arc::new(WriteToolProvider {
-        calls: AtomicUsize::new(0),
+        first_tool: Some(gate.clone()),
+        ..Default::default()
     });
     let shared = provider.clone();
     let factory: ProviderFactory = Arc::new(move |_, _| Ok(shared.clone()));
@@ -449,15 +451,6 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
     let client = reqwest::Client::builder().no_proxy().build()?;
     let drain = format!("http://{}/v1/admin/drain", old.addr());
     assert_eq!(client.post(&drain).send().await?.status(), 403);
-    assert_eq!(
-        client
-            .post(&drain)
-            .header(ADMIN_TOKEN_HEADER, "roll-admin")
-            .send()
-            .await?
-            .status(),
-        200
-    );
     let env = uuid::Uuid::new_v4();
     let scoped = scoped_session_id(&tenant, "handoff");
     let attach = |addr: std::net::SocketAddr| {
@@ -494,9 +487,22 @@ async fn rolling_handoff_continues_after_write_exactly_once() -> Result<()> {
             .header("x-jcode-handoff", "v1")
             .json(&body)
     };
-    let first = post(old.addr(), "turn", grant.expose(), "logical-turn")
-        .send()
-        .await?;
+    let first = post(old.addr(), "turn", grant.expose(), "logical-turn").send();
+    let switch = async {
+        gate.wait().await;
+        client
+            .post(&drain)
+            .header(ADMIN_TOKEN_HEADER, "roll-admin")
+            .send()
+            .await?
+            .error_for_status()?;
+        gate.wait().await;
+        Ok::<_, reqwest::Error>(())
+    };
+    let (first, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::try_join!(first, switch)
+    })
+    .await??;
     let first: Value = serde_json::from_str(&first.text().await?)?;
     let token = first["handoff"]
         .as_str()

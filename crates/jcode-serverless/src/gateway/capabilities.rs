@@ -31,6 +31,7 @@ pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
     "handoff.v1",
     "handoff.guarded.v1",
+    "handoff.delivery.v1",
     CAP_TURN_CONTEXT_V1,
     CAP_VIDEO_INPUT_V1,
     CAP_JARVIS_V1,

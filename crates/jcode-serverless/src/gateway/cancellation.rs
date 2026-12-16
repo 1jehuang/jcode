@@ -58,6 +58,10 @@ pub struct LiveTurnProgress {
     /// authorize a credential exchange, even after a stream disconnect.
     #[serde(skip)]
     pub vault_sync_requested: bool,
+    /// The original response can no longer deliver a one-use handoff receipt.
+    /// This is per-leg transport state, not work or client-visible progress.
+    #[serde(skip)]
+    pub delivery_lost: bool,
     /// A durable worker assignment or an admitted handoff can predate any
     /// model output on the current SSE connection.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -421,6 +425,7 @@ impl TurnCancellations {
             inbox: Vec::new(),
             recovery_events: p.recovery_events,
             vault_sync_requested: false,
+            delivery_lost: false,
             committed: p.committed,
         })
     }
@@ -431,12 +436,36 @@ impl TurnCancellations {
         session: &str,
         token: &str,
     ) -> Option<LiveTurnProgress> {
+        let progress = self.live_progress(tenant, session, token)?;
+        Some(progress.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    /// Unlike ordinary /progress polling, /result replaces the original
+    /// response stream. The GET can observe a final answer but never a receipt.
+    pub(super) fn result_progress(
+        &self,
+        tenant: &str,
+        session: &str,
+        token: &str,
+    ) -> Option<LiveTurnProgress> {
+        let progress = self.live_progress(tenant, session, token)?;
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        p.delivery_lost = true;
+        Some(p.clone())
+    }
+
+    fn live_progress(
+        &self,
+        tenant: &str,
+        session: &str,
+        token: &str,
+    ) -> Option<Arc<StdMutex<LiveTurnProgress>>> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let key = crate::isolation::turn_key(tenant, session, token);
         state
             .active
             .get(&key)
-            .map(|(_, progress)| progress.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .map(|(_, progress)| Arc::clone(progress))
     }
 
     pub(super) fn cancel(&self, tenant: &str, session: &str, token: &str) -> Result<()> {
