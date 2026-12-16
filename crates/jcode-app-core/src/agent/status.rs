@@ -37,6 +37,11 @@ impl Agent {
         self.session.messages.len()
     }
 
+    /// Native tool callbacks run so far. These leave no transcript entry.
+    pub fn native_tool_calls(&self) -> u64 {
+        self.native_tool_calls
+    }
+
     /// Number of model-visible conversation messages (excludes the immutable
     /// session-context header and internal system reminders).
     pub fn visible_conversation_message_count(&self) -> usize {

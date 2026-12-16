@@ -136,6 +136,10 @@ pub struct Agent {
     tool_result_ids: HashSet<String>,
     /// Number of stored session messages already indexed for missing tool-output repair.
     tool_output_scan_index: usize,
+    /// Native tool callbacks executed for this agent. The provider keeps those
+    /// calls and results inside its own loop, so the transcript never shows
+    /// them. Turn-end continuation reads this to recognize real work.
+    native_tool_calls: u64,
     /// Soft interrupt queue: messages to inject at next safe point without cancelling
     /// Uses std::sync::Mutex so it can be accessed without async, even while agent is processing
     soft_interrupt_queue: SoftInterruptQueue,
@@ -325,6 +329,7 @@ impl Agent {
             tool_call_ids: HashSet::new(),
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
+            native_tool_calls: 0,
             soft_interrupt_queue: Arc::new(std::sync::Mutex::new(Vec::new())),
             background_tool_signal: InterruptSignal::new(),
             graceful_shutdown: InterruptSignal::new(),

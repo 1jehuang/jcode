@@ -35,7 +35,7 @@ The host's configuration supplies the initial default. Per-session `/poke on` an
 
 Standalone `jcode run` creates an in-process Agent rather than submitting its turns to the daemon. It retains its local continuation loop. A daemon started for its swarm tools does not own that Agent.
 
-With auto-poke enabled, actionable unfinished todos keep triggering continuations even if the list stays unchanged. There is no automatic retry limit. Use `/poke off` to stop.
+With auto-poke enabled, actionable unfinished todos keep triggering continuations even if the list stays unchanged. There is no limit on turns that do work. When the agent answers two pokes in a row without a tool call or a todo change, it is waiting for the user (a plan awaiting approval, a question it needs answered), so the daemon stops poking for that request and says so. The next message, or a server wake such as a finished background task, starts a fresh count. Use `/poke off` to stop entirely.
 
 Four conditions exempt unfinished work from automatic continuation: a todo `waiting_on` background tasks that are still running, a todo assigned to a worker with an active turn, a todo marked `requires_user_auth` (**✋ Needs your login**) until the user completes a login or other authentication the agent has no access to, and every todo of a goal whose `cannot_complete` reason is set. None of them marks work completed, and independent actionable todos still continue normally. There is no item-level "blocked" state and no timed blocker review. See "Pausing a todo" in `docs/HARNESS.md`.
 

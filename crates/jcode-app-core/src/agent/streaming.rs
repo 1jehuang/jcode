@@ -133,6 +133,7 @@ impl Agent {
                 execution_mode: ToolExecutionMode::AgentTurn,
             };
             crate::telemetry::record_tool_call();
+            self.native_tool_calls = self.native_tool_calls.saturating_add(1);
             let output = tokio::select! {
                 biased;
                 _ = self.graceful_shutdown.notified() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool cancelled"),
