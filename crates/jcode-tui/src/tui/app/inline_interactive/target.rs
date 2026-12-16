@@ -27,9 +27,54 @@ impl App {
         picker_is_runtime_model_picker(picker) && !picker.filtered.is_empty()
     }
 
+    /// Why `entry` cannot be written to `target`, or None when it can.
+    ///
+    /// Shared by the picker's Enter dispatch and by Ctrl+O so both refuse the
+    /// same rows for the same stated reason. The loading placeholder is refused
+    /// here because the catalog has not answered yet: saving it wrote
+    /// `Loading models…` into the config as if it were a model id.
+    pub(super) fn model_picker_target_rejection(
+        target: ModelPickerTarget,
+        entry: &PickerEntry,
+    ) -> Option<String> {
+        let route = entry.options.get(entry.selected_option);
+        if route.is_some_and(|route| {
+            super::placeholder_routes::is_placeholder_route_method(&route.api_method)
+        }) {
+            return Some(format!(
+                "{} - the model list is still loading · pick again once it settles",
+                entry.name
+            ));
+        }
+        // Picking a model the user cannot authenticate would save a default the
+        // next turn cannot run, so refuse it here the same way the Current path
+        // refuses unavailable routes. Current keeps its own login offer.
+        if !route.is_some_and(|route| route.available) {
+            let detail = route
+                .map(|route| route.detail.trim())
+                .filter(|detail| !detail.is_empty())
+                .unwrap_or("not available");
+            return Some(format!("{} - {}", entry.name, detail));
+        }
+        // Memory extraction only works on OpenAI/Claude routes, the same
+        // predicate `open_agent_model_picker` retains rows with. Refuse the row
+        // instead of saving a model the extractor cannot use.
+        if target == ModelPickerTarget::Memory && !memory_target_supports_entry(entry) {
+            return Some(
+                "Memory extraction needs an OpenAI or Claude model · pick another row".to_string(),
+            );
+        }
+        None
+    }
+
     /// Apply the highlighted picker entry to `self.model_picker_target` when
     /// it is not Current. Returns true when the key press was consumed, so the
     /// caller skips the default `match entry.action` fallthrough.
+    ///
+    /// This runs before the Current path's column walk on purpose. The walk only
+    /// changes display state, and it returned early, so picking a multi-route
+    /// model for the default, swarm, or memory target used to need three Enters
+    /// while one Enter did nothing visible.
     pub(super) fn apply_model_picker_target_selection(&mut self) -> bool {
         if self.model_picker_target == ModelPickerTarget::Current {
             return false;
@@ -50,21 +95,10 @@ impl App {
         let Some(entry) = entry else {
             return false;
         };
-        // Picking a model the user cannot authenticate would save a default the
-        // next turn cannot use, so refuse it here the same way the Current path
-        // refuses unavailable routes. Current keeps its own login offer.
-        if !entry
-            .options
-            .get(entry.selected_option)
-            .is_some_and(|route| route.available)
+        if let Some(rejection) =
+            Self::model_picker_target_rejection(self.model_picker_target, &entry)
         {
-            let detail = entry
-                .options
-                .get(entry.selected_option)
-                .map(|route| route.detail.trim())
-                .filter(|detail| !detail.is_empty())
-                .unwrap_or("not available");
-            self.set_status_notice(format!("{} - {}", entry.name, detail));
+            self.set_status_notice(rejection);
             return true;
         }
         match self.model_picker_target {
@@ -85,16 +119,6 @@ impl App {
                 true
             }
             ModelPickerTarget::Memory => {
-                // Memory extraction only works on OpenAI/Claude routes, the same
-                // predicate `open_agent_model_picker` retains rows with. Keep
-                // the picker open and explain instead of saving a model the
-                // extractor cannot use.
-                if !memory_target_supports_entry(&entry) {
-                    self.set_status_notice(
-                        "Memory extraction needs an OpenAI or Claude model · pick another row",
-                    );
-                    return true;
-                }
                 if self.is_remote {
                     self.stage_remote_agent_target(AgentModelTarget::Memory, &entry);
                 } else {
