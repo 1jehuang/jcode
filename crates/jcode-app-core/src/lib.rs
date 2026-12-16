@@ -45,6 +45,7 @@ pub mod notifications;
 pub mod overnight;
 pub mod perf;
 pub mod replay;
+pub mod repo_map;
 pub mod restart_snapshot;
 pub mod running_tool_registry;
 pub mod screen_context;
