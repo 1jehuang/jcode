@@ -129,6 +129,18 @@ struct Progress {
 }
 
 impl Progress {
+    fn with_totals(self, totals: Option<(usize, usize)>) -> (Self, bool) {
+        if let Some((done, total)) = totals
+            && total > self.total
+            && done >= self.done
+            && done <= total
+            && total - done >= self.total - self.done
+        {
+            return (Self { done, total }, true);
+        }
+        (self, false)
+    }
+
     fn count<'a>(items: impl Iterator<Item = &'a Task<'a>>) -> Self {
         let mut progress = Self::default();
         for item in items {
@@ -293,7 +305,7 @@ impl PinnedTodo<'_> {
             .min_w_0()
             .overflow_hidden()
             .gap(px(3.));
-        if phases.len() > 8 {
+        if phases.len() <= 1 || phases.len() > 8 {
             rail.child(segment(progress))
         } else {
             rail.children(
@@ -381,8 +393,26 @@ impl PinnedTodo<'_> {
     /// Returns plain content so each host can attach its own hit target, frame,
     /// height budget and scroll id. Swipe previews can remain entirely inert.
     pub fn render(&self, decorations: &impl Decorations) -> Div {
-        let phases = phases(self.tasks);
-        let progress = Progress::count(self.tasks.iter());
+        self.render_with_progress(decorations, None)
+    }
+
+    /// `totals` is the whole plan's (completed, non-cancelled) count when
+    /// the host received only a window of real tasks. Never infer phase totals
+    /// from a window, even if its phase numbers happen to look sequential.
+    pub fn render_with_progress(
+        &self,
+        decorations: &impl Decorations,
+        totals: Option<(usize, usize)>,
+    ) -> Div {
+        let (progress, windowed) = Progress::count(self.tasks.iter()).with_totals(totals);
+        // Full SDK lists may have thousands of lanes. Collapsed cards only
+        // need the first open phase, the overall rail and a single focus row.
+        let large = self.tasks.len() > 200;
+        let phases = if !self.expanded && (large || windowed) {
+            Vec::new()
+        } else {
+            phases(self.tasks)
+        };
         let current = phases
             .iter()
             .position(|p| p.indices().any(|i| !self.tasks[i].finished()));
@@ -395,7 +425,14 @@ impl PinnedTodo<'_> {
                 self.meta()
             }
         };
-        let phase_number = current.and_then(|n| phases[n].number);
+        let phase_number = if large || windowed {
+            self.tasks
+                .iter()
+                .find(|t| !t.finished())
+                .and_then(|t| t.phase)
+        } else {
+            current.and_then(|n| phases[n].number)
+        };
         let header = div()
             .debug_selector(|| "pinned-todo-progress".into())
             .w_full()
@@ -408,7 +445,7 @@ impl PinnedTodo<'_> {
                     .iter()
                     .enumerate()
                     .all(|(i, p)| p.number == Some(i as u32 + 1));
-                let label = if sequential && phases.len() > 1 {
+                let label = if !windowed && !large && sequential && phases.len() > 1 {
                     format!("Phase {number}/{}", phases.len())
                 } else {
                     format!("Phase {number}")
@@ -421,7 +458,7 @@ impl PinnedTodo<'_> {
                         .child(label),
                 )
             })
-            .child(self.rail(&phases, &progress))
+            .child(self.rail(if windowed || large { &[] } else { &phases }, &progress))
             .child(
                 self.label(
                     12.,
@@ -432,9 +469,12 @@ impl PinnedTodo<'_> {
                     },
                 )
                 .debug_selector(|| "pinned-todo-count".into())
-                .min_w_0()
-                .truncate()
-                .child(progress.label()),
+                .flex_none()
+                .child(if (windowed || large) && progress.total > 0 {
+                    format!("{}/{}", progress.done, progress.total)
+                } else {
+                    progress.label()
+                }),
             )
             .child(
                 self.label(12., self.meta())
@@ -458,12 +498,23 @@ impl PinnedTodo<'_> {
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(6.));
+            .gap(px(6.))
+            .when(windowed, |d| {
+                let kind = if progress.done == progress.total {
+                    "Completed"
+                } else {
+                    "Active"
+                };
+                d.child(
+                    self.label(11., self.meta())
+                        .debug_selector(|| "pinned-todo-window".into())
+                        .child(format!("{kind} window · {} items shown", self.tasks.len())),
+                )
+            });
         let mut group = 0;
         for (n, phase) in phases.iter().enumerate() {
             if let Some(number) = phase.number {
                 let color = phase_color(n);
-                let progress = Progress::count(phase.indices().map(|i| &self.tasks[i]));
                 body = body.child(
                     div()
                         .debug_selector(|| format!("pinned-todo-phase-{number}"))
@@ -477,7 +528,10 @@ impl PinnedTodo<'_> {
                                 .font_weight(FontWeight::BOLD)
                                 .child(format!("Phase {number}")),
                         )
-                        .child(self.label(11., color).child(progress.label()))
+                        .when(!windowed, |d| {
+                            let p = Progress::count(phase.indices().map(|i| &self.tasks[i]));
+                            d.child(self.label(11., color).child(p.label()))
+                        })
                         .when(current == Some(n), |d| {
                             d.child(self.label(10., color).child("current"))
                         }),
@@ -523,7 +577,9 @@ impl PinnedTodo<'_> {
                                             .child(name.to_owned()),
                                     )
                                 })
-                                .child(self.dots(lane.items.iter().copied())),
+                                .when(!large && lane.items.len() <= 16, |d| {
+                                    d.child(self.dots(lane.items.iter().copied()))
+                                }),
                         );
                 }
                 for (row, &i) in lane.items.iter().enumerate() {
@@ -538,6 +594,24 @@ impl PinnedTodo<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_window_and_full_sdk_plan_share_the_same_progress() {
+        let mut tasks = vec![Task::default(); 5027];
+        for task in &mut tasks[..5005] {
+            task.status = "completed";
+        }
+        let (full, windowed) = Progress::count(tasks.iter()).with_totals(None);
+        assert!(!windowed);
+        assert_eq!(full.label(), "5005/5027");
+        let visible = || Progress::count(tasks[5005..].iter());
+        let (projected, windowed) = visible().with_totals(Some((5005, 5027)));
+        assert!(windowed);
+        assert_eq!(projected, full);
+        for totals in [(0, 22), (20, 19), (5006, 5027)] {
+            assert_eq!(visible().with_totals(Some(totals)), (visible(), false));
+        }
+    }
 
     #[test]
     fn clarity_is_a_muted_tint_not_a_standalone_label() {
