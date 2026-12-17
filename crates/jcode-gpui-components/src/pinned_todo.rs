@@ -31,6 +31,15 @@ fn clean(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|text| !text.is_empty())
 }
 
+// GPUI treats hard breaks as distinct paragraphs even when wrapping is off.
+fn compact_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\r', '\n']) {
+        text.split_whitespace().collect::<Vec<_>>().join(" ").into()
+    } else {
+        text.into()
+    }
+}
+
 impl Task<'_> {
     fn mark(&self) -> Mark {
         match self.status {
@@ -224,58 +233,119 @@ impl PinnedTodo<'_> {
                     .then_some(lane)
             })
     }
+    fn intent_color(&self) -> Hsla {
+        let gray = self.color(0xb9bfc9, 0x464c56);
+        let tint = match clean(self.understanding) {
+            Some("clear") => self.done(),
+            Some("partial") => self.warning(),
+            Some("uncertain") => self.error(),
+            _ => return gray,
+        };
+        gray.blend(tint.opacity(0.22))
+    }
+
     fn intent(&self, decorations: &impl Decorations) -> Option<Div> {
-        let intention = self.intention_text();
-        let state = clean(self.understanding).and_then(|s| match s {
-            "clear" => Some(("clear", self.done())),
-            "partial" => Some(("partial", self.warning())),
-            "uncertain" => Some(("uncertain", self.error())),
-            _ => None,
-        });
-        if intention.is_none() && state.is_none() {
-            return None;
-        }
-        let size = (self.font_size)(11.5);
+        let text = self.intention_text()?;
+        let text = if self.expanded {
+            text.into()
+        } else {
+            compact_text(text)
+        };
+        let line = (self.font_size)(17.);
         Some(
-            div()
-                .debug_selector(|| "pinned-todo-intent-row".into())
+            self.label(13., self.intent_color())
+                .debug_selector(|| "pinned-todo-intention".into())
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(line)
                 .w_full()
-                .flex()
-                .items_start()
                 .min_w_0()
-                .gap(px(6.))
-                .text_size(size)
-                .text_color(self.meta())
-                .when(size > px(16.), |d| d.flex_col().gap(px(2.)))
-                .when_some(state, |line, (word, color)| {
-                    line.child(
-                        div()
-                            .debug_selector(|| "pinned-todo-intent-state".into())
-                            .flex_none()
-                            .flex()
-                            .child("Intent\u{a0}")
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(color)
-                                    .child(word),
-                            )
-                            .when(intention.is_some(), |d| d.child(":")),
-                    )
+                .when(!self.expanded, |d| {
+                    d.line_clamp(2).text_ellipsis().max_h(line * 2.)
                 })
-                .when_some(intention, |line, text| {
-                    line.child(
-                        div()
-                            .debug_selector(|| "pinned-todo-intention".into())
-                            .min_w_0()
-                            .when(size <= px(16.), |d| d.flex_1())
-                            .when(size > px(16.), |d| d.w_full())
-                            .when(!self.expanded, |d| d.truncate())
-                            .child(decorations.text("intention".into(), text)),
-                    )
-                }),
+                .child(decorations.text("intention".into(), &text)),
         )
     }
+
+    // Keep the overview one line even with hundreds of tasks. Each segment
+    // shows a phase's completion, falling back to the overall ratio for long plans.
+    fn rail(&self, phases: &[Phase<'_>], progress: &Progress) -> Div {
+        let segment = |p: &Progress| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(4.))
+                .rounded_full()
+                .bg(self.meta().opacity(0.24))
+                .when(p.done > 0, |d| {
+                    d.child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(self.done())
+                            .w(gpui::relative(p.done as f32 / p.total as f32)),
+                    )
+                })
+        };
+        let rail = div()
+            .debug_selector(|| "pinned-todo-rail".into())
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(3.));
+        if phases.len() > 8 {
+            rail.child(segment(progress))
+        } else {
+            rail.children(
+                phases.iter().map(|phase| {
+                    segment(&Progress::count(phase.indices().map(|i| &self.tasks[i])))
+                }),
+            )
+        }
+    }
+
+    fn summary(&self, decorations: &impl Decorations) -> Option<Div> {
+        // A sign-in request takes priority over work that can proceed unattended.
+        let index = self
+            .tasks
+            .iter()
+            .position(|t| t.mark() == Mark::Auth)
+            .or_else(|| focus(self.tasks))?;
+        let task = &self.tasks[index];
+        let mark = task.mark();
+        let note = task.note();
+        let text = compact_text(note.as_deref().unwrap_or(task.text));
+        let color = if note.is_some() {
+            self.warning()
+        } else {
+            self.meta()
+        };
+        Some(
+            div()
+                .debug_selector(|| "todo-card-body".into())
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(decorations.marker(index, self.symbol(mark, false)))
+                .child(
+                    self.label(12., color)
+                        .debug_selector(move || {
+                            if mark == Mark::Auth {
+                                "pinned-todo-blocker".into()
+                            } else {
+                                "todo-row-content".into()
+                            }
+                        })
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(decorations.text(format!("summary-{index}"), &text)),
+                ),
+        )
+    }
+
     fn row(&self, index: usize, key: String, decorations: &impl Decorations) -> Div {
         let task = &self.tasks[index];
         let mark = task.mark();
@@ -325,37 +395,33 @@ impl PinnedTodo<'_> {
                 self.meta()
             }
         };
+        let phase_number = current.and_then(|n| phases[n].number);
         let header = div()
             .debug_selector(|| "pinned-todo-progress".into())
             .w_full()
+            .min_w_0()
             .flex()
             .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .gap_x(px(10.))
-                    .gap_y(px(2.))
-                    .children(phases.iter().enumerate().map(|(n, phase)| {
-                        div()
-                            .min_w_0()
-                            .max_w_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .when_some(phase.number, |d, number| {
-                                d.child(
-                                    self.label(11., phase_color(n))
-                                        .flex_none()
-                                        .child(number.to_string()),
-                                )
-                            })
-                            .child(self.dots(phase.indices()))
-                    })),
-            )
+            .gap(px(8.))
+            .when_some(phase_number, |d, number| {
+                let sequential = phases
+                    .iter()
+                    .enumerate()
+                    .all(|(i, p)| p.number == Some(i as u32 + 1));
+                let label = if sequential && phases.len() > 1 {
+                    format!("Phase {number}/{}", phases.len())
+                } else {
+                    format!("Phase {number}")
+                };
+                d.child(
+                    self.label(12., self.active())
+                        .debug_selector(|| "pinned-todo-current".into())
+                        .min_w_0()
+                        .truncate()
+                        .child(label),
+                )
+            })
+            .child(self.rail(&phases, &progress))
             .child(
                 self.label(
                     12.,
@@ -366,7 +432,8 @@ impl PinnedTodo<'_> {
                     },
                 )
                 .debug_selector(|| "pinned-todo-count".into())
-                .flex_none()
+                .min_w_0()
+                .truncate()
                 .child(progress.label()),
             )
             .child(
@@ -375,7 +442,7 @@ impl PinnedTodo<'_> {
                     .flex_none()
                     .child(if self.expanded { "▴" } else { "▾" }),
             );
-        let mut card = div()
+        let card = div()
             .w_full()
             .min_w_0()
             .flex()
@@ -383,7 +450,9 @@ impl PinnedTodo<'_> {
             .gap(px(4.))
             .children(self.intent(decorations))
             .child(header);
-        let focus = focus(self.tasks);
+        if !self.expanded {
+            return card.children(self.summary(decorations));
+        }
         let mut body = div()
             .debug_selector(|| "todo-card-body".into())
             .w_full()
@@ -392,9 +461,7 @@ impl PinnedTodo<'_> {
             .gap(px(6.));
         let mut group = 0;
         for (n, phase) in phases.iter().enumerate() {
-            if self.expanded
-                && let Some(number) = phase.number
-            {
+            if let Some(number) = phase.number {
                 let color = phase_color(n);
                 let progress = Progress::count(phase.indices().map(|i| &self.tasks[i]));
                 body = body.child(
@@ -420,34 +487,31 @@ impl PinnedTodo<'_> {
             for lane in &phase.lanes {
                 let id = group;
                 group += 1;
-                let show = self.expanded || focus.is_some_and(|i| lane.items.contains(&i));
-                if show && (lane.name.is_some() || self.expanded && named) {
+                if named {
                     let owner = lane
                         .items
                         .iter()
                         .find_map(|&i| clean(self.tasks[i].owner).filter(|s| *s != "@self"));
-                    body = body.child(
-                        div()
-                            .debug_selector(|| "pinned-todo-lane".into())
-                            .flex()
-                            .min_w_0()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .child(
-                                self.label(if self.expanded { 12. } else { 11. }, self.purple())
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .when(self.expanded, |d| d.font_weight(FontWeight::BOLD))
-                                    .child(
-                                        decorations.text(
+                    body =
+                        body.child(
+                            div()
+                                .debug_selector(|| "pinned-todo-lane".into())
+                                .flex()
+                                .min_w_0()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .child(
+                                    self.label(12., self.purple())
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(decorations.text(
                                             format!("group-{id}"),
                                             lane.name.unwrap_or("other"),
-                                        ),
-                                    ),
-                            )
-                            .when(self.expanded, |d| {
-                                d.when_some(owner, |d, name| {
+                                        )),
+                                )
+                                .when_some(owner, |d, name| {
                                     d.child(
                                         self.label(10., self.meta())
                                             .min_w_0()
@@ -459,41 +523,47 @@ impl PinnedTodo<'_> {
                                             .child(name.to_owned()),
                                     )
                                 })
-                                .child(self.dots(lane.items.iter().copied()))
-                            }),
-                    );
+                                .child(self.dots(lane.items.iter().copied())),
+                        );
                 }
                 for (row, &i) in lane.items.iter().enumerate() {
-                    if self.expanded || Some(i) == focus {
-                        body = body.child(self.row(i, format!("task-{id}-{row}"), decorations));
-                    }
+                    body = body.child(self.row(i, format!("task-{id}-{row}"), decorations));
                 }
             }
         }
-        if self.expanded || focus.is_some() {
-            card = card.child(body);
-        }
-        if !self.expanded {
-            for (i, task) in self.tasks.iter().enumerate() {
-                if Some(i) != focus
-                    && task.mark() == Mark::Auth
-                    && let Some(auth) = task.auth
-                {
-                    card = card.child(
-                        self.label(11., self.warning())
-                            .debug_selector(|| "pinned-todo-blocker".into())
-                            .child(format!("✋ {}: {auth}", task.text)),
-                    );
-                }
-            }
-        }
-        card
+        card.child(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clarity_is_a_muted_tint_not_a_standalone_label() {
+        for dark in [false, true] {
+            let mut card = PinnedTodo {
+                title: None,
+                intention: None,
+                understanding: None,
+                tasks: &[],
+                expanded: false,
+                dark,
+                font_size: px,
+            };
+            let neutral = card.intent_color();
+            for state in ["clear", "partial", "uncertain"] {
+                card.understanding = Some(state);
+                assert!(card.intent(&()).is_none());
+                let color = card.intent_color();
+                assert_ne!(color, neutral);
+                assert!(color.s < 0.25 && color.a == 1.);
+                assert!(if dark { color.l > 0.65 } else { color.l < 0.4 });
+            }
+            card.understanding = Some("unknown");
+            assert_eq!(card.intent_color(), neutral);
+        }
+    }
 
     #[test]
     fn intention_precedes_title_and_only_finished_single_lane_lists_fall_back_to_lane() {
