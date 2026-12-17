@@ -125,6 +125,13 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.poll_jarvis_speech_error();
     needs_redraw |= app.poll_jarvis_listening(remote).await;
     needs_redraw |= app.poll_pending_startup_transcript();
+    if app.is_remote_client()
+        && !app.is_replay
+        && crate::tui::ui::header::poll_openai_key_budget(app)
+    {
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
+        needs_redraw = true;
+    }
     if remote.has_loaded_history()
         && let Err(error) = remote
             .poll_account_usage_for_focus(app.client_focused())

@@ -161,15 +161,20 @@ pub(super) fn inventory_lines(
                 current_provider == Some(provider) && credential == ActiveCredential::ApiKey,
                 |serving| serving == key,
             );
-            entries.push((
-                key.into(),
-                false,
-                detail(
-                    AuthState::Available,
-                    format!("{name:<9} API key"),
-                    is_current,
-                ),
-            ));
+            let mut row = detail(
+                AuthState::Available,
+                format!("{name:<9} API key"),
+                is_current,
+            );
+            if provider == ActiveProvider::OpenAI
+                && let Some(remaining) = inventory.openai_remaining_usd
+            {
+                row.spans.push(Span::styled(
+                    format!(" · monthly cap: ~${remaining:.2} left"),
+                    Style::default().fg(dim_color()),
+                ));
+            }
+            entries.push((key.into(), false, row));
         }
     }
     for (name, key, state, api_key) in [
@@ -521,6 +526,8 @@ pub(super) fn load_inventory() -> Inventory {
     }
     Inventory {
         startup_limits: limits::load(&logins),
+        openai_key: openai_key_budget::Scope::configured(),
+        openai_remaining_usd: None,
         logins,
         pool,
         expired,

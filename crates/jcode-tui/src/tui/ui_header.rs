@@ -10,6 +10,7 @@ use ratatui::prelude::*;
 #[path = "ui_header/account_router.rs"]
 mod account_router;
 pub(in crate::tui) use account_router::limits as startup_limits;
+pub(in crate::tui) use account_router::poll_openai_key_budget;
 #[cfg(test)]
 pub(crate) use account_router::set_test_logins;
 

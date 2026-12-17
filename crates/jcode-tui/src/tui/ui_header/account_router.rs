@@ -1,9 +1,11 @@
-//! Startup-only credential inventory. No credential probes or usage refreshes.
+//! Local credential inventory. Rendering never probes credentials or refreshes usage.
 use super::*;
 #[path = "account_router_inventory.rs"]
 mod inventory;
 #[path = "account_router_limits.rs"]
 pub(in crate::tui) mod limits;
+#[path = "openai_key_budget.rs"]
+mod openai_key_budget;
 pub(super) use inventory::fit_account_row;
 use inventory::inventory_lines;
 use inventory::load_inventory;
@@ -19,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static CACHE: OnceLock<Mutex<InventoryCache>> = OnceLock::new();
 
 pub(in crate::tui::ui) fn generation() -> u64 {
     if crate::tui::is_ssh_remote() {
@@ -28,7 +31,7 @@ pub(in crate::tui::ui) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Inventory {
     logins: Vec<OAuthLogin>,
     pool: AccountPool,
@@ -37,6 +40,8 @@ struct Inventory {
     /// Antigravity quota pools from the persisted model catalog, read on the
     /// inventory worker so rendering never touches disk.
     antigravity: Option<AntigravityQuota>,
+    openai_key: Option<openai_key_budget::Scope>,
+    openai_remaining_usd: Option<f64>,
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Debug)]
@@ -51,6 +56,8 @@ struct InventoryCache {
     inventory: Arc<Inventory>,
     updated: Option<Instant>,
     refreshing: bool,
+    budget: openai_key_budget::Monitor,
+    budget_cleared: bool,
 }
 
 impl InventoryCache {
@@ -58,13 +65,48 @@ impl InventoryCache {
         Arc::clone(&self.inventory)
     }
 
-    fn replace_inventory(&mut self, inventory: Inventory) -> bool {
+    fn replace_inventory(&mut self, mut inventory: Inventory) -> bool {
+        if self.inventory.openai_key == inventory.openai_key {
+            inventory.openai_remaining_usd = self.inventory.openai_remaining_usd;
+        } else {
+            // A different key or month must not inherit an in-flight lookup.
+            self.budget_cleared |= self.inventory.openai_remaining_usd.is_some();
+            self.budget = Default::default();
+        }
         if *self.inventory == inventory {
             return false;
         }
         self.inventory = Arc::new(inventory);
         true
     }
+
+    fn poll_budget(&mut self, scope: openai_key_budget::Scope) -> bool {
+        let std::task::Poll::Ready(remaining) = self.budget.poll(scope) else {
+            return false;
+        };
+        if self.inventory.openai_remaining_usd == remaining {
+            return false;
+        }
+        Arc::make_mut(&mut self.inventory).openai_remaining_usd = remaining;
+        true
+    }
+}
+
+/// Only the live client polls. No admin calls from replay, SSH, or layout code.
+pub(in crate::tui) fn poll_openai_key_budget(app: &dyn TuiState) -> bool {
+    let Some(mut state) = CACHE.get().and_then(|cache| cache.try_lock().ok()) else {
+        return false;
+    };
+    if let Some(scope) = state.inventory.openai_key
+        && !crate::tui::is_ssh_remote()
+        && (state.inventory.pool.is_member("openai-api", false)
+            || app.confirmed_serverless_account_key().as_deref() == Some("openai-api"))
+        && state.poll_budget(scope)
+    {
+        GENERATION.fetch_add(1, Ordering::Release);
+        return true;
+    }
+    std::mem::take(&mut state.budget_cleared)
 }
 
 #[cfg(test)]
@@ -75,7 +117,6 @@ fn cached_inventory() -> Arc<Inventory> {
     if let Some(inventory) = TEST_INVENTORY.lock().unwrap().clone() {
         return inventory;
     }
-    static CACHE: OnceLock<Mutex<InventoryCache>> = OnceLock::new();
     static EMPTY: OnceLock<Arc<Inventory>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let Ok(mut state) = cache.try_lock() else {
@@ -553,7 +594,56 @@ mod tests {
             expired: vec![("openai", "old".into())],
             startup_limits: Vec::new(),
             antigravity: None,
+            openai_key: None,
+            openai_remaining_usd: None,
         }
+    }
+
+    #[test]
+    fn monthly_key_cap_is_only_on_the_local_openai_key_row() {
+        let mut inventory = snapshot_fixture();
+        inventory
+            .pool
+            .members
+            .extend(["openai-api".into(), "anthropic-api".into()]);
+        let render = |inventory: &Inventory| {
+            inventory_lines(
+                &auth(),
+                ActiveCredentialOverrides::default(),
+                inventory,
+                "openai",
+                None,
+                Some("openai-api"),
+            )
+        };
+        let before = render(&inventory);
+        assert!(!text(before.clone()).contains("monthly cap"));
+        inventory.openai_remaining_usd = Some(12.3456);
+        let after = render(&inventory);
+        assert_eq!(before.len(), after.len());
+        for (old, new) in before.iter().zip(&after) {
+            let line = text(vec![new.clone()]);
+            if line.contains("openai") && line.contains("API key") {
+                assert!(line.starts_with("> "), "{line}");
+                assert!(line.ends_with("monthly cap: ~$12.35 left"), "{line}");
+            } else {
+                assert_eq!(new, old);
+            }
+        }
+        assert_eq!(text(after.clone()).matches("monthly cap").count(), 1);
+        for width in [0, 1, 20, 40, 60, 80, 120] {
+            let fitted = fit_header_lines(after.clone(), width);
+            assert_eq!(fitted.len(), after.len());
+            assert!(
+                fitted
+                    .iter()
+                    .all(|row| row.width() <= usize::from(width.saturating_sub(1)))
+            );
+        }
+        inventory.openai_remaining_usd = Some(0.0);
+        assert!(text(render(&inventory)).contains("monthly cap: ~$0.00 left"));
+        let remote = remote_inventory_lines(&[], &[], "openai", None, Some("openai-api"));
+        assert!(!text(remote).contains("monthly cap"));
     }
 
     #[test]
@@ -591,13 +681,7 @@ mod tests {
         let original = cache.snapshot();
         let mut legacy_copies = 0;
         for _ in 0..1_000 {
-            let legacy = Inventory {
-                logins: original.logins.clone(),
-                pool: original.pool.clone(),
-                expired: original.expired.clone(),
-                startup_limits: original.startup_limits.clone(),
-                antigravity: original.antigravity.clone(),
-            };
+            let legacy = (*original).clone();
             legacy_copies += usize::from(legacy.logins.as_ptr() != original.logins.as_ptr());
             let shared = cache.snapshot();
             assert!(Arc::ptr_eq(&shared, &original));
