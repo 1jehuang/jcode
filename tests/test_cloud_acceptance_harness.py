@@ -129,14 +129,16 @@ class Provider(unittest.TestCase):
 
 
 class Isolation(unittest.TestCase):
+    CLOUD_BAR = "\u2601 cloud-acceptance"
+
     def test_attachment_rejects_idle_outgoing_client_and_wrong_session(self):
         from unittest.mock import Mock
 
         for cloud in (True, False):
             with self.subTest(cloud=cloud):
                 fixture = Mock(sid="moved-session")
-                destination = "server: SSH cloud-acceptance" if cloud else "server: local"
-                outgoing = "server: local" if cloud else "server: SSH cloud-acceptance"
+                destination = self.CLOUD_BAR if cloud else "laptop status line"
+                outgoing = "laptop status line" if cloud else self.CLOUD_BAR
                 fixture.frame.side_effect = [outgoing, destination, destination]
                 fixture.state.side_effect = [
                     {"remote": True, "remote_session_id": "another-session"},
@@ -151,6 +153,43 @@ class Isolation(unittest.TestCase):
 
                 with patch("cloud_acceptance_tui.wait_for", side_effect=poll):
                     acceptance.CloudTUI.wait_attachment(fixture, cloud=cloud)
+
+    def test_attachment_matches_pinned_status_line_when_banner_scrolls_off(self):
+        from unittest.mock import Mock
+
+        # The `server:` banner scrolls with the transcript, so a poke-notice
+        # flood can push it out of the pane entirely. The pinned bottom status
+        # line keeps answering which client owns the pane.
+        flood = ("Auto-poke 10/10: retry\n" * 60) + "server: local\n" + ("notice\n" * 20)
+        for cloud in (True, False):
+            with self.subTest(cloud=cloud):
+                fixture = Mock(sid="moved-session")
+                bar = self.CLOUD_BAR if cloud else ".../local-repo  main"
+                fixture.frame.return_value = flood + bar
+                fixture.state.return_value = {"remote": True, "remote_session_id": fixture.sid}
+                with patch("cloud_acceptance_tui.wait_for",
+                          side_effect=lambda predicate, _: self.assertTrue(predicate())):
+                    acceptance.CloudTUI.wait_attachment(fixture, cloud=cloud)
+
+    def test_attachment_rejects_outgoing_client_bar_after_flood(self):
+        from unittest.mock import Mock
+
+        # If the pinned bar still shows the outgoing client (no cloud prefix
+        # while waiting for the SSH client), the wait must keep polling even
+        # though the transcript is flooded and the state answers.
+        fixture = Mock(sid="moved-session")
+        fixture.frame.return_value = ("Auto-poke 9/10: retry\n" * 40) + ".../local-repo  main"
+        fixture.state.return_value = {"remote": True, "remote_session_id": fixture.sid}
+        result = {}
+
+        def poll(predicate, description):
+            self.assertIn("TUI reattachment", description)
+            result["ready"] = predicate()
+            return True
+
+        with patch("cloud_acceptance_tui.wait_for", side_effect=poll):
+            acceptance.CloudTUI.wait_attachment(fixture, cloud=True)
+        self.assertIs(result["ready"], False, "outgoing bar must not count as attached")
 
     def test_cloud_continuation_waits_for_new_client_before_idle(self):
         from unittest.mock import Mock, call
@@ -175,7 +214,7 @@ class Isolation(unittest.TestCase):
         fixture = Mock()
         fixture.records.return_value = []
         fixture.lease.return_value = {"epoch": 2}
-        fixture.frame.return_value = "server: local OpenAI-compatible Fake Model"
+        fixture.frame.return_value = ".../local-repo  main ~1 1/200k OpenAI-compatible Fake Model"
         fixture.session.return_value = {"notice": "returned from cloud host"}
         with patch("cloud_acceptance_tui.wait_for", side_effect=lambda predicate, _: predicate()):
             acceptance.CloudTUI.go_local(fixture)
