@@ -754,6 +754,23 @@ fn test_prepare_messages_live_batch_centered_mode_uses_left_aligned_padding() {
 }
 
 #[test]
+fn poke_timing_footer_fits_one_narrow_row_and_keeps_the_total() {
+    let state = TestState {
+        display_messages: vec![DisplayMessage::meta(
+            "1m 45s total (2 pokes) · ↑123 ↓456 · 2m ago",
+        )],
+        ..Default::default()
+    };
+    let lines = prepare::prepare_messages(&state, 36, 20).materialize_all_lines();
+    let footer = lines
+        .iter()
+        .find(|line| extract_line_text(line).contains("1m 45s total (2 pokes)"))
+        .unwrap();
+    assert!(footer.width() <= 35);
+    assert!(extract_line_text(footer).ends_with('…'), "{footer}");
+}
+
+#[test]
 fn test_prepare_messages_centers_meta_footer_in_centered_mode() {
     let state = TestState {
         centered_mode: true,

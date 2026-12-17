@@ -193,7 +193,13 @@ fn live_processing_line_uses_real_tokens_transport_and_tool_intent() {
     };
     let line = live_processing_status_line(&status, Some(0.0), "⠋");
     let text = line.to_string();
-    assert!(text.contains("running bash · Verify 界 output"), "{text}");
+    assert!(
+        text.contains("running bash… 12s · Verify 界 output"),
+        "{text}"
+    );
+    let narrow = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, 24);
+    assert!(narrow.to_string().contains("12s"), "{narrow}");
+    assert!(narrow.width() <= 24);
     assert!(
         text.contains("↑12k ↓456") && text.contains("existing websocket") && text.contains("12s"),
         "{text}"
@@ -454,12 +460,12 @@ fn swarm_effort_model_status_uses_shared_label() {
 #[test]
 fn running_tool_header_emphasizes_detail_over_tool_name() {
     let accent = Color::Rgb(12, 34, 56);
-    let spans = running_tool_header_spans("*", "bash", Some("cargo test"), accent);
+    let spans = running_tool_header_spans("*", "bash", "2m 5s", Some("cargo test"), accent);
 
     assert_eq!(spans.len(), 3);
     assert_eq!(spans[0].content.as_ref(), "*");
     assert_eq!(spans[0].style.fg, Some(accent));
-    assert_eq!(spans[1].content.as_ref(), " running bash");
+    assert_eq!(spans[1].content.as_ref(), " running bash… 2m 5s");
     assert_eq!(spans[1].style.fg, Some(dim_color()));
     assert!(!spans[1].style.add_modifier.contains(Modifier::BOLD));
     assert_eq!(spans[2].content.as_ref(), " · cargo test");

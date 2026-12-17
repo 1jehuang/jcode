@@ -706,6 +706,7 @@ pub(super) fn live_processing_status_line(
         "running_tool" => running_tool_header_spans(
             spinner,
             &single_line(status.tool_name.as_deref().unwrap_or("tool")),
+            &elapsed,
             status.tool_intent.as_deref().map(single_line).as_deref(),
             ai_color(),
         ),
@@ -790,12 +791,6 @@ pub(super) fn live_processing_status_line(
             Style::default().fg(dim_color()),
         ));
     }
-    if status.phase == "running_tool" {
-        spans.push(Span::styled(
-            format!(" · {elapsed}"),
-            Style::default().fg(dim_color()),
-        ));
-    }
     Line::from(spans)
 }
 
@@ -858,13 +853,14 @@ fn status_with_background_tasks(
 fn running_tool_header_spans(
     spinner: &'static str,
     name: &str,
+    elapsed: &str,
     detail: Option<&str>,
     anim_color: Color,
 ) -> Vec<Span<'static>> {
     let mut spans = vec![
         Span::styled(spinner, Style::default().fg(anim_color)),
         Span::styled(
-            format!(" running {}", name),
+            format!(" running {name}… {elapsed}"),
             Style::default().fg(dim_color()),
         ),
     ];

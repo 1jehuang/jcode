@@ -167,13 +167,18 @@ pub(super) fn render_message_into(
             } else {
                 unicode_width::UnicodeWidthStr::width("  ")
             };
-            acc.lines.push(
-                Line::from(vec![
-                    Span::raw(if centered { "" } else { "  " }),
-                    Span::styled(content, Style::default().fg(dim_color())),
-                ])
-                .alignment(align),
-            );
+            let line = Line::from(vec![
+                Span::raw(if centered { "" } else { "  " }),
+                Span::styled(content, Style::default().fg(dim_color())),
+            ])
+            .alignment(align);
+            // Match the non-user row width in wrap_lines_with_map.
+            let row_width = width.saturating_sub(1) as usize;
+            acc.lines.push(if raw_width + prefix_width > row_width {
+                jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, row_width)
+            } else {
+                line
+            });
             acc.line_raw_overrides.push(Some(WrappedLineMap {
                 raw_line,
                 start_col: 0,
