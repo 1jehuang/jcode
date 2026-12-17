@@ -773,6 +773,7 @@ fn enqueue_soft_interrupt_ref(
 }
 
 fn enqueue_soft_interrupt(
+    session_id: &str,
     queue: &SoftInterruptQueue,
     content: String,
     images: Vec<(String, String)>,
