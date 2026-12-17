@@ -65,7 +65,12 @@ pub(crate) fn build_request(
     if !system.is_empty() {
         request["instructions"] = Value::String(system.to_string());
     }
-    if let Some(effort) = reasoning_effort.filter(|value| *value != "none") {
+    // The chat-completions convention of omitting the field for effort
+    // "none" does not apply here: a reasoning map can name "none" as the
+    // explicit wire value for a rung (e.g. low = reasoningEffort "none"), and
+    // dropping it would silently send the server default instead of the
+    // configured value (greptile F16).
+    if let Some(effort) = reasoning_effort {
         request["reasoning"] = serde_json::json!({ "effort": effort });
     }
     if let Some(max_output_tokens) = max_output_tokens {

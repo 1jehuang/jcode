@@ -940,10 +940,10 @@ fn swarm_root_passes_through_when_the_map_enables_it() {
 }
 
 #[test]
-fn responses_resolution_translates_mapped_rungs_and_suppresses_none() {
-    // Ordinary mapped rungs translate to their wire values; the `none` rung
-    // maps to the wire value "none", which build_request then drops since
-    // the Responses API treats effort "none" as no reasoning field.
+fn responses_resolution_translates_mapped_rungs_and_sends_mapped_none() {
+    // Ordinary mapped rungs translate to their wire values. A rung explicitly
+    // mapped to the wire value "none" must keep it: build_request sends the
+    // mapped value instead of dropping the reasoning field (greptile F16).
     let provider = make_mapped_compatible_provider(opencode_style_reasoning_map());
     assert_eq!(
         provider.resolve_request_reasoning_effort("high"),
@@ -954,8 +954,8 @@ fn responses_resolution_translates_mapped_rungs_and_suppresses_none() {
         provider.resolve_request_reasoning_effort("xhigh"),
         Some("xhigh".to_string())
     );
-    // `none` resolves to its mapped wire value "none"; build_request
-    // filters that value so the request omits the reasoning field.
+    // `none` resolves to its mapped wire value "none"; build_request must
+    // preserve it so the server applies the configured effort.
     assert_eq!(
         provider.resolve_request_reasoning_effort("none"),
         Some("none".to_string())
@@ -969,7 +969,7 @@ fn responses_resolution_translates_mapped_rungs_and_suppresses_none() {
         None,
         |value| value.clone(),
     );
-    assert!(request.get("reasoning").is_none());
+    assert_eq!(request["reasoning"]["effort"].as_str(), Some("none"));
     request = super::opencode_go_responses::build_request(
         &[],
         &[],
