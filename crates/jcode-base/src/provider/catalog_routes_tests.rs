@@ -723,6 +723,34 @@ fn configured_reasoning_efforts_resolves_map_by_profile_key_or_display_name() {
         // (greptile F11).
         Some(Vec::new())
     );
+
+    // A nonempty map whose every rung is disabled must also come back as an
+    // explicit empty list, not `None`: family-based inference would otherwise
+    // re-offer the full OpenAI ladder the runtime rejects.
+    let all_disabled = crate::config::NamedProviderConfig {
+        models: vec![crate::config::NamedProviderModelConfig {
+            id: "mock-model".to_string(),
+            reasoning_map: Some(crate::config::ReasoningEffortMapConfig {
+                none: Some(rung(Some("none"), true)),
+                high: Some(rung(Some("very_high"), true)),
+                xhigh: Some(rung(None, true)),
+                medium: Some(rung(None, true)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        ..disabled.get("mockgw").cloned().unwrap()
+    };
+    let mut all_disabled_providers = disabled.clone();
+    all_disabled_providers.insert("mockgw".to_string(), all_disabled);
+    assert_eq!(
+        configured_reasoning_efforts_in(
+            Some("mockgw"),
+            Some("mock-model"),
+            &all_disabled_providers
+        ),
+        Some(Vec::new())
+    );
 }
 
 #[test]

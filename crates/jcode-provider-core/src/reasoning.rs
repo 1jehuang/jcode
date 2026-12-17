@@ -360,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn cursor_acp_ladder_follows_model_bracket_up_to_advertised_top() {
+    fn default_effort_reports_documented_provider_defaults() {
         assert_eq!(
             default_reasoning_effort(Some("openai"), Some("openai:gpt-6.3-astra-20261201")),
             Some("persistent")
@@ -369,6 +369,36 @@ mod tests {
             default_reasoning_effort(Some("OpenCode Go"), Some("opencode-go:deepseek-v4.1-flash")),
             Some("high"),
             "DeepSeek thinking mode defaults to high, not medium (#2127)"
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("deepseek"), Some("deepseek-v4-pro")),
+            Some("high")
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("openai"), Some("gpt-5.4")),
+            Some("medium")
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("openai"), Some("gpt-5-pro")),
+            Some("high")
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("openrouter"), Some("deepseek/deepseek-v4-pro")),
+            None,
+            "OpenRouter upstream defaults are unknown"
+        );
+        assert_eq!(
+            default_reasoning_effort(Some("anthropic"), Some("claude-sonnet-4-6")),
+            None
+        );
+        assert_eq!(default_reasoning_effort(None, None), None);
+    }
+
+    #[test]
+    fn cursor_acp_ladder_follows_model_bracket_up_to_advertised_top() {
+        assert_eq!(
+            inferred_reasoning_efforts(Some("cursor-acp"), Some("future[effort=high]")),
+            vec!["none", "low", "medium", "high"]
         );
         assert_eq!(
             inferred_reasoning_efforts(Some("Cursor ACP"), Some("future[reasoning=low]")),

@@ -1,5 +1,5 @@
 {
-  "total": 163,
+  "total": 161,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
@@ -25,7 +25,6 @@
     "crates/jcode-harness-api/examples/harness_repl.rs": 15,
     "crates/jcode-provider-anthropic/src/repair_cow_probe.rs": 2,
     "crates/jcode-provider-core/src/model_names.rs": 1,
-    "crates/jcode-provider-cursor-runtime/src/wire.rs": 1,
     "crates/jcode-provider-openai/src/stream.rs": 3,
     "crates/jcode-provider-openrouter-runtime/src/ollama_context.rs": 7,
     "crates/jcode-render-core/src/math.rs": 4,
@@ -50,7 +49,6 @@
     "crates/jcode-tui/src/tui/app/auth_remote/picker.rs": 1,
     "crates/jcode-tui/src/tui/app/commands_cloud.rs": 2,
     "crates/jcode-tui/src/tui/app/usage_reset.rs": 1,
-    "crates/jcode-tui/src/tui/jarvis.rs": 1,
     "crates/jcode-tui/src/tui/ui_header/account_router.rs": 1,
     "crates/jcode-tui/src/tui/ui_inline_interactive.rs": 1,
     "crates/jcode-voice/src/speech.rs": 1,

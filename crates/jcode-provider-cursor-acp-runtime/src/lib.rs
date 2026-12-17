@@ -309,7 +309,11 @@ pub fn resolve_model(
         }
     }
 
-    let Some(requested) = requested.map(str::trim).filter(|value| !value.is_empty()) else {
+    let requested = requested
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| !value.eq_ignore_ascii_case("default"));
+    let Some(requested) = requested else {
         return current
             .map(ToString::to_string)
             .or_else(|| models.first().cloned())
@@ -1494,7 +1498,8 @@ fn message_fingerprint(message: &Message) -> Option<String> {
             // discriminant already carries everything the wire format does.
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::ToolReference { .. }
-            | ContentBlock::ProviderNative { .. } => {}
+            | ContentBlock::ProviderNative { .. }
+            | ContentBlock::Video { .. } => {}
         }
     }
     Some(format!("{hasher:x}", hasher = hasher.finish()))
@@ -1625,6 +1630,12 @@ fn build_prompt(system: &str, messages: &[Message]) -> Vec<Value> {
                 // Provider-native blocks (server-side web search payloads) are
                 // only replayed by the provider that emitted them; Cursor ACP
                 // ignores them.
+                // Direct calls may bypass video filtering, so ACP never receives raw video bytes.
+                ContentBlock::Video { .. } => {
+                    text.push_str(
+                        "[Video omitted: the selected model does not support video input.]\n",
+                    );
+                }
                 ContentBlock::ProviderNative { .. } => {}
             }
         }
@@ -1642,6 +1653,20 @@ mod tests {
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn video_prompt_omits_raw_payload_and_fingerprints_the_marker() {
+        let first =
+            Message::user_with_images("watch", vec![("video/mp4".into(), "clip-one".into())]);
+        let second =
+            Message::user_with_images("watch", vec![("video/mp4".into(), "clip-two".into())]);
+
+        assert_eq!(message_fingerprint(&first), message_fingerprint(&second));
+        let prompt = build_prompt("", std::slice::from_ref(&first));
+        let serialized = serde_json::to_string(&prompt).unwrap();
+        assert!(serialized.contains("Video omitted"));
+        assert!(!serialized.contains("clip-one"));
     }
 
     /// `configured` resolution must honor Windows executable extensions: a
@@ -1780,6 +1805,19 @@ mod tests {
         assert_eq!(
             resolve_model(None, &models, Some("composer-2.5[fast=true]")).unwrap(),
             "composer-2.5[fast=true]"
+        );
+    }
+
+    #[test]
+    fn default_placeholder_means_no_preference() {
+        let models = ids(&["gpt-5.3-codex", "composer-2.5[fast=true]"]);
+        assert_eq!(
+            resolve_model(Some("default"), &models, Some("composer-2.5[fast=true]")).unwrap(),
+            "composer-2.5[fast=true]"
+        );
+        assert_eq!(
+            resolve_model(Some("DEFAULT"), &models, None).unwrap(),
+            "gpt-5.3-codex"
         );
     }
 
