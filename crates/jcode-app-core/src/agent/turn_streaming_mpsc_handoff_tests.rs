@@ -457,6 +457,7 @@ async fn asap_hands_off_live_work_and_leaves_input_for_injection() {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
+        decision_request_tx: None,
         execution_mode: ToolExecutionMode::Direct,
     };
     let work = execute_with_background_budget(
@@ -516,6 +517,7 @@ async fn asap_already_queued_releases_wait_without_nesting_a_task() {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
+        decision_request_tx: None,
         execution_mode: ToolExecutionMode::Direct,
     };
     let result = execute_with_background(

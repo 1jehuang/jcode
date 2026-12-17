@@ -86,6 +86,7 @@ mod tests {
             working_dir: None,
             stdin_request_tx: None,
             graceful_shutdown_signal: None,
+            decision_request_tx: None,
             execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
         };
         tokio::spawn(for_call("preview-test", NAME, async move {
