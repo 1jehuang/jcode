@@ -1101,7 +1101,7 @@ mod tests {
                 .contains("ollama serve")
         );
         let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m", "");
-        assert!(rate_hint.contains("429"), "{rate_hint}");
+        assert!(rate_hint.contains("rate limited"), "{rate_hint}");
         assert!(!rate_hint.contains("network connectivity"), "{rate_hint}");
     }
 
