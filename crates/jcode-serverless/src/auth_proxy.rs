@@ -549,7 +549,7 @@ mod tests {
         grant: Option<&str>,
         provider: Option<&str>,
     ) -> String {
-        send_raw_proxy_request(proxy, grant, provider, "Content-Length: 0\r\n")
+        send_raw_proxy_request(proxy, grant, provider, "Content-Length: 0\r\n").await
     }
 
     /// Issue a raw request with caller-controlled extra headers, to exercise
