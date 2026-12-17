@@ -1643,20 +1643,10 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.remote_provider_model = Some("claude-opus-4-6".to_string());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
 
-    // Each TokenUsage below simulates a separate completed API call, so reset
-    // the per-call usage bookkeeping between them (a real session does this at
-    // call start).
-    let reset_call_state = |app: &mut App| {
-        app.kv_cache.current_api_usage_recorded = false;
-        app.streaming.streaming_input_tokens = 0;
-        app.streaming.streaming_output_tokens = 0;
-        app.streaming.streaming_cache_read_tokens = None;
-        app.streaming.streaming_cache_creation_tokens = None;
-    };
-
+    // Each TokenUsage below simulates a separate provider request.
     // Standard tier first: 1k in / 1k out = $0.005 + $0.025 = $0.030.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             effective_budget: None,
@@ -1675,7 +1665,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode on: same usage now bills $0.030 + $0.150 = $0.180.
     app.remote_service_tier = Some("auto".to_string());
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             effective_budget: None,
@@ -1694,7 +1684,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode off again: pricing drops back to standard rates.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {

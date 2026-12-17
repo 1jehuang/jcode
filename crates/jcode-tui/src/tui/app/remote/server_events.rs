@@ -191,6 +191,12 @@ fn handle_server_event_inner(
         app.withdraw_restored_failed_input_on_resume();
     }
     if externally_started_turn_event {
+        // Legacy servers may start the next turn without TurnStarted or
+        // KvCacheRequest. A reconnect to an open call is not a new request.
+        if app.cost.remote_call.closed {
+            app.mark_stream_usage_call_boundary();
+            remote.reset_call_output_tokens_seen();
+        }
         app.streaming.response_output.reset();
         crate::logging::info(
             "Adopting externally started turn: stream event received while idle with no current_message_id",
@@ -433,24 +439,30 @@ fn handle_server_event_inner(
             ..
         } => {
             let was_recorded = app.kv_cache.current_api_usage_recorded;
-            // The context display retains the last call's counters until the
-            // next report. Compaction can also invalidate the context without
-            // starting a new request, so don't rebill an already recorded call.
-            let (previous_input, previous_output, previous_cache_read, previous_cache_creation) =
-                if !was_recorded && app.streaming.streaming_usage_call_reset_pending {
-                    (0, 0, None, None)
-                } else {
-                    (
-                        app.streaming.streaming_input_tokens,
-                        app.streaming.streaming_output_tokens,
-                        app.streaming.streaming_cache_read_tokens,
-                        app.streaming.streaming_cache_creation_tokens,
-                    )
-                };
+            let call = &mut app.cost.remote_call;
+            let previous = &call.usage;
+            let previous_input = previous.input_tokens.unwrap_or_default();
+            let previous_output = previous.output_tokens.unwrap_or_default();
+            let previous_cache_read = previous.cache_read_input_tokens;
+            let previous_cache_creation = previous.cache_creation_input_tokens;
+            if call.closed
+                || !app_mod::misc_ui::observe_call_usage(
+                    &mut call.usage,
+                    Some(input),
+                    Some(output),
+                    cache_read_input,
+                    cache_creation_input,
+                )
+            {
+                return false;
+            }
+            let input = call.usage.input_tokens.unwrap_or_default();
+            let output = call.usage.output_tokens.unwrap_or_default();
+            let cache_read_input = call.usage.cache_read_input_tokens;
+            let cache_creation_input = call.usage.cache_creation_input_tokens;
             app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
-            // Per-call replace semantics for input/cache counters: a stale
-            // cache-read figure from a previous call must not leak into this
-            // call's context accounting (issue #441).
+            // Compaction invalidates context, not the request. Supply all
+            // fields even if the latest report omitted its cache counters.
             app.apply_stream_usage_input_report(
                 Some(input),
                 cache_read_input,
@@ -461,16 +473,6 @@ fn handle_server_event_inner(
             // even if the provider hasn't supplied any input count yet.
             let input_delta = input.saturating_sub(previous_input);
             let output_delta = output.saturating_sub(previous_output);
-            let read_delta = app
-                .streaming
-                .streaming_cache_read_tokens
-                .unwrap_or(0)
-                .saturating_sub(previous_cache_read.unwrap_or(0));
-            let creation_delta = app
-                .streaming
-                .streaming_cache_creation_tokens
-                .unwrap_or(0)
-                .saturating_sub(previous_cache_creation.unwrap_or(0));
             app.token_accounting.total_input_tokens = app
                 .token_accounting
                 .total_input_tokens
@@ -479,7 +481,7 @@ fn handle_server_event_inner(
                 .token_accounting
                 .total_output_tokens
                 .saturating_add(output_delta);
-            app.accrue_remote_call_cost(input_delta, output_delta, read_delta, creation_delta);
+            app.reprice_remote_call();
             if app.record_completed_stream_cache_usage() {
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
@@ -529,11 +531,13 @@ fn handle_server_event_inner(
                     app.token_accounting.total_cache_read_tokens = app
                         .token_accounting
                         .total_cache_read_tokens
-                        .saturating_add(read_delta);
+                        .saturating_sub(previous_cache_read.unwrap_or(0))
+                        .saturating_add(cache_read_input.unwrap_or(0));
                     app.token_accounting.total_cache_creation_tokens = app
                         .token_accounting
                         .total_cache_creation_tokens
-                        .saturating_add(creation_delta);
+                        .saturating_sub(previous_cache_creation.unwrap_or(0))
+                        .saturating_add(cache_creation_input.unwrap_or(0));
                     app.token_accounting.last_cache_reported_input_tokens = Some(input);
                     app.token_accounting.last_cache_read_tokens =
                         app.streaming.streaming_cache_read_tokens;
@@ -774,6 +778,7 @@ fn handle_server_event_inner(
             not_queued,
         } => app.finish_soft_interrupt_recovery(id, &cancelled, &not_queued),
         ServerEvent::Interrupted => {
+            app.cost.settle_remote_call();
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=interrupted session={:?} current_message_id={:?} is_processing={} status={:?} streaming_text_bytes={} pending_soft_interrupts={} queued_messages={}",
                 app.remote_session_id,
@@ -897,6 +902,7 @@ fn handle_server_event_inner(
             let completes_resumed_turn =
                 app.current_message_id.is_none() && app.is_processing && has_resumed_turn_evidence;
             if app.current_message_id == Some(id) || completes_resumed_turn {
+                app.cost.settle_remote_call();
                 app.deferred_stream_done_id = None;
                 // A delivery acknowledgement is not proof that an AI turn ran.
                 // This catches hidden continuation dedup/no-op completions at
@@ -1090,6 +1096,7 @@ fn handle_server_event_inner(
                 );
                 return true;
             }
+            app.cost.settle_remote_call();
             // Clamp server hints so a bogus value cannot park the turn for days.
             // Account rotation already ran on the server. A structured offer
             // to switch providers must not become another retry of the spent
@@ -1934,6 +1941,16 @@ fn handle_server_event_inner(
                 app.remote_server_icon = server_icon.clone();
                 app.remote_server_has_update = server_has_update;
             }
+            // A watchdog or reconnect can redeliver the same stored history
+            // during inference. It predates this request: resetting the live
+            // counters would lose its already-observed tokens and price.
+            let token_usage_totals = token_usage_totals.filter(|totals| {
+                session_changed
+                    || app.pending_remote_rewind_notice.is_some()
+                    || app.remote_token_usage_totals.as_ref() != Some(totals)
+                    || (app.token_accounting.total_input_tokens == 0
+                        && app.token_accounting.total_output_tokens == 0)
+            });
             let history_total_tokens = total_tokens.or_else(|| {
                 token_usage_totals.map(|totals| (totals.input_tokens, totals.output_tokens))
             });

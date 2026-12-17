@@ -45,12 +45,19 @@ pub(in crate::tui::app) fn handle_server_event(
             turn_id,
             latest_turn_id,
         } => {
+            let previous = app.remote_turn_fence.active.clone();
             if app.remote_turn_fence.bootstrap(
                 session_id,
                 runtime_generation,
                 latest_turn_id,
                 turn_id,
             ) {
+                if previous != app.remote_turn_fence.active
+                    && app.remote_turn_fence.active.is_some()
+                {
+                    app.mark_stream_usage_call_boundary();
+                    remote.reset_call_output_tokens_seen();
+                }
                 if !app
                     .deferred_stream_done_identity
                     .as_ref()
@@ -64,6 +71,7 @@ pub(in crate::tui::app) fn handle_server_event(
                     && app.deferred_stream_done_id.is_none()
                 {
                     let changed = app.is_processing;
+                    app.cost.settle_remote_call();
                     app.is_processing = false;
                     app.status = ProcessingStatus::Idle;
                     app.processing_started = None;
@@ -148,6 +156,8 @@ pub(in crate::tui::app) fn handle_server_event(
                 | ServerEvent::TextReplace { .. }
                 | ServerEvent::TextSuffixReplace { .. }
                 | ServerEvent::RetryRollback { .. }
+                | ServerEvent::TokenUsage { .. }
+                | ServerEvent::KvCacheRequest { .. }
                 | ServerEvent::ReasoningDelta { .. }
                 | ServerEvent::ReasoningDone { .. }
                 | ServerEvent::ToolStart { .. }

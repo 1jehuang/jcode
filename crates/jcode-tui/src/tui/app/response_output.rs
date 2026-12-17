@@ -9,7 +9,7 @@ pub(super) struct ResponseOutput {
     /// included in provider counters, cache diagnostics, or the spend ledger.
     pub(super) unreported_bytes: usize,
     pub(super) output_price: Option<f32>,
-    /// Inline calls settle at completion, unlike the remote per-report path.
+    /// Inline usage preview. Remote snapshots live in `CostState` instead.
     pub(super) pending_cost: f32,
 }
 

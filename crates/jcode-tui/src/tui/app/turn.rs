@@ -484,20 +484,23 @@ impl App {
                                 cache_read_input_tokens,
                                 cache_creation_input_tokens,
                             } => {
-                                call_usage.observe(
+                                if !misc_ui::observe_call_usage(
+                                    &mut call_usage,
                                     input_tokens,
                                     output_tokens,
                                     cache_read_input_tokens,
                                     cache_creation_input_tokens,
-                                );
+                                ) {
+                                    continue;
+                                }
                                 self.preview_local_usage(&call_usage);
                                 let mut usage_changed = self
                                     .apply_stream_usage_input_report(
-                                        input_tokens,
-                                        cache_read_input_tokens,
-                                        cache_creation_input_tokens,
+                                        call_usage.input_tokens,
+                                        call_usage.cache_read_input_tokens,
+                                        call_usage.cache_creation_input_tokens,
                                     );
-                                if let Some(output) = output_tokens {
+                                if let Some(output) = output_tokens.and(call_usage.output_tokens) {
                                     self.streaming.streaming_output_tokens = output;
                                     self.accumulate_streaming_output_tokens(
                                         output,

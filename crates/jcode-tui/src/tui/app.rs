@@ -927,15 +927,32 @@ struct StreamingProgress {
     streaming_tps_observed_elapsed: Duration,
 }
 
+/// A provider request can outlive both the render buffer and the KV cache
+/// baseline. Only a real request boundary resets these cumulative counters.
+#[derive(Debug, Default)]
+struct RemoteCallCost {
+    usage: jcode_provider_core::SimpleCompletionUsage,
+    /// Fixed before the first priced report, so even very small increments
+    /// are rounded once, not on every update to a large session total.
+    prior_total: Option<f32>,
+    /// Already included in `total_cost`, but still subject to correction.
+    amount: f32,
+    /// Captured at pricing time. Hosted, OAuth and replay never have a key.
+    spend_key: Option<String>,
+    closed: bool,
+}
+
 /// Accumulated session cost and cached per-model pricing.
 ///
 /// Grouped out of [`App`]. `total_cost` accrues across the session; the cached
 /// price fields memoize the active model's pricing so they are re-resolved only
 /// when `cached_price_model` no longer matches the current model.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct CostState {
     // Total cost in USD (for API-key providers)
     total_cost: f32,
+    remote_call: RemoteCallCost,
+    spend_writes: Vec<std::thread::JoinHandle<()>>,
     // Cached pricing (input $/1M tokens, output $/1M tokens)
     cached_prompt_price: Option<f32>,
     cached_completion_price: Option<f32>,
