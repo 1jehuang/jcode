@@ -2920,7 +2920,12 @@ pub(crate) fn render_background_task_message(
                     ("exit n/a", Some(code)) => code,
                     (label, _) => label,
                 };
-                if reason == exit_label || failure.is_exit_only() {
+                if reason
+                    .strip_prefix(exit_label)
+                    .is_some_and(|rest| rest.starts_with(" · "))
+                {
+                    reason.to_string()
+                } else if reason == exit_label || failure.is_exit_only() {
                     exit_label.to_string()
                 } else {
                     format!("{exit_label} · {reason}")

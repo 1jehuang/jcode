@@ -3568,6 +3568,10 @@ fn background_errors_share_cause_selection_and_deduplicate_exit_codes() {
             "Error: [bash] Error: Command exited with code 101",
             "exit 101",
         ),
+        (
+            "justrust: FAILED (exit 101) in 1.5s\n  more    `justrust log 20260101-121212123-1234` full output",
+            "exit 101 · justrust log 20260101-121212123-1234",
+        ),
     ] {
         let msg = DisplayMessage::background_task(format!(
             "**Background task** `logged-bg` · `bash` · ✗ failed · 1.0s · exit 101\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"logged-bg\"`"

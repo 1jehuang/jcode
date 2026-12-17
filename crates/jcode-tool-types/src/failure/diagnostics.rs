@@ -139,6 +139,9 @@ pub(super) fn is_generic(lower: &str) -> bool {
 /// These tool wrappers have a documented payload on the next nonblank line.
 /// Never fall through to arbitrary stdout, e.g. the command itself or a diff.
 pub(super) fn wrapper_detail(line: &str, mut rest: std::str::Lines<'_>) -> Option<String> {
+    if let Some(cause) = super::build::remote_cause(line) {
+        return Some(cause);
+    }
     let message = line.strip_prefix("bash: ").unwrap_or(line);
     if message.starts_with("This command was not run.")
         || message.starts_with("This command is blocked and cannot be confirmed.")
@@ -173,6 +176,7 @@ pub(super) fn wrapper_detail(line: &str, mut rest: std::str::Lines<'_>) -> Optio
 /// These patterns also occur in successful searches, help text, and test logs.
 pub(super) fn specific_cause(content: &str) -> Option<String> {
     let mut fallback = None;
+    let mut build = super::build::BuildTail::default();
     let mut traceback = false;
     let mut frame = None;
     for raw in content.lines() {
@@ -185,8 +189,16 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
         {
             continue;
         }
+        build.observe(line);
+        if let Some(cause) = super::build::remote_cause(line) {
+            return Some(cause);
+        }
         if line.starts_with("Traceback (most recent call last)") {
             traceback = true;
+        } else if traceback && line.starts_with("subprocess.CalledProcessError:") {
+            // The Python frame that launched the command is not the cause.
+            frame = None;
+            traceback = false;
         } else if traceback && line.starts_with("File \"") && line.contains(", line ") {
             frame = Some(line);
         } else if traceback
@@ -257,6 +269,7 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
         {
             return Some(line.to_string());
         }
+        let line = line.strip_prefix("= note: ").unwrap_or(line);
         if let Some((program, detail)) = line.split_once(": ")
             && !program.contains(char::is_whitespace)
             && !starts_with_any(detail, &["warning:", "note:"])
@@ -285,6 +298,10 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
                     | "jq"
                     | "sudo"
                     | "timeout"
+                    | "rust-lld"
+                    | "ld.lld"
+                    | "ld"
+                    | "mold"
             ) || starts_with_any(
                 detail,
                 &[
@@ -324,8 +341,10 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
         }) {
             return Some(line.to_string());
         }
-        if (lower.starts_with("test ") && lower.contains(" ... failed"))
-            || lower.starts_with("not ok ")
+        if lower.starts_with("test ") && lower.contains(" ... failed") {
+            return Some(line.to_string());
+        }
+        if lower.starts_with("not ok ")
             || lower.starts_with("failed ")
             || lower.starts_with("test result: failed")
             || lower.starts_with("usage: ")
@@ -338,7 +357,8 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
             fallback.get_or_insert(line);
         }
     }
-    fallback
-        .map(str::to_string)
+    build
+        .reason()
+        .or_else(|| fallback.map(str::to_string))
         .or_else(|| frame.map(|f| format!("Traceback: {f}")))
 }

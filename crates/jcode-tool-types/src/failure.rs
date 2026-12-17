@@ -1,6 +1,7 @@
 //! Tool-result diagnostics shared by the notification producer and display clients.
 //! These are for presentation only, never for deciding whether to retry a tool.
 
+mod build;
 mod diagnostics;
 
 /// A compact diagnostic, independent of transport wrappers and UI truncation.
@@ -170,10 +171,10 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
         ])
         .then(|| strip_ansi_escape_sequences(content));
     let receipt = diagnostics::without_file_diff(stripped.as_deref().unwrap_or(content));
-    let content = receipt.as_ref();
-    let first = content.trim_start().lines().next().unwrap_or_default();
+    let content = without_timing(&receipt);
+    let first = content.lines().next().unwrap_or_default();
     let (header, _) = strip_wrappers(first);
-    if !known_failed && diagnostics::is_success_receipt(content.trim_start()) {
+    if !known_failed && diagnostics::is_success_receipt(content) {
         return None;
     }
     if diagnostics::interrupted(header) || header.starts_with("Await incomplete.") {
@@ -255,7 +256,7 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
         } else {
             cause_chain = false;
         }
-        let mut panic_reason = None;
+        let mut detail_reason = None;
         if lower.starts_with("thread '") && lower.contains("panicked at") {
             panic_location = line
                 .split_once("panicked at ")
@@ -269,7 +270,7 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
             && !is_exit
             && !line.starts_with(|c: char| c.is_ascii_digit())
         {
-            panic_reason = Some(format!("{location}: {line}"));
+            detail_reason = Some(format!("{location}: {line}"));
             score = 85;
         }
         if let Some((kind, detail)) = line.split_once(':')
@@ -280,7 +281,17 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_')
         {
-            score = 80;
+            // A subprocess exception repeats the command and exit code.
+            // Keep the child's actual error, even if it came earlier.
+            if kind == "subprocess.CalledProcessError"
+                && let Some((_, status)) = detail.rsplit_once(" returned non-zero exit status ")
+                && let Ok(status) = status.trim_end_matches('.').parse::<i32>()
+            {
+                detail_reason = Some(format!("subprocess exited with status {status}"));
+                score = 30;
+            } else {
+                score = 80;
+            }
         }
         if lower.starts_with("compile terminated by signal")
             || lower.contains(": compile terminated by signal")
@@ -289,6 +300,11 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
         }
         if lower == "status: failed" {
             score = 10;
+        } else if marked > 0
+            && lower.starts_with("linking with ")
+            && lower.contains("failed: exit status:")
+        {
+            score = 30;
         } else if lower == "failed to start"
             || lower == "terminated"
             || (marked > 0 && diagnostics::is_generic(&lower))
@@ -312,7 +328,7 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
         {
             let (reason, _) = strip_wrappers(line);
             if !reason.is_empty() {
-                best = Some((score, panic_reason.unwrap_or_else(|| reason.to_string())));
+                best = Some((score, detail_reason.unwrap_or_else(|| reason.to_string())));
             }
         }
     }
@@ -335,4 +351,12 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
         reason,
         exit_code: code,
     })
+}
+
+/// The timing prefix can share the first receipt line or occupy its own line.
+pub fn without_timing(content: &str) -> &str {
+    let text = content.trim_start();
+    text.strip_prefix("[tool timing:")
+        .and_then(|s| s.split_once(']'))
+        .map_or(text, |(_, rest)| rest.trim_start())
 }
