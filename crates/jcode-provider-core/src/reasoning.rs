@@ -105,7 +105,6 @@ pub fn default_reasoning_effort(
         return Some("persistent");
     }
 
-
     // Platform-API-only GPT Pro models only accept `high`.
     if crate::is_openai_api_only_pro_model(bare_model) {
         return Some("high");
