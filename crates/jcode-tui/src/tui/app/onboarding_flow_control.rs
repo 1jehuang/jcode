@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "onboarding_validation.rs"]
+mod validation;
+
 impl App {
     /// How long the onboarding flow waits on an in-flight login import before
     /// the tick watchdog assumes the async `LoginCompleted` event is never
@@ -1287,7 +1290,8 @@ impl App {
     fn onboarding_default_model_id_is_concrete(&self) -> bool {
         let model = self.onboarding_default_model_id();
         let trimmed = model.trim();
-        !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown")
+        jcode_provider_core::is_listable_model_name(trimmed)
+            && !trimmed.eq_ignore_ascii_case("unknown")
     }
 
     /// Spawn the background validation ping for the current default model.
@@ -1316,7 +1320,7 @@ impl App {
             }
             let (ok, detail) = match Self::onboarding_run_model_validation(provider).await {
                 Ok(()) => (true, None),
-                Err(err) => (false, Some(Self::onboarding_trim_validation_error(&err))),
+                Err(err) => (false, Some(validation::detail(&err))),
             };
             crate::bus::Bus::global().publish(crate::bus::BusEvent::OnboardingModelValidated(
                 crate::bus::OnboardingModelValidated {
@@ -1383,16 +1387,23 @@ impl App {
     fn onboarding_validation_provider(
         &self,
     ) -> Option<std::sync::Arc<dyn crate::provider::Provider>> {
+        if !self.onboarding_default_model_id_is_concrete() {
+            return None;
+        }
         if !self.is_remote {
             return Some(self.provider.fork());
         }
+        let selection = validation::remote_selection(
+            &self.onboarding_default_model_id(),
+            self.current_route_api_method().as_deref(),
+            &self.remote_model_options,
+        )?;
         let provider: std::sync::Arc<dyn crate::provider::Provider> =
             std::sync::Arc::new(crate::provider::MultiProvider::new_fast());
-        let model = self.onboarding_default_model_id();
-        if !model.trim().is_empty() && !model.eq_ignore_ascii_case("unknown") {
-            // Best-effort: if the model can't be set locally we still ping the
-            // provider default, which is enough to confirm credentials work.
-            let _ = provider.set_model(&model);
+        // Never validate a different login (or bill a local API key) just
+        // because the remote session's exact route is unavailable here.
+        if provider.set_route_selection(&selection).is_err() {
+            return None;
         }
         Some(provider)
     }
@@ -1429,41 +1440,6 @@ impl App {
             anyhow::bail!("empty response");
         }
         Ok(())
-    }
-
-    /// Condense a validation error into a short, user-facing detail string.
-    ///
-    /// Provider errors are often a full JSON blob on a single line; we map the
-    /// common cases to a tidy phrase so the onboarding summary stays readable,
-    /// and otherwise fall back to a clipped first line.
-    fn onboarding_trim_validation_error(err: &anyhow::Error) -> String {
-        let msg = err.to_string();
-        let lower = msg.to_ascii_lowercase();
-        // Common, recognizable failures get a short canonical phrase.
-        if lower.contains("401")
-            || lower.contains("unauthorized")
-            || lower.contains("invalid authentication")
-            || lower.contains("invalid api key")
-            || lower.contains("invalid x-api-key")
-        {
-            return "login expired or invalid".to_string();
-        }
-        if lower.contains("timed out") || lower.contains("timeout") {
-            return "timed out".to_string();
-        }
-        if lower.contains("429") || lower.contains("rate limit") {
-            return "rate limited".to_string();
-        }
-        if lower.contains("empty response") {
-            return "no response".to_string();
-        }
-        let first_line = msg.lines().next().unwrap_or(&msg).trim();
-        let trimmed: String = first_line.chars().take(100).collect();
-        if trimmed.is_empty() {
-            "unknown error".to_string()
-        } else {
-            trimmed
-        }
     }
 
     /// Whether a validation detail string looks like an authentication failure
@@ -1647,11 +1623,18 @@ impl App {
             for row in &attention {
                 body.push_str(&format!("- ✕ {row}\n"));
             }
-            let login = Self::onboarding_login_suggestion();
-            let fix_hint = if looks_like_auth || !ready.is_empty() {
-                format!("Run {login} to fix a login, or /model to pick another.")
+            let fix_hint = if let Some(hint) = validation::action(&detail_text) {
+                hint.to_owned()
+            } else if looks_like_auth || !ready.is_empty() {
+                format!(
+                    "Run {} to fix a login, or /model to pick another.",
+                    Self::onboarding_login_suggestion()
+                )
             } else {
-                format!("Run {login} to add a login, or /model to pick another.")
+                format!(
+                    "Run {} to add a login, or /model to pick another.",
+                    Self::onboarding_login_suggestion()
+                )
             };
             body.push_str(&format!("\n{fix_hint}"));
         }
@@ -1676,7 +1659,9 @@ impl App {
                 if attention.len() == 1 { "" } else { "s" }
             ));
         } else {
-            let hint = if looks_like_auth {
+            let hint = if let Some(hint) = validation::action(&detail_text) {
+                hint.to_owned()
+            } else if looks_like_auth {
                 format!(
                     "{} to fix credentials, or /model",
                     Self::onboarding_login_suggestion()
