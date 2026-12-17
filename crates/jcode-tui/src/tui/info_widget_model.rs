@@ -1,10 +1,10 @@
 //! Runtime widget: the detail layer behind the status line's model segment.
 //!
-//! The overscroll status line owns the identity facts: model, reasoning
-//! effort, provider, auth method, directory, and branch. This widget never
-//! repeats those. It shows only the runtime facts the line has no room for:
-//! the OpenAI service tier, the upstream route, the transport, live
-//! throughput, and which session/swarm this is.
+//! The overscroll status line owns the identity facts: reasoning effort,
+//! auth method, directory, and branch. This widget carries the model
+//! identity (provider + display name, raw id fallback) the line has no room
+//! for, plus the runtime facts: the OpenAI service tier, the upstream route,
+//! the transport, live throughput, and which session/swarm this is.
 
 use super::InfoWidgetData;
 use super::frame::{self, Framed};
@@ -211,9 +211,14 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
 
     // Selected (default) model + effort first: the primary identity of the
     // session. The home icon marks the default model the session runs on;
-    // the status line shows a shortened form, the panel carries the full name.
+    // the status line shows a shortened form, the panel carries the provider
+    // plus the model's display name when one is known, else the raw id.
     if let Some(model) = non_empty(data.model.as_deref()) {
-        let mut text = model.to_string();
+        let pretty = crate::tui::app::helpers::model_names::pretty_known_model_family(model)
+            .unwrap_or_else(|| model.to_string());
+        let mut text = non_empty(data.provider_name.as_deref())
+            .map(|provider| format!("{provider} · {pretty}"))
+            .unwrap_or(pretty);
         if let Some(effort) = non_empty(data.reasoning_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
         }
@@ -238,7 +243,8 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         let mut text = if inherited {
             "inherit coordinator".to_string()
         } else {
-            model.to_string()
+            crate::tui::app::helpers::model_names::pretty_known_model_family(model)
+                .unwrap_or_else(|| model.to_string())
         };
         if !inherited && let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
@@ -267,7 +273,8 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         let mut text = if inherited {
             "inherit coordinator".to_string()
         } else {
-            model.to_string()
+            crate::tui::app::helpers::model_names::pretty_known_model_family(model)
+                .unwrap_or_else(|| model.to_string())
         };
         if !inherited && let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
@@ -439,19 +446,62 @@ mod tests {
         d.connection_type = Some("websocket".to_string());
         d.tokens_per_second = Some(61.7);
         let out = text(render_model_widget(&d, Rect::new(0, 0, 30, 8)).all_lines());
-        // The panel leads with the selected model + effort (user-requested),
-        // then the runtime detail. Identity facts that only the status line
-        // owns (provider name, auth, dir) stay out.
-        for owned in ["openai", "OAuth", "jcode"] {
+        // The panel leads with the provider + pretty model name + effort
+        // (user-requested), then the runtime detail. Identity facts that only
+        // the status line owns (auth, dir) stay out.
+        for owned in ["OAuth", "jcode"] {
             assert!(
                 !out.contains(owned),
                 "{owned:?} belongs to the status line: {out}"
             );
         }
-        assert!(out.contains("gpt-5-codex · high"), "{out}");
+        assert!(out.contains("openai · GPT-5 Codex · high"), "{out}");
+        assert!(
+            !out.contains("gpt-5-codex"),
+            "raw id must be prettified: {out}"
+        );
         assert!(out.contains("fast tier"), "{out}");
         assert!(out.contains("websocket"), "{out}");
         assert!(out.contains("62 tok/s"), "{out}");
+    }
+
+    #[test]
+    fn identity_row_falls_back_to_raw_id_for_unknown_models() {
+        // Unknown/namespaced ids stay byte-exact: no half-prettified guess.
+        let mut d = data();
+        d.model = Some("qwen/qwen3-coder-480b".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("openai · qwen/qwen3-coder-480b"), "{out}");
+    }
+
+    #[test]
+    fn identity_row_without_provider_has_no_leading_separator() {
+        let mut d = data();
+        d.provider_name = None;
+        d.service_tier = None;
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("🏠 GPT-5 Codex · high"), "{out}");
+        assert!(!out.contains("· GPT-5 Codex"), "{out}");
+        for provider in ["", "   "] {
+            let mut d = data();
+            d.provider_name = Some(provider.to_string());
+            let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+            assert!(!out.contains("🏠 · "), "provider {provider:?}: {out}");
+        }
+    }
+
+    #[test]
+    fn identity_row_effort_suffix_still_appends() {
+        let mut d = data();
+        d.reasoning_effort = Some("medium".to_string());
+        let (rows, _) = runtime_frame_rows(&d);
+        let identity = rows
+            .iter()
+            .find(|row| row.icon == "🏠")
+            .expect("identity row renders");
+        assert_eq!(identity.text, "openai · GPT-5 Codex · medium");
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("openai · GPT-5 Codex · medium"), "{out}");
     }
 
     #[test]
@@ -636,10 +686,32 @@ mod tests {
         d.memory_model_override = Some("gemini-3.8-flash".to_string());
         d.memory_model_effort = Some("none".to_string());
         let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        // Known families get the pretty name; unknown ids stay byte-exact.
         assert!(out.contains("🐝 glm-5.2 · low"), "{out}");
-        assert!(out.contains("🧠 gemini-3.8-flash · none"), "{out}");
+        assert!(out.contains("🧠 Gemini 3.8 Flash · none"), "{out}");
+        assert!(
+            !out.contains("gemini-3.8-flash"),
+            "raw id must be prettified: {out}"
+        );
         // Selected model row plus the two override rows.
         assert_eq!(runtime_height(&d), 3);
+    }
+
+    #[test]
+    fn override_rows_prettify_known_families_without_provider_prefix() {
+        // The provider prefix belongs to the session identity row only; the
+        // override rows show the pretty model name alone.
+        let mut d = data();
+        d.service_tier = None;
+        d.swarm_model_override = Some("claude-opus-4-8".to_string());
+        d.memory_model_override = Some("gpt-5.1-codex-max".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(out.contains("🐝 Claude Opus 4.8"), "{out}");
+        assert!(
+            !out.contains("🐝 openai · Claude Opus 4.8"),
+            "no provider prefix on override rows: {out}"
+        );
+        assert!(out.contains("🧠 GPT-5.1 Codex Max"), "{out}");
     }
 
     #[test]
