@@ -70,10 +70,10 @@ pub(in crate::tui::ui) fn project_pinned_todo_card<R>(
             width,
         ));
     };
-    let overflow = collapsed_budget.is_some_and(|limit| definitely_overflows(&payload, limit));
+    let overflow = collapsed_budget.filter(|&limit| definitely_overflows(&payload, limit));
     let mut rows = render_todo_card(&payload, width, false, overflow);
-    if !overflow && collapsed_budget.is_some_and(|limit| rows.len() > limit) {
-        rows = render_todo_card(&payload, width, false, true);
+    if overflow.is_none() && collapsed_budget.is_some_and(|limit| rows.len() > limit) {
+        rows = render_todo_card(&payload, width, false, collapsed_budget);
     }
     let rows = Arc::new(fit_rows(rows, width));
     TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| {
@@ -94,6 +94,42 @@ pub(in crate::tui::ui) fn project_pinned_todo_card<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_todo_collapsed_rows_match_full_priority_render_including_extra_rows() {
+        let mut todos = Vec::new();
+        for i in 0..32 {
+            let mut todo = crate::todo::TodoItem {
+                id: format!("task-{i}"),
+                content: format!("驗證 task {i}"),
+                stage: Some(if i == 0 { 1 } else { 2 }),
+                group: Some(format!("lane{}", i / 2)),
+                status: if i == 31 { "in_progress" } else { "pending" }.into(),
+                ..Default::default()
+            };
+            if i == 23 {
+                todo.requires_user_auth = Some(crate::todo::TodoUserAuth {
+                    reason: "Approval required".into(),
+                });
+            }
+            if i == 28 {
+                todo.lane_after = Some(vec!["task-0".into()]);
+            }
+            todos.push(todo);
+        }
+        let payload = TodoCardPayload {
+            todos,
+            ..Default::default()
+        };
+        for width in [16, 40, 100] {
+            let full = render_todo_card(&payload, width, false, Some(usize::MAX));
+            for budget in [2, 3, 7, 12] {
+                let collapsed = render_todo_card(&payload, width, false, Some(budget));
+                assert_eq!(collapsed.len(), full.len());
+                assert_eq!(collapsed[..budget - 1], full[..budget - 1]);
+            }
+        }
+    }
 
     #[test]
     fn pinned_todo_cache_tracks_same_length_edits_width_and_expansion() {

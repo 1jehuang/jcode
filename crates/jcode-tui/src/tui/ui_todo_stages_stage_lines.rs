@@ -4,6 +4,12 @@ use super::*;
 use std::collections::HashMap;
 use std::ops::Range;
 
+pub(crate) struct StageLayout<'a> {
+    pub stages: &'a [crate::todo::stages::TodoStage],
+    /// Only set for the active-first collapsed view, including its control row.
+    pub overflow_budget: Option<usize>,
+}
+
 /// Bound agent scans to the owners of one lane. Keep the original slice order
 /// and all matches, including duplicate short names: several helpers care about
 /// the first match, but others test whether *any* matching worker is live.
@@ -96,7 +102,10 @@ pub(crate) fn push_stage_lines(
         background_tasks,
         base_indent,
         inner_width,
-        (&ordered_layout(todos), false),
+        StageLayout {
+            stages: &ordered_layout(todos),
+            overflow_budget: None,
+        },
     );
 }
 
@@ -107,7 +116,10 @@ pub(crate) fn push_ordered_stage_lines(
     background_tasks: &[TodoCardBackgroundTask],
     base_indent: &str,
     inner_width: usize,
-    (stages, active_first): (&[crate::todo::stages::TodoStage], bool),
+    StageLayout {
+        stages,
+        overflow_budget,
+    }: StageLayout<'_>,
 ) {
     let current = current_stage(stages, todos);
     let ranges = owner_ranges(agents);
@@ -155,7 +167,7 @@ pub(crate) fn push_ordered_stage_lines(
         .unwrap_or(0)
         .min(inner_width / 3);
 
-    if active_first {
+    if overflow_budget.is_some() {
         lanes.sort_by_cached_key(|(_, _, items, agents)| work_rank(items, agents));
     }
     for (phase, lane, items, agents) in lanes {
@@ -203,6 +215,15 @@ pub(crate) fn push_ordered_stage_lines(
                 ));
             }
             push_lane_status_lines_below_rows(lines, &items, agents, base_indent, inner_width);
+            continue;
+        }
+        // All remaining lane forms contribute exactly one row. Preserve the
+        // hidden count but skip title fitting, live text and span allocation.
+        // Prerequisite notes and multi-row waiting lanes were counted above.
+        // The pinned cache key includes the budget, so expansion or resizing
+        // never exposes a placeholder.
+        if overflow_budget.is_some_and(|budget| lines.len() >= budget.saturating_sub(1)) {
+            lines.push(Line::default());
             continue;
         }
         let statuses = lane_item_statuses(&items, agents);

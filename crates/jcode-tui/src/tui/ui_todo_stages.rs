@@ -16,9 +16,9 @@
 use super::*;
 #[path = "ui_todo_stages_stage_lines.rs"]
 mod stage_lines;
-pub(crate) use stage_lines::push_ordered_stage_lines;
 #[cfg(test)]
 pub(crate) use stage_lines::push_stage_lines;
+pub(crate) use stage_lines::{StageLayout, push_ordered_stage_lines};
 
 pub(super) fn work_rank(items: &[&crate::todo::TodoItem], agents: &[TodoCardAgent]) -> u8 {
     let statuses = lane_item_statuses(items, agents);

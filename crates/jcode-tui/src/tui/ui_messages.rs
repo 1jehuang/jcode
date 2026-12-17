@@ -1132,7 +1132,7 @@ pub(crate) fn render_todos_message(
 ) -> Vec<Line<'static>> {
     // Historical transcript cards must not evict the pinned snapshot.
     match TodoCardPayload::parse(&msg.content) {
-        Some(payload) => render_todo_card(&payload, width, true, false),
+        Some(payload) => render_todo_card(&payload, width, true, None),
         None => render_system_message(msg, width, diff_mode),
     }
 }
@@ -1237,7 +1237,7 @@ pub(crate) fn render_pinned_todos_message(
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
     let lines = match TodoCardPayload::parse(&msg.content) {
-        Some(payload) => render_todo_card(&payload, width, false, false),
+        Some(payload) => render_todo_card(&payload, width, false, None),
         None => render_system_message(msg, width, diff_mode),
     };
     pinned_card::fit_rows(lines, width)
@@ -1247,8 +1247,9 @@ fn render_todo_card(
     payload: &TodoCardPayload,
     width: u16,
     cap_width: bool,
-    active_first: bool,
+    overflow_budget: Option<usize>,
 ) -> Vec<Line<'static>> {
+    let active_first = overflow_budget.is_some();
     let TodoCardPayload {
         todos,
         plan,
@@ -1356,7 +1357,10 @@ fn render_todo_card(
                 background_tasks,
                 base_indent,
                 inner_width,
-                (&stages, active_first),
+                todo_stages::StageLayout {
+                    stages: &stages,
+                    overflow_budget,
+                },
             );
         } else if has_groups {
             let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
