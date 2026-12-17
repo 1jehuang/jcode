@@ -432,12 +432,16 @@ fn calculate_placements_anchored_inner(
         // panel (24-63 free columns minus up-to-40 reserve) and detail widgets
         // could never dock under the pin even with plenty of free space there.
         // `MarginSpace` carries one `x_offset` for all its rows, so the pinned
-        // case pushes two entries: the rows beside the pin (reserve-subtracted
-        // widths, right edge shifted left of the rail) and the rows below it
-        // (raw widths, right edge at the messages area). `find_all_empty_rects`
-        // indexes rows from the profile's top, and both profiles cover the same
-        // truncated range, so the second space's row indices line up with the
-        // same y as the first.
+        // case pushes two entries. Both profiles stay full-length and indexed
+        // by viewport row (`find_all_empty_rects` maps array index to y from
+        // the top), and each profile zeroes the rows it does not own: the
+        // beside profile subtracts the reserve from rows [0, pin_height) and
+        // zeroes the rest (its right edge is shifted left of the rail); the
+        // below profile zeroes rows [0, pin_height) and keeps raw widths for
+        // the rest (its right edge is the messages area edge). Zero-width rows
+        // can never form a rect (`find_all_empty_rects` needs
+        // MIN_WIDGET_WIDTH), so every rect keeps the correct y and the
+        // correct right edge for the rows it covers.
         if pinned_reserve > 0 {
             let pin_height = pinned_overview_rect
                 .as_ref()
@@ -445,8 +449,16 @@ fn calculate_placements_anchored_inner(
                 .unwrap_or(0)
                 .min(dock.len());
             let mut beside = dock.clone();
-            for width in beside.iter_mut().take(pin_height) {
-                *width = width.saturating_sub(pinned_reserve);
+            for (row, width) in beside.iter_mut().enumerate() {
+                *width = if row < pin_height {
+                    width.saturating_sub(pinned_reserve)
+                } else {
+                    0
+                };
+            }
+            let mut below = dock.clone();
+            for width in below.iter_mut().take(pin_height) {
+                *width = 0;
             }
             let right_edge = messages_area.x.saturating_add(messages_area.width);
             margin_spaces.push(MarginSpace {
@@ -454,13 +466,11 @@ fn calculate_placements_anchored_inner(
                 widths: beside,
                 x_offset: right_edge.saturating_sub(pinned_reserve),
             });
-            if pin_height < dock.len() {
-                margin_spaces.push(MarginSpace {
-                    side: Side::Right,
-                    widths: dock.split_off(pin_height),
-                    x_offset: right_edge,
-                });
-            }
+            margin_spaces.push(MarginSpace {
+                side: Side::Right,
+                widths: below,
+                x_offset: right_edge,
+            });
         } else {
             margin_spaces.push(MarginSpace {
                 side: Side::Right,

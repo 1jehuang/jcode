@@ -928,6 +928,10 @@ mod pinned_overview {
     /// at the messages area), not reserve-starved widths. Before the split the
     /// loop subtracted the pin rail from every row, so detail widgets could
     /// never dock under a short Overview even with plenty of free space.
+    /// The below-pin dock must also stay in the rows it owns: its rects sit
+    /// at or below the pin's bottom edge with their right edge at the
+    /// messages-area edge, never reindexed onto the pin's rows nor reaching
+    /// across the pin column onto full-width transcript text.
     #[test]
     fn pinned_overview_frees_full_width_below_the_band() {
         let data = pinned_data();
@@ -963,15 +967,84 @@ mod pinned_overview {
             .iter()
             .find(|p| p.kind == WidgetKind::Overview)
             .expect("pin must place");
-        let docked_below = outcome.visible.iter().any(|p| {
-            p.kind != WidgetKind::Overview
-                && p.side == Side::Right
-                && p.rect.y >= pin.rect.y + pin.rect.height
-        });
+        let pin_bottom = pin.rect.y + pin.rect.height;
+        let right_edge = area.x + area.width;
+        let peers: Vec<_> = outcome
+            .visible
+            .iter()
+            .filter(|p| p.kind != WidgetKind::Overview && p.side == Side::Right)
+            .collect();
         assert!(
-            docked_below,
+            peers.iter().any(|p| p.rect.y >= pin_bottom),
             "a right-side peer must dock below the pin using the full-width free rows"
         );
+        for peer in peers {
+            if peer.rect.y >= pin_bottom {
+                // Below-pin dock: raw widths measured from the messages-area
+                // right edge, in rows the below profile owns.
+                assert_eq!(
+                    peer.rect.x + peer.rect.width,
+                    right_edge,
+                    "below-pin dock must be right-flush at the messages area edge: {:?}",
+                    peer
+                );
+            } else {
+                assert!(
+                    peer.rect.x + peer.rect.width <= pin.rect.x,
+                    "beside-pin dock must stay left of the pin column: {:?}",
+                    peer
+                );
+            }
+            assert!(
+                !rects_overlap(&peer.rect, &pin.rect),
+                "peer must never overlap the pin: {:?}",
+                peer
+            );
+        }
+
+        // A below-pin row whose free width is smaller than the reserve must
+        // not let the below dock reach left of the pin's left edge onto
+        // full-width transcript text: the beside profile (zeroed below the
+        // pin) cannot claim those rows, and the below profile keeps its right
+        // edge at the messages-area edge, so any rect there stays within the
+        // free strip the margin profile reported.
+        let narrow = 20u16;
+        let mut right_widths = vec![60u16; pin_height];
+        right_widths.extend(vec![narrow; below_rows]);
+        let margins = Margins {
+            right_widths,
+            left_widths: Vec::new(),
+            centered: false,
+            scroll_top: 10,
+            ..Default::default()
+        };
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("pinned narrow below band", area, &outcome.visible);
+        for peer in outcome
+            .visible
+            .iter()
+            .filter(|p| p.kind != WidgetKind::Overview && p.side == Side::Right)
+        {
+            assert!(
+                !rects_overlap(&peer.rect, &pin.rect),
+                "peer must never overlap the pin: {:?}",
+                peer
+            );
+            if peer.rect.y >= pin_bottom {
+                assert_eq!(
+                    peer.rect.x + peer.rect.width,
+                    right_edge,
+                    "below-pin dock must be right-flush at the messages area edge: {:?}",
+                    peer
+                );
+            } else {
+                assert!(
+                    peer.rect.x + peer.rect.width <= pin.rect.x,
+                    "beside-pin dock must stay left of the pin column: {:?}",
+                    peer
+                );
+            }
+        }
     }
 
     /// Unpinned (legacy) mode must keep floating behavior: the Overview places
