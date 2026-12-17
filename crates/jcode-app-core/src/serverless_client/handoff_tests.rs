@@ -447,6 +447,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
             context: None,
         },
         native: None,
+        progress_mode: conversation::ProgressMode::Stream,
         vault_sync: Default::default(),
         supersede_stale: false,
         cancel: cancellation::register(

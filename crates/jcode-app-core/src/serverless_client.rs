@@ -509,8 +509,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .and_then(crate::jarvis_voice::mode);
         let binding = worker.map(|(local, models)| inference::Binding::new(&sid, local, models));
         context.inference_binding = binding.as_ref().map(|b| b.0.clone());
-        // The gateway replies once the whole turn finishes. Stream live token
-        // counters polled from the gateway meanwhile, then the final reply.
+        // Stream turn events, with progress snapshots only for legacy gateways.
         let gateway_url = self.gateway_url.clone();
         let interleaves = self
             .interrupts
@@ -1703,8 +1702,7 @@ impl InterleaveForwarder {
     }
 }
 
-/// Poll live token counters while the turn POST is open. Runs until the
-/// caller drops it. Older gateways without the endpoint are polled quietly.
+/// Compatibility for gateways that do not advertise streaming responses.
 async fn poll_turn_progress(
     client: &reqwest::Client,
     gateway_url: &str,

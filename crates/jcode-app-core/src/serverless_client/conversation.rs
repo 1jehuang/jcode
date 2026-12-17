@@ -4,13 +4,19 @@ use crate::message::{ContentBlock, Message, Role};
 use anyhow::{Result, ensure};
 use jcode_serverless::gateway::TurnContext;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProgressMode {
+    Stream,
+    LegacyPoll,
+}
+
 /// Old gateways accept unknown JSON fields and would silently drop history.
 /// Check on every native turn, including after a runtime downgrade/reconnect.
 pub(super) async fn require_context_support(
     gateway_url: &str,
     context: Option<&TurnContext>,
     worker_inference: bool,
-) -> Result<()> {
+) -> Result<ProgressMode> {
     let url = format!("{}/health", gateway_url.trim_end_matches('/'));
     let response = super::build_http_client(gateway_url)?
         .get(&url)
@@ -19,7 +25,17 @@ pub(super) async fn require_context_support(
         .await?
         .error_for_status()?;
     let health: serde_json::Value = response.json().await?;
-    check_context_support(&health, context, worker_inference)
+    check_context_support(&health, context, worker_inference)?;
+    Ok(
+        if health["capabilities"].as_array().is_some_and(|caps| {
+            caps.iter()
+                .any(|cap| cap == jcode_serverless::gateway::CAP_TURN_STREAM_V1)
+        }) {
+            ProgressMode::Stream
+        } else {
+            ProgressMode::LegacyPoll
+        },
+    )
 }
 
 fn check_context_support(

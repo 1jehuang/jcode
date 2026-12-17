@@ -119,6 +119,73 @@ async fn reject_health(mut socket: BufReader<TcpStream>, status: StatusCode) {
 }
 
 #[tokio::test]
+async fn only_legacy_gateways_get_a_parallel_progress_request() {
+    for stream in [true, false] {
+        let session = if stream {
+            "push-progress"
+        } else {
+            "poll-progress"
+        };
+        let mut turn = Preflight::start(session, &[Message::user("hello")]).await;
+        let mut caps = vec!["turn_context.v1", "turns.cancel.v1", "turns.progress.v1"];
+        if stream {
+            caps.push("turns.stream.v1");
+        }
+        let mut health = turn.health().await;
+        reply(
+            &mut health,
+            "application/json",
+            &json!({"capabilities":caps}).to_string(),
+        )
+        .await;
+        let mut post = None;
+        let mut polls = 0;
+        for _ in 0..if stream { 1 } else { 2 } {
+            let (socket, _) = timeout(Duration::from_secs(3), turn.listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(socket.read_line(&mut headers).await.unwrap(), 0);
+            }
+            if headers.starts_with("POST ") {
+                assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
+                let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+                socket.read_exact(&mut body).await.unwrap();
+                assert!(post.replace(socket).is_none());
+            } else {
+                assert!(headers.starts_with("GET ") && headers.contains("/progress "));
+                polls += 1;
+                reply(&mut socket, "application/json", r#"{"seq":1,"text":"ok"}"#).await;
+            }
+        }
+        let mut post = post.unwrap();
+        if stream {
+            // Leave the POST awaiting headers for more than two legacy ticks.
+            assert!(
+                timeout(Duration::from_millis(350), turn.listener.accept())
+                    .await
+                    .is_err()
+            );
+            let end = json!({"type":"end","status":"200 OK","body":r#"{"response":"ok"}"#});
+            reply(&mut post, "text/event-stream", &format!("data: {end}\n\n")).await;
+        } else {
+            assert_eq!(polls, 1);
+            reply(&mut post, "application/json", r#"{"response":"ok"}"#).await;
+        }
+        let mut ends = 0;
+        while let Some(event) = turn.events.next().await {
+            if matches!(event.unwrap(), StreamEvent::MessageEnd { .. }) {
+                ends += 1;
+            }
+        }
+        assert_eq!(ends, 1);
+    }
+}
+
+#[tokio::test]
 async fn network_hint_rechecks_gateway_before_backoff_and_is_not_proof_of_recovery() {
     use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
     use std::sync::Arc;

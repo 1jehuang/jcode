@@ -54,7 +54,7 @@ impl NativeTurn<'_> {
         session: &str,
         fallback_grant: &str,
         request: &TurnRequest,
-    ) -> Result<String> {
+    ) -> Result<(String, conversation::ProgressMode)> {
         // Stop must interrupt even a stalled upgrade. There is nothing to
         // cancel on the gateway until handoff::submit creates a turn ID.
         let stop = CancellationToken::new();
@@ -81,14 +81,12 @@ impl NativeTurn<'_> {
                 request.provider == "worker",
             )
         };
-        let connect = async |retry: bool| -> Result<String> {
+        let connect = async |retry: bool| -> Result<(String, conversation::ProgressMode)> {
             check_binding()?;
             // Keep the healthy path at one capability check. On recovery gate
             // both grant renewal and worker rotation on the *actual* gateway,
             // not a public internet probe that can succeed during an outage.
-            if retry {
-                health().await?;
-            }
+            let recovered = if retry { Some(health().await?) } else { None };
             let grant = match self.grant_lifecycle {
                 Some(lifecycle) => lifecycle.grant().await?,
                 None => fallback_grant.to_owned(),
@@ -102,14 +100,17 @@ impl NativeTurn<'_> {
                 sid == session,
                 "execution workspace changed before turn submission"
             );
-            if !retry {
-                health().await?;
+            let mode = if let Some(mode) = recovered {
+                mode
+            } else {
+                let mode = health().await?;
                 // A slow capability probe may have outlived the first worker.
                 check_binding()?;
                 self.execution.ensure_ready(gateway, &grant).await?;
-            }
+                mode
+            };
             check_binding()?;
-            Ok(grant)
+            Ok((grant, mode))
         };
         let reconnect = async {
             let mut changes = NetworkChanges::new();
@@ -144,14 +145,14 @@ impl NativeTurn<'_> {
                         };
                         retry = true;
                     }
-                    Ok(grant) if retry => {
+                    Ok(ready) if retry => {
                         self.progress
                             .send(Progress::Connection(
                                 ConnectionPhase::SendingRequest,
                                 "Reconnected. Sending your message…",
                             ))
                             .await?;
-                        return Ok(grant);
+                        return Ok(ready);
                     }
                     result => return result,
                 }
