@@ -573,9 +573,7 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     // line's exclusive facts to the widget-carried facts: the line keeps a
     // shortened form, the panel carries the full identity row. Every other
     // status-line fact must still appear exactly once, on the line.
-    for owned in [
-        "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
-    ] {
+    for owned in ["74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1"] {
         assert!(
             !widgets.contains(owned),
             "{owned:?} is a status-line fact and must not repeat in widgets:\n{frame}"
