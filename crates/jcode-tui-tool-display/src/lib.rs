@@ -90,21 +90,23 @@ fn exit_code(line: &str) -> Option<i32> {
     }
 }
 
+/// The caller trims the line once. Removing a wrapper can introduce only
+/// leading whitespace, not trailing whitespace.
 fn strip_wrappers(mut line: &str) -> (&str, u8) {
     let mut severity = 0;
     loop {
-        line = line.trim();
-        let lower = line.to_ascii_lowercase();
-        if let Some(prefix) = ["error:", "failed:", "fatal:"]
-            .iter()
-            .find(|prefix| lower.starts_with(**prefix))
+        if matches!(line.as_bytes().first(), Some(b'e' | b'E' | b'f' | b'F'))
+            && let Some(prefix) = ["error:", "failed:", "fatal:"].iter().find(|prefix| {
+                line.get(..prefix.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            })
         {
-            line = &line[prefix.len()..];
+            line = line[prefix.len()..].trim_start();
             severity = severity.max(if *prefix == "fatal:" { 65 } else { 50 });
             continue;
         }
         if let Some(rest) = line.strip_prefix('✗') {
-            line = rest;
+            line = rest.trim_start();
             severity = severity.max(50);
             continue;
         }
@@ -115,10 +117,10 @@ fn strip_wrappers(mut line: &str) -> (&str, u8) {
             // Uppercase errno and compiler codes are content, not transport labels.
             && !tag.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         {
-            line = tail;
+            line = tail.trim_start();
             continue;
         }
-        return (line.trim(), severity);
+        return (line, severity);
     }
 }
 
@@ -215,15 +217,17 @@ pub fn parse_tool_failure(content: &str) -> Option<ToolFailureSummary> {
     let mut code = None;
     let mut cause_chain = false;
     let mut panic_location: Option<String> = None;
-    let normalized = without_ansi(content);
-    for raw in normalized.lines() {
-        let raw = raw.trim_end();
+    // Most results are plain text. Only decode and copy a whole tool output
+    // if it actually contains an escape sequence.
+    let stripped = content.contains('\x1b').then(|| without_ansi(content));
+    for raw in stripped.as_deref().unwrap_or(content).lines() {
+        let trimmed = raw.trim();
         // Only a standalone timing record is metadata. A diagnostic may
         // legitimately contain the same text and must not be truncated.
-        if raw.trim_start().starts_with("[tool timing:") && raw.ends_with(']') {
+        if trimmed.starts_with("[tool timing:") && trimmed.ends_with(']') {
             continue;
         }
-        let (mut line, marked) = strip_wrappers(raw);
+        let (mut line, marked) = strip_wrappers(trimmed);
         if line.is_empty() {
             continue;
         }
@@ -306,14 +310,15 @@ pub fn parse_tool_failure(content: &str) -> Option<ToolFailureSummary> {
                 0
             };
         }
-        let (reason, _) = strip_wrappers(line);
         if score > 0
-            && !reason.is_empty()
             && best.as_ref().is_none_or(|(previous, _)| {
                 score > *previous || (cause_chain && score == *previous)
             })
         {
-            best = Some((score, panic_reason.unwrap_or_else(|| reason.to_string())));
+            let (reason, _) = strip_wrappers(line);
+            if !reason.is_empty() {
+                best = Some((score, panic_reason.unwrap_or_else(|| reason.to_string())));
+            }
         }
     }
     let reason = best
@@ -343,6 +348,21 @@ mod tests {
         assert_eq!(canonical_tool_name("ApplyPatch"), "apply_patch");
         assert!(is_edit_tool_name("MultiEdit"));
         assert!(!is_edit_tool_name("read"));
+    }
+
+    #[test]
+    fn diagnostics_after_long_plain_output_keep_case_and_unicode() {
+        let mut output = "\toutput: File✓  Error✓  failed to open a demo\n".repeat(512);
+        assert_eq!(parse_tool_failure(&output), None);
+        output.push_str("  [stderr] fAiLeD:  [read]  FaTaL:  accès refusé 界  \n");
+        output.push_str("error: weaker trailing error\nExit code: 128\n");
+        assert_eq!(
+            parse_tool_failure(&output),
+            Some(ToolFailureSummary {
+                reason: "accès refusé 界".into(),
+                exit_code: Some(128),
+            })
+        );
     }
 
     #[test]
