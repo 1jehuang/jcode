@@ -309,6 +309,7 @@ fn debug_memory_profile_includes_app_owned_summary_for_large_client_state() {
         input: "draft ".repeat(256),
         cursor_pos: 12,
         file_chips: Vec::new(),
+        pending_images: Vec::new(),
     });
 
     let profile = app.debug_memory_profile();

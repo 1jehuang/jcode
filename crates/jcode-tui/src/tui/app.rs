@@ -2118,11 +2118,12 @@ mod inert_provider;
 use inert_provider::InertRuntimeProvider;
 
 /// One Ctrl+Z snapshot of the composer state.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub(crate) struct InputUndoEntry {
     pub(crate) input: String,
     pub(crate) cursor_pos: usize,
     pub(crate) file_chips: Vec<PathBuf>,
+    pub(crate) pending_images: Vec<(String, String)>,
 }
 
 impl App {

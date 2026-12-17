@@ -551,14 +551,24 @@ pub(super) fn draw_queued_aligned(
     }
 
     let pending_count = items.len();
-    let visible = pending_count.min(usize::from(area.height));
-    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(pending_count - visible) {
-        let row = (index - (pending_count - visible)) as u16;
+    // A single row beside the prompt shows the next entry; the rest are counted.
+    let beside = area.height <= 1 && last_row_reserved == 0;
+    let visible = if beside {
+        1
+    } else {
+        pending_count.min(area.height as usize)
+    };
+    let extra = (beside && pending_count > 1).then(|| format!(" +{}", pending_count - 1));
+    let extra = extra.as_deref().unwrap_or("");
+    let first = if beside { 0 } else { pending_count - visible };
+    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(first) {
+        let row = (index - first) as u16;
         let width = if index + 1 == pending_count {
             area.width.saturating_sub(last_row_reserved)
         } else {
             area.width
         };
+        let preview_width = width.saturating_sub(extra.len() as u16);
         let number = start_num + index;
         let normalized_msg = normalize_repaint_sensitive_notice_text(msg)
             .split_whitespace()
@@ -581,8 +591,12 @@ pub(super) fn draw_queued_aligned(
             Span::raw(" "),
             Span::styled(normalized_msg, msg_style),
         ]);
-        let line =
-            jcode_tui_render::truncate_line_with_ellipsis_to_width(&preview, usize::from(width));
+        let mut line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+            &preview,
+            usize::from(preview_width),
+        );
+        line.spans
+            .extend((!extra.is_empty()).then(|| Span::styled(extra, msg_style)));
         frame.render_widget(
             Paragraph::new(line).alignment(alignment),
             Rect::new(area.x, area.y + row, width, 1),

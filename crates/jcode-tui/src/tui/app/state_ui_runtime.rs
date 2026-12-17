@@ -492,6 +492,9 @@ impl App {
             // (greptile: swapped drafts lose attachments).
             let outgoing_chips = std::mem::take(&mut self.file_chips);
             self.file_chips = stashed.file_chips;
+            // Clips belong to the draft that carried them.
+            let outgoing_images =
+                std::mem::replace(&mut self.pending_images, stashed.pending_images);
             self.reset_tab_completion();
             self.sync_model_picker_preview_from_input();
             if current_input.is_empty() {
@@ -501,6 +504,7 @@ impl App {
                     input: current_input,
                     cursor_pos: current_cursor,
                     file_chips: outgoing_chips,
+                    pending_images: outgoing_images,
                 });
                 self.set_status_notice("📋 Swapped input with stash");
             }
@@ -511,6 +515,7 @@ impl App {
                 input,
                 cursor_pos: cursor,
                 file_chips: std::mem::take(&mut self.file_chips),
+                pending_images: std::mem::take(&mut self.pending_images),
             });
             self.set_status_notice("📋 Input stashed");
         }

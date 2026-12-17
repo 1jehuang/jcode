@@ -1005,6 +1005,7 @@ pub(super) fn handle_prompt_history_navigation(
                             input: std::mem::take(&mut app.input),
                             cursor_pos: draft_cursor,
                             file_chips: std::mem::take(&mut app.file_chips),
+                            pending_images: Vec::new(),
                         });
                         app.input = prompt.clone();
                         app.cursor_pos = app.input.len();
@@ -1224,6 +1225,10 @@ pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> Composer
         pasted_contents: std::mem::take(&mut app.pasted_contents),
         file_chips: std::mem::take(&mut app.file_chips),
     };
+    // The queued clip rides the command's own turn.
+    if !app.queued_command_attachments.is_empty() {
+        app.pending_images = app.queued_command_attachments.remove(0);
+    }
     app.cursor_pos = app.input.len();
     draft
 }

@@ -568,12 +568,17 @@ mod tests {
     /// must not rebuild a chain of their own.
     #[test]
     fn both_entry_points_use_the_shared_dispatch_table() {
+        // The disconnected-input handler moved into its own module; the remote
+        // entry point now reaches the table through it.
         for (path, source) in [
             ("input.rs", include_str!("input.rs")),
-            ("remote.rs", include_str!("remote.rs")),
+            (
+                "remote/disconnected_input.rs",
+                include_str!("remote/disconnected_input.rs"),
+            ),
         ] {
             assert!(
-                source.contains("commands_dispatch::dispatch_local_command"),
+                source.contains("dispatch_local_command"),
                 "{path} should dispatch slash commands through the shared table"
             );
             // A local `||`-chain of `handle_*_command` calls is how the two

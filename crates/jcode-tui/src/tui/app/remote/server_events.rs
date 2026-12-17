@@ -2980,7 +2980,8 @@ fn handle_server_event_inner(
             } else {
                 Vec::new()
             };
-            if matches!(role.as_str(), "system" | "background_task")
+            // A swarm delivery may still carry the provider-facing `user` role.
+            if matches!(role.as_str(), "user" | "system" | "background_task")
                 && let Some(swarm) =
                     super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
