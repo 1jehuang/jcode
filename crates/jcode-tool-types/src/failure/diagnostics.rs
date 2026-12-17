@@ -210,6 +210,11 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
             &[
                 "command timed out after ",
                 "interrupted by server reload",
+                "task orphaned:",
+                "tool outcome unknown:",
+                "hosted turn outcome unknown:",
+                "source tree drift detected",
+                "source metadata ",
                 "! [rejected]",
                 "! [remote rejected]",
                 "conflict (",
@@ -226,7 +231,9 @@ pub(super) fn specific_cause(content: &str) -> Option<String> {
                 "✘ [error]",
                 "[error]",
             ],
-        ) || lower.starts_with("npm error ") && !lower.contains("complete log")
+        ) || lower.contains(": source tree drift detected")
+            || lower.contains(": source metadata ")
+            || lower.starts_with("npm error ") && !lower.contains("complete log")
         {
             return Some(line.to_string());
         }

@@ -1,5 +1,6 @@
 #![deny(unsafe_code)]
 
+pub mod failure;
 pub mod recovery;
 
 #[derive(Debug, Clone)]

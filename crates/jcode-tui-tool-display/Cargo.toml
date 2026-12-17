@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 jcode-command-risk = { path = "../jcode-command-risk" }
-jcode-logging = { path = "../jcode-logging" }
+jcode-tool-types = { path = "../jcode-tool-types" }
 serde_json = "1"
 unicode-width = "0.2"
 
