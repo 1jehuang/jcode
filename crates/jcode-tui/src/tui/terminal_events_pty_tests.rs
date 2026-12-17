@@ -241,13 +241,18 @@ fn run_theme_pty(scenario: &str) {
                     .write_all(b"\x1b]11;rgb:ffff/ffff/ffff\x07\x16\x1b[200~early\x1b[201~")
                     .unwrap();
             } else if seen == 1 {
-                // Send Ctrl+V first, then split the reply at every byte,
-                // including after ESC, to exercise crossterm's bare-Escape
-                // fallback on SSH fragments.
-                for byte in b"\x16\x1b]11;rgb:ffff/ffff/ffff\x1b\\x" {
+                // Split every byte, including immediately after ESC. The
+                // introducer (through "11;rgb:") arrives at 100 ms gaps so the
+                // whole prefix spans a second, well past the 250 ms stray
+                // timeout, while every single gap stays under it: expiry must
+                // measure inactivity (last held byte), not total duration.
+                // Regression: an expiry clocked from the first held byte
+                // replays this prefix as ordinary keys before it completes.
+                for (index, byte) in b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\x".iter().enumerate() {
                     master.write_all(&[*byte]).unwrap();
                     master.flush().unwrap();
-                    std::thread::sleep(Duration::from_millis(20));
+                    let gap = if index < 10 { 100 } else { 20 };
+                    std::thread::sleep(Duration::from_millis(gap));
                 }
             } else if seen == 2 {
                 master
