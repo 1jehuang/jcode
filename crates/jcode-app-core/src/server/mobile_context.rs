@@ -57,13 +57,13 @@ fn sources(host: &DaemonSessions, sessions: &[LiveSession]) -> Vec<Source> {
 
 /// A worktree's .git may be a directory or a pointer file. Do not invoke git,
 /// read the pointer, or send any part of the path above the worktree root.
-fn repo(cwd: &Path) -> Option<String> {
+fn repo_root(cwd: &Path) -> Option<&Path> {
     if !cwd.is_absolute() {
         return None;
     }
     for dir in cwd.ancestors().take(32) {
         match std::fs::symlink_metadata(dir.join(".git")) {
-            Ok(m) if m.is_file() || m.is_dir() => return Some(dir.file_name()?.to_str()?.into()),
+            Ok(m) if m.is_file() || m.is_dir() => return Some(dir),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             _ => return None,
         }
@@ -116,16 +116,15 @@ impl Source {
             });
         // Interactive serverless sessions submit a reverse worker from this
         // computer. The runtime name alone never means tools run in the cloud.
+        let remote_worker = remote_exec::has_remote_worker(&self.id);
         let execution = match runtime {
             Some(MobileRuntime::Serverless) => provider
                 .and_then(Provider::execution_machine)
                 .or_else(|| Some(machine.to_owned())),
-            Some(MobileRuntime::Local) if remote_exec::has_remote_worker(&self.id) => {
-                remote_exec::list_envs(&self.id)
-                    .into_iter()
-                    .find(|e| e.active && e.online && e.name != remote_exec::DEFAULT_ENV_NAME)
-                    .map(|e| e.name)
-            }
+            Some(MobileRuntime::Local) if remote_worker => remote_exec::list_envs(&self.id)
+                .into_iter()
+                .find(|e| e.active && e.online && e.name != remote_exec::DEFAULT_ENV_NAME)
+                .map(|e| e.name),
             Some(MobileRuntime::Local) => Some(machine.to_owned()),
             None => None,
         }
@@ -141,16 +140,26 @@ impl Source {
             (Some(ResolvedCredential::Oauth), Some(provider)) => masked_identity(provider),
             _ => None,
         };
-        LiveSessionContext::new(
+        let root = self.cwd.as_deref().and_then(repo_root);
+        let mut context = LiveSessionContext::new(
             runtime,
             execution,
-            self.cwd.as_deref().and_then(repo),
+            root.and_then(|dir| Some(dir.file_name()?.to_str()?.to_owned())),
             provider
                 .map(Provider::model)
                 .or_else(|| self.member_model.clone()),
             auth,
             masked,
-        )
+        )?;
+        // A remote worker can even have the same display name as this host.
+        // Without a hosted provider handle we cannot check its active worker.
+        if !remote_worker
+            && (runtime == Some(MobileRuntime::Local) || provider.is_some())
+            && let Some(root) = root
+        {
+            context.include_local_git(machine, root);
+        }
+        Some(context)
     }
 }
 
