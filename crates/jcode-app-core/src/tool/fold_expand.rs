@@ -5,13 +5,28 @@
 //! a ref id pointing at the stored original. This tool is the sanctioned way
 //! for the model to read that original back.
 
-use super::{Tool, ToolContext, ToolOutput};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use super::{Registry, Tool, ToolContext, ToolOutput};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub struct FoldExpandTool;
+
+/// One-line registration hook for Registry::default so tool/mod.rs stays lean.
+pub(super) fn register(
+    tools: &mut HashMap<String, Arc<dyn Tool>>,
+    timings: &mut Vec<(String, u128)>,
+) {
+    let start = Instant::now();
+    let name = FoldExpandTool.name();
+    Registry::insert_tool(tools, name, FoldExpandTool::new());
+    timings.push((name.to_string(), start.elapsed().as_millis()));
+}
 
 impl FoldExpandTool {
     pub fn new() -> Self {
