@@ -55,6 +55,7 @@ pub(super) fn inventory_lines(
     inventory: &Inventory,
     provider_name: &str,
     selected_label: Option<&str>,
+    serving_key: Option<&str>,
 ) -> Vec<Line<'static>> {
     use crate::auth::{ActiveCredential, resolve_dual_credential_auth};
     use jcode_provider_core::ActiveProvider;
@@ -91,9 +92,13 @@ pub(super) fn inventory_lines(
             .iter()
             .any(|(p, label)| *p == account.provider && label == &account.label)
             || (selected && bound.is_none() && oauth_state == AuthState::Expired);
-        let is_current = current_provider == Some(provider)
-            && selected
-            && credential == Some(ActiveCredential::OAuth);
+        let key = account_key(account.provider, Some(&account.label));
+        let is_current = serving_key.map_or(
+            current_provider == Some(provider)
+                && selected
+                && credential == Some(ActiveCredential::OAuth),
+            |serving| serving == key,
+        );
         let usage =
             crate::usage::cached_account_usage_status_snapshot(usage_provider, &account.label);
         let display_usage = usage
@@ -109,10 +114,12 @@ pub(super) fn inventory_lines(
             // Accounts without cached usage have no quota rows yet.
             None => Vec::new(),
         };
-        let mut row = detail(
-            oauth_credential_status(expired, usage.as_ref()),
+        let mut row = oauth_row(
+            expired,
+            usage.as_ref(),
             format!("{name:<9} {}", masked_identity(account.email.as_deref())),
             is_current,
+            serving_key.is_some(),
         );
         if expired {
             row.spans
@@ -139,12 +146,8 @@ pub(super) fn inventory_lines(
                 .push(Span::styled(" · ", Style::default().fg(dim_color())));
             row.spans.push(banked);
         }
-        quota_rows.insert(account_key(account.provider, Some(&account.label)), quotas);
-        entries.push((
-            account_key(account.provider, Some(&account.label)),
-            true,
-            row,
-        ));
+        quota_rows.insert(key.clone(), quotas);
+        entries.push((key, true, row));
     }
     for (name, key, provider) in [
         ("anthropic", "anthropic-api", ActiveProvider::Claude),
@@ -154,8 +157,10 @@ pub(super) fn inventory_lines(
             && resolved.has_api_key
         {
             let credential = active.get(provider).unwrap_or(resolved.active);
-            let is_current =
-                current_provider == Some(provider) && credential == ActiveCredential::ApiKey;
+            let is_current = serving_key.map_or(
+                current_provider == Some(provider) && credential == ActiveCredential::ApiKey,
+                |serving| serving == key,
+            );
             entries.push((
                 key.into(),
                 false,
@@ -265,7 +270,11 @@ pub(super) fn inventory_lines(
         .iter()
         .map(|(key, default, _)| (key.clone(), *default))
         .collect();
-    let (ordered, _) = inventory.pool.partition(&keys);
+    let (mut ordered, others) = inventory.pool.partition(&keys);
+    // Showing a serving credential does not enroll it in automatic routing.
+    if let Some(key) = serving_key.filter(|key| others.contains(key)) {
+        ordered.push(key);
+    }
     let mut tiers: Vec<_> = ordered
         .iter()
         .map(|key| inventory.pool.priority(key))
@@ -282,7 +291,8 @@ pub(super) fn inventory_lines(
                 .map(|(_, _, line)| {
                     let mut line = line.clone();
                     if let Some(vault) = vault.as_ref() {
-                        let location = if vault.iter().any(|k| k == key) {
+                        let location = if serving_key == Some(key) || vault.iter().any(|k| k == key)
+                        {
                             Location::Both
                         } else {
                             Location::LocalOnly
@@ -297,10 +307,15 @@ pub(super) fn inventory_lines(
                 })
         })
         .collect();
-    // Vault credentials with no matching local row live only on the runtime.
+    // The successful inference outranks a missing or stale vault inventory.
+    if let Some(key) = serving_key.filter(|key| !entries.iter().any(|(local, _, _)| local == key)) {
+        lines.push(hosted_only_row(key));
+    }
     if let Some(vault) = vault.as_ref() {
         for key in vault {
-            if entries.iter().any(|(candidate, _, _)| candidate == key) {
+            if serving_key == Some(key.as_str())
+                || entries.iter().any(|(candidate, _, _)| candidate == key)
+            {
                 continue;
             }
             let mut line = detail(AuthState::Available, vault_key_label(key), false);
@@ -640,16 +655,46 @@ pub(super) fn remaining_bars(
     rows
 }
 
+fn oauth_row(
+    expired: bool,
+    usage: Option<&crate::usage::AccountUsageSnapshot>,
+    label: String,
+    current: bool,
+    confirmed: bool,
+) -> Line<'static> {
+    let status = oauth_credential_status(expired, usage);
+    let mut row = detail(status, label, current);
+    if current
+        && confirmed
+        && status == CredentialStatus::Blocked
+        && usage.is_some_and(|u| u.error.is_none())
+    {
+        row.spans.push(Span::styled(
+            " · still serving via OAuth",
+            Style::default().fg(dim_color()),
+        ));
+    }
+    row
+}
+
+fn hosted_only_row(key: &str) -> Line<'static> {
+    let mut row = detail(AuthState::Available, vault_key_label(key), true);
+    insert_location_glyph(&mut row, Location::ServerlessOnly);
+    row
+}
+
 pub(super) fn remote_inventory_lines(
     anthropic: &[crate::usage::AccountUsageSnapshot],
     openai: &[crate::usage::AccountUsageSnapshot],
     provider_name: &str,
     selected_label: Option<&str>,
+    serving_key: Option<&str>,
 ) -> Vec<Line<'static>> {
     use jcode_provider_core::ActiveProvider;
     let current_provider = jcode_provider_core::parse_provider_hint(provider_name);
     let display_used = crate::config::config().display.usage_display_used();
     let mut lines = Vec::new();
+    let mut found_current = false;
     for (name, provider, accounts) in [
         ("openai", ActiveProvider::OpenAI, openai),
         ("anthropic", ActiveProvider::Claude, anthropic),
@@ -658,10 +703,13 @@ pub(super) fn remote_inventory_lines(
             let account = usage;
             let is_current = current_provider == Some(provider)
                 && selected_label.is_some_and(|label| label == account.label);
-            let mut row = detail(
-                oauth_credential_status(false, Some(usage)),
+            found_current |= is_current;
+            let mut row = oauth_row(
+                false,
+                Some(usage),
                 format!("{name:<9} {}", masked_identity(account.email.as_deref())),
                 is_current,
+                serving_key.is_some(),
             );
             let quotas = remaining_bars(usage, display_used);
             if quotas.is_empty() || usage.error.is_some() {
@@ -687,6 +735,9 @@ pub(super) fn remote_inventory_lines(
             }
             lines.push(inline_account_row(row, quotas));
         }
+    }
+    if let Some(key) = serving_key.filter(|_| !found_current) {
+        lines.push(hosted_only_row(key));
     }
     lines
 }

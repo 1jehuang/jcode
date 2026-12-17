@@ -1057,7 +1057,8 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
-    let provider = if provider.eq_ignore_ascii_case("serverless") {
+    let hosted = provider.eq_ignore_ascii_case("serverless");
+    let provider = if hosted {
         crate::provider::provider_for_model(&model)
             .unwrap_or("")
             .to_owned()
@@ -1066,6 +1067,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
     };
     let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
+        hosted,
         machine,
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
@@ -1123,6 +1125,7 @@ pub(crate) fn preview_overscroll_line_for_host(
     host: Option<&str>,
 ) -> Line<'static> {
     let facts = OverscrollFacts {
+        hosted: data.provider_name.as_deref() == Some("serverless"),
         machine: host
             .filter(|host| !host.trim().is_empty())
             .map(str::to_owned),
@@ -1170,6 +1173,7 @@ const OVERSCROLL_MODEL_PINK: Color = Color::Rgb(255, 135, 200);
 
 /// Raw facts for the overscroll status line, before width fitting.
 struct OverscrollFacts {
+    hosted: bool,
     /// Remote machine this session runs on (cloud VM or SSH host).
     machine: Option<String>,
     dir: Option<String>,
@@ -1210,7 +1214,7 @@ struct OverscrollLevels {
 const OVERSCROLL_LADDER: &[fn(&mut OverscrollLevels)] = &[
     |l| l.account_bar = 1, // drop account bar before shortening other facts
     |l| l.context_bar = 1, // keep token counts when the context bar cannot fit
-    |l| l.auth = 1,        // hide auth ("OAuth"/"API key")
+    |l| l.auth = 1,        // hide auth except when a hosted route can change mid-turn
     |l| l.git = 1,         // "~3 +1 ?2 ↑1" -> "±6 ↑1"
     |l| l.branch = 1,      // long branch -> 12 chars
     |l| l.provider = 1,    // hide provider
@@ -1220,6 +1224,7 @@ const OVERSCROLL_LADDER: &[fn(&mut OverscrollLevels)] = &[
     |l| l.model = 1,       // drop reasoning effort
     |l| l.machine = 1,     // "☁ jcode-cloud:" -> "☁ "
     |l| l.dir = 1,         // "~/…/jcode" -> "jcode"
+    |l| l.auth = 2,        // hide even the hosted credential only as a last resort
 ];
 
 fn overscroll_fact_spans(
@@ -1328,7 +1333,7 @@ fn overscroll_fact_spans(
         out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
     }
 
-    if levels.auth == 0
+    if (levels.auth == 0 || (facts.hosted && levels.auth == 1))
         && let Some((label, color)) = facts.auth
     {
         out.push(vec![Span::styled(

@@ -1619,13 +1619,25 @@ fn handle_server_event_inner(
             let mut history_lap = Instant::now();
             let mut history_laps: Vec<(&'static str, u128)> = Vec::new();
             let prev_session_id = app.remote_session_id.clone();
-            app.remote_provider_oauth_email = provider_oauth_email.clone();
-            app.remote_provider_oauth_account_label = provider_oauth_account_label;
-            if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
-                && let Some(email) = provider_oauth_email
-                && let Some(provider) = provider_name.as_deref()
-            {
-                crate::telemetry::enqueue_oauth_account(provider, email.as_str());
+            let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
+            let carries_server_identity =
+                server_name.is_some() || server_version.is_some() || is_canary.is_some();
+            let authoritative = session_changed || carries_server_identity;
+            // Catalog replies may have been built before the latest hosted inference.
+            let apply_identity = authoritative
+                || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref());
+            if apply_identity {
+                app.remote_serverless_account_confirmed &= !session_changed
+                    && app.remote_provider_oauth_account_label == provider_oauth_account_label
+                    && app.remote_resolved_credential == resolved_credential;
+                app.remote_provider_oauth_email = provider_oauth_email.clone();
+                app.remote_provider_oauth_account_label = provider_oauth_account_label;
+                if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
+                    && let Some(email) = provider_oauth_email
+                    && let Some(provider) = provider_name.as_deref()
+                {
+                    crate::telemetry::enqueue_oauth_account(provider, email.as_str());
+                }
             }
             let history_message_count = messages.len();
             let history_mcp_count = mcp_servers.len();
@@ -1729,7 +1741,6 @@ fn handle_server_event_inner(
             } else {
                 app.note_client_session_only();
             }
-            let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
                 // Drop the previous session's snapshot and polling deadlines.
                 // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
@@ -1869,7 +1880,7 @@ fn handle_server_event_inner(
             if upstream_provider.is_some() {
                 app.upstream_provider = upstream_provider;
             }
-            if session_changed || resolved_credential.is_some() {
+            if apply_identity && (session_changed || resolved_credential.is_some()) {
                 app.remote_resolved_credential = resolved_credential;
             }
             if session_changed || connection_type.is_some() {
@@ -1886,13 +1897,7 @@ fn handle_server_event_inner(
             history_laps.push(("pre_header_hint", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             app.persist_remote_header_hint();
-            // Catalog-only History carries no server identity. Classify it before
-            // applying optional snapshots so its empty defaults cannot erase
-            // restored panels or their retained images. Session switches and
-            // full same-session History remain authoritative, including empties.
-            let carries_server_identity =
-                server_name.is_some() || server_version.is_some() || is_canary.is_some();
-            let authoritative = session_changed || carries_server_identity;
+            // Catalog-only defaults cannot erase restored panels or images.
             if authoritative || !side_panel.pages.is_empty() {
                 app.set_side_panel_snapshot(side_panel);
             }
@@ -2570,28 +2575,26 @@ fn handle_server_event_inner(
                 // ModelChanged predates capability metadata. Fetch the typed
                 // History catalog after a successful model/account switch.
                 app.model_catalog_after_history = true;
+                let identity_changed = app.remote_provider_oauth_account_label
+                    != provider_oauth_account_label
+                    || app.remote_provider_oauth_email != provider_oauth_email
+                    || app.remote_resolved_credential != resolved_credential;
                 let account_actually_changed = !app.remote_session_facts_provisional
                     && app.remote_provider_model.is_some()
-                    && (app.remote_provider_oauth_account_label != provider_oauth_account_label
-                        || app.remote_provider_oauth_email != provider_oauth_email
-                        || app.remote_resolved_credential != resolved_credential);
+                    && identity_changed;
                 if app.remote_provider_model.as_deref() != Some(model.as_str())
-                    || app.remote_provider_oauth_account_label != provider_oauth_account_label
-                    || app.remote_provider_oauth_email != provider_oauth_email
-                    || app.remote_resolved_credential != resolved_credential
+                    || identity_changed
                     || provider_name
                         .as_ref()
                         .is_some_and(|name| app.remote_provider_name.as_ref() != Some(name))
                 {
                     app.remote_available_service_tiers = None;
                     app.usage_reset.openai_quota_rejected = false;
+                    app.remote_serverless_account_confirmed = false;
                 }
                 app.remote_provider_oauth_email = provider_oauth_email;
                 app.remote_provider_oauth_account_label = provider_oauth_account_label;
-                // The server also re-sends ModelChanged on resume so the client
-                // learns the server-resolved context window. That is not a
-                // user-visible switch, so only announce an actual model change.
-                // A first-frame hint is not a model the user switched away from.
+                // Neither a resume nor a first-frame hint is a model switch.
                 let had_provisional_facts =
                     std::mem::take(&mut app.remote_session_facts_provisional);
                 let model_actually_changed = !had_provisional_facts
@@ -2621,10 +2624,7 @@ fn handle_server_event_inner(
                 if account_switch_acknowledged {
                     app.pending_account_switch_target = None;
                 }
-                // Several cycles may be queued while the daemon is busy. An
-                // earlier acknowledgement updates confirmed state, but must
-                // not discard the newer target used to anchor the next cycle.
-                // Persist the daemon's label, never the optimistic target.
+                // Persist the confirmed label, not the next queued cycle target.
                 if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth) {
                     let method = match acknowledged_provider {
                         Some(jcode_provider_core::ActiveProvider::Claude) => Some("claude-oauth"),

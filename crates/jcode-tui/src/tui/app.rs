@@ -113,6 +113,7 @@ mod remote;
 mod remote_header_hint;
 mod remote_notifications;
 mod replay;
+mod serverless_serving;
 mod timed_loop;
 pub use replay::ReplayFacts;
 mod replay_export;
@@ -1353,6 +1354,8 @@ pub struct App {
     /// subscription vs cost-based usage display for remote sessions without
     /// re-deriving it from the provider name.
     remote_resolved_credential: Option<jcode_provider_core::ResolvedCredential>,
+    /// A hosted inference confirmed this identity, not just a route preference.
+    remote_serverless_account_confirmed: bool,
     remote_provider_oauth_email: Option<crate::protocol::ProviderOAuthEmail>,
     /// Daemon-selected saved account identity, independent of telemetry/email sharing.
     remote_provider_oauth_account_label: Option<String>,
@@ -2690,6 +2693,9 @@ impl App {
     /// OAuth account serving requests, so an account failover (e.g. after a
     /// 429) is attributed instead of looking like an unexplained eviction.
     fn kv_cache_account(&self) -> Option<String> {
+        if self.is_serverless_session() {
+            return crate::tui::TuiState::startup_oauth_account_label(self);
+        }
         if self.is_remote
             && let Some(label) = self.remote_provider_oauth_account_label.as_deref()
             && !label.is_empty()

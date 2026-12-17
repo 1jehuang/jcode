@@ -361,6 +361,273 @@ fn provisional_facts_app(model: &str) -> App {
     app
 }
 
+const HOSTED_IDENTITY_MODEL: &str = "gpt-6.3-astra";
+
+fn serverless_identity_event(id: u64, label: Option<&str>) -> crate::protocol::ServerEvent {
+    use jcode_provider_core::ResolvedCredential;
+    crate::protocol::ServerEvent::ModelChanged {
+        id,
+        model: HOSTED_IDENTITY_MODEL.into(),
+        provider_name: Some("serverless".into()),
+        error: None,
+        provider_oauth_email: None,
+        provider_oauth_account_label: label.map(str::to_owned),
+        resolved_credential: Some(if label.is_some() {
+            ResolvedCredential::Oauth
+        } else {
+            ResolvedCredential::ApiKey
+        }),
+        reasoning_effort: None,
+        context_window: None,
+    }
+}
+
+#[test]
+fn serverless_live_identity_repaints_router_and_usage() {
+    use crate::protocol::{ServerEvent, TurnIdentity};
+    use crate::tui::info_widget::{AuthMethod, UsageProvider};
+    use crate::tui::ui::{header, prepare};
+    with_temp_jcode_home(|| {
+        let _render = scroll_render_test_lock();
+        let _env = EnvRestoreGuard::capture(["JCODE_SSH_REMOTE"]);
+        crate::env::remove_var("JCODE_SSH_REMOTE");
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                prepare::set_prep_cache_enabled_for_tests(false);
+                prepare::invalidate_header_prep_cache();
+                header::set_test_logins(&[]);
+                crate::usage::clear_remote_account_usage();
+            }
+        }
+        let _reset = Reset;
+        let mut app = provisional_facts_app(HOSTED_IDENTITY_MODEL);
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_session_facts_provisional = false;
+        app.remote_provider_oauth_account_label = Some("personal".into());
+        app.session.route_api_method = Some("openai-oauth@personal".into());
+        app.clear_remote_startup_phase();
+        app.token_accounting.total_input_tokens = 42;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 40)).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        prepare::set_prep_cache_enabled_for_tests(true);
+        header::set_test_logins(&[
+            ("openai", "personal", "alice@example.test"),
+            ("openai", "work", "bob@example.test"),
+        ]);
+        let usage = |label, ratio| {
+            let mut row = remote_account_fixture(label);
+            row.five_hour_ratio = Some(ratio);
+            row.primary_label = Some("5-hour".into());
+            row
+        };
+        crate::usage::set_remote_account_usage(
+            vec![],
+            vec![usage("personal", 1.0), usage("work", 1.0)],
+        );
+        let identity = |turn_id| TurnIdentity {
+            runtime_generation: "runtime".into(),
+            turn_id,
+        };
+        let update = |turn_id, label| ServerEvent::TurnEvent {
+            identity: identity(turn_id),
+            event: Box::new(serverless_identity_event(0, label)),
+        };
+        app.handle_server_event(
+            ServerEvent::TurnStarted {
+                identity: identity(2),
+            },
+            &mut remote,
+        );
+        let overview = |app: &App| {
+            let mut data = app.info_widget_data();
+            data.usage_display_used = false;
+            crate::tui::info_widget_overview::render_overview_usage(&data, 40)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let check_frame = |frame: &str, tag: &str, active: &str, auth: &str| {
+            assert!(frame.contains(tag), "{frame}");
+            let selected: Vec<_> = frame
+                .lines()
+                .filter(|line| line.trim_start().starts_with("> ") && line.contains("openai"))
+                .collect();
+            assert_eq!(selected.len(), 1, "{frame}");
+            assert!(selected[0].contains(active), "{frame}");
+            assert!(frame.lines().last().unwrap().contains(auth), "{frame}");
+        };
+        // Exhaustion alone cannot establish service or switch to an API key.
+        let prior = render_and_snap(&app, &mut terminal);
+        assert!(!prior.contains("still serving via OAuth"));
+        assert!(!app.handle_server_event(update(1, None), &mut remote));
+        assert!(app.handle_server_event(update(2, Some("personal")), &mut remote));
+        let first = render_and_snap(&app, &mut terminal);
+        check_frame(&first, "oauth:openai", "a***e@example.test", "OAuth");
+        assert!(first.contains("still serving via OAuth"), "{first}");
+        assert!(overview(&app).contains("0% left"));
+
+        app.usage_reset.openai_quota_rejected = true;
+        let before = app.display_messages.len();
+        assert!(app.handle_server_event(update(2, None), &mut remote));
+        let api = render_and_snap(&app, &mut terminal);
+        check_frame(&api, "api-key:openai", "API key", "API key");
+        assert!(!api.contains("still serving via OAuth"));
+        assert!(api.contains("metered API key"), "{api}");
+        // The access method must survive compaction on a normal split terminal.
+        let mut split = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 32)).unwrap();
+        let compact = render_and_snap(&app, &mut split);
+        let footer = compact.lines().last().unwrap();
+        assert!(
+            footer.contains("API key") && !footer.contains("OAuth"),
+            "{compact}"
+        );
+        assert_eq!(app.startup_oauth_account_label(), None);
+        assert_eq!(app.kv_cache_account(), None);
+        let data = app.info_widget_data();
+        assert_eq!(data.auth_method, AuthMethod::OpenAIApiKey);
+        assert_eq!(data.usage_info.unwrap().provider, UsageProvider::CostBased);
+        assert!(overview(&app).contains("API key · 42 in + 0 out"));
+        app.status_notice = None;
+        assert!(!app.handle_server_event(update(2, None), &mut remote));
+        assert!(app.status_notice.is_none());
+
+        crate::usage::set_remote_account_usage(
+            vec![],
+            vec![usage("personal", 1.0), usage("work", 0.25)],
+        );
+        assert!(app.handle_server_event(update(2, Some("work")), &mut remote));
+        let recovered = render_and_snap(&app, &mut terminal);
+        check_frame(&recovered, "oauth:openai", "b***b@example.test", "OAuth");
+        assert_eq!(app.info_widget_data().auth_method, AuthMethod::OpenAIOAuth);
+        assert!(overview(&app).contains("75% left"));
+        assert_eq!(
+            app.session.route_api_method.as_deref(),
+            Some("openai-oauth@personal")
+        );
+        assert_eq!(app.display_messages.len(), before);
+    });
+}
+
+#[test]
+fn serverless_live_identity_preserves_control_acks() {
+    with_temp_jcode_home(|| {
+        let mut app = provisional_facts_app(HOSTED_IDENTITY_MODEL);
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_session_facts_provisional = false;
+        app.remote_model_switch_in_flight = true;
+        app.pending_automatic_failover_request_id = Some(91);
+        app.model_catalog_after_history = false;
+        app.is_processing = true;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        assert!(app.handle_server_event(serverless_identity_event(0, None), &mut remote));
+        assert_eq!(
+            app.info_widget_data().auth_method,
+            crate::tui::info_widget::AuthMethod::OpenAIApiKey
+        );
+        assert!(app.remote_model_switch_in_flight);
+        assert_eq!(app.pending_automatic_failover_request_id, Some(91));
+        assert!(!app.model_catalog_after_history);
+        assert_eq!(app.remote_reasoning_effort.as_deref(), Some("medium"));
+        assert!(
+            app.handle_server_event(serverless_identity_event(91, Some("chosen")), &mut remote)
+        );
+        assert!(!app.remote_model_switch_in_flight);
+        assert!(app.pending_automatic_failover_request_id.is_none());
+        assert!(app.model_catalog_after_history);
+        assert_eq!(app.startup_oauth_account_label().as_deref(), Some("chosen"));
+        assert!(app.confirmed_serverless_account_key().is_none());
+        assert!(app.session.route_api_method.is_none());
+    });
+}
+
+#[test]
+fn serverless_live_identity_survives_catalog_and_new_turn() {
+    use crate::protocol::{ServerEvent, TurnIdentity};
+    use jcode_provider_core::ResolvedCredential;
+    with_temp_jcode_home(|| {
+        let mut app = provisional_facts_app(HOSTED_IDENTITY_MODEL);
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_session_id = Some("hosted-test".into());
+        app.remote_session_facts_provisional = false;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let identity = |turn_id| TurnIdentity {
+            runtime_generation: "runtime".into(),
+            turn_id,
+        };
+        let update = |turn_id, label| ServerEvent::TurnEvent {
+            identity: identity(turn_id),
+            event: Box::new(serverless_identity_event(0, label)),
+        };
+        let history =
+            |credential: Option<ResolvedCredential>, label: Option<&str>, server: Option<&str>| {
+                serde_json::from_value(serde_json::json!({
+                    "type": "history",
+                    "id": 1,
+                    "session_id": "hosted-test",
+                    "server_name": server,
+                    "messages": [],
+                    "provider_model": HOSTED_IDENTITY_MODEL,
+                    "provider_name": "serverless",
+                    "resolved_credential": credential,
+                    "provider_oauth_account_label": label
+                }))
+                .unwrap()
+            };
+        app.handle_server_event(
+            ServerEvent::TurnStarted {
+                identity: identity(1),
+            },
+            &mut remote,
+        );
+        assert!(app.handle_server_event(update(1, None), &mut remote));
+        for event in [
+            history(Some(ResolvedCredential::Oauth), Some("stale"), None),
+            history(Some(ResolvedCredential::ApiKey), None, Some("daemon")),
+            ServerEvent::TurnStarted {
+                identity: identity(2),
+            },
+        ] {
+            app.handle_server_event(event, &mut remote);
+            assert_eq!(
+                app.confirmed_serverless_account_key().as_deref(),
+                Some("openai-api")
+            );
+            assert!(app.startup_oauth_account_label().is_none());
+        }
+        app.status_notice = None;
+        app.handle_server_event(update(2, None), &mut remote);
+        assert!(
+            app.status_notice.is_none(),
+            "same credential is not a new switch"
+        );
+        assert!(app.handle_server_event(update(2, Some("work")), &mut remote));
+        app.handle_server_event(history(None, None, None), &mut remote);
+        assert_eq!(
+            app.confirmed_serverless_account_key().as_deref(),
+            Some("openai:work")
+        );
+        assert!(app.session.route_api_method.is_none());
+    });
+}
+
 #[test]
 fn provisional_session_facts_render_like_the_settled_line() {
     // The seeded facts must produce the same overscroll facts History would:

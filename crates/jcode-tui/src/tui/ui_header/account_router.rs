@@ -115,6 +115,7 @@ pub(super) fn lines(
     active: ActiveCredentialOverrides,
     provider_name: &str,
     selected_label: Option<&str>,
+    serving_key: Option<&str>,
 ) -> Vec<Line<'static>> {
     inventory_lines(
         auth,
@@ -122,6 +123,7 @@ pub(super) fn lines(
         &cached_inventory(),
         provider_name,
         selected_label,
+        serving_key,
     )
 }
 
@@ -130,13 +132,16 @@ pub(super) fn lines(
 pub(super) fn remote_lines(
     provider_name: &str,
     selected_label: Option<&str>,
+    serving_key: Option<&str>,
 ) -> Option<Vec<Line<'static>>> {
-    let (anthropic, openai) = crate::usage::remote_account_list()?;
+    let (anthropic, openai) =
+        crate::usage::remote_account_list().or_else(|| serving_key.map(|_| Default::default()))?;
     Some(remote_inventory_lines(
         &anthropic,
         &openai,
         provider_name,
         selected_label,
+        serving_key,
     ))
 }
 
@@ -361,6 +366,7 @@ mod tests {
             &[account],
             "openai",
             Some("work"),
+            None,
         ));
         assert!(out.contains("openai"), "{out}");
         assert!(out.contains("j***y@example.com"), "{out}");
@@ -475,7 +481,7 @@ mod tests {
             (vec![], vec![usage.clone()], "openai"),
             (vec![usage.clone()], vec![], "anthropic"),
         ] {
-            let rows = remote_inventory_lines(&anthropic, &openai, provider, Some("work"));
+            let rows = remote_inventory_lines(&anthropic, &openai, provider, Some("work"), None);
             assert_eq!(
                 rows.len(),
                 1,
@@ -641,8 +647,8 @@ mod tests {
         };
         for provider in ["openai", "anthropic"] {
             for selected in [None, Some("work"), Some("other")] {
-                let expected = inventory_lines(&auth(), active, &direct, provider, selected);
-                let actual = inventory_lines(&auth(), active, &snapshot, provider, selected);
+                let expected = inventory_lines(&auth(), active, &direct, provider, selected, None);
+                let actual = inventory_lines(&auth(), active, &snapshot, provider, selected, None);
                 assert_eq!(actual, expected);
                 for width in [0, 1, 20, 40, 80, 120] {
                     assert_eq!(
@@ -684,6 +690,7 @@ mod tests {
             &inventory,
             "openai",
             Some("a"),
+            None,
         );
         let rendered = text(lines.clone());
         assert_eq!(lines.len(), 4, "{rendered}");
@@ -740,6 +747,7 @@ mod tests {
             &inventory,
             "openai",
             Some("excluded"),
+            None,
         ));
         assert!(rendered.contains("openrouter"));
         assert!(rendered.contains("API key"));
@@ -770,6 +778,7 @@ mod tests {
             &inventory,
             "openai",
             Some("bound"),
+            None,
         );
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].spans[1].content, "◐");
@@ -975,6 +984,7 @@ mod tests {
             ActiveCredentialOverrides::default(),
             &Inventory::default(),
             "",
+            None,
             None,
         ));
         assert!(rendered.contains("No auto-routing accounts"));

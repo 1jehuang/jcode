@@ -927,6 +927,7 @@ fn account_router_lines(
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let align = Alignment::Left;
+    let serving_key = app.confirmed_serverless_account_key();
     // Local startup inventory uses saved metadata only. SSH must never present
     // this machine's credentials as the remote server's inventory.
     let (login_heading, auth_lines) = if let Some(host) = crate::tui::ssh_remote_host() {
@@ -937,6 +938,7 @@ fn account_router_lines(
         match account_router::remote_lines(
             &router_provider_name(app),
             app.startup_oauth_account_label().as_deref(),
+            serving_key.as_deref(),
         ) {
             Some(lines) if !lines.is_empty() => (
                 format!("Account router on {host} · /account to manage · /login to add"),
@@ -952,6 +954,7 @@ fn account_router_lines(
                 active,
                 &router_provider_name(app),
                 app.startup_oauth_account_label().as_deref(),
+                serving_key.as_deref(),
             ),
         )
     };

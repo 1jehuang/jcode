@@ -337,7 +337,11 @@ impl App {
         };
 
         let provider_from_hint = WidgetProviderKind::from_provider_key(provider_name);
-        let provider = if provider_from_hint != WidgetProviderKind::Unknown {
+        let provider = if provider_name == Some("serverless") {
+            WidgetProviderKind::from_provider_key(
+                model.and_then(crate::provider::provider_for_model),
+            )
+        } else if provider_from_hint != WidgetProviderKind::Unknown {
             provider_from_hint
         } else {
             WidgetProviderKind::from_provider_key(
@@ -389,9 +393,7 @@ impl App {
             // Never guess from the provider family alone: doing so made an
             // unresolved OpenAI API session render cached subscription limits.
             return self
-                .session
-                .route_api_method
-                .as_deref()
+                .remote_credential_route_hint()
                 .and_then(jcode_provider_core::AuthRoute::parse)
                 .filter(|auth_route| auth_route.active_provider() == provider)
                 .map(|auth_route| auth_route.resolved_credential().into());
@@ -1880,11 +1882,42 @@ impl crate::tui::TuiState for App {
             return self.provider.serving_oauth_account_label();
         }
         // SSH must avoid host-local credentials, not daemon-reported identity.
+        if self.is_serverless_session()
+            && self.remote_resolved_credential
+                == Some(jcode_provider_core::ResolvedCredential::ApiKey)
+        {
+            return None;
+        }
         remote_oauth_account_label(
             self.remote_provider_oauth_account_label.as_deref(),
-            self.session.route_api_method.as_deref(),
+            self.remote_credential_route_hint(),
         )
         .map(str::to_owned)
+    }
+
+    fn confirmed_serverless_account_key(&self) -> Option<String> {
+        use jcode_provider_core::ResolvedCredential;
+        if self.is_replay || !self.is_serverless_session() {
+            return None;
+        }
+        if !self.is_remote {
+            return self.provider.serving_account_key();
+        }
+        if !self.remote_serverless_account_confirmed {
+            return None;
+        }
+        let family = crate::provider::provider_for_model(self.remote_provider_model.as_deref()?)?;
+        match (family, self.remote_resolved_credential?) {
+            ("openai", ResolvedCredential::ApiKey) => Some("openai-api".into()),
+            ("claude", ResolvedCredential::ApiKey) => Some("anthropic-api".into()),
+            ("openai" | "claude", ResolvedCredential::Oauth) => {
+                Some(crate::auth::account_pool::account_key(
+                    family,
+                    Some(&self.startup_oauth_account_label()?),
+                ))
+            }
+            _ => None,
+        }
     }
 
     fn diagram_mode(&self) -> crate::config::DiagramDisplayMode {

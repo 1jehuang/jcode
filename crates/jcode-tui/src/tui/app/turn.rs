@@ -48,6 +48,11 @@ impl App {
         let mut network_recovery = NetworkRecoveryTracker::new();
         let mut native_requests = NativeToolRequests::default();
         let mut executed = HashSet::new();
+        let mut serving_credential = if self.is_serverless_session() {
+            self.provider.active_resolved_credential()
+        } else {
+            None
+        };
 
         'turn_loop: loop {
             if self.cancel_requested {
@@ -514,6 +519,13 @@ impl App {
                             StreamEvent::ConnectionType { connection } => {
                                 self.connection_type = Some(connection);
                                 self.update_terminal_title();
+                            }
+                            StreamEvent::ServingAccount { .. } => {
+                                // The provider records the serving identity before yielding this event.
+                                let current = self.provider.active_resolved_credential();
+                                self.refresh_serverless_identity(serving_credential, current);
+                                serving_credential = current;
+                                view.draw(self)?;
                             }
                             StreamEvent::SoftInterruptRelayed { .. } => {}
                             StreamEvent::ConnectionPhase { phase } => {

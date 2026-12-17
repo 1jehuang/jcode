@@ -112,6 +112,28 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         event => (event, None),
     };
+    // The gateway confirms which credential actually served this inference.
+    // Unlike a control reply, this must not release a queued prompt or consume
+    // an account/model acknowledgement. Unscoped idle id=0 is a resume sync.
+    if (identity.is_some() || (!app.remote_turn_fence.scoped() && app.is_processing))
+        && let ServerEvent::ModelChanged {
+            id: 0,
+            model,
+            provider_name: Some(provider),
+            error: None,
+            resolved_credential: Some(credential),
+            provider_oauth_account_label,
+            ..
+        } = &event
+        && provider == "serverless"
+        && app.is_serverless_session()
+        && app.remote_provider_model.as_ref() == Some(model)
+    {
+        return app.confirm_remote_serverless_account(
+            *credential,
+            provider_oauth_account_label.as_deref(),
+        );
+    }
     if identity.is_none()
         && app.remote_turn_fence.scoped()
         && matches!(

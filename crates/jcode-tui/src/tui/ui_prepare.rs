@@ -964,12 +964,11 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     // unrelated field changed (or the 30s TTL lapsed), and a `git switch` did
     // not show in the header at all.
     app.git_branch().hash(&mut hasher);
-    // Credential changes alter the auth inventory lines. Hashing the auth
-    // generation (cheap atomic load) means `/login` and account edits repaint
-    // the header on the very next frame instead of waiting out the TTL, which
-    // is what lets the TTL itself be sized for slow background drift.
+    // Include live hosted identity: an API key and an unknown credential both
+    // have no OAuth label, but must not share an active marker or model tag.
     crate::auth::auth_status_generation().hash(&mut hasher);
     header::account_router_generation().hash(&mut hasher);
+    app.confirmed_serverless_account_key().hash(&mut hasher);
     app.startup_oauth_account_label().hash(&mut hasher);
     // The goal badge renders the focused side-panel page title when a goal
     // page is focused; keying on it keeps focus changes instant.
