@@ -1,5 +1,25 @@
 use super::*;
 
+/// A serverless API endpoint must never poll the local daemon spawner.
+#[cfg(unix)]
+pub(super) async fn prepare_api_daemon(
+    serverless: bool,
+    ready: impl std::future::Future<Output = bool>,
+    spawn_local: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    if serverless {
+        if !ready.await {
+            anyhow::bail!(
+                "api: serverless daemon is unavailable, refusing to start a local daemon"
+            );
+        }
+        return Ok(());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(30), spawn_local)
+        .await
+        .context("api --stdio: timed out starting the jcode server")?
+}
+
 pub(super) async fn await_serverless_startup(
     startup: impl std::future::Future<Output = Result<()>>,
 ) -> Result<()> {
