@@ -30,11 +30,7 @@ pub(in crate::tui::ui) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-<<<<<<< HEAD
 #[derive(Clone, Default, PartialEq)]
-=======
-#[derive(Default, PartialEq, Eq, Clone)]
->>>>>>> 1d7ca4eaa4 (feat(provider): custom OpenAI-compatible provider enhancements)
 struct Inventory {
     logins: Vec<OAuthLogin>,
     pool: AccountPool,
