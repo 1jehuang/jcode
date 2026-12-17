@@ -118,6 +118,7 @@ async fn preflight(
         let setup_only = matches!(
             &event,
             StreamEvent::ConnectionPhase { .. }
+                | StreamEvent::CacheObservation(_)
                 | StreamEvent::ConnectionType { .. }
                 | StreamEvent::StatusDetail { .. }
                 | StreamEvent::ResolvedModel { .. }

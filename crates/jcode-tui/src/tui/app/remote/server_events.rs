@@ -599,6 +599,7 @@ fn handle_server_event_inner(
         } => {
             remote.reset_call_output_tokens_seen();
             app.begin_remote_kv_cache_request(app_mod::KvCacheRequestSignature {
+                wire: Default::default(),
                 system_static_hash,
                 tools_hash,
                 messages_hash,
@@ -614,7 +615,8 @@ fn handle_server_event_inner(
             });
             false
         }
-        ServerEvent::ConnectionType { connection } => {
+        ServerEvent::ConnectionType { connection, cache } => {
+            app.note_cache_connection(&connection, cache);
             app.connection_type = Some(connection);
             app.update_terminal_title();
             false

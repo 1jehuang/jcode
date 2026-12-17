@@ -97,13 +97,14 @@ impl Agent {
             "KV_CACHE_MISS"
         };
         let diagnostic = format!(
-            "{label} session={} reason={} harness_caused={} missed={} expected={} read={} documented={:?} detail={:?}",
+            "{label} session={} reason={} harness_caused={} missed={} expected={} read={} wire={:?} documented={:?} detail={:?}",
             self.session.id,
             miss.reason.id(),
             miss.reason.harness_caused(),
             miss.missed_tokens,
             miss.expected_tokens,
             miss.read_tokens,
+            miss.wire,
             miss.documented_cause,
             miss.detail,
         );

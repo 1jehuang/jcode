@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
+pub mod cache;
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;
@@ -900,6 +901,8 @@ pub enum StreamEvent {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     },
+    /// Diagnostic metadata only. Never content or evidence of an accepted request.
+    CacheObservation(cache::CacheObservation),
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },
     /// Connection phase update (for status bar transparency)

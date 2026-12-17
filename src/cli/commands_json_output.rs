@@ -95,7 +95,7 @@ pub(super) fn emit_ndjson_event(
                 }),
             )
         }
-        ServerEvent::ConnectionType { connection } => {
+        ServerEvent::ConnectionType { connection, .. } => {
             state.connection_type = Some(connection.clone());
             write_json_line(
                 stdout,

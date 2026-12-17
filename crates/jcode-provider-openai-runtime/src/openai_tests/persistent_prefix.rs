@@ -1,5 +1,7 @@
 // Exercise the public completion stream against a deterministic loopback server.
 // No persistent state is fabricated: every cursor/hash is learned from a response.
+use jcode_message_types::cache::{CacheObservation, WebSocketReset, WireInput};
+
 type PrefixTestSocket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
 // A cold model catalog may be fetched before the Responses handshake.
@@ -53,19 +55,41 @@ async fn prefix_test_output(socket: &mut PrefixTestSocket, id: &str, output: Opt
     }
 }
 
+enum PrefixTurn<'a> {
+    Initial,
+    Append(&'a WireInput),
+    Changed {
+        previous: &'a WireInput,
+        index: usize,
+    },
+}
+
 async fn prefix_test_stream(
     provider: &OpenAIProvider,
     messages: &[ChatMessage],
     tools: &[ToolDefinition],
-) -> String {
+    turn: PrefixTurn<'_>,
+) -> (String, WireInput) {
+    use jcode_provider_core::fingerprint::stable_hash_json;
+
     let mut events = provider
         .complete(messages, tools, "prefix fixture", None)
         .await
         .unwrap();
     let mut text = String::new();
     let mut finished = false;
+    let mut wire = None;
+    let mut connections = Vec::new();
+    let mut resets = Vec::new();
     while let Some(event) = events.next().await {
         match event.expect("valid completion event") {
+            StreamEvent::CacheObservation(CacheObservation::Input(input)) => {
+                assert!(wire.replace(input).is_none(), "duplicate wire input");
+            }
+            StreamEvent::CacheObservation(CacheObservation::WebSocketReset(reason)) => {
+                resets.push(reason);
+            }
+            StreamEvent::ConnectionType { connection } => connections.push(connection),
             StreamEvent::TextDelta(delta) => text.push_str(&delta),
             StreamEvent::MessageEnd { .. } => finished = true,
             StreamEvent::Error { message, .. } => panic!("completion failed: {message}"),
@@ -73,11 +97,45 @@ async fn prefix_test_stream(
         }
     }
     assert!(finished);
-    text
+    let wire = wire.expect("full normalized wire input");
+    let instructions = if provider.model() == "gpt-6.3-astra" {
+        "" // Astra moves the instructions to a developer item.
+    } else {
+        "prefix fixture"
+    };
+    assert_eq!(wire.system, Some(stable_hash_json(instructions)));
+    assert_eq!(wire.tools, Some(stable_hash_json(&build_tools(tools))));
+    match turn {
+        PrefixTurn::Initial => {
+            assert_eq!(connections, ["websocket/persistent-fresh"]);
+            assert!(resets.is_empty(), "unexpected initial reset: {resets:?}");
+        }
+        PrefixTurn::Append(previous) => {
+            assert_eq!(connections, ["websocket/persistent-reuse"]);
+            assert!(resets.is_empty(), "unexpected append reset: {resets:?}");
+            // The observation covers the full request, not just the delta sent
+            // over the socket with previous_response_id.
+            assert!(wire.items.len() > previous.items.len());
+            assert!(wire.items.starts_with(&previous.items));
+        }
+        PrefixTurn::Changed { previous, index } => {
+            assert_eq!(connections, ["websocket/persistent-fresh"]);
+            assert_eq!(resets, [WebSocketReset::PrefixChanged]);
+            assert_eq!(&wire.items[..index], &previous.items[..index]);
+            assert_ne!(wire.items[index], previous.items[index]);
+        }
+    }
+    (text, wire)
 }
 
-async fn prefix_test_complete(provider: &OpenAIProvider, messages: &[ChatMessage], id: &str) {
-    assert_eq!(prefix_test_stream(provider, messages, &[]).await, id);
+async fn prefix_test_complete(
+    provider: &OpenAIProvider,
+    messages: &[ChatMessage],
+    id: &str,
+    turn: PrefixTurn<'_>,
+) -> WireInput {
+    let (text, wire) = prefix_test_stream(provider, messages, &[], turn).await;
+    assert_eq!(text, id);
     let guard = provider.persistent_ws.lock().await;
     let state = guard.as_ref().expect("completed response retained");
     let input = prefix_fixture_input(&provider.model(), messages);
@@ -87,6 +145,8 @@ async fn prefix_test_complete(provider: &OpenAIProvider, messages: &[ChatMessage
         state.last_input_item_hashes,
         persistent_ws_input_item_hashes(&input)
     );
+    assert_eq!(wire.items, state.last_input_item_hashes);
+    wire
 }
 
 fn prefix_fixture_input(model: &str, messages: &[ChatMessage]) -> Vec<Value> {
@@ -203,8 +263,19 @@ async fn persistent_prefix_changed_output_case(had_real_output: bool) {
     });
     let provider = prefix_test_provider().await;
     let outcome = tokio::time::timeout(Duration::from_secs(5), async {
-        prefix_test_complete(&provider, &original, "resp_prefix_old").await;
-        prefix_test_complete(&provider, &changed, "resp_prefix_fresh").await;
+        let previous =
+            prefix_test_complete(&provider, &original, "resp_prefix_old", PrefixTurn::Initial)
+                .await;
+        prefix_test_complete(
+            &provider,
+            &changed,
+            "resp_prefix_fresh",
+            PrefixTurn::Changed {
+                previous: &previous,
+                index: 59,
+            },
+        )
+        .await;
         (&mut server)
             .await
             .expect("prefix loopback server assertions");
@@ -338,8 +409,14 @@ async fn persistent_prefix_compacted_astra_notifications_keep_tool_chain() {
         }
     };
     let client = async {
+        let mut previous = None;
         for &end in &ends {
-            prefix_test_stream(&provider, &history[..end], &[prewarm_test_tool()]).await;
+            let turn = previous
+                .as_ref()
+                .map_or(PrefixTurn::Initial, PrefixTurn::Append);
+            let (_, wire) =
+                prefix_test_stream(&provider, &history[..end], &[prewarm_test_tool()], turn).await;
+            previous = Some(wire);
         }
     };
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -408,8 +485,14 @@ async fn prefix_append_only_case(model: &str) {
     provider.set_model(model).unwrap();
     provider.set_reasoning_effort("low").unwrap();
     let outcome = tokio::time::timeout(Duration::from_secs(5), async {
-        for (i, turn) in turns.iter().enumerate() {
-            prefix_test_complete(&provider, turn, &format!("resp_append_{i}")).await;
+        let mut previous = None;
+        for (i, messages) in turns.iter().enumerate() {
+            let turn = previous
+                .as_ref()
+                .map_or(PrefixTurn::Initial, PrefixTurn::Append);
+            previous = Some(
+                prefix_test_complete(&provider, messages, &format!("resp_append_{i}"), turn).await,
+            );
             assert_eq!(
                 provider
                     .persistent_ws

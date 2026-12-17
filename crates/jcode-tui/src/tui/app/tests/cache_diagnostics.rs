@@ -127,7 +127,7 @@ fn kv_cache_prefix_tag_requires_positive_complete_evidence() {
             );
             let notice = &app.display_messages().last().expect("notice").content;
             assert_eq!(
-                notice.contains("[prefix unchanged]"),
+                notice.contains("[agent prefix matched]"),
                 change == "none" && reason != KvCacheMissReason::HarnessToolsChanged,
                 "{change}: {notice}"
             );

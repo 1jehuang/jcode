@@ -548,15 +548,31 @@ fn test_interrupted_event_decodes_from_json() -> Result<()> {
 
 #[test]
 fn test_connection_type_event_roundtrip() -> Result<()> {
-    let event = ServerEvent::ConnectionType {
-        connection: "websocket".to_string(),
-    };
-    let json = encode_event(&event);
-    let decoded = parse_event_json(json.trim())?;
-    let ServerEvent::ConnectionType { connection } = decoded else {
-        return Err(anyhow!("wrong event type"));
-    };
-    assert_eq!(connection, "websocket");
+    use jcode_message_types::cache::{CacheEvidence, WebSocketReset, WirePrefix};
+    for cache in [
+        None,
+        Some(CacheEvidence {
+            prefix: Some(WirePrefix::InputChanged { index: 3 }),
+            ws_reset: Some(WebSocketReset::PrefixChanged),
+        }),
+    ] {
+        let event = ServerEvent::ConnectionType {
+            connection: "websocket".into(),
+            cache,
+        };
+        let json = encode_event(&event);
+        assert_eq!(json.contains("\"cache\""), cache.is_some());
+        let decoded = parse_event_json(json.trim())?;
+        let ServerEvent::ConnectionType {
+            connection,
+            cache: actual,
+        } = decoded
+        else {
+            return Err(anyhow!("wrong event type"));
+        };
+        assert_eq!(connection, "websocket");
+        assert_eq!(actual, cache);
+    }
     Ok(())
 }
 

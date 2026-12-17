@@ -90,7 +90,7 @@ impl Projection {
             event => event,
         };
         match event {
-            ServerEvent::ConnectionType { connection } => {
+            ServerEvent::ConnectionType { connection, .. } => {
                 self.value.connection_type = Some(connection.clone())
             }
             ServerEvent::StatusDetail { detail } => self.value.status_detail = Some(detail.clone()),
@@ -422,6 +422,7 @@ mod tests {
         let mut p = Projection::new(start);
         p.observe(
             &ServerEvent::ConnectionType {
+                cache: None,
                 connection: "websocket".into(),
             },
             start,

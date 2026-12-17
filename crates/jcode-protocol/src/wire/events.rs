@@ -337,7 +337,12 @@ pub enum ServerEvent {
 
     /// Active transport/connection type for the current stream
     #[serde(rename = "connection_type")]
-    ConnectionType { connection: String },
+    ConnectionType {
+        connection: String,
+        /// Per-request comparison, not a hash or a session-wide transport hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache: Option<jcode_message_types::cache::CacheEvidence>,
+    },
 
     /// Connection phase update (authenticating, connecting, waiting, etc.)
     #[serde(rename = "connection_phase")]

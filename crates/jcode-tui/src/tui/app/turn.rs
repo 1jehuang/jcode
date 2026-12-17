@@ -516,7 +516,16 @@ impl App {
                                         .streaming.streaming_cache_creation_tokens,
                                 });
                             }
+                            StreamEvent::CacheObservation(observation) => {
+                                if let Some(request) = &mut self.kv_cache.pending_kv_cache_request
+                                    && let Some(signature) = &mut request.signature
+                                {
+                                    let previous = request.baseline.as_ref().and_then(|b| b.signature.as_ref());
+                                    signature.wire.observe(observation, previous.map(|s| &s.wire));
+                                }
+                            }
                             StreamEvent::ConnectionType { connection } => {
+                                self.note_cache_connection(&connection, None);
                                 self.connection_type = Some(connection);
                                 self.update_terminal_title();
                             }

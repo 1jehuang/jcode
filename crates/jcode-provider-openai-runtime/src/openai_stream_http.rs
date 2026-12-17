@@ -69,6 +69,29 @@ pub(crate) async fn stream_response_explicit(
         .await?;
         if round.rejected_clock {
             current = std::borrow::Cow::Owned(persistent_reasoning::without_clock(&current));
+            // The rejected request did not write a cache entry. Replace its
+            // observation with the actual retry, which strips timing items and
+            // changes the tool list. Only this exceptional path needs to rehash.
+            if tenant_endpoint.is_none()
+                && video.is_none()
+                && let Some(input) = current["input"].as_array()
+            {
+                use jcode_provider_core::fingerprint::stable_hash_json;
+                let wire = jcode_message_types::cache::WireInput {
+                    system: current.get("instructions").map(stable_hash_json),
+                    tools: current.get("tools").map(stable_hash_json),
+                    items: persistent_ws_input_item_hashes(input),
+                };
+                if tx
+                    .send(Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                        wire,
+                    ))))
+                    .await
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
             detail = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.".into();
             continue;
         }

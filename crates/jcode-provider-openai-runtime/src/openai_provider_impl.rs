@@ -1,10 +1,11 @@
 use super::openai_stream_cancellation::while_consumer_open;
 use super::openai_stream_runtime::{
-    recover_opaque_ws_rejection, stream_response_explicit, stream_response_websocket_persistent,
-    try_persistent_ws_continuation,
+    note_socket_reset, recover_opaque_ws_rejection, stream_response_explicit,
+    stream_response_websocket_persistent, try_persistent_ws_continuation,
 };
 use super::response_request::canonical_request_fields;
 use super::*;
+use jcode_message_types::cache::{CacheObservation, WebSocketReset};
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
@@ -214,7 +215,7 @@ impl Provider for OpenAIProvider {
         let prompt_cache_key_hash = request
             .get("prompt_cache_key")
             .map(jcode_provider_core::fingerprint::stable_hash_json);
-        jcode_provider_core::fingerprint::log_provider_canonical_input_fields(
+        let wire_input = jcode_provider_core::fingerprint::log_provider_canonical_input_fields(
             "openai",
             &model_id,
             "openai_responses_full",
@@ -333,6 +334,18 @@ impl Provider for OpenAIProvider {
                     }
                     return;
                 };
+                // Video turns rewrite input across sampling rounds. Do not use
+                // the pre-sampling request as positive prefix evidence.
+                if video.is_none()
+                    && tx
+                        .send(Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                            wire_input,
+                        ))))
+                        .await
+                        .is_err()
+                {
+                    return;
+                }
                 let mut retry_diagnostics =
                     super::openai_retry_diagnostics::OpenAIRetryDiagnostics::default();
                 // Attempt persistent WebSocket continuation first
@@ -372,6 +385,7 @@ impl Provider for OpenAIProvider {
 
                     match continuation_result {
                         PersistentWsResult::OpaqueWsRejection => {
+                            note_socket_reset(&tx, WebSocketReset::ReuseFailed).await;
                             recover_opaque_ws_rejection(
                                 Arc::clone(&credentials),
                                 account_label.clone(),
@@ -438,6 +452,7 @@ impl Provider for OpenAIProvider {
                                     }))
                                     .await;
                             }
+                            note_socket_reset(&tx, WebSocketReset::ReuseFailed).await;
                             if let Some(notice) = retry_diagnostics.record(&err) {
                                 emit_status_detail(&tx, notice).await;
                             }

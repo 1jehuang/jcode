@@ -1,6 +1,35 @@
 use super::*;
 
+impl PendingKvCacheRequest {
+    pub(super) fn wire(&self) -> crate::kv_cache_monitor::WireDiagnostics {
+        self.signature
+            .as_ref()
+            .map(|s| s.wire.diagnostics)
+            .unwrap_or_default()
+    }
+}
+
 impl App {
+    // Only a request-scoped signal counts. The status bar's last connection
+    // survives call boundaries and may belong to a different route or turn.
+    pub(super) fn note_cache_connection(
+        &mut self,
+        connection: &str,
+        cache: Option<crate::kv_cache_monitor::CacheEvidence>,
+    ) {
+        if let Some(signature) = self
+            .kv_cache
+            .pending_kv_cache_request
+            .as_mut()
+            .and_then(|r| r.signature.as_mut())
+        {
+            if let Some(cache) = cache {
+                signature.wire.diagnostics.evidence = cache;
+            }
+            signature.wire.diagnostics.connection(connection);
+        }
+    }
+
     pub(super) fn begin_kv_cache_request(
         &mut self,
         messages: &[Message],
@@ -78,6 +107,7 @@ impl App {
             stable_hash_str(&format!("{system_static}\n\n{dynamic_trimmed}"))
         };
         KvCacheRequestSignature {
+            wire: Default::default(),
             system_static_hash: system_hash,
             tools_hash: stable_hash_json(tools),
             messages_hash: stable_hash_json(&cache_relevant_messages(messages)),

@@ -981,10 +981,14 @@ impl Agent {
                             );
                         }
                     }
+                    StreamEvent::CacheObservation(observation) => {
+                        self.kv_cache_monitor.observe_wire(observation);
+                    }
                     StreamEvent::ConnectionType { connection } => {
+                        let cache = self.kv_cache_monitor.note_connection(&connection);
                         crate::telemetry::record_connection_type(&connection);
                         self.last_connection_type = Some(connection.clone());
-                        let _ = event_tx.send(ServerEvent::ConnectionType { connection });
+                        let _ = event_tx.send(ServerEvent::ConnectionType { connection, cache });
                     }
                     StreamEvent::SoftInterruptRelayed {
                         content,

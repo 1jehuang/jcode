@@ -272,6 +272,7 @@ async fn live_status_fanout_projects_worker_events_into_broadcast() {
     update_member_status(sid, "running", None, &members, &swarms, None, None, None).await;
     for event in [
         ServerEvent::ConnectionType {
+            cache: None,
             connection: "sse".into(),
         },
         ServerEvent::ConnectionPhase {

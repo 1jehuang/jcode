@@ -227,6 +227,7 @@ struct PendingRemoteRewindNotice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui::app) struct KvCacheRequestSignature {
+    wire: crate::kv_cache_monitor::RequestWire,
     pub(in crate::tui::app) system_static_hash: u64,
     pub(in crate::tui::app) tools_hash: u64,
     pub(in crate::tui::app) messages_hash: u64,
@@ -2494,20 +2495,16 @@ impl App {
             return;
         }
 
-        let prefix_tag = if matches!(
+        let agent_matched = matches!(
             reason,
             KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead
-        ) && Self::kv_cache_checked_prefix_unchanged(request)
-        {
-            " [prefix unchanged]"
-        } else {
-            ""
-        };
+        ) && Self::kv_cache_checked_prefix_unchanged(request);
+        let tags = request.wire().tags(agent_matched);
         self.push_kv_cache_notice(format!(
             "{} KV cache miss [{}]{} {}: ~{} tokens resent ({}). See KV_CACHE_USAGE in logs.",
             if harness_change { "⚠️" } else { "ℹ️" },
             reason.label(),
-            prefix_tag,
+            tags,
             usage,
             token_label,
             detail,
@@ -2544,6 +2541,9 @@ impl App {
             KvCacheMissReason::ZeroRead => M::ZeroRead,
             KvCacheMissReason::LowRead => M::LowRead,
         };
+        if let Some(detail) = request.wire().change_detail(shared) {
+            return detail.into();
+        }
         let baseline = request.baseline.as_ref();
         let first_changed_message = baseline
             .and_then(|baseline| baseline.signature.as_ref())
@@ -2631,6 +2631,13 @@ impl App {
             }
         }
 
+        use crate::kv_cache_monitor::MissReason;
+        match request.wire().changed() {
+            Some(MissReason::SystemChanged) => return KvCacheMissReason::HarnessSystemChanged,
+            Some(MissReason::ToolsChanged) => return KvCacheMissReason::HarnessToolsChanged,
+            Some(MissReason::PrefixChanged) => return KvCacheMissReason::HarnessPrefixChanged,
+            _ => {}
+        }
         if request.baseline_messages_prefix_matches == Some(false) {
             return KvCacheMissReason::HarnessPrefixChanged;
         }

@@ -706,7 +706,7 @@ impl Agent {
                     }
                     // The provider already applied the serving identity. The
                     // non-interactive loop has no attached header to refresh.
-                    StreamEvent::ServingAccount { .. } => {}
+                    StreamEvent::CacheObservation(_) | StreamEvent::ServingAccount { .. } => {}
                     StreamEvent::ServiceTier { tier, .. } => {
                         if trace {
                             eprintln!("[trace] provider_service_tier={tier}");
