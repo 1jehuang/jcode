@@ -886,6 +886,16 @@ async fn wake_turn_tracks_member_status_and_emits_terminal_done() {
     .expect("wake turn should emit a terminal event promptly");
     assert!(saw_done, "wake turn must emit Done to attached clients");
     assert!(
+        agent.lock().await.messages().iter().any(|message| {
+            message.has_context_display_role()
+                && message.content.iter().any(|block| {
+                    matches!(block, crate::message::ContentBlock::Text { text, .. }
+                if text.contains("DM from coordinator: please respond"))
+                })
+        }),
+        "a server wake must remain a notice, not a user prompt"
+    );
+    assert!(
         observed_running,
         "member status should be running while the wake turn streams"
     );
