@@ -267,7 +267,14 @@ pub fn new_memorable_session_id_avoiding(used_names: &HashSet<String>) -> (Strin
     let word = select_available_session_name(used_names, session_name_cursor(), |_| {});
 
     let short_name = word.to_string();
-    let full_id = format!("session_{}_{ts}_{rand:016x}", word);
+    // The durable location must survive deep links, app reinstalls, and
+    // switching devices. A legacy host must never be woken to resume these.
+    let location = if jcode_env::var("JCODE_MOBILE_EXECUTION").as_deref() == Ok("1") {
+        "exec-"
+    } else {
+        ""
+    };
+    let full_id = format!("session_{location}{word}_{ts}_{rand:016x}");
 
     (full_id, short_name)
 }
@@ -308,7 +315,8 @@ pub fn extract_session_name(session_id: &str) -> Option<&str> {
         // This supports both old IDs (session_name_ts) and new IDs
         // with an added random suffix (session_name_ts_rand).
         if let Some(pos) = rest.find('_') {
-            return Some(&rest[..pos]);
+            let name = &rest[..pos];
+            return Some(name.strip_prefix("exec-").unwrap_or(name));
         }
     }
     None
@@ -346,6 +354,9 @@ mod tests {
 
     #[test]
     fn generated_session_id_detection() {
+        let isolated = "session_exec-fox_1790191044353_621ff7b98fbf962b";
+        assert!(is_generated_session_id(isolated));
+        assert_eq!(extract_session_name(isolated), Some("fox"));
         assert!(is_generated_session_id(
             "session_butterfly_1790191044353_621ff7b98fbf962b"
         ));

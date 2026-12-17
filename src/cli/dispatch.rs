@@ -162,7 +162,20 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             // the critical path so the TUI renders immediately. Sessions run
             // on the local daemon, so nothing before first paint needs the
             // grant; the header picks up the grant env once it lands.
-            if crate::subscription_catalog::configured_api_key().is_none() {
+            #[cfg(unix)]
+            let mobile_relay = matches!(
+                &args.command,
+                Some(Command::ApiBridge {
+                    require_serverless_context: true,
+                    ..
+                })
+            );
+            #[cfg(not(unix))]
+            let mobile_relay = false;
+            let mobile_relay = mobile_relay
+                || (headless_serverless_run
+                    && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
+            if !mobile_relay && crate::subscription_catalog::configured_api_key().is_none() {
                 anyhow::bail!(
                     "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
                 );
@@ -187,19 +200,6 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
-            #[cfg(unix)]
-            let mobile_relay = matches!(
-                &args.command,
-                Some(Command::ApiBridge {
-                    require_serverless_context: true,
-                    ..
-                })
-            );
-            #[cfg(not(unix))]
-            let mobile_relay = false;
-            let mobile_relay = mobile_relay
-                || (headless_serverless_run
-                    && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
             let startup = async move {
                 let started = std::time::Instant::now();
                 let exchange = tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {

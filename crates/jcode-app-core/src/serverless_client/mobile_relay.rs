@@ -10,14 +10,106 @@ pub(super) fn read_only() -> bool {
 }
 
 pub async fn bootstrap_mobile_relay(url: &str, requested: &str) -> Result<GrantExchange> {
-    let token = crate::subscription_catalog::configured_api_key()
-        .context("Sign in to your Jcode account before connecting a mobile relay")?;
-    let exchange = relay_grant(url, &token, requested).await?;
+    let exchange = if jcode_env::var_os("JCODE_EXECUTION_ACCOUNT_SHA256").is_some() {
+        // The isolated workspace does not receive a subscription key. Only
+        // the authenticated SSH client can pass a short-lived tenant grant.
+        let encoded = jcode_env::var("JCODE_MOBILE_GRANT_B64").context("Missing mobile grant")?;
+        crate::env::remove_var("JCODE_MOBILE_GRANT_B64");
+        anyhow::ensure!(
+            url == DEFAULT_SERVERLESS_URL,
+            "Unexpected execution gateway"
+        );
+        let account = jcode_env::var("JCODE_EXECUTION_ACCOUNT_SHA256")?;
+        let exchange =
+            decode_grant(&encoded, &account, now_unix_s()).context("Invalid mobile grant")?;
+        validate_grant(url, &exchange).await?;
+        crate::env::set_var("JCODE_MOBILE_EXECUTION", "1");
+        exchange
+    } else {
+        let token = crate::subscription_catalog::configured_api_key()
+            .context("Sign in to your Jcode account before connecting a mobile relay")?;
+        relay_grant(url, &token, requested).await?
+    };
     // The flag follows the owned daemon. Never populate named vault keys from
     // numeric slot IDs, or attempt missing-route repair from this workspace.
     crate::env::set_var(READ_ONLY, "1");
     install_grant(url, &exchange, &[]);
     Ok(exchange)
+}
+
+// The digest is pinned by the operator in the task definition. This is a
+// scope check, NOT signature verification. Only the gateway knows the signer.
+fn decode_grant(encoded: &str, account: &str, now: u64) -> Option<GrantExchange> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use sha2::{Digest, Sha256};
+    if encoded.len() > 65520 {
+        return None;
+    }
+    let ex: GrantExchange = serde_json::from_slice(&STANDARD.decode(encoded).ok()?).ok()?;
+    let (payload, signature) = ex.grant.rsplit_once('.')?;
+    let mut parts = payload.split(':');
+    let (tenant, provider, expiry) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?.parse::<u64>().ok()?,
+    );
+    if parts.next().is_some()
+        || signature.len() != 64
+        || !signature.bytes().all(|b| b.is_ascii_hexdigit())
+        || tenant != ex.tenant_id
+        || provider != ex.provider
+        || !matches!(provider, "anthropic" | "openai")
+        || jcode_serverless::TenantId::remote(tenant).is_err()
+        || format!("{:x}", Sha256::digest(tenant.as_bytes())) != account
+        || expiry <= now.saturating_add(60)
+        || expiry > now.saturating_add(3660)
+        || ex.imported_providers != 0
+        || !has(&ex, provider)
+        || ex.stored_providers.iter().any(|p| p.contains([',', '\0']))
+    {
+        return None;
+    }
+    Some(ex)
+}
+
+async fn validate_grant(url: &str, ex: &GrantExchange) -> Result<()> {
+    conversation::require_context_support(url, None, false).await?;
+    // A read-only progress lookup runs *after* grant verification. Never
+    // accept a generic proxy 404 or create a session to test authentication.
+    let nonce = uuid::Uuid::new_v4();
+    let response = build_client(url, None)?
+        .get(format!("{url}/v1/sessions/{nonce}/turns/{nonce}/progress"))
+        .header(GRANT_HEADER, &ex.grant)
+        .send()
+        .await?;
+    anyhow::ensure!(
+        response.status() == reqwest::StatusCode::NOT_FOUND
+            && response.bytes().await?.as_ref() == b"no active turn",
+        "Execution grant not accepted"
+    );
+    Ok(())
+}
+
+pub(super) fn execution() -> bool {
+    jcode_env::var("JCODE_MOBILE_EXECUTION").is_ok_and(|value| value == "1")
+}
+
+/// Keep the task while work is underway, including after the phone suspends.
+/// Dropping the turn cancels its timer. The supervisor still bounds task age.
+pub(super) fn heartbeat() -> Option<tokio_util::task::AbortOnDropHandle<()>> {
+    if !execution() {
+        return None;
+    }
+    Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+        async {
+            loop {
+                if let Err(e) = tokio::fs::write("/run/jcode/activity", b"1").await {
+                    crate::logging::warn(&format!("Execution heartbeat failed: {}", e.kind()));
+                }
+                tokio::time::sleep(Duration::from_secs(20)).await;
+            }
+        },
+    )))
 }
 
 async fn relay_grant(url: &str, token: &str, requested: &str) -> Result<GrantExchange> {
@@ -159,6 +251,17 @@ mod tests {
         let grant = relay_grant(&url, "account", "auto").await?;
         assert_eq!(grant.provider, "anthropic");
         assert_eq!(grant.stored_providers, ["anthropic", "openai"]);
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use sha2::{Digest, Sha256};
+        let account = format!("{:x}", Sha256::digest(tenant.as_key().as_bytes()));
+        let encoded = STANDARD.encode(serde_json::to_vec(&grant)?);
+        assert!(decode_grant("not/base64!", &account, now_unix_s()).is_none());
+        assert!(decode_grant(&encoded, "wrong", now_unix_s()).is_none());
+        assert!(decode_grant(&encoded, &account, now_unix_s() + 3600).is_none());
+        let mut decoded = decode_grant(&encoded, &account, now_unix_s()).unwrap();
+        validate_grant(&url, &decoded).await?;
+        decoded.grant.push('0');
+        assert!(validate_grant(&url, &decoded).await.is_err());
         Ok(())
     }
 }

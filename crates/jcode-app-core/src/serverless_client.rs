@@ -92,6 +92,8 @@ pub const SERVERLESS_SESSION_ENV: &[&str] = &[
     SERVERLESS_STORED_PROVIDERS_ENV,
     SERVERLESS_VAULT_KEYS_ENV,
     mobile_relay::READ_ONLY,
+    "JCODE_MOBILE_EXECUTION",
+    "JCODE_MOBILE_GRANT_B64",
     SERVERLESS_URL_ENV,
 ];
 
@@ -513,6 +515,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .map(InterleaveForwarder::new);
         tokio::spawn(async move {
             let _binding = binding;
+            let _heartbeat = mobile_relay::heartbeat();
             let interleaves_fwd = interleaves.clone();
             let (progress_tx, mut progress_rx) = live_relay::progress_channel();
             let forward_tx = tx.clone();

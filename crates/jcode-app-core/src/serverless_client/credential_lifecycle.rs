@@ -106,6 +106,10 @@ impl GrantLifecycle {
 
     pub(super) async fn grant(&self) -> Result<String> {
         self.grant_with(|| async {
+            anyhow::ensure!(
+                !mobile_relay::execution(),
+                "Reconnect to renew mobile access"
+            );
             let account_token = crate::subscription_catalog::configured_api_key()
                 .context("Local account sign-in required to renew serverless grant")?;
             // Empty credentials are intentional: renewal must not overwrite the
