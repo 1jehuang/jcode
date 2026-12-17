@@ -4,29 +4,58 @@ use crate::tool::ToolOutput;
 
 pub(super) const MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY: usize = 512 * 1024;
 
+/// Fold a finished tool output for history when `features.output_folding` is on.
+///
+/// Folding happens exactly once, at capture time. The folded form is what gets
+/// stored and resent on later turns, so already-sent history is never rewritten
+/// and provider prompt caches stay valid. Failed tool calls (`is_error`) are
+/// never folded: error content is what the model needs verbatim to recover.
+pub(super) fn fold_tool_output_for_history(
+    tool_name: &str,
+    output: &str,
+    is_error: bool,
+) -> String {
+    if is_error || !crate::folding::enabled() {
+        return output.to_string();
+    }
+    let folded = crate::folding::fold_tool_output(tool_name, output, is_error);
+    if folded.folded {
+        folded.text
+    } else {
+        output.to_string()
+    }
+}
+
 pub(super) fn cap_tool_output_for_history(tool_name: &str, mut output: ToolOutput) -> ToolOutput {
     if output.output.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
+        output.output = fold_tool_output_for_history(tool_name, &output.output, false);
         return output;
     }
 
     let original_chars = output.output.chars().count();
     let kept = crate::util::truncate_str(&output.output, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+    let kept_chars = kept.chars().count();
     output.output = format!(
         "{}\n\n[Tool output truncated by jcode: tool `{}` produced {} chars; kept first {} chars to protect the remote protocol, session history, and prompt cache. Redirect large logs to a file and read targeted sections.]",
-        kept, tool_name, original_chars, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY,
+        kept, tool_name, original_chars, kept_chars,
     );
     output
 }
 
-pub(super) fn cap_sdk_tool_content_for_history(tool_name: &str, content: String) -> String {
+pub(super) fn cap_sdk_tool_content_for_history(
+    tool_name: &str,
+    content: String,
+    is_error: bool,
+) -> String {
     if content.chars().count() <= MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY {
-        return content;
+        return fold_tool_output_for_history(tool_name, &content, is_error);
     }
     let original_chars = content.chars().count();
     let kept = crate::util::truncate_str(&content, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+    let kept_chars = kept.chars().count();
     format!(
         "{}\n\n[Tool output truncated by jcode: tool `{}` produced {} chars; kept first {} chars to protect the remote protocol, session history, and prompt cache. Redirect large logs to a file and read targeted sections.]",
-        kept, tool_name, original_chars, MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY,
+        kept, tool_name, original_chars, kept_chars,
     )
 }
 
@@ -228,9 +257,120 @@ mod tests {
         let capped = cap_sdk_tool_content_for_history(
             "custom",
             "y".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 10),
+            false,
         );
         assert!(capped.contains("Tool output truncated by jcode"));
         assert!(capped.contains("tool `custom` produced"));
+    }
+
+    #[test]
+    fn cap_tool_output_notice_kept_chars_match_multibyte_truncation() {
+        // truncate_str caps at bytes and cuts on a char boundary, so 4-byte
+        // emoji output keeps a quarter of the cap in chars. The notice must
+        // report the chars actually kept, not the cap.
+        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 4);
+        let capped = cap_tool_output_for_history("bash", ToolOutput::new(multibyte));
+        let (kept_body, _) = capped
+            .output
+            .split_once("\n\n[Tool output truncated")
+            .expect("multibyte input above the cap must truncate");
+        let kept_chars = kept_body.chars().count();
+        assert!(kept_chars < MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        assert!(
+            capped
+                .output
+                .contains(&format!("kept first {kept_chars} chars")),
+            "notice must report the actually kept char count: {}",
+            capped.output
+        );
+    }
+
+    #[test]
+    fn cap_sdk_tool_content_notice_kept_chars_match_multibyte_truncation() {
+        let multibyte = "\u{1F600}".repeat(MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY + 4);
+        let capped = cap_sdk_tool_content_for_history("custom", multibyte, false);
+        let (kept_body, _) = capped
+            .split_once("\n\n[Tool output truncated")
+            .expect("multibyte input above the cap must truncate");
+        let kept_chars = kept_body.chars().count();
+        assert!(kept_chars < MAX_TOOL_OUTPUT_CHARS_FOR_HISTORY);
+        assert!(capped.contains(&format!("kept first {kept_chars} chars")));
+    }
+
+    /// Env-mutating tests must not race each other or the default-gate test:
+    /// JCODE_* vars are process-global and tests run on parallel threads.
+    /// Uses the shared storage test-env lock so other suites respect it too.
+    fn folding_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::storage::lock_test_env()
+    }
+
+    #[test]
+    fn folding_gated_off_by_default() {
+        // Default config keeps the feature off, so folding code never runs and
+        // output passes through byte-identical. The ambient $JCODE_HOME config
+        // may enable folding (dev machines often do), so pin a fresh empty
+        // home the same way config_edit_notice_tests does.
+        let _env = folding_env_lock();
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let prev_home = crate::env::var_os("JCODE_HOME");
+        crate::env::set_var("JCODE_HOME", dir.path());
+        crate::config::invalidate_config_cache();
+        let text = "line\n".repeat(1000);
+        assert_eq!(fold_tool_output_for_history("bash", &text, false), text);
+        match prev_home {
+            Some(prev) => crate::env::set_var("JCODE_HOME", prev),
+            None => crate::env::remove_var("JCODE_HOME"),
+        }
+        crate::config::invalidate_config_cache();
+    }
+
+    #[test]
+    fn folding_helper_never_touches_error_output() {
+        // Errors are the one thing the model must see verbatim.
+        let text = "line\n".repeat(1000);
+        assert_eq!(fold_tool_output_for_history("bash", &text, true), text);
+    }
+
+    #[test]
+    fn folding_enabled_by_env_folds_redundant_output() {
+        // JCODE_OUTPUT_FOLDING is the env override; with a fresh isolated
+        // jcode home the config cache reads it and folding engages.
+        let _env = folding_env_lock();
+        struct EnvGuard {
+            home: Option<std::ffi::OsString>,
+            folding: Option<std::ffi::OsString>,
+        }
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.home.take() {
+                    Some(v) => crate::env::set_var("JCODE_HOME", v),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+                match self.folding.take() {
+                    Some(v) => crate::env::set_var("JCODE_OUTPUT_FOLDING", v),
+                    None => crate::env::remove_var("JCODE_OUTPUT_FOLDING"),
+                }
+                crate::config::invalidate_config_cache();
+            }
+        }
+        let guard = EnvGuard {
+            home: crate::env::var_os("JCODE_HOME"),
+            folding: crate::env::var_os("JCODE_OUTPUT_FOLDING"),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", tmp.path());
+        crate::env::set_var("JCODE_OUTPUT_FOLDING", "1");
+        // The config cache throttles reloads for 500ms in dependency builds
+        // (cfg!(test) only zeroes the interval inside jcode-base itself), so
+        // force a reload to observe the fresh overlay values.
+        crate::config::invalidate_config_cache();
+        assert!(crate::folding::enabled());
+        let text = "WARN connection refused on port 5432, retrying\n".repeat(100);
+        let folded = fold_tool_output_for_history("bash", &text, false);
+        assert_ne!(folded, text);
+        assert!(folded.contains("(x 100)"));
+        assert!(folded.contains("[folded "));
+        drop(guard);
     }
 }
 

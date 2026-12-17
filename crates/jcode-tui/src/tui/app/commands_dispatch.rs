@@ -10,6 +10,10 @@
 
 use super::App;
 
+#[path = "fold_command.rs"]
+mod fold_command;
+use fold_command::handle_fold_input;
+
 /// These commands belong to the terminal displaying the remote session. Saved
 /// display preferences intentionally stay on the client, never on the VM.
 pub(super) fn ssh_presentation_command(input: &str) -> bool {
@@ -33,6 +37,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/compact-notifications"
             | "/show-agentgrep-output"
             | "/tool-call-details"
+            | "/fold"
             | "/overview"
             | "/colors"
             | "/color"
@@ -102,6 +107,7 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
         || super::commands::handle_keys_command(app, input)
         || super::commands::handle_display_settings_command(app, input)
         || super::commands::handle_latex_command(app, input)
+        || handle_fold_input(app, input)
         || super::commands_colors::handle_colors_command(app, input)
 }
 
@@ -288,6 +294,7 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::commands::handle_help_command(app, trimmed)
         || super::commands::handle_keys_command(app, trimmed)
         || super::commands::handle_ssh_command(app, trimmed)
+        || handle_fold_input(app, trimmed)
         // `/test`, `/mission`, `/goal`, and `/goals` are dispatched inside
         // `handle_session_command`, so they need no separate entries here.
         || super::commands::handle_session_command(app, trimmed)

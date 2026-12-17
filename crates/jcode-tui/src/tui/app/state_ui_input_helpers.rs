@@ -22,11 +22,7 @@ impl RegisteredCommand {
     }
 
     const fn remote(name: &'static str, help: &'static str) -> Self {
-        Self {
-            name,
-            help,
-            hidden: false,
-        }
+        Self::public(name, help)
     }
 
     const fn hidden(name: &'static str, help: &'static str) -> Self {
@@ -143,6 +139,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::hidden("/clear-view", "Alias for /cls"),
     RegisteredCommand::public("/rewind", "Rewind conversation to previous message"),
     RegisteredCommand::public("/poke", "Poke model to resume with incomplete todos"),
+    RegisteredCommand::public("/fold", "Toggle tool output folding (on/off/status)"),
     RegisteredCommand::public("/plan", "Create a plan-only response as a plan card"),
     RegisteredCommand::public("/improve", "Autonomously improve the repository"),
     RegisteredCommand::public("/refactor", "Run a safe refactor loop"),

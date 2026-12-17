@@ -167,6 +167,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_NO_EMOJI",
     "JCODE_NTFY_SERVER",
     "JCODE_NTFY_TOPIC",
+    "JCODE_OUTPUT_FOLDING",
     "JCODE_OPENAI_NATIVE_COMPACTION_MODE",
     "JCODE_OPENAI_NATIVE_COMPACTION_THRESHOLD_TOKENS",
     "JCODE_OPENAI_REASONING_EFFORT",
@@ -890,6 +891,10 @@ impl ToolConfig {
                     "apply_patch",
                     "agentgrep",
                     "ls",
+                    // Folding swaps large tool outputs for a fold reference;
+                    // without fold_expand the model in a minimal session
+                    // could not recover the original content.
+                    "fold_expand",
                 ]
                 .into_iter()
                 .map(|name| name.to_string())

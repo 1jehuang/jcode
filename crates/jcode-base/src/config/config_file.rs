@@ -21,6 +21,13 @@ impl Config {
         config.save()
     }
 
+    /// Persist the tool-output folding preference without baking in env overrides.
+    pub fn set_output_folding(enabled: bool) -> anyhow::Result<()> {
+        let mut config = Self::load_for_update()?;
+        config.features.output_folding = enabled;
+        config.save()
+    }
+
     /// Get the config file path
     pub fn path() -> Option<PathBuf> {
         jcode_dir().ok().map(|d| d.join("config.toml"))
