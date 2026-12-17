@@ -3697,7 +3697,6 @@ impl App {
     /// disappear or the replay would render duplicated output.
     pub(super) fn rollback_streaming_attempt(&mut self) {
         self.streaming.response_output.reset();
-        self.kv_cache.current_api_usage_recorded = false;
         self.mark_stream_usage_call_boundary();
         self.stream_buffer.clear();
         self.clear_streaming_render_state();

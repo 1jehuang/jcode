@@ -1236,8 +1236,9 @@ fn format_cache_stats(app: &App) -> String {
         } else {
             0
         };
+    // Remote output is included on every report, even without a cache sample.
     let live_unrecorded_output_tokens =
-        if app.streaming.streaming_output_tokens > 0 && !app.kv_cache.current_api_usage_recorded {
+        if !app.is_remote && app.is_processing && !app.kv_cache.current_api_usage_recorded {
             app.streaming.streaming_output_tokens
         } else {
             0

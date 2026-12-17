@@ -134,6 +134,62 @@ async fn next_tool_event(rx: &mut tokio_mpsc::UnboundedReceiver<ServerEvent>) ->
     .expect("tool event must arrive without more provider output")
 }
 
+#[tokio::test]
+async fn live_api_cost_forwards_output_before_prompt_or_stream_end() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for late_prompt in [false, true] {
+        let (mut agent, provider_tx, _) = setup().await;
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { agent.run_turn_streaming_mpsc(tx).await });
+        let mut reports = vec![(None, Some(100), (0, 100)), (None, Some(200), (0, 200))];
+        if late_prompt {
+            reports.push((Some(500), None, (500, 200)));
+        }
+        for (input_tokens, output_tokens, expected) in reports {
+            provider_tx
+                .send(Ok(StreamEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                    cache_read_input_tokens: None,
+                    cache_creation_input_tokens: None,
+                }))
+                .await
+                .unwrap();
+            // Do not release any more output until the client sees this report.
+            let got = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let ServerEvent::TokenUsage { input, output, .. } =
+                        rx.recv().await.expect("turn remains open")
+                    {
+                        break (input, output);
+                    }
+                }
+            })
+            .await
+            .expect("usage must arrive during inference");
+            assert_eq!(got, expected);
+        }
+        provider_tx
+            .send(Ok(StreamEvent::TextDelta("done".into())))
+            .await
+            .unwrap();
+        provider_tx
+            .send(Ok(StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            }))
+            .await
+            .unwrap();
+        drop(provider_tx);
+        task.await.unwrap().unwrap();
+        while let Ok(event) = rx.try_recv() {
+            assert!(
+                !matches!(event, ServerEvent::TokenUsage { .. }),
+                "duplicate final usage"
+            );
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn swarm_parallelism_reminder_reaches_model_and_client_after_tool_result() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();

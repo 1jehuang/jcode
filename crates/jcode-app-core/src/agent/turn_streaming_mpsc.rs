@@ -952,12 +952,12 @@ impl Agent {
                         if cache_creation_input_tokens.is_some() {
                             usage_cache_creation = cache_creation_input_tokens;
                         }
-                        // Publish observed counters immediately, not only when
-                        // the response finishes. Do not manufacture a missing
-                        // input or output count from context/session totals.
-                        if let (Some(input), Some(output)) = (usage_input, usage_output) {
+                        // Don't hold output updates until the provider reports
+                        // its prompt. Use the same wire zero as the final flush,
+                        // never a previous request's context or session totals.
+                        if let Some(output) = usage_output {
                             let _ = event_tx.send(ServerEvent::TokenUsage {
-                                input,
+                                input: usage_input.unwrap_or(0),
                                 output,
                                 cache_read_input: usage_cache_read,
                                 cache_creation_input: usage_cache_creation,
@@ -1332,12 +1332,11 @@ impl Agent {
                 || usage_cache_read.is_some()
                 || usage_cache_creation.is_some()
             {
-                // Complete snapshots were already published live. Only flush here
-                // for providers that never supplied both required counters.
-                if usage_input.is_none() || usage_output.is_none() {
+                // All snapshots with output were already published live.
+                if usage_output.is_none() {
                     let _ = event_tx.send(ServerEvent::TokenUsage {
                         input: usage_input.unwrap_or(0),
-                        output: usage_output.unwrap_or(0),
+                        output: 0,
                         cache_read_input: usage_cache_read,
                         cache_creation_input: usage_cache_creation,
                         effective_budget: Some(self.effective_context_budget().await),

@@ -2073,7 +2073,6 @@ impl App {
             baseline.as_ref(),
         );
         self.pause_streaming_tps(false);
-        self.kv_cache.current_api_usage_recorded = false;
         self.mark_stream_usage_call_boundary();
         self.kv_cache.pending_kv_cache_request = Some(PendingKvCacheRequest {
             started_at: Some(Instant::now()),

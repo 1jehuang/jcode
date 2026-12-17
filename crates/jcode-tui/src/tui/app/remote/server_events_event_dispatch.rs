@@ -79,6 +79,9 @@ pub(in crate::tui::app) fn handle_server_event(
                 return false;
             }
             if !same_turn {
+                app.streaming.response_output.reset();
+                app.mark_stream_usage_call_boundary();
+                remote.reset_call_output_tokens_seen();
                 app.serving_route = None;
                 app.upstream_provider = None;
                 app.deferred_stream_done_id = None;

@@ -36,9 +36,9 @@ fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
         }))
         .unwrap();
         app.handle_server_event(scoped(served), &mut remote);
-        let usage = |output| {
+        let usage = |input, output| {
             scoped(ServerEvent::TokenUsage {
-                input: 1_000,
+                input,
                 output,
                 cache_read_input: None,
                 cache_creation_input: None,
@@ -55,11 +55,15 @@ fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
         };
         for (event, price) in [
             (chunk(), "~$0.0015"),
-            (usage(1_000), "$0.0175"),
+            // The server can flush a response with no prompt count. A
+            // subsequent prompt report must not bill that output again.
+            (usage(0, 1_000), "$0.0150"),
+            (usage(0, 1_000), "$0.0150"),
+            (usage(1_000, 1_000), "$0.0175"),
             (chunk(), "~$0.0190"),
-            (usage(2_000), "$0.0325"),
+            (usage(1_000, 2_000), "$0.0325"),
             (chunk(), "~$0.0340"),
-            (usage(2_000), "$0.0325"),
+            (usage(1_000, 2_000), "$0.0325"),
         ] {
             app.handle_server_event(event, &mut remote);
             let frame = render_and_snap(&app, &mut terminal);
@@ -77,7 +81,7 @@ fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
             scoped(serverless_identity_event(0, Some("work"))),
             &mut remote,
         );
-        app.handle_server_event(usage(3_000), &mut remote);
+        app.handle_server_event(usage(1_000, 3_000), &mut remote);
         app.handle_server_event(chunk(), &mut remote);
         assert!((app.cost.total_cost - 0.0325).abs() < 1e-6);
         let frame = render_and_snap(&app, &mut terminal);
@@ -172,10 +176,11 @@ fn local_live_api_cost_settles_split_reports_once_per_call() {
         assert!((info.total_cost - 0.0025).abs() < 1e-6);
         assert!((info.estimated_output_cost - 0.0015).abs() < 1e-6);
         assert_eq!(app.cost.total_cost, 0.0);
+        let mut observed = 0;
         for _ in 0..2 {
             usage.observe(None, Some(1_000), None, None);
             app.preview_local_usage(&usage);
-            app.accumulate_streaming_output_tokens(1_000, &mut 0);
+            app.accumulate_streaming_output_tokens(1_000, &mut observed);
         }
         let info = app.info_widget_data().usage_info.unwrap();
         assert_eq!(info.estimated_output_cost, 0.0);

@@ -432,11 +432,21 @@ fn handle_server_event_inner(
             cache_creation_input,
             ..
         } => {
-            let previous_input = app.streaming.streaming_input_tokens;
-            let previous_output = app.streaming.streaming_output_tokens;
-            let previous_cache_read = app.streaming.streaming_cache_read_tokens;
-            let previous_cache_creation = app.streaming.streaming_cache_creation_tokens;
             let was_recorded = app.kv_cache.current_api_usage_recorded;
+            // The context display retains the last call's counters until the
+            // next report. Compaction can also invalidate the context without
+            // starting a new request, so don't rebill an already recorded call.
+            let (previous_input, previous_output, previous_cache_read, previous_cache_creation) =
+                if !was_recorded && app.streaming.streaming_usage_call_reset_pending {
+                    (0, 0, None, None)
+                } else {
+                    (
+                        app.streaming.streaming_input_tokens,
+                        app.streaming.streaming_output_tokens,
+                        app.streaming.streaming_cache_read_tokens,
+                        app.streaming.streaming_cache_creation_tokens,
+                    )
+                };
             app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
             // Per-call replace semantics for input/cache counters: a stale
             // cache-read figure from a previous call must not leak into this
@@ -447,24 +457,30 @@ fn handle_server_event_inner(
                 cache_creation_input,
             );
             app.streaming.streaming_output_tokens = output;
+            // Only the cache monitor needs a prompt. Price output immediately
+            // even if the provider hasn't supplied any input count yet.
+            let input_delta = input.saturating_sub(previous_input);
+            let output_delta = output.saturating_sub(previous_output);
+            let read_delta = app
+                .streaming
+                .streaming_cache_read_tokens
+                .unwrap_or(0)
+                .saturating_sub(previous_cache_read.unwrap_or(0));
+            let creation_delta = app
+                .streaming
+                .streaming_cache_creation_tokens
+                .unwrap_or(0)
+                .saturating_sub(previous_cache_creation.unwrap_or(0));
+            app.token_accounting.total_input_tokens = app
+                .token_accounting
+                .total_input_tokens
+                .saturating_add(input_delta);
+            app.token_accounting.total_output_tokens = app
+                .token_accounting
+                .total_output_tokens
+                .saturating_add(output_delta);
+            app.accrue_remote_call_cost(input_delta, output_delta, read_delta, creation_delta);
             if app.record_completed_stream_cache_usage() {
-                app.token_accounting.total_input_tokens = app
-                    .token_accounting
-                    .total_input_tokens
-                    .saturating_add(input);
-                app.token_accounting.total_output_tokens = app
-                    .token_accounting
-                    .total_output_tokens
-                    .saturating_add(output);
-                // The server only reports tokens, never a dollar cost, so the
-                // remote client prices each completed call itself. This is the
-                // first usage snapshot for this call, so bill the full counts.
-                app.accrue_remote_call_cost(
-                    input,
-                    output,
-                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
                 app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
@@ -479,30 +495,6 @@ fn handle_server_event_inner(
                 );
                 app.last_turn_input_tokens = (effective > 0).then_some(effective);
             } else if was_recorded && app.kv_cache.current_api_usage_recorded {
-                app.token_accounting.total_input_tokens = app
-                    .token_accounting
-                    .total_input_tokens
-                    .saturating_add(input.saturating_sub(previous_input));
-                app.token_accounting.total_output_tokens = app
-                    .token_accounting
-                    .total_output_tokens
-                    .saturating_add(output.saturating_sub(previous_output));
-                // Bill only the new tokens since the previous snapshot for this
-                // same call, so a call that reports usage multiple times while
-                // streaming is billed exactly once overall.
-                app.accrue_remote_call_cost(
-                    input.saturating_sub(previous_input),
-                    output.saturating_sub(previous_output),
-                    app.streaming
-                        .streaming_cache_read_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_read.unwrap_or(0)),
-                    app.streaming
-                        .streaming_cache_creation_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_creation.unwrap_or(0)),
-                );
-
                 let had_cache_telemetry =
                     previous_cache_read.is_some() || previous_cache_creation.is_some();
                 let has_cache_telemetry = app.streaming.streaming_cache_read_tokens.is_some()
@@ -526,7 +518,7 @@ fn handle_server_event_inner(
                         .saturating_add(prompt);
                     app.token_accounting.last_cache_prompt_tokens = Some(prompt);
                     let reported_delta = if had_cache_telemetry {
-                        input.saturating_sub(previous_input)
+                        input_delta
                     } else {
                         input
                     };
@@ -534,22 +526,14 @@ fn handle_server_event_inner(
                         .token_accounting
                         .total_cache_reported_input_tokens
                         .saturating_add(reported_delta);
-                    app.token_accounting.total_cache_read_tokens =
-                        app.token_accounting.total_cache_read_tokens.saturating_add(
-                            app.streaming
-                                .streaming_cache_read_tokens
-                                .unwrap_or(0)
-                                .saturating_sub(previous_cache_read.unwrap_or(0)),
-                        );
+                    app.token_accounting.total_cache_read_tokens = app
+                        .token_accounting
+                        .total_cache_read_tokens
+                        .saturating_add(read_delta);
                     app.token_accounting.total_cache_creation_tokens = app
                         .token_accounting
                         .total_cache_creation_tokens
-                        .saturating_add(
-                            app.streaming
-                                .streaming_cache_creation_tokens
-                                .unwrap_or(0)
-                                .saturating_sub(previous_cache_creation.unwrap_or(0)),
-                        );
+                        .saturating_add(creation_delta);
                     app.token_accounting.last_cache_reported_input_tokens = Some(input);
                     app.token_accounting.last_cache_read_tokens =
                         app.streaming.streaming_cache_read_tokens;
