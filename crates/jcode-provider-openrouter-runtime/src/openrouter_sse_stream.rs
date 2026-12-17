@@ -431,47 +431,40 @@ pub(super) async fn run_stream_with_retries(
                 jcode_provider_core::fresh_transport_client()
             };
 
-        let mut spend = AttemptUsage::new(
-            destination.clone(),
-            request["model"].as_str().unwrap_or(&model),
-            request["service_tier"].as_str(),
-        );
-        let result = stream_response(
-            attempt_client,
-            api_base.clone(),
-            auth.clone(),
-            send_openrouter_headers,
-            &conversation_id,
-            &mut request,
-            can_adjust_limit && attempt == 0,
-            azure_responses,
-            attempt_tx.clone(),
-            Arc::clone(&provider_pin),
-            model.clone(),
-            responses_api,
-            &mut spend,
-        )
-        .await;
-        // A stream can end at EOF, on cancellation, or with a retryable
-        // transport error after reporting real usage. Never carry it over.
-        if let Some(receipt) = spend.finish().await {
-            // Order an EOF/error receipt after this attempt's counters and
-            // before the tracker can publish a rollback to its consumer.
-            if attempt_tx.send(Ok(receipt)).await.is_err() {
-                jcode_base::logging::debug("Compatible receipt consumer disconnected");
+            let mut spend = AttemptUsage::new(
+                destination.clone(),
+                request["model"].as_str().unwrap_or(&model),
+                request["service_tier"].as_str(),
+            );
+            let result = stream_response(
+                attempt_client,
+                api_base.clone(),
+                auth.clone(),
+                send_openrouter_headers,
+                &conversation_id,
+                &mut request,
+                can_adjust_limit && attempt == 0,
+                azure_responses,
+                attempt_tx.clone(),
+                Arc::clone(&provider_pin),
+                model.clone(),
+                responses_api,
+                &mut spend,
+            )
+            .await;
+            // A stream can end at EOF, on cancellation, or with a retryable
+            // transport error after reporting real usage. Never carry it over.
+            if let Some(receipt) = spend.finish().await {
+                // Order an EOF/error receipt after this attempt's counters and
+                // before the tracker can publish a rollback to its consumer.
+                if attempt_tx.send(Ok(receipt)).await.is_err() {
+                    jcode_base::logging::debug("Compatible receipt consumer disconnected");
+                }
             }
-        }
-        drop(attempt_tx);
-        match result {
-            Ok(()) => {
-                let _ = attempt_guard.finish().await;
-                return;
-            }
-            Err(e) => {
-                let Some(saw_output) = attempt_guard
-                    .finish_checked(&tx, Some(&format!("{e:#}")))
-                    .await
-                else {
+            drop(attempt_tx);
+            match result {
+                Ok(()) => {
+                    let _ = attempt_guard.finish().await;
                     return;
                 }
                 Err(e) => {
@@ -481,9 +474,6 @@ pub(super) async fn run_stream_with_retries(
                     else {
                         return;
                     };
-                    // Full anyhow chain ({:#}) so a `.context(...)`-wrapped transport
-                    // cause (e.g. TLS BadRecordMac) is visible to the classifier.
-                    let error_str = format!("{e:#}").to_lowercase();
                     // Image-modality rejection: the endpoint is healthy, only the
                     // `image_url` parts are unsupported by this model. Checked
                     // BEFORE the transient-error classifier, which correctly
