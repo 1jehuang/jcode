@@ -1785,6 +1785,14 @@ impl crate::tui::TuiState for App {
             None
         };
 
+        let mut mcp_servers: Vec<(String, usize)> = self
+            .mcp_server_names
+            .iter()
+            .filter(|(_, tool_count)| *tool_count > 0)
+            .map(|(name, tool_count)| (name.clone(), *tool_count))
+            .collect();
+        mcp_servers.sort_by(|left, right| left.0.cmp(&right.0));
+
         // Resumed sessions park prior usage in `remote_total_tokens` (totals
         // reset), so Overview spends must add both, like `widget_usage_info_inner`.
         let totals = &self.token_accounting;
@@ -1882,6 +1890,7 @@ impl crate::tui::TuiState for App {
             todos_summary,
             swarm_info,
             background_info,
+            mcp_servers,
             usage_info,
             usage_display_used: crate::config::config().display.usage_display_used(),
             tokens_per_second,

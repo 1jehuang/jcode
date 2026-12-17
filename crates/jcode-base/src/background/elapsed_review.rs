@@ -53,64 +53,6 @@ fn review_gap_doubles_up_to_cap() {
     assert_eq!(next_review_gap(MAX_REVIEW_GAP), MAX_REVIEW_GAP);
 }
 
-#[cfg(test)]
-#[allow(clippy::items_after_test_module)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn elapsed_review_recurs_with_backoff_for_an_active_command() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let manager = BackgroundTaskManager::with_output_dir(dir.path().into());
-        let mut events = Bus::global().subscribe();
-        let info = manager
-            .spawn("bash", "elapsed-review-test", |_| std::future::pending())
-            .await;
-        tokio::time::advance(Duration::from_secs(299)).await;
-        tokio::time::resume();
-        fs::write(&info.output_file, "still compiling").await?;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(1)).await;
-        tokio::time::resume();
-        let task = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(BusEvent::BackgroundTaskStalled(task)) = events.recv().await
-                    && task.task_id == info.task_id
-                {
-                    break task;
-                }
-            }
-        })
-        .await?;
-        assert!(task.elapsed_review && task.wake);
-        assert_eq!(task.output_tail, "still compiling");
-        // No second review before the doubled gap elapses.
-        tokio::time::pause();
-        tokio::time::advance(REVIEW_AFTER).await;
-        while let Ok(event) = events.try_recv() {
-            assert!(
-                !matches!(event, BusEvent::BackgroundTaskStalled(e) if e.task_id == info.task_id)
-            );
-        }
-        // The review recurs at 5m + 10m so a forgotten task resurfaces.
-        tokio::time::advance(REVIEW_AFTER).await;
-        tokio::time::resume();
-        let again = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(BusEvent::BackgroundTaskStalled(task)) = events.recv().await
-                    && task.task_id == info.task_id
-                {
-                    break task;
-                }
-            }
-        })
-        .await?;
-        assert!(again.elapsed_review && again.wake);
-        manager.cancel(&info.task_id).await?;
-        Ok(())
-    }
-}
-
 async fn bounded_tail(path: &std::path::Path) -> String {
     let Ok(mut file) = File::open(path).await else {
         return String::new();
@@ -167,7 +109,6 @@ fn review_event(
 }
 
 #[cfg(test)]
-#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 

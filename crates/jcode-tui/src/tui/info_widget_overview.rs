@@ -89,7 +89,9 @@ pub(crate) struct SectionHeights {
     /// (height, section flag) pairs in the same order `render_sections`
     /// emits them. `front` walks the same truncating render, so a flag is
     /// set only when the section and everything before it fits the rect.
-    entries: [(u16, Option<Flag>); 15],
+    /// The MCP entry rides unflagged: it is a summary row, not a section
+    /// whose partial visibility must downgrade placement.
+    entries: [(u16, Option<Flag>); 16],
 }
 
 /// Compute all section heights for one placement pass. The expensive parts
@@ -113,6 +115,7 @@ pub(crate) fn section_heights(data: &InfoWidgetData, inner_width: u16) -> Sectio
                 Some(Flag::Background),
             ),
             (compact_service_tier_height(data), None),
+            (compact_mcp_height(data, inner_width as usize), None),
             (compact_usage_height(data), Some(Flag::Usage)),
             (compact_compaction_height(data), Some(Flag::Compaction)),
             (compact_memory_list_height(data), None),
@@ -419,6 +422,16 @@ pub(super) fn compact_git_summary_height(data: &InfoWidgetData) -> u16 {
         + u16::from(git.total_commits.is_some_and(|total| total > 0))
 }
 
+fn compact_mcp_height(data: &InfoWidgetData, inner_width: usize) -> u16 {
+    if data.mcp_servers.is_empty() {
+        return 0;
+    }
+    u16::try_from(
+        super::info_widget::render_mcp_servers_line(&data.mcp_servers, inner_width as u16).len(),
+    )
+    .unwrap_or(u16::MAX)
+}
+
 /// Overview rows used by the agent-name list, mirroring
 /// [`render_swarm_agent_names`].
 pub(super) fn compact_agent_names_height(data: &InfoWidgetData) -> u16 {
@@ -455,6 +468,22 @@ mod tests {
     use crate::tui::info_widget::MemoryScope;
     use crate::tui::info_widget::{BackgroundInfo, InfoWidgetData, MemoryInfo, MemoryRow};
     use std::collections::HashMap;
+
+    #[test]
+    fn mcp_section_height_mirrors_the_one_line_renderer() {
+        let data = InfoWidgetData {
+            model: Some("gpt-test".to_string()),
+            mcp_servers: vec![("filesystem".to_string(), 5), ("github".to_string(), 2)],
+            ..Default::default()
+        };
+        // Wide widget: the model occupies one row and the joined MCP line fits.
+        let wide = compute_page_layout(&data, 60, 10);
+        assert_eq!(wide.max_page_height, 2, "model(1) + mcp(1) = 2");
+        // Narrow widget: the model stays on one row and MCP falls back to a
+        // header plus one row per server.
+        let narrow = compute_page_layout(&data, 20, 10);
+        assert_eq!(narrow.max_page_height, 4, "model(1) + mcp(3) = 4");
+    }
 
     #[test]
     fn compute_page_layout_falls_back_to_compact_page() {

@@ -261,6 +261,30 @@ impl Agent {
         Arc::clone(&self.soft_interrupt_queue)
     }
 
+    /// Drop queued soft interrupts matching content and source. The headless
+    /// resume path uses this so a reminder restored from disk is not also
+    /// delivered by the resume turn itself.
+    pub fn remove_soft_interrupts_matching(
+        &self,
+        content: &str,
+        source: SoftInterruptSource,
+    ) -> usize {
+        let Ok(mut queue) = self.soft_interrupt_queue.lock() else {
+            return 0;
+        };
+        let before = queue.len();
+        queue.retain(|message| !(message.content == content && message.source == source));
+        let removed = before - queue.len();
+        if removed > 0 {
+            logging::info(&format!(
+                "Dropped {} duplicate soft interrupt(s) for session {}",
+                removed,
+                self.session_id()
+            ));
+        }
+        removed
+    }
+
     /// Get a handle to the background tool signal.
     /// The server can use this to signal "move tool to background" without holding the agent lock.
     pub fn background_tool_signal(&self) -> InterruptSignal {
