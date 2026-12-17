@@ -90,6 +90,15 @@ pub(super) fn is_poke_message(message: &str) -> bool {
     crate::todo::is_auto_poke_message(message)
 }
 
+pub(super) fn parse_session_picker_query(trimmed: &str) -> Option<&str> {
+    ["/sessions", "/session", "/resume"]
+        .iter()
+        .find_map(|command| trimmed.strip_prefix(*command))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim)
+        .filter(|query| !query.is_empty())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum MemoryOptimizeCommand {
     Run,
