@@ -118,7 +118,6 @@ impl App {
         true
     }
 
-
     pub(super) fn clear_pending_remote_retry(&mut self) {
         self.rate_limit_pending_message = None;
         self.rate_limit_reset = None;

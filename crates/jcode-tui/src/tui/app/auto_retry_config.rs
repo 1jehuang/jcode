@@ -119,7 +119,9 @@ impl App {
         crate::config::config().provider.auto_retry_max_attempts
     }
 
-    pub(super) fn schedule_pending_remote_retry(&mut self, reason: &str) -> bool {
+    /// Honor the configured auto-retry gate around the upstream retry
+    /// scheduler: a disabled setting never arms a new hold.
+    pub(super) fn schedule_pending_remote_retry_gated(&mut self, reason: &str) -> bool {
         if !self.effective_auto_retry_enabled() {
             return false;
         }
@@ -127,123 +129,6 @@ impl App {
             reason,
             self.effective_auto_retry_max_attempts(),
         )
-    }
-
-    pub(super) fn schedule_pending_remote_network_wait(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_network_wait_with_force(reason, false)
-    }
-
-    /// Hold the in-flight remote turn until the network recovers, then resume it.
-    ///
-    /// Connectivity failures (DNS, connection reset, no route, transient TLS,
-    /// timeouts) usually recover: the request never reached the provider, so
-    /// resending is safe. When `force` is set (a real provider attempt just
-    /// failed) we wait regardless of the pending message's `auto_retry` flag
-    /// and promote it to auto-retry so the tick-based resume re-sends it.
-    ///
-    /// A provider-specific failure (for example DNS for one host) can persist
-    /// while the generic connectivity probe succeeds, so each forced wait
-    /// consumes one attempt from the per-turn retry budget and returns `false`
-    /// once it is spent. Offline probe re-waits (`force == false`) do not
-    /// consume attempts because no request was sent.
-    pub(super) fn schedule_pending_remote_network_wait_with_force(
-        &mut self,
-        reason: &str,
-        force: bool,
-    ) -> bool {
-        if !self.effective_auto_retry_enabled() {
-            return false;
-        }
-        let max_attempts = self.effective_auto_retry_max_attempts();
-        // A forced wait follows a real failed provider attempt, so it honors
-        // the configured base delay like any other retry. Offline probe
-        // re-waits (force == false) keep their short fixed cadence.
-        let base_delay_secs = if force {
-            self.effective_auto_retry_base_delay_secs()
-        } else {
-            5
-        };
-        let Some(pending) = self.rate_limit_pending_message.as_mut() else {
-            self.log_recovery_event(
-                crate::logging::LogLevel::Warn,
-                "RECOVERY_NETWORK_WAIT_SKIPPED",
-                "no_pending_turn",
-            );
-            return false;
-        };
-        if force {
-            if pending.retry_attempts >= max_attempts {
-                self.log_recovery_event(
-                    crate::logging::LogLevel::Warn,
-                    "RECOVERY_NETWORK_WAIT_STOPPED",
-                    "retry_budget_exhausted",
-                );
-                return false;
-            }
-            pending.retry_attempts = pending.retry_attempts.saturating_add(1);
-        }
-        if !pending.auto_retry {
-            if force {
-                pending.auto_retry = true;
-            } else {
-                self.log_recovery_event(
-                    crate::logging::LogLevel::Info,
-                    "RECOVERY_NETWORK_WAIT_SKIPPED",
-                    "auto_retry_disabled",
-                );
-                return false;
-            }
-        }
-
-        let plan = crate::network_retry::wait_plan();
-        let retry_at = Instant::now()
-            + Duration::from_secs(
-                base_delay_secs
-                    .saturating_mul(u64::from(pending.retry_attempts.max(1)))
-                    .min(jcode_config_types::MAX_AUTO_RETRY_BACKOFF_SECS),
-            );
-        pending.retry_at = Some(retry_at);
-        self.rate_limit_reset = Some(retry_at);
-        self.status = ProcessingStatus::WaitingForNetwork {
-            listener: plan.listener_summary.clone(),
-        };
-        self.status_detail = Some("offline; waiting for network before retry".to_string());
-        self.log_recovery_event(
-            crate::logging::LogLevel::Info,
-            "RECOVERY_NETWORK_WAIT_ARMED",
-            if force {
-                "provider_network_failure"
-            } else {
-                "offline_probe"
-            },
-        );
-
-        let content = format!(
-            "📡 Network appears offline - waiting to retry automatically. {} - {}",
-            plan.listener_summary,
-            reason.trim().trim_end_matches('.')
-        );
-        if let Some(idx) = self.display_messages.iter().rposition(|message| {
-            message.role == "system"
-                && (message.title.as_deref() == Some("Connection")
-                    || message.content.starts_with("📡 Network appears offline"))
-        }) {
-            self.replace_display_message_title_and_content(
-                idx,
-                Some("Connection".to_string()),
-                content,
-            );
-        } else {
-            self.push_display_message(DisplayMessage {
-                role: "system".to_string(),
-                content,
-                tool_calls: Vec::new(),
-                duration_secs: None,
-                title: Some("Connection".to_string()),
-                tool_data: None,
-            });
-        }
-        true
     }
 }
 

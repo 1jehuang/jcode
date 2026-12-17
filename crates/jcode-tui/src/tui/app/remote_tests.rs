@@ -1,6 +1,3 @@
-use super::auth_mapping::{
-    auth_changed_event_for_login_provider, auth_provider_hint_for_login_provider,
-};
 use super::reconnect;
 use super::{RemoteRunState, handle_post_connect, handle_server_event, process_remote_followups};
 use crate::protocol::{
