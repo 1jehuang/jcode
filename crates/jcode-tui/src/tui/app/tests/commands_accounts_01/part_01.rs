@@ -1065,6 +1065,32 @@ fn test_btw_command_answers_in_side_panel() {
 }
 
 #[test]
+fn test_btw_reopens_a_dismissed_side_panel() {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let mut app = create_test_app();
+    app.input = "/btw first?".to_string();
+    app.submit_input();
+    app.dismiss_side_panel();
+    assert!(app.side_panel.focused_page().is_none());
+
+    app.input = "/btw second?".to_string();
+    app.submit_input();
+    assert!(!app.side_panel_user_hidden);
+    let page = app.side_panel.focused_page().expect("btw should reopen the panel");
+    assert!(page.content.contains("second?"));
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+}
+
+#[test]
 fn test_fork_command_with_prompt_forks_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");

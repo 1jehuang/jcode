@@ -1253,7 +1253,7 @@ pub(super) fn start_btw_side_question(app: &mut App, question: &str) {
         &btw_page(question, "_Thinking…_"),
         true,
     ) {
-        Ok(snapshot) => app.set_side_panel_snapshot(snapshot),
+        Ok(snapshot) => show_in_side_panel(app, snapshot),
         Err(error) => {
             app.push_display_message(DisplayMessage::error(format!("/btw failed: {error}")));
             return;
@@ -2440,7 +2440,7 @@ fn handle_selfdev_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
-/// `/initiatives` is an explicit request to see the page, so it reopens a side
+/// `/initiatives` and `/btw` are explicit requests to see the page, so they reopen a side
 /// panel the user closed. Agent-driven panel updates stay hidden.
 fn show_in_side_panel(app: &mut App, snapshot: crate::side_panel::SidePanelSnapshot) {
     app.side_panel_user_hidden = false;
