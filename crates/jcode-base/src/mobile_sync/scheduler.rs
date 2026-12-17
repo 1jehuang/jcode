@@ -117,8 +117,8 @@ impl Job {
         }
         next.uploaded = uploaded;
         next.fingerprint = Some(fingerprint);
-        let (todo_title, todos) = todo_payload::load(&session);
-        let title = synced_session_title(&session, todo_title.as_deref())
+        let todos = todo_payload::load(&session);
+        let title = synced_session_title(&session, todos.title.as_deref())
             .map(bounded_metadata)
             .map(str::to_owned);
         let cwd = session
@@ -144,7 +144,7 @@ impl Job {
                 _ => None,
             },
             edit_stats: local_edit_stats(&self.path, &self.id),
-            todos: todos.as_deref(),
+            todos: Some(&todos),
             messages: &[],
         };
         // Neither raw messages nor large replay/context vectors survive HTTP.
