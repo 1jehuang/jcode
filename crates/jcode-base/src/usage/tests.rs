@@ -26,7 +26,8 @@ fn openai_credits_keep_the_workspace_reading_separate_from_resets_and_limits() {
     };
     let mut cached = openai_usage_data_from_provider_report(&report);
     assert!(cached.exhausted());
-    let restore = |data| provider_report_from_openai_usage_data("work".into(), data);
+    let restore =
+        |data: &OpenAIUsageData| provider_report_from_openai_usage_data("work".into(), data);
     assert_eq!(restore(&cached).openai_credits, Some(reading));
     cached.fetched_at = Some(Instant::now() - CACHE_DURATION - Duration::from_secs(1));
     assert!(restore(&cached).openai_credits.is_none());
