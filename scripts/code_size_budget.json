@@ -63,7 +63,7 @@
     "crates/jcode-sdk/src/client.rs": 1758,
     "crates/jcode-serverless-tui/src/main.rs": 1227,
     "crates/jcode-serverless-tui/src/session_columns.rs": 1224,
-    "crates/jcode-serverless/src/gateway.rs": 1593,
+    "crates/jcode-serverless/src/gateway.rs": 1552,
     "crates/jcode-setup-hints/src/lib.rs": 2635,
     "crates/jcode-telemetry-core/src/lib.rs": 2651,
     "crates/jcode-terminal-launch/src/lib.rs": 1648,
