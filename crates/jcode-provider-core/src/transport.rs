@@ -27,7 +27,10 @@ pub fn oauth_refresh_rejection(status: u16, body: &[u8]) -> Option<&'static str>
     if !matches!(status, 400 | 401 | 403) {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        // Malformed gateway responses cannot establish a permanent rejection.
+        return None;
+    };
     let error = &value["error"];
     let code = error.as_str().or_else(|| error["code"].as_str());
     if let Some(known) = REJECTED_GRANTS.iter().copied().find(|&c| Some(c) == code) {

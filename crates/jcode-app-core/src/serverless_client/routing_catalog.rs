@@ -116,9 +116,13 @@ fn configured_default_selection(
         {
             return None;
         }
-        return super::exact_route::Selection::new(String::new())
-            .select_spec(configured)
-            .ok();
+        return match super::exact_route::Selection::new(String::new()).select_spec(configured) {
+            Ok(selection) => Some(selection),
+            Err(_) => {
+                crate::logging::debug("Ignoring an invalid qualified default model");
+                None
+            }
+        };
     }
     keys.iter().find_map(|key| {
         let (provider, family) = match key.split(':').next() {
@@ -419,19 +423,17 @@ pub(super) fn models_for_key(key: &str) -> Vec<String> {
                 .collect()
         }
         "openai-api" => {
-            let credential = crate::auth::codex::load_api_key_credentials().ok();
-            credential
-                .and_then(|key| {
-                    provider::cached_openai_model_ids_for_scope(
-                        &provider::openai_catalog_scope_for_credential(false, &key.access_token),
-                    )
-                })
-                .unwrap_or_else(|| {
-                    provider::ALL_OPENAI_MODELS
-                        .iter()
-                        .map(|m| (*m).to_owned())
-                        .collect()
-                })
+            if let Ok(key) = crate::auth::codex::load_api_key_credentials()
+                && let Some(models) = provider::cached_openai_model_ids_for_scope(
+                    &provider::openai_catalog_scope_for_credential(false, &key.access_token),
+                )
+            {
+                return models;
+            }
+            provider::ALL_OPENAI_MODELS
+                .iter()
+                .map(|m| (*m).to_owned())
+                .collect()
         }
         // Do not fabricate a model from a provider name when its catalog is
         // unavailable. Other native catalogs can be projected here when wired.

@@ -377,27 +377,30 @@ pub fn update_account_profile(label: &str, email: Option<String>) -> Result<()> 
 pub fn load_credentials() -> Result<CodexCredentials> {
     // Expiry does not authorize switching subscription users to a metered
     // API key. Explicit API selections call load_api_key_credentials directly.
-    load_oauth_credentials()
-        .or_else(|_| load_api_key_credentials())
-        .context("No OpenAI tokens or API key found")
+    if let Some(creds) = preferred_oauth_credentials()? {
+        return Ok(creds);
+    }
+    load_api_key_credentials().context("No OpenAI tokens or API key found")
 }
 
 pub fn load_oauth_credentials() -> Result<CodexCredentials> {
+    preferred_oauth_credentials()?.context("No OpenAI OAuth tokens found")
+}
+
+fn preferred_oauth_credentials() -> Result<Option<CodexCredentials>> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let mut expired = None;
     let mut rejected = None;
-    let sources: [fn() -> Option<CodexCredentials>; 3] = [
-        || load_jcode_credentials().ok(),
-        || {
-            legacy_auth_allowed()
-                .then(load_legacy_oauth_credentials)?
-                .ok()
-        },
-        || crate::auth::external::load_openai_oauth_tokens().map(Into::into),
+    type Source = fn() -> Result<Option<CodexCredentials>>;
+    let sources: [Source; 3] = [
+        load_jcode_credentials,
+        load_legacy_oauth_credentials,
+        || Ok(crate::auth::external::load_openai_oauth_tokens().map(Into::into)),
     ];
-    for creds in sources.into_iter().filter_map(|load| load()) {
+    for load in sources {
+        let Some(creds) = load()? else { continue };
         if creds.expires_at.is_none_or(|expires| expires > now_ms) {
-            return Ok(creds);
+            return Ok(Some(creds));
         }
         if crate::auth::refresh_state::refresh_token_is_known_rejected(
             "openai",
@@ -410,7 +413,7 @@ pub fn load_oauth_credentials() -> Result<CodexCredentials> {
     }
     // Keep a rejected login visible for /login rather than treating it as
     // absent and activating an unrelated metered key.
-    expired.or(rejected).context("No OpenAI OAuth tokens found")
+    Ok(expired.or(rejected))
 }
 
 impl From<crate::auth::external::ExternalOAuthTokens> for CodexCredentials {
@@ -523,10 +526,10 @@ pub fn upsert_account_from_tokens(
     upsert_account(account_from_credentials(label, &creds, email))
 }
 
-fn load_jcode_credentials() -> Result<CodexCredentials> {
+fn load_jcode_credentials() -> Result<Option<CodexCredentials>> {
     let auth = load_auth_file()?;
     if auth.openai_accounts.is_empty() {
-        anyhow::bail!("No OpenAI accounts configured in jcode auth file")
+        return Ok(None);
     }
 
     let active_label = get_active_account_override()
@@ -540,15 +543,17 @@ fn load_jcode_credentials() -> Result<CodexCredentials> {
         .or_else(|| auth.openai_accounts.first())
         .context("No OpenAI accounts in jcode auth file")?;
 
-    Ok(credentials_from_account(account))
+    Ok(Some(credentials_from_account(account)))
 }
 
-fn load_legacy_oauth_credentials() -> Result<CodexCredentials> {
-    let file = load_legacy_auth_file()?;
-    let tokens = file
+fn load_legacy_oauth_credentials() -> Result<Option<CodexCredentials>> {
+    if !legacy_auth_allowed() || !legacy_auth_source_exists() {
+        return Ok(None);
+    }
+    Ok(load_legacy_auth_file()?
         .tokens
-        .context("No OAuth tokens found in legacy Codex auth file")?;
-    Ok(credentials_from_legacy_tokens(&tokens))
+        .as_ref()
+        .map(credentials_from_legacy_tokens))
 }
 
 fn load_legacy_api_key_credentials() -> Result<CodexCredentials> {

@@ -102,7 +102,9 @@ fn can_adjust_default_limit(api_base: &str, request: &Value) -> bool {
 /// Parse only OpenRouter's rejection of an oversized output reservation, not
 /// arbitrary numbers in a billing error, echoed prompt, or streamed event.
 fn affordable_output_limit(body: &str) -> Option<u32> {
-    let response: Value = serde_json::from_str(body).ok()?;
+    let Ok(response) = serde_json::from_str::<Value>(body) else {
+        return None;
+    };
     let error = response.get("error")?;
     if let Some(code) = error.get("code")
         && code != 402
@@ -127,8 +129,11 @@ fn affordable_output_limit(body: &str) -> Option<u32> {
     {
         return None;
     }
-    let requested = requested.parse::<u32>().ok()?;
-    let affordable = affordable.parse::<u32>().ok()?;
+    let (Ok(requested), Ok(affordable)) = (requested.parse::<u32>(), affordable.parse::<u32>())
+    else {
+        // Out-of-range reservations cannot authorize a retry.
+        return None;
+    };
     // Do not spend a tiny remaining allowance on a likely truncated answer,
     // or reserve a large fraction of a new account's balance on a first chat.
     (affordable >= 512 && affordable < requested).then_some(affordable.min(4096))

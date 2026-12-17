@@ -210,6 +210,16 @@ fn import_requires_consent_and_can_still_select_an_api_key_only_file() -> Result
 }
 
 #[test]
+fn unreadable_subscription_store_cannot_silently_enable_metered_access() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _api = EnvVarGuard::set("OPENAI_API_KEY", "explicit-only");
+    std::fs::write(jcode_auth_path()?, "not json")?;
+    assert!(load_credentials().is_err());
+    assert_eq!(load_api_key_credentials()?.access_token, "explicit-only");
+    Ok(())
+}
+
+#[test]
 fn a_rejected_saved_login_does_not_select_a_metered_key_or_bind_an_external_refresh() -> Result<()>
 {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
