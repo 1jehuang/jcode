@@ -1057,17 +1057,8 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         .clone()
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| app.provider_name());
-    let hosted = provider.eq_ignore_ascii_case("serverless");
-    let provider = if hosted {
-        crate::provider::provider_for_model(&model)
-            .unwrap_or("")
-            .to_owned()
-    } else {
-        provider
-    };
     let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
-        hosted,
         machine,
         dir: overscroll_directory_transition(
             data.original_working_dir.as_deref(),
@@ -1079,8 +1070,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         cost: overscroll_cost(&data),
         account_remaining: overscroll_account_remaining(&data),
         auth: overscroll_auth_label(data.auth_method),
-        provider: (!provider.is_empty() && !overscroll_is_runtime_placeholder(&provider))
-            .then(|| overscroll_provider_display(&provider)),
+        provider: overscroll_provider(&provider, &model),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
             .then(|| session_facts::pretty_model(&model)),
         effort: data
@@ -1096,7 +1086,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         Alignment::Right
     };
     let area = match serverless {
-        Some(label) => serverless_badge::render(frame, &label, area),
+        Some(label) => serverless_badge::render(frame, &label, area, facts.route_width()),
         None => area,
     };
     let (spans, _) = overscroll_fit_facts(&facts, area.width as usize);
@@ -1125,7 +1115,6 @@ pub(crate) fn preview_overscroll_line_for_host(
     host: Option<&str>,
 ) -> Line<'static> {
     let facts = OverscrollFacts {
-        hosted: data.provider_name.as_deref() == Some("serverless"),
         machine: host
             .filter(|host| !host.trim().is_empty())
             .map(str::to_owned),
@@ -1139,11 +1128,10 @@ pub(crate) fn preview_overscroll_line_for_host(
         cost: overscroll_cost(data),
         account_remaining: overscroll_account_remaining(data),
         auth: overscroll_auth_label(data.auth_method),
-        provider: data
-            .provider_name
-            .as_ref()
-            .filter(|name| !name.is_empty() && !overscroll_is_runtime_placeholder(name))
-            .map(|name| overscroll_provider_display(name)),
+        provider: overscroll_provider(
+            data.provider_name.as_deref().unwrap_or_default(),
+            data.model.as_deref().unwrap_or_default(),
+        ),
         model: data
             .model
             .as_ref()
@@ -1173,7 +1161,6 @@ const OVERSCROLL_MODEL_PINK: Color = Color::Rgb(255, 135, 200);
 
 /// Raw facts for the overscroll status line, before width fitting.
 struct OverscrollFacts {
-    hosted: bool,
     /// Remote machine this session runs on (cloud VM or SSH host).
     machine: Option<String>,
     dir: Option<String>,
@@ -1188,6 +1175,22 @@ struct OverscrollFacts {
     effort: Option<String>,
 }
 
+impl OverscrollFacts {
+    fn route_width(&self) -> usize {
+        use unicode_width::UnicodeWidthStr;
+        [
+            self.auth.map(|(label, _)| label),
+            self.provider.as_deref(),
+            self.model.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|s| s.width() + 1)
+        .sum::<usize>()
+        .saturating_sub(1)
+    }
+}
+
 /// Per-fact detail level. 0 is the fullest form. Higher levels are more
 /// compact, and the last level of each optional fact hides it.
 #[derive(Clone, Copy, Default)]
@@ -1199,32 +1202,29 @@ struct OverscrollLevels {
     context: u8,
     account_bar: u8,
     context_bar: u8,
-    auth: u8,
-    provider: u8,
+    cost: u8,
     model: u8,
 }
 
 /// Compaction ladder, applied one step at a time until the line fits.
 ///
-/// Priority (most to least important): directory, model, context usage,
-/// git branch, git status, provider, auth. Low-value facts are shortened or
-/// hidden first. The directory, model, and context usage are never hidden,
-/// only shortened, so the line always answers "where am I, what am I running,
-/// how full is the context".
+/// Auth, provider and model are one route. Never discard one of them to
+/// preserve ancillary data, even for local sessions or very long paths.
 const OVERSCROLL_LADDER: &[fn(&mut OverscrollLevels)] = &[
     |l| l.account_bar = 1, // drop account bar before shortening other facts
     |l| l.context_bar = 1, // keep token counts when the context bar cannot fit
-    |l| l.auth = 1,        // hide auth except when a hosted route can change mid-turn
+    |l| l.account_bar = 2, // hide remaining allowance, not the provider
     |l| l.git = 1,         // "~3 +1 ?2 ↑1" -> "±6 ↑1"
     |l| l.branch = 1,      // long branch -> 12 chars
-    |l| l.provider = 1,    // hide provider
     |l| l.context = 1,     // "74k/256k 29%" -> "29%"
     |l| l.git = 2,         // hide git status
     |l| l.branch = 2,      // hide branch
     |l| l.model = 1,       // drop reasoning effort
     |l| l.machine = 1,     // "☁ jcode-cloud:" -> "☁ "
     |l| l.dir = 1,         // "~/…/jcode" -> "jcode"
-    |l| l.auth = 2,        // hide even the hosted credential only as a last resort
+    |l| l.cost = 1,
+    |l| l.dir = 2,     // hide the directory and machine together
+    |l| l.context = 2, // route alone
 ];
 
 fn overscroll_fact_spans(
@@ -1265,7 +1265,9 @@ fn overscroll_fact_spans(
         spans
     };
 
-    if let Some(dir) = &facts.dir {
+    if let Some(dir) = &facts.dir
+        && levels.dir < 2
+    {
         let label = if levels.dir == 0 {
             dir.clone()
         } else {
@@ -1280,7 +1282,7 @@ fn overscroll_fact_spans(
         }
         group.push(Span::styled(label, muted));
         out.push(group);
-    } else if facts.machine.is_some() {
+    } else if facts.machine.is_some() && levels.dir < 2 {
         out.push(machine_spans(levels));
     }
 
@@ -1304,7 +1306,9 @@ fn overscroll_fact_spans(
         out.push(spans);
     }
 
-    if let Some((used, limit)) = facts.context {
+    if let Some((used, limit)) = facts.context
+        && levels.context < 2
+    {
         let mut spans = Vec::new();
         if levels.context == 0 {
             spans.push(Span::styled(
@@ -1329,24 +1333,24 @@ fn overscroll_fact_spans(
         out.push(spans);
     }
 
-    if let Some(cost) = facts.cost {
+    if let Some(cost) = facts.cost
+        && levels.cost == 0
+    {
         out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
     }
 
-    if (levels.auth == 0 || (facts.hosted && levels.auth == 1))
-        && let Some((label, color)) = facts.auth
-    {
+    if let Some((label, color)) = facts.auth {
         out.push(vec![Span::styled(
             label.to_string(),
             Style::default().fg(color),
         )]);
     }
 
-    if levels.provider == 0
-        && let Some(provider) = &facts.provider
-    {
+    if let Some(provider) = &facts.provider {
         let mut group = vec![Span::styled(provider.clone(), muted)];
-        if let Some(remaining) = facts.account_remaining {
+        if let Some(remaining) = facts.account_remaining
+            && levels.account_bar < 2
+        {
             let cells = if levels.account_bar == 0 { 4 } else { 0 };
             if cells > 0 {
                 group.push(Span::raw(" "));
@@ -1429,64 +1433,35 @@ fn overscroll_fit_facts(facts: &OverscrollFacts, max_width: usize) -> (Vec<Span<
     if width(&spans) <= max_width {
         return (spans, true);
     }
-    (overscroll_truncate_spans(spans, max_width), false)
-}
-
-fn overscroll_truncate_label(label: &str, max_chars: usize) -> String {
-    if label.chars().count() <= max_chars {
-        return label.to_string();
+    // Only the route is left. Abbreviate the method first, then split the
+    // remaining cells between provider and model instead of cutting off the
+    // entire model when the provider has a long display name.
+    if facts.auth.is_some_and(|(label, _)| label == "API key") {
+        spans[0].content = "API".into();
     }
-    let mut out: String = label.chars().take(max_chars.saturating_sub(1)).collect();
-    out.push('…');
-    out
+    if facts.provider.is_some() && facts.model.is_some() {
+        let provider = spans.len() - 3;
+        let room = max_width.saturating_sub(width(&spans[..provider]) + 1);
+        let budget = room.saturating_sub(spans[provider + 2].width().min(room / 2));
+        if spans[provider].width() > budget && budget > 0 {
+            spans[provider].content =
+                overscroll_truncate_label(&spans[provider].content, budget).into();
+        }
+    }
+    let clipped =
+        jcode_tui_render::truncate_line_with_ellipsis_to_width(&Line::from(spans), max_width);
+    (clipped.spans, false)
 }
 
-/// Truncate a list of spans to at most `max_width` display columns, appending a
-/// single-cell ellipsis when content is dropped. Preserves per-span styling.
-fn overscroll_truncate_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+fn overscroll_truncate_label(label: &str, cells: usize) -> String {
     use unicode_width::UnicodeWidthStr;
-    if max_width == 0 {
-        return Vec::new();
+    if label.width() <= cells {
+        return label.to_owned();
     }
-    let total: usize = spans.iter().map(|s| s.content.width()).sum();
-    if total <= max_width {
-        return spans;
-    }
-    // Leave room for a trailing ellipsis.
-    let budget = max_width.saturating_sub(1);
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut used = 0usize;
-    for span in spans {
-        let w = span.content.width();
-        if used + w <= budget {
-            used += w;
-            out.push(span);
-            continue;
-        }
-        // Partial: take as many chars as fit within the remaining budget.
-        let remaining = budget - used;
-        if remaining > 0 {
-            let mut taken = String::new();
-            let mut tw = 0usize;
-            for ch in span.content.chars() {
-                let cw = UnicodeWidthStr::width(ch.to_string().as_str());
-                if tw + cw > remaining {
-                    break;
-                }
-                tw += cw;
-                taken.push(ch);
-            }
-            if !taken.is_empty() {
-                out.push(Span::styled(taken, span.style));
-            }
-        }
-        break;
-    }
-    out.push(Span::styled("…", Style::default().fg(rgb(100, 100, 110))));
-    out
+    jcode_tui_render::truncate_line_with_ellipsis_to_width(&Line::raw(label.to_owned()), cells)
+        .to_string()
 }
 
-/// Format a working dir path home-relative (~/foo/bar), keeping the last 2 segments.
 /// Git facts for the status line. Cloud sessions keep their repository in
 /// `dual_git_info.cloud`, so prefer that over the (absent) local `git_info`.
 fn overscroll_git_info(
@@ -1598,6 +1573,16 @@ fn overscroll_is_runtime_placeholder(provider: &str) -> bool {
         provider.trim().to_ascii_lowercase().as_str(),
         "remote" | "serverless" | "replay" | "test-harness"
     )
+}
+
+fn overscroll_provider(provider: &str, model: &str) -> Option<String> {
+    let provider = if provider.eq_ignore_ascii_case("serverless") {
+        crate::provider::provider_for_model(model)?
+    } else {
+        provider.trim()
+    };
+    (!provider.is_empty() && !overscroll_is_runtime_placeholder(provider))
+        .then(|| overscroll_provider_display(provider))
 }
 
 fn overscroll_provider_display(provider: &str) -> String {

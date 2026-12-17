@@ -250,7 +250,6 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
     let text =
         |spans: &[Span<'static>]| spans.iter().map(|s| s.content.as_ref()).collect::<String>();
     let facts = OverscrollFacts {
-        hosted: false,
         machine: Some("jcode-cloud".into()),
         dir: Some("~/jcode".into()),
         branch: None,
@@ -280,7 +279,6 @@ fn overscroll_merges_cloud_machine_with_dir_and_fits_narrow() {
 #[test]
 fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
     let facts = OverscrollFacts {
-        hosted: false,
         machine: None,
         dir: Some("~/jcode".into()),
         branch: None,
@@ -933,7 +931,6 @@ fn voice_ghost_text_wraps_after_input_without_moving_cursor() {
 #[test]
 fn overscroll_omits_duplicate_trailing_effort_suffix_but_keeps_swarm() {
     let mut facts = OverscrollFacts {
-        hosted: false,
         machine: None,
         dir: None,
         branch: None,
@@ -1021,4 +1018,45 @@ fn serverless_wait_reports_elapsed_not_stream_liveness() {
         "{text}"
     );
     assert!(!text.contains("streaming") && !text.contains("tps"));
+}
+
+#[test]
+fn overscroll_route_outlives_optional_facts_at_every_width() {
+    use crate::tui::info_widget::{AuthMethod, InfoWidgetData};
+    for (provider, method, route) in [
+        (
+            "serverless",
+            AuthMethod::OpenAIApiKey,
+            "API key OpenAI GPT-6.3 Astra",
+        ),
+        (
+            "openai",
+            AuthMethod::OpenAIOAuth,
+            "OAuth OpenAI GPT-6.3 Astra",
+        ),
+        (
+            "openrouter",
+            AuthMethod::OpenRouterApiKey,
+            "API key OpenRouter GPT-6.3 Astra",
+        ),
+    ] {
+        let data = InfoWidgetData {
+            provider_name: Some(provider.into()),
+            model: Some("gpt-6.3-astra".into()),
+            reasoning_effort: Some("persistent".into()),
+            working_dir: Some(format!("/home/test/{}", "界".repeat(64))),
+            auth_method: method,
+            ..Default::default()
+        };
+        for width in 0..=100u16 {
+            let line = preview_overscroll_line(&data, width);
+            assert!(line.width() <= width as usize, "{width}: {line}");
+            if width as usize >= route.len() {
+                assert!(line.to_string().contains(route), "{width}: {line}");
+            } else if width >= 20 {
+                assert!(line.to_string().contains("GPT"), "{width}: {line}");
+            }
+        }
+    }
+    assert_eq!(overscroll_truncate_label("界界界", 5), "界界…");
 }
