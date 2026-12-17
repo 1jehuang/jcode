@@ -197,7 +197,7 @@ pub(crate) struct JadeCloudOptions {
     pub(crate) helper: Option<String>,
 }
 
-#[derive(ValueEnum, Debug, Clone, Copy)]
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
 pub(crate) enum CloudSessionViewFormat {
     Summary,
     Json,

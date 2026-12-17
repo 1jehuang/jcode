@@ -1,0 +1,23 @@
+name: Nightly CI request
+
+on:
+  schedule:
+    - cron: '17 7 * * *'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  request:
+    if: github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Request full CI only for an untested master head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/remote_release.py request-ci --sha "$GITHUB_SHA"

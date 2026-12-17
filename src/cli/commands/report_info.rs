@@ -146,6 +146,8 @@ struct UsageProviderReport {
     extra_info: Vec<(String, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     banked_reset: Option<UsageBankedResetReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    openai_credits: Option<crate::usage::OpenAiCredits>,
     error: Option<String>,
 }
 
@@ -505,7 +507,10 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
             continue;
         }
 
-        if provider.limits.is_empty() && provider.extra_info.is_empty() {
+        if provider.limits.is_empty()
+            && provider.extra_info.is_empty()
+            && provider.openai_credits.is_none()
+        {
             println!("No usage data available.");
             continue;
         }
@@ -528,9 +533,12 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
             }
         }
 
-        if !provider.extra_info.is_empty() {
+        if !provider.extra_info.is_empty() || provider.openai_credits.is_some() {
             if !provider.limits.is_empty() {
                 println!();
+            }
+            if let Some(credits) = &provider.openai_credits {
+                println!("{}: {}", credits.label(), credits.display_value());
             }
             for (key, value) in &provider.extra_info {
                 println!("{}: {}", key, value);
@@ -585,6 +593,11 @@ fn usage_provider_report(provider: &crate::usage::ProviderUsage) -> UsageProvide
             .collect(),
         extra_info: provider.extra_info.clone(),
         banked_reset: banked_reset_report(provider),
+        openai_credits: if provider.error.is_none() {
+            provider.openai_credits.clone()
+        } else {
+            None
+        },
         error: provider.error.clone(),
     }
 }
@@ -700,6 +713,37 @@ fn auth_state_label(state: crate::auth::AuthState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_json_preserves_nullable_openai_credits_separately_from_banked_resets() {
+        use crate::usage::{OpenAiCredits, ProviderUsage};
+        let json = |provider: &ProviderUsage| {
+            serde_json::to_value(usage_provider_report(provider)).unwrap()
+        };
+        let mut provider = ProviderUsage::default();
+        assert!(json(&provider).get("openai_credits").is_none());
+        for balance in [None, Some(0.0), Some(1234.5678)] {
+            provider.openai_credits = Some(OpenAiCredits {
+                workspace: true,
+                balance,
+                observed_at: "2026-09-01T10:11:12Z".into(),
+                ..Default::default()
+            });
+            let report = json(&provider);
+            assert_eq!(report["openai_credits"]["workspace"], true);
+            assert_eq!(
+                report["openai_credits"]["observed_at"],
+                "2026-09-01T10:11:12Z"
+            );
+            assert_eq!(
+                report["openai_credits"].get("balance"),
+                Some(&serde_json::json!(balance))
+            );
+            assert!(report.get("banked_reset").is_none());
+        }
+        provider.error = Some("unavailable".into());
+        assert!(json(&provider).get("openai_credits").is_none());
+    }
 
     #[test]
     fn usage_json_preserves_confirmed_zero_and_distinguishes_unknown_resets() {

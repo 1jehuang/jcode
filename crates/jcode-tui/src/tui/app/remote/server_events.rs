@@ -1,8 +1,22 @@
+#[path = "server_events_reload_guard.rs"]
+mod reload_guard;
+pub(super) use reload_guard::record_auto_reload_attempt;
+use reload_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
+#[cfg(test)]
+use reload_guard::{auto_reload_loop_guard_tripped_at, format_next_auto_reload_loop_guard};
+
 use super::*;
+#[path = "server_events_event_dispatch.rs"]
+mod event_dispatch;
+pub(in crate::tui::app) use event_dispatch::handle_server_event;
+#[cfg(test)]
+use event_dispatch::should_defer_history_for_runtime_identity_with_allow;
 
 #[cfg(test)]
 #[path = "turn_identity_tests.rs"]
 mod turn_identity_tests;
+
+use event_dispatch::{hosted_route_rejection, should_defer_history_for_runtime_identity};
 
 use crate::tool::selfdev::ReloadContext;
 use crate::tui::TuiState;
@@ -12,128 +26,11 @@ use crate::tui::app::remote::swarm_plan_core::RemoteSwarmPlanSnapshot;
 use crate::tui::app::remote::swarm_status_core::swarm_status_transition_notice;
 use crate::tui::app::{KvCacheMissReason, KvCacheMissSample};
 
-fn allow_runtime_identity_mismatch() -> bool {
-    std::env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
-}
-
-/// Parse a jcode version string into an orderable `(major, minor, patch)`, but
-/// only for *clean release* builds.
-///
-/// Dev/dirty builds share a base semver and cannot be ordered against each other
-/// or against releases (issue #277/#291: a self-dev / branched daemon must never
-/// be force-downgraded just because its version string differs). So we refuse to
-/// classify anything carrying a `-dev` or `dirty` marker as an orderable version
-/// and return `None`, leaving such daemons to the existing `server_has_update`
-/// (mtime-directional) path.
-fn parse_release_semver(version: &str) -> Option<(u32, u32, u32)> {
-    let lower = version.trim().to_ascii_lowercase();
-    if lower.contains("-dev") || lower.contains("dirty") {
-        return None;
-    }
-    // Take the leading token, e.g. "v0.17.0 (d741696f)" -> "0.17.0".
-    let token = lower
-        .split([' ', '(', ')', ','])
-        .next()
-        .unwrap_or(&lower)
-        .trim();
-    let token = token.strip_prefix('v').unwrap_or(token);
-    let mut parts = token.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
-}
-
-/// True when the connected server reports a clean release version strictly older
-/// than this client's own clean release version.
-///
-/// This is the missing client-side staleness signal behind issue #295: a server
-/// old enough to predate the self-reported staleness machinery reports
-/// `server_has_update: None`, so it can never tell us it is stale and the client
-/// happily attaches to it (then a `set_route`-shaped request explodes against the
-/// ancient protocol). We detect that case independently here.
-///
-/// Gated on clean release semvers on BOTH sides, so dev/dirty/self-dev daemons
-/// (which cannot be ordered) are never affected.
-fn server_release_is_older_than_client(server_version: Option<&str>, client_version: &str) -> bool {
-    let Some(server) = server_version.and_then(parse_release_semver) else {
-        return false;
-    };
-    let Some(client) = parse_release_semver(client_version) else {
-        return false;
-    };
-    server < client
-}
-
-/// Decide whether to defer applying remote session state because the server we
-/// attached to is not running the binary we expect.
-///
-/// Precedence:
-/// - The client independently measured the server's release version as strictly
-///   older than its own clean release version -> defer. This wins even over the
-///   server's own `server_has_update: Some(false)` self-report, because a stale
-///   long-lived daemon legitimately reports "no newer binary to reload into"
-///   (its `shared-server` channel still points at its own old build) while the
-///   client can plainly see it is an older release. Trusting the server here is
-///   exactly what left "current client, stale server" stuck (the daemon's reload
-///   decision runs old code that can never drag itself forward). The newer
-///   client is authoritative, so it defers and repairs the channel before
-///   reloading.
-/// - `Some(true)`: the server self-reported a newer binary on disk -> defer.
-/// - `Some(false)`: the server is new enough to self-assess and found nothing
-///   newer to reload into, AND the client could not prove it is older -> trust
-///   it, do not fight it with a forced reload.
-/// - `None`: the server is too old to self-report. Fall back to our own
-///   client-side release-version comparison, which is the only signal that can
-///   catch a pre-self-heal daemon.
-fn should_defer_history_for_runtime_identity_with_allow(
-    server_has_update: Option<bool>,
-    client_detected_stale: bool,
-    allow_mismatch: bool,
-) -> bool {
-    if allow_mismatch {
-        return false;
-    }
-    // A client-proven-older server always wins: never let an old daemon's
-    // (locally correct but globally wrong) "no update" self-report veto the
-    // client's own release-order comparison.
-    if client_detected_stale {
-        return true;
-    }
-    match server_has_update {
-        Some(true) => true,
-        Some(false) => false,
-        None => false,
-    }
-}
-
-/// The client's own version string, used for release-staleness comparison.
-///
-/// Production always reads the compiled-in build metadata. A test-only env
-/// override exists so the end-to-end `handle_server_event` path can be exercised
-/// from a dev/dirty test binary (whose real version would otherwise be
-/// unorderable and short-circuit the comparison).
-fn client_release_version() -> String {
-    if (cfg!(test) || cfg!(debug_assertions))
-        && let Some(v) = std::env::var_os("JCODE_TEST_CLIENT_VERSION_OVERRIDE")
-    {
-        return v.to_string_lossy().into_owned();
-    }
-    jcode_build_meta::version().to_string()
-}
-
-fn should_defer_history_for_runtime_identity(
-    server_has_update: Option<bool>,
-    server_version: Option<&str>,
-) -> bool {
-    let client_detected_stale =
-        server_release_is_older_than_client(server_version, &client_release_version());
-    should_defer_history_for_runtime_identity_with_allow(
-        server_has_update,
-        client_detected_stale,
-        allow_runtime_identity_mismatch(),
-    )
-}
+#[path = "release_comparison.rs"]
+mod release_comparison;
+#[cfg(test)]
+use release_comparison::parse_release_semver;
+use release_comparison::{client_release_version, server_release_is_older_than_client};
 
 #[cfg(test)]
 #[path = "kv_cache_miss_tests.rs"]
@@ -150,213 +47,20 @@ mod runtime_identity_tests;
 mod history_fingerprint;
 #[cfg(test)]
 use history_fingerprint::AppliedHistoryFingerprint;
-use history_fingerprint::history_images_match_retained;
-use history_fingerprint::history_payload_fingerprint;
-use history_fingerprint::last_applied_history_fingerprint;
-use history_fingerprint::record_applied_history_fingerprint;
-use history_fingerprint::should_skip_identical_history_payload;
+use history_fingerprint::{
+    history_images_match_retained, history_payload_fingerprint, last_applied_history_fingerprint,
+    record_applied_history_fingerprint, should_skip_identical_history_payload,
+};
 #[cfg(test)]
 #[path = "server_events/history_dedup_tests.rs"]
 mod history_dedup_tests;
-
-pub(in crate::tui::app) fn handle_server_event(
-    app: &mut App,
-    event: ServerEvent,
-    remote: &mut impl RemoteEventState,
-) -> bool {
-    let (event, identity) = match event {
-        ServerEvent::TurnState {
-            session_id,
-            runtime_generation,
-            turn_id,
-            latest_turn_id,
-        } => {
-            if app.remote_turn_fence.bootstrap(
-                session_id,
-                runtime_generation,
-                latest_turn_id,
-                turn_id,
-            ) {
-                if !app
-                    .deferred_stream_done_identity
-                    .as_ref()
-                    .is_some_and(|identity| app.remote_turn_fence.is_latest(identity))
-                {
-                    app.deferred_stream_done_id = None;
-                    app.deferred_stream_done_identity = None;
-                }
-                if app.remote_turn_fence.active.is_none()
-                    && app.current_message_id.is_none()
-                    && app.deferred_stream_done_id.is_none()
-                {
-                    let changed = app.is_processing;
-                    app.is_processing = false;
-                    app.status = ProcessingStatus::Idle;
-                    app.processing_started = None;
-                    app.remote_resume_activity = None;
-                    return changed;
-                }
-            }
-            return false;
-        }
-        ServerEvent::TurnStarted { identity } => {
-            let same_turn = app.remote_turn_fence.accepts(&identity);
-            if !app.remote_turn_fence.start(&identity) {
-                return false;
-            }
-            if !same_turn {
-                app.deferred_stream_done_id = None;
-                app.deferred_stream_done_identity = None;
-            }
-            app.is_processing = true;
-            app.processing_started.get_or_insert_with(Instant::now);
-            app.last_stream_activity = Some(Instant::now());
-            app.status = ProcessingStatus::Streaming;
-            return true;
-        }
-        ServerEvent::TurnEvent { identity, event } => {
-            let paced_replay = matches!(&*event, ServerEvent::Done { .. })
-                && app.deferred_stream_done_identity.as_ref() == Some(&identity)
-                && app.remote_turn_fence.is_latest(&identity);
-            if !app.remote_turn_fence.accepts(&identity)
-                && !paced_replay
-                && !(matches!(&*event, ServerEvent::Interrupted)
-                    && app.remote_turn_fence.is_latest(&identity))
-            {
-                return false;
-            }
-            // Nested scopes could otherwise bypass this one validation boundary.
-            if matches!(
-                &*event,
-                ServerEvent::TurnState { .. }
-                    | ServerEvent::TurnStarted { .. }
-                    | ServerEvent::TurnEvent { .. }
-            ) {
-                return false;
-            }
-            (*event, Some(identity))
-        }
-        event => (event, None),
-    };
-    if identity.is_none()
-        && app.remote_turn_fence.scoped()
-        && matches!(
-            &event,
-            ServerEvent::Interrupted
-                | ServerEvent::TextDelta { .. }
-                | ServerEvent::TextReplace { .. }
-                | ServerEvent::TextSuffixReplace { .. }
-                | ServerEvent::ReasoningDelta { .. }
-                | ServerEvent::ReasoningDone { .. }
-                | ServerEvent::ToolStart { .. }
-                | ServerEvent::ToolInput { .. }
-                | ServerEvent::ToolExec { .. }
-                | ServerEvent::ToolDone { .. }
-                | ServerEvent::BatchProgress { .. }
-                | ServerEvent::ConnectionPhase { .. }
-                | ServerEvent::StatusDetail { .. }
-        )
-    {
-        return false;
-    }
-    let terminal = matches!(&event, ServerEvent::Done { .. } | ServerEvent::Error { .. });
-    // Legacy control errors still use Error. Let their request-owned handlers
-    // run, but never let an unscoped terminal settle an identity-aware turn.
-    if terminal && identity.is_none() && app.remote_turn_fence.scoped() {
-        if let ServerEvent::Error { id, message, .. } = &event {
-            if app.pending_agent_model_request_id == Some(*id) {
-                return handle_server_event_inner(app, event, remote);
-            }
-            if remote.finish_runtime_command(*id) {
-                app.push_display_message(DisplayMessage::error(message.clone()));
-                return true;
-            }
-        }
-        if let ServerEvent::Done { id } | ServerEvent::Error { id, .. } = &event {
-            if app.current_message_id == Some(*id) {
-                if app.remote_turn_fence.active.is_none() {
-                    // Validation/auth failures and synthetic control completions
-                    // occur before turn acceptance, so they have no turn scope.
-                    let rejected_id = *id;
-                    let redraw = handle_server_event_inner(app, event, remote);
-                    if !app.is_processing && app.current_message_id == Some(rejected_id) {
-                        app.current_message_id = None;
-                    }
-                    return redraw;
-                }
-                if let ServerEvent::Error { message, .. } = &event {
-                    let recovered = recover_rejected_queued_continuation(app);
-                    if !recovered {
-                        app.restore_failed_input_to_box();
-                    }
-                    app.clear_pending_remote_retry();
-                    app.current_message_id = None;
-                    remote.clear_pending();
-                    // The rejected request never acquired this running turn.
-                    // Preserve its stream, timing and identity-owned busy state.
-                    app.is_processing = true;
-                    if matches!(app.status, ProcessingStatus::Sending) {
-                        app.status = ProcessingStatus::Thinking(Instant::now());
-                    }
-                    app.remote_resume_activity = Some(RemoteResumeActivity {
-                        session_id: app.remote_session_id.as_deref().unwrap_or("").to_owned(),
-                        observed_at: Instant::now(),
-                        current_tool_name: None,
-                    });
-                    app.push_display_message(DisplayMessage::error(message.clone()));
-                    return true;
-                }
-            }
-            if app.usage_reset.invalidate_requests.remove(id).is_some() {
-                app.usage_reset.refresh_usage = true;
-                return true;
-            }
-        }
-        return false;
-    }
-    let redraw = handle_server_event_inner(app, event, remote);
-    if let Some(identity) = identity
-        && terminal
-    {
-        if app.deferred_stream_done_id.is_some() {
-            app.deferred_stream_done_identity = Some(identity);
-        } else {
-            app.remote_turn_fence.complete(&identity);
-            app.deferred_stream_done_identity = None;
-        }
-    }
-    redraw
-}
 
 fn handle_server_event_inner(
     app: &mut App,
     event: ServerEvent,
     remote: &mut impl RemoteEventState,
 ) -> bool {
-    // Pure presence/catalog/telemetry traffic must not defeat a 30-minute idle
-    // period. Every other event may mutate the transcript or start active work.
-    if !matches!(
-        &event,
-        ServerEvent::Pong { .. }
-            | ServerEvent::Ack { .. }
-            | ServerEvent::SwarmStatus { .. }
-            | ServerEvent::SidePanelState { .. }
-            | ServerEvent::Todos { .. }
-            | ServerEvent::AccountUsage { .. }
-            | ServerEvent::ModelUsageUpdated { .. }
-            | ServerEvent::AvailableModelsUpdated { .. }
-            | ServerEvent::MemoryActivity { .. }
-            | ServerEvent::McpStatus { .. }
-    ) {
-        let reason = match &event {
-            ServerEvent::History { .. } => "server_history",
-            ServerEvent::SidePaneImages { .. } => "server_images",
-            ServerEvent::SwarmPlan { .. } => "server_swarm_plan",
-            ServerEvent::Notification { .. } => "server_notification",
-            ServerEvent::ModelChanged { .. } => "server_model_changed",
-            ServerEvent::AgentModelsChanged { .. } => "server_agent_models_changed",
-            _ => "server_event",
-        };
+    if let Some(reason) = event_dispatch::wake_reason(&event) {
         app.wake_idle_hibernation_for(reason);
     }
     if let ServerEvent::Done { id } = &event
@@ -446,7 +150,29 @@ fn handle_server_event_inner(
                 | ServerEvent::ConnectionPhase { .. }
                 | ServerEvent::StatusDetail { .. }
         );
+    if app.restored_failed_input.is_some()
+        && matches!(
+            &event,
+            ServerEvent::TextDelta { .. }
+                | ServerEvent::TextReplace { .. }
+                | ServerEvent::TextSuffixReplace { .. }
+                | ServerEvent::ReasoningDelta { .. }
+                | ServerEvent::ToolStart { .. }
+                | ServerEvent::ToolInput { .. }
+                | ServerEvent::ToolExec { .. }
+                | ServerEvent::ToolDone { .. }
+                | ServerEvent::BatchProgress { .. }
+        )
+    {
+        app.withdraw_restored_failed_input_on_resume();
+    }
     if externally_started_turn_event {
+        // Legacy servers may start the next turn without TurnStarted or
+        // KvCacheRequest. A reconnect to an open call is not a new request.
+        if app.cost.remote_call.closed {
+            app.mark_stream_usage_call_boundary();
+            remote.reset_call_output_tokens_seen();
+        }
         app.streaming.response_output.reset();
         crate::logging::info(
             "Adopting externally started turn: stream event received while idle with no current_message_id",
@@ -500,6 +226,8 @@ fn handle_server_event_inner(
                 app.insert_thought_line(thought_line);
                 return eager_stream_redraw;
             }
+            app.stream_message_ended = false;
+            app.note_output_for_cost(&text);
             app.streaming.response_output.text(&text);
             let mut needs_redraw = false;
             if matches!(
@@ -540,6 +268,7 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::ReasoningDelta { text } => {
+            app.note_output_for_cost(&text);
             // Reasoning streams live (dim+italic) before the answer, paced through
             // the same segment-aware StreamBuffer as normal text so provider
             // bursts trickle in smoothly and ordering is preserved without
@@ -549,6 +278,7 @@ fn handle_server_event_inner(
             // client TPS timer), so the status arrives here as `Streaming`; flip it
             // to `Thinking` while reasoning deltas flow. The next `TextDelta` moves
             // it back to `Streaming`.
+            app.stream_message_ended = false;
             if !matches!(app.status, ProcessingStatus::RunningTool(_)) {
                 let thinking_start = *app.thinking_start.get_or_insert_with(Instant::now);
                 if !matches!(app.status, ProcessingStatus::Thinking(_)) {
@@ -599,6 +329,7 @@ fn handle_server_event_inner(
             eager_stream_redraw
         }
         ServerEvent::ToolInput { id, delta } => {
+            app.note_output_for_cost(&delta);
             remote.handle_tool_input(id.as_deref(), &delta);
             if let Some(id) = id.as_deref() {
                 let input = remote.get_tool_input(id);
@@ -627,17 +358,14 @@ fn handle_server_event_inner(
                 intent: ToolCall::intent_from_input(&parsed_input),
                 thought_signature: None,
             };
-            if let Some(key) = App::experimental_feature_key_for_tool(&tool_call) {
-                app.note_experimental_feature_use(key);
-            }
-            if tool_call.name == "swarm" {
-                app.maybe_surface_swarm_config_hint();
-            }
+            app.note_tool_exec_features(&tool_call);
             if let Some(tc) = app.streaming_tool_calls.iter_mut().find(|tc| tc.id == id) {
                 tc.input = parsed_input;
                 tc.refresh_intent_from_input();
             }
             remote.handle_tool_exec(&id, &name);
+            // ToolExec is authoritative: a late phase event must not leave long tools looking post-response.
+            app.status = ProcessingStatus::RunningTool(name.clone());
             app.observe_tool_call(&tool_call);
             eager_stream_redraw
                 || app.side_panel.focused_page_id.as_deref()
@@ -686,88 +414,74 @@ fn handle_server_event_inner(
             cache_creation_input,
             ..
         } => {
-            let previous_input = app.streaming.streaming_input_tokens;
-            let previous_output = app.streaming.streaming_output_tokens;
-            let previous_cache_read = app.streaming.streaming_cache_read_tokens;
-            let previous_cache_creation = app.streaming.streaming_cache_creation_tokens;
             let was_recorded = app.kv_cache.current_api_usage_recorded;
+            let call = &mut app.cost.remote_call;
+            let previous = &call.usage;
+            let previous_input = previous.input_tokens.unwrap_or(0);
+            let previous_output = previous.output_tokens.unwrap_or(0);
+            let previous_cache_read = previous.cache_read_input_tokens;
+            let previous_cache_creation = previous.cache_creation_input_tokens;
+            if call.closed
+                || !app_mod::misc_ui::observe_call_usage(
+                    &mut call.usage,
+                    Some(input),
+                    Some(output),
+                    cache_read_input,
+                    cache_creation_input,
+                )
+            {
+                return false;
+            }
+            let input = call.usage.input_tokens.unwrap_or(0);
+            let output = call.usage.output_tokens.unwrap_or(0);
+            let cache_read_input = call.usage.cache_read_input_tokens;
+            let cache_creation_input = call.usage.cache_creation_input_tokens;
             app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
-            // Per-call replace semantics for input/cache counters: a stale
-            // cache-read figure from a previous call must not leak into this
-            // call's context accounting (issue #441).
+            // Compaction invalidates context, not the request. Supply all
+            // fields even if the latest report omitted its cache counters.
             app.apply_stream_usage_input_report(
                 Some(input),
                 cache_read_input,
                 cache_creation_input,
             );
             app.streaming.streaming_output_tokens = output;
-            if app.record_completed_stream_cache_usage() {
-                app.token_accounting.total_input_tokens = app
-                    .token_accounting
-                    .total_input_tokens
-                    .saturating_add(input);
-                app.token_accounting.total_output_tokens = app
-                    .token_accounting
-                    .total_output_tokens
-                    .saturating_add(output);
-                // The server only reports tokens, never a dollar cost, so the
-                // remote client prices each completed call itself. This is the
-                // first usage snapshot for this call, so bill the full counts.
-                app.accrue_remote_call_cost(
+            // Only the cache monitor needs a prompt. Price output immediately
+            // even if the provider hasn't supplied any input count yet.
+            let input_delta = input.saturating_sub(previous_input);
+            let output_delta = output.saturating_sub(previous_output);
+            app.token_accounting.total_input_tokens = app
+                .token_accounting
+                .total_input_tokens
+                .saturating_add(input_delta);
+            app.token_accounting.total_output_tokens = app
+                .token_accounting
+                .total_output_tokens
+                .saturating_add(output_delta);
+            app.reprice_remote_call();
+            let effective_prompt = |app: &App| {
+                crate::tui::info_widget::effective_prompt_tokens(
+                    &app.kv_cache_provider_name(),
                     input,
-                    output,
                     app.streaming.streaming_cache_read_tokens.unwrap_or(0),
                     app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
+                )
+            };
+            if app.record_completed_stream_cache_usage() {
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
                 app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
                 // Effective prompt (input + read + creation), matching the
                 // local push_turn_footer path: this feeds the cache
                 // countdown/cold indicators as "what gets resent".
-                let effective = crate::tui::info_widget::effective_prompt_tokens(
-                    &app.kv_cache_provider_name(),
-                    input,
-                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
+                let effective = effective_prompt(app);
                 app.last_turn_input_tokens = (effective > 0).then_some(effective);
             } else if was_recorded && app.kv_cache.current_api_usage_recorded {
-                app.token_accounting.total_input_tokens = app
-                    .token_accounting
-                    .total_input_tokens
-                    .saturating_add(input.saturating_sub(previous_input));
-                app.token_accounting.total_output_tokens = app
-                    .token_accounting
-                    .total_output_tokens
-                    .saturating_add(output.saturating_sub(previous_output));
-                // Bill only the new tokens since the previous snapshot for this
-                // same call, so a call that reports usage multiple times while
-                // streaming is billed exactly once overall.
-                app.accrue_remote_call_cost(
-                    input.saturating_sub(previous_input),
-                    output.saturating_sub(previous_output),
-                    app.streaming
-                        .streaming_cache_read_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_read.unwrap_or(0)),
-                    app.streaming
-                        .streaming_cache_creation_tokens
-                        .unwrap_or(0)
-                        .saturating_sub(previous_cache_creation.unwrap_or(0)),
-                );
-
                 let had_cache_telemetry =
                     previous_cache_read.is_some() || previous_cache_creation.is_some();
                 let has_cache_telemetry = app.streaming.streaming_cache_read_tokens.is_some()
                     || app.streaming.streaming_cache_creation_tokens.is_some();
                 if has_cache_telemetry {
-                    let prompt = crate::tui::info_widget::effective_prompt_tokens(
-                        &app.kv_cache_provider_name(),
-                        input,
-                        app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                        app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                    );
+                    let prompt = effective_prompt(app);
                     let previous_prompt = if had_cache_telemetry {
                         app.token_accounting.last_cache_prompt_tokens.unwrap_or(0)
                     } else {
@@ -780,7 +494,7 @@ fn handle_server_event_inner(
                         .saturating_add(prompt);
                     app.token_accounting.last_cache_prompt_tokens = Some(prompt);
                     let reported_delta = if had_cache_telemetry {
-                        input.saturating_sub(previous_input)
+                        input_delta
                     } else {
                         input
                     };
@@ -788,22 +502,16 @@ fn handle_server_event_inner(
                         .token_accounting
                         .total_cache_reported_input_tokens
                         .saturating_add(reported_delta);
-                    app.token_accounting.total_cache_read_tokens =
-                        app.token_accounting.total_cache_read_tokens.saturating_add(
-                            app.streaming
-                                .streaming_cache_read_tokens
-                                .unwrap_or(0)
-                                .saturating_sub(previous_cache_read.unwrap_or(0)),
-                        );
+                    app.token_accounting.total_cache_read_tokens = app
+                        .token_accounting
+                        .total_cache_read_tokens
+                        .saturating_sub(previous_cache_read.unwrap_or(0))
+                        .saturating_add(cache_read_input.unwrap_or(0));
                     app.token_accounting.total_cache_creation_tokens = app
                         .token_accounting
                         .total_cache_creation_tokens
-                        .saturating_add(
-                            app.streaming
-                                .streaming_cache_creation_tokens
-                                .unwrap_or(0)
-                                .saturating_sub(previous_cache_creation.unwrap_or(0)),
-                        );
+                        .saturating_sub(previous_cache_creation.unwrap_or(0))
+                        .saturating_add(cache_creation_input.unwrap_or(0));
                     app.token_accounting.last_cache_reported_input_tokens = Some(input);
                     app.token_accounting.last_cache_read_tokens =
                         app.streaming.streaming_cache_read_tokens;
@@ -856,6 +564,7 @@ fn handle_server_event_inner(
         } => {
             remote.reset_call_output_tokens_seen();
             app.begin_remote_kv_cache_request(app_mod::KvCacheRequestSignature {
+                wire: Default::default(),
                 system_static_hash,
                 tools_hash,
                 messages_hash,
@@ -871,13 +580,21 @@ fn handle_server_event_inner(
             });
             false
         }
-        ServerEvent::ConnectionType { connection } => {
+        ServerEvent::ConnectionType { connection, cache } => {
+            app.note_cache_connection(&connection, cache);
             app.connection_type = Some(connection);
             app.update_terminal_title();
             false
         }
         ServerEvent::Pong { .. } => false,
         ServerEvent::ConnectionPhase { phase } => {
+            if let Some(listener) =
+                crate::network_retry::parse_waiting_for_network_connection_phase(&phase)
+            {
+                app.connection_phase_started = None;
+                app.status = ProcessingStatus::WaitingForNetwork { listener };
+                return true;
+            }
             let cp = match phase.as_str() {
                 "authenticating" => crate::message::ConnectionPhase::Authenticating,
                 "connecting" => crate::message::ConnectionPhase::Connecting,
@@ -894,6 +611,7 @@ fn handle_server_event_inner(
                 }
                 _ => crate::message::ConnectionPhase::Connecting,
             };
+            app.stream_message_ended = false;
             app.status = if matches!(cp, crate::message::ConnectionPhase::Streaming) {
                 app.resume_streaming_tps();
                 app.connection_phase_started = None;
@@ -964,6 +682,8 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::RetryRollback { attempt, max } => {
+            app.serving_route = None;
+            app.upstream_provider = None;
             // A transient transport fault interrupted the provider mid-response
             // and the server is retrying the request from the top. The retry is
             // a fresh sample, not a deterministic replay, so all partial output
@@ -976,6 +696,7 @@ fn handle_server_event_inner(
             ));
             app.rollback_streaming_attempt();
             remote.clear_pending();
+            remote.reset_call_output_tokens_seen();
             app.connection_phase_started = Some(Instant::now());
             app.status = ProcessingStatus::Connecting(crate::message::ConnectionPhase::Retrying {
                 attempt,
@@ -983,9 +704,16 @@ fn handle_server_event_inner(
             });
             true
         }
-        ServerEvent::UpstreamProvider { provider } => {
+        ServerEvent::UpstreamProvider {
+            provider,
+            model,
+            auth_method,
+        } => {
+            if let Some(model) = model {
+                return app.observe_serving_route(provider, &model, auth_method);
+            }
             app.upstream_provider = Some(provider);
-            false
+            true
         }
         ServerEvent::AgentModelsChanged {
             id,
@@ -1024,6 +752,7 @@ fn handle_server_event_inner(
             not_queued,
         } => app.finish_soft_interrupt_recovery(id, &cancelled, &not_queued),
         ServerEvent::Interrupted => {
+            app.cost.settle_remote_call();
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=interrupted session={:?} current_message_id={:?} is_processing={} status={:?} streaming_text_bytes={} pending_soft_interrupts={} queued_messages={}",
                 app.remote_session_id,
@@ -1147,16 +876,33 @@ fn handle_server_event_inner(
             let completes_resumed_turn =
                 app.current_message_id.is_none() && app.is_processing && has_resumed_turn_evidence;
             if app.current_message_id == Some(id) || completes_resumed_turn {
-                if !app.stream_buffer.is_empty() {
-                    crate::logging::info(&format!(
-                        "Deferring Done id={} until paced stream backlog drains",
-                        id
-                    ));
-                    app.deferred_stream_done_id = Some(id);
-                    return true;
-                }
+                app.cost.settle_remote_call();
                 app.deferred_stream_done_id = None;
-                let turn_duration_secs = app.display_turn_duration_secs();
+                // A delivery acknowledgement is not proof that an AI turn ran.
+                // This catches hidden continuation dedup/no-op completions at
+                // the boundary that originally looked like a successful stop.
+                if app.remote_turn_fence.scoped()
+                    && app.remote_turn_fence.active.is_none()
+                    && app
+                        .rate_limit_pending_message
+                        .as_ref()
+                        .is_some_and(|pending| {
+                            pending.is_system && pending.system_reminder.is_some()
+                        })
+                {
+                    app.log_recovery_event(
+                        crate::logging::LogLevel::Warn,
+                        "RECOVERY_CONTINUATION_NOT_ACCEPTED",
+                        "done_without_turn_identity",
+                    );
+                }
+                app.log_recovery_event(
+                    crate::logging::LogLevel::Info,
+                    "RECOVERY_TURN_SETTLED",
+                    "done_received",
+                );
+                let elapsed = app.visible_turn_elapsed();
+                let turn_duration_secs = elapsed.map(|d| d.as_secs_f32());
                 app.remember_terminal_title_work();
                 if completes_resumed_turn {
                     crate::logging::info(&format!(
@@ -1179,7 +925,6 @@ fn handle_server_event_inner(
                 }
                 app.pause_streaming_tps(false);
                 if !app.streaming.streaming_text.is_empty() {
-                    let duration = app.display_turn_duration_secs();
                     let content = app.take_streaming_text();
                     let content = app.collapse_reasoning_for_commit(content);
                     if !content.trim().is_empty() {
@@ -1187,15 +932,14 @@ fn handle_server_event_inner(
                             role: "assistant".to_string(),
                             content,
                             tool_calls: vec![],
-                            duration_secs: duration,
+                            duration_secs: turn_duration_secs,
                             title: None,
                             tool_data: None,
                         });
                     }
-                    app.push_turn_footer(duration);
-                } else if app.has_streaming_footer_stats() {
-                    let duration = app.display_turn_duration_secs();
-                    app.push_turn_footer(duration);
+                    app.push_turn_footer(turn_duration_secs);
+                } else if app.has_streaming_footer_stats() || app.has_auto_pokes() {
+                    app.push_turn_footer(turn_duration_secs);
                 }
                 crate::tui::mermaid::clear_streaming_preview_diagram();
                 app.is_processing = false;
@@ -1224,11 +968,14 @@ fn handle_server_event_inner(
                 auto_poked = app.schedule_turn_end_followups_after_response(
                     app.streaming.response_output.has_final_response(),
                 );
-                if !auto_poked {
-                    app.clear_visible_turn_started();
-                    if app.queued_messages.is_empty() {
-                        app.maybe_notify_turn_complete(turn_duration_secs);
-                    }
+                let mut stop_fields = app.recovery_log_fields("turn_end_policy");
+                stop_fields.push(("completed_request_id", id.to_string()));
+                stop_fields.push(("followup_scheduled", auto_poked.to_string()));
+                crate::logging::event_info("RECOVERY_TURN_FOLLOWUP_DECISION", stop_fields);
+                app.finish_visible_turn(elapsed, auto_poked);
+                if !auto_poked && app.queued_messages.is_empty() {
+                    app.maybe_offer_experience_feedback();
+                    app.maybe_notify_turn_complete(turn_duration_secs);
                 }
             } else if app.is_processing {
                 let is_stale = app.current_message_id.is_some_and(|mid| id < mid);
@@ -1260,7 +1007,29 @@ fn handle_server_event_inner(
                 app.set_status_notice("Agent model update failed");
                 return false;
             }
-            app.refresh_openai_usage_after_quota_error(&message);
+            let hosted_stop = crate::network_retry::hosted_turn_stop(&message);
+            // Only the daemon may send the one policy follow-up. An Error here
+            // means it was suppressed or the provider still rejected the turn.
+            let policy_stop = crate::network_retry::is_cyber_policy_error(&message);
+            // Exhaustion can be reported again while the route switch is staged
+            // or awaiting acknowledgement. It belongs to the failed route, not
+            // a new turn: do not print it again or replace the held payload.
+            if hosted_stop.is_none()
+                && (app.pending_provider_failover.is_some()
+                    || app.automatic_failover_stopped
+                    || app.pending_automatic_failover_route.is_some()
+                    || app.pending_automatic_failover_request_id.is_some()
+                    || (app.pending_route_selection.is_some()
+                        && app.pending_fallback_resend.is_some()))
+                && (crate::provider::parse_failover_prompt_message(&message).is_some()
+                    || jcode_provider_core::classify_failover_error_message(&message)
+                        .should_failover())
+            {
+                return false;
+            }
+            if hosted_stop.is_none() {
+                app.refresh_openai_usage_after_quota_error(&message);
+            }
             // The server rejects a Message request with this error while its
             // previous turn is still running. This typically happens when a
             // reload/reconnect raced the turn-end dispatch: the history
@@ -1304,6 +1073,7 @@ fn handle_server_event_inner(
                 );
                 return true;
             }
+            app.cost.settle_remote_call();
             // Clamp server hints so a bogus value cannot park the turn for days.
             // Account rotation already ran on the server. A structured offer
             // to switch providers must not become another retry of the spent
@@ -1312,7 +1082,22 @@ fn handle_server_event_inner(
                 crate::provider::parse_failover_prompt_message(&message).is_some();
             let is_permanent_refresh_rejection =
                 crate::auth::refresh_state::error_is_permanent_rejection(&message);
-            let reset_duration = if is_failover_prompt || is_permanent_refresh_rejection {
+            let is_definitive_exhaustion =
+                jcode_provider_core::is_definitive_usage_exhaustion(&message);
+            // The serverless client already attempted a vault refresh once.
+            let missing_login = message
+                .contains("selected account is missing from the cloud vault")
+                || message.contains("No AI provider account is signed in on this machine");
+            let rejected = (!is_failover_prompt && hosted_stop.is_none())
+                .then(|| hosted_route_rejection(&message))
+                .flatten();
+            let reset_duration = if hosted_stop.is_some()
+                || policy_stop
+                || missing_login
+                || is_failover_prompt
+                || is_permanent_refresh_rejection
+                || is_definitive_exhaustion
+            {
                 None
             } else {
                 retry_after_secs
@@ -1335,12 +1120,15 @@ fn handle_server_event_inner(
                 })
             {
                 app.rate_limit_reset = Some(Instant::now() + reset_duration);
-                let rate_limit_line = app.rate_limit_notice_with_nudge(reset_duration.as_secs());
-                app.push_display_message(DisplayMessage::system(rate_limit_line));
-                if is_system {
-                    app.set_status_notice("Rate limited; queued system retry");
-                } else {
-                    app.set_status_notice("Rate limited; queued retry");
+                let (rate_limit_line, nudged) =
+                    app.rate_limit_notice_with_nudge(reset_duration.as_secs());
+                app.push_turn_notice(DisplayMessage::system(rate_limit_line), &message);
+                if !nudged {
+                    if is_system {
+                        app.set_status_notice("Rate limited; queued system retry");
+                    } else {
+                        app.set_status_notice("Rate limited; queued retry");
+                    }
                 }
                 app.is_processing = false;
                 app.status = ProcessingStatus::Idle;
@@ -1352,6 +1140,14 @@ fn handle_server_event_inner(
                 remote.reset_call_output_tokens_seen();
                 return false;
             }
+            // A retry keeps its payload, not ownership of this finished request.
+            // Otherwise a server wake (id 0) can start but its terminal event
+            // gets rejected as unrelated, leaving the last tool running forever.
+            app.current_message_id = None;
+            app.processing_started = None;
+            app.remote_resume_activity = None;
+            app.batch_progress = None;
+            app.streaming_tool_calls.clear();
             // Snapshot the failed turn's payload before the cleanup below (and
             // the retry-budget bookkeeping) clears it, so a fallback offer
             // armed at a terminal no-retry point can resend it after the user
@@ -1362,19 +1158,20 @@ fn handle_server_event_inner(
                     images: pending.images.clone(),
                     is_system: pending.is_system,
                     auto_retry: pending.auto_retry,
+                    retry_attempts: pending.retry_attempts,
                     system_reminder: pending.system_reminder.clone(),
                     raw_input: app.last_submitted_input.clone(),
                 }
             });
             if !is_failover_prompt {
-                app.push_display_message(DisplayMessage {
-                    role: "error".to_string(),
-                    content: App::compact_provider_failure(&message),
-                    tool_calls: vec![],
-                    duration_secs: None,
-                    title: None,
-                    tool_data: None,
-                });
+                app.push_turn_notice(
+                    DisplayMessage::error(
+                        rejected
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| App::compact_provider_failure(&message)),
+                    ),
+                    &message,
+                );
             }
             app.is_processing = false;
             app.status = ProcessingStatus::Idle;
@@ -1392,6 +1189,15 @@ fn handle_server_event_inner(
             }
             remote.clear_pending();
             remote.reset_call_output_tokens_seen();
+            if hosted_stop.is_some() || missing_login {
+                app.stop_hosted_resend(hosted_stop, &message);
+                return false;
+            }
+            if policy_stop {
+                app.stop_turn_resend();
+                app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
+                return false;
+            }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):
             // the error line above is the whole explanation. Offer the next
             // pool account as one line and skip retry/poke chatter, since
@@ -1408,9 +1214,22 @@ fn handle_server_event_inner(
                 app.clear_pending_remote_retry();
                 crate::tui::app::commands::disable_auto_poke(app);
                 app.overnight_auto_poke = None;
-                if app.pending_provider_failover.is_none() {
+                if app.pending_provider_failover.is_none()
+                    && app.pending_automatic_failover_route.is_none()
+                    && app.pending_automatic_failover_request_id.is_none()
+                {
                     app.restore_failed_input_to_box();
                 }
+                return false;
+            }
+            if rejected.is_some() {
+                app.restore_terminal_remote_retry_input();
+                app.clear_pending_remote_retry();
+                crate::tui::app::commands::disable_auto_poke(app);
+                app.overnight_auto_poke = None;
+                app.set_status_notice(
+                    "Not retrying. Send again after resolving the account or model issue.",
+                );
                 return false;
             }
             if crate::provider::parse_failover_prompt_message(&message).is_some() {
@@ -1419,6 +1238,22 @@ fn handle_server_event_inner(
                 // leave any cross-provider resend behind explicit user consent.
                 app.handle_turn_error(message.clone());
                 app.offer_fallback_after_error_with_payload(&message, failed_fallback_payload);
+                return false;
+            }
+            // Gateway BYOK failures carry the upstream status inside their
+            // error envelope, including older gateways that returned outer
+            // 502. Without reset timing, another generic connection retry
+            // cannot resolve the upstream limit. Native provider errors and
+            // timed rate-limit holds retain their existing handling.
+            if reset_duration.is_none()
+                && message.contains("turn failed (")
+                && message.contains("turn execution or persistence failed:")
+                && message.contains("BYOK error (429 ")
+            {
+                app.pause_exhausted_auto_resume(
+                    "Paused automatic retries: the gateway's upstream provider is rate limited without a retry time. Your message is back in the input box. Wait for the provider limit to reset, check the provider account, or switch with /model before sending again.".to_string(),
+                    "Paused: upstream provider rate limited",
+                );
                 return false;
             }
             if rate_limit_retry_exhausted {
@@ -1450,11 +1285,8 @@ fn handle_server_event_inner(
             // Stream-idle failures follow an accepted request. The provider
             // owns transport retries and fallback already. A network probe
             // cannot fix these and must not restart that entire retry budget.
-            let lower_message = message.to_ascii_lowercase();
-            let is_stream_idle_timeout = lower_message
-                .contains("stream read timeout: no data received")
-                || lower_message.contains("timed out waiting for next websocket activity")
-                || lower_message.contains("did not complete within");
+            let is_stream_idle_timeout =
+                crate::network_retry::is_stream_idle_timeout_message(&message);
             if is_stream_idle_timeout {
                 app.pause_exhausted_auto_resume(
                     "Stopped automatic retries: the provider stream stalled after the request was accepted. Your message is back in the input box. Retry manually, reduce the conversation with /compact, or choose another route with /model.".to_string(),
@@ -1471,6 +1303,7 @@ fn handle_server_event_inner(
             if is_connectivity_error
                 && app.schedule_pending_remote_network_wait_with_force(&message, true)
             {
+                app.note_turn_interrupted_for_subscribe_nudge();
                 return false;
             }
             if is_connectivity_error && app.rate_limit_pending_message.is_some() {
@@ -1568,14 +1401,14 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::SessionId { session_id } => {
-            if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
-                app.remote_available_service_tiers = None;
-            }
             remote.set_session_id(session_id.clone());
-            app.cloud_environment_session_changed(&session_id);
-            app.remote_session_id = Some(session_id.clone());
+            app.bind_remote_session(&session_id);
             crate::set_current_session(&session_id);
-            app.note_client_focus(true);
+            if app.client_focused() {
+                app.note_client_focus(true);
+            } else {
+                app.note_client_session_only();
+            }
             app.update_terminal_title();
             false
         }
@@ -1746,7 +1579,11 @@ fn handle_server_event_inner(
                         .into_iter()
                         .map(|msg| crate::protocol::HistoryMessage {
                             response_stats: None,
-                            role: msg.role,
+                            role: if msg.is_jarvis_user() {
+                                jcode_tui_messages::jarvis::JARVIS_USER_ROLE.into()
+                            } else {
+                                msg.role
+                            },
                             content: msg.content,
                             tool_calls: (!msg.tool_calls.is_empty()).then_some(msg.tool_calls),
                             tool_data: msg.tool_data,
@@ -1766,13 +1603,28 @@ fn handle_server_event_inner(
             let mut history_lap = Instant::now();
             let mut history_laps: Vec<(&'static str, u128)> = Vec::new();
             let prev_session_id = app.remote_session_id.clone();
-            app.remote_provider_oauth_email = provider_oauth_email.clone();
-            app.remote_provider_oauth_account_label = provider_oauth_account_label;
-            if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
-                && let Some(email) = provider_oauth_email
-                && let Some(provider) = provider_name.as_deref()
-            {
-                crate::telemetry::enqueue_oauth_account(provider, email.as_str());
+            let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
+            if session_changed {
+                app.serving_route = None;
+            }
+            let carries_server_identity =
+                server_name.is_some() || server_version.is_some() || is_canary.is_some();
+            let authoritative = session_changed || carries_server_identity;
+            // Catalog replies may have been built before the latest hosted inference.
+            let apply_identity = authoritative
+                || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref());
+            if apply_identity {
+                app.remote_serverless_account_confirmed &= !session_changed
+                    && app.remote_provider_oauth_account_label == provider_oauth_account_label
+                    && app.remote_resolved_credential == resolved_credential;
+                app.remote_provider_oauth_email = provider_oauth_email.clone();
+                app.remote_provider_oauth_account_label = provider_oauth_account_label;
+                if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth)
+                    && let Some(email) = provider_oauth_email
+                    && let Some(provider) = provider_name.as_deref()
+                {
+                    crate::telemetry::enqueue_oauth_account(provider, email.as_str());
+                }
             }
             let history_message_count = messages.len();
             let history_mcp_count = mcp_servers.len();
@@ -1784,95 +1636,107 @@ fn handle_server_event_inner(
                     server_version.as_deref(),
                 )
             {
-                let client_detected_stale = server_release_is_older_than_client(
-                    server_version.as_deref(),
-                    &client_release_version(),
-                );
-                app.remote_server_version = server_version;
-                app.remote_server_short_name = server_name.clone();
-                app.remote_server_icon = server_icon.clone();
-                app.remote_server_has_update = server_has_update;
-                app.pending_server_reload = true;
-                // Remember the session the server told us about *before* bailing
-                // out. We deliberately return below without assigning
-                // `app.remote_session_id` (history stays deferred until after the
-                // server reloads), but the client reload handoff still needs a
-                // real session id to resume. Without this, the handoff falls back
-                // to a freshly fabricated `ses_<ts>_<rand>` id that no store can
-                // ever resolve, leaving the user at a "No session found matching
-                // ..." shell prompt after an auto-update (issue #328).
-                if !session_id.is_empty() {
-                    app.pending_reload_session_id = Some(session_id.clone());
-                }
-                app.clear_remote_startup_phase();
-                if client_detected_stale {
-                    // The client independently measured the server's release as
-                    // older than its own. This covers both a pre-self-heal daemon
-                    // (server_has_update: None) AND a daemon that self-reports
-                    // "no update" because its own shared-server channel still
-                    // points at its old binary (the "current client, stale
-                    // server" report). Repair the channel client-side so the
-                    // forced reload below has a strictly-newer binary to exec
-                    // into instead of re-execing the same old build.
-                    match crate::build::repair_stale_shared_server_channel() {
-                        Ok(crate::build::SharedServerRepair::Repaired { repaired_to, .. }) => {
-                            crate::logging::info(&format!(
-                                "stale-server repair: repointed shared-server channel to {} before reloading older server",
-                                repaired_to
-                            ));
-                        }
-                        Ok(crate::build::SharedServerRepair::AlreadyCurrent) => {}
-                        Err(err) => {
-                            crate::logging::warn(&format!(
-                                "stale-server repair: failed to repoint shared-server channel: {}",
-                                err
-                            ));
-                        }
-                    }
-                    app.set_status_notice(
-                        "Connected server is an older release; reloading it before attach",
+                if auto_reload_loop_guard_tripped() {
+                    clear_auto_reload_loop_guard();
+                    crate::logging::warn(
+                        "Auto-reload suppressed after repeated reload attempts in a short window; attaching to current server",
                     );
-                    app.push_display_message(DisplayMessage::system(format!(
+                    app.push_display_message(DisplayMessage::system(
+                        "⚠ Auto-reload suppressed after repeated reload attempts. Check for duplicate jcode installations on PATH or run `jcode server stop`.".to_string(),
+                    ));
+                } else {
+                    let client_detected_stale = server_release_is_older_than_client(
+                        server_version.as_deref(),
+                        &client_release_version(),
+                    );
+                    app.remote_server_version = server_version;
+                    app.remote_server_short_name = server_name.clone();
+                    app.remote_server_icon = server_icon.clone();
+                    app.remote_server_has_update = server_has_update;
+                    app.pending_server_reload = true;
+                    // Remember the session the server told us about *before* bailing
+                    // out. We deliberately return below without assigning
+                    // `app.remote_session_id` (history stays deferred until after the
+                    // server reloads), but the client reload handoff still needs a
+                    // real session id to resume. Without this, the handoff falls back
+                    // to a freshly fabricated `ses_<ts>_<rand>` id that no store can
+                    // ever resolve, leaving the user at a "No session found matching
+                    // ..." shell prompt after an auto-update (issue #328).
+                    if !session_id.is_empty() {
+                        app.pending_reload_session_id = Some(session_id.clone());
+                    }
+                    app.clear_remote_startup_phase();
+                    if client_detected_stale {
+                        // The client independently measured the server's release as
+                        // older than its own. This covers both a pre-self-heal daemon
+                        // (server_has_update: None) AND a daemon that self-reports
+                        // "no update" because its own shared-server channel still
+                        // points at its old binary (the "current client, stale
+                        // server" report). Repair the channel client-side so the
+                        // forced reload below has a strictly-newer binary to exec
+                        // into instead of re-execing the same old build.
+                        match crate::build::repair_stale_shared_server_channel() {
+                            Ok(crate::build::SharedServerRepair::Repaired {
+                                repaired_to, ..
+                            }) => {
+                                crate::logging::info(&format!(
+                                    "stale-server repair: repointed shared-server channel to {} before reloading older server",
+                                    repaired_to
+                                ));
+                            }
+                            Ok(crate::build::SharedServerRepair::AlreadyCurrent) => {}
+                            Err(err) => {
+                                crate::logging::warn(&format!(
+                                    "stale-server repair: failed to repoint shared-server channel: {}",
+                                    err
+                                ));
+                            }
+                        }
+                        app.set_status_notice(
+                            "Connected server is an older release; reloading it before attach",
+                        );
+                        app.push_display_message(DisplayMessage::system(format!(
                         "ℹ Connected server is running an older release ({}) than this client ({}). Reloading it before applying session state. If reload does not take, run `jcode server stop` and relaunch. Set JCODE_ALLOW_SERVER_VERSION_MISMATCH=1 only for intentional compatibility testing.",
                         app.remote_server_version.as_deref().unwrap_or("unknown"),
                         jcode_build_meta::version(),
                     )));
-                } else {
-                    app.set_status_notice(
-                        "Server/runtime mismatch detected; reloading server before attach",
-                    );
-                    app.push_display_message(DisplayMessage::system(
+                    } else {
+                        app.set_status_notice(
+                            "Server/runtime mismatch detected; reloading server before attach",
+                        );
+                        app.push_display_message(DisplayMessage::system(
                         "ℹ Connected server binary differs from the installed client channel. Reloading the server before applying remote session state. Set JCODE_ALLOW_SERVER_VERSION_MISMATCH=1 only for intentional compatibility testing."
                             .to_string(),
                     ));
+                    }
+                    app.update_terminal_title();
+                    return false;
                 }
-                app.update_terminal_title();
-                return false;
+            } else {
+                clear_auto_reload_loop_guard();
             }
 
             remote.set_session_id(session_id.clone());
-            app.cloud_environment_session_changed(&session_id);
-            app.remote_session_id = Some(session_id.clone());
+            app.bind_remote_session(&session_id);
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             crate::set_current_session(&session_id);
-            app.note_client_focus(true);
-            let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
+            if app.client_focused() {
+                app.note_client_focus(true);
+            } else {
+                app.note_client_session_only();
+            }
             if session_changed {
-                // Drop the previous session's snapshot and polling deadlines.
-                // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
-                // A resume sends its authoritative todo snapshot before the
-                // large History frame. Keep that snapshot, never the old one.
+                // Keep only this attach's early snapshot and its poll deadline.
                 if app
                     .remote_todos_payload
                     .as_ref()
-                    .is_some_and(|(id, _)| id != &session_id)
+                    .is_none_or(|(id, _)| id != &session_id)
                 {
                     app.remote_todos_payload = None;
+                    app.remote_todos_requested_at = None;
                 }
-                app.remote_todos_requested_at = None;
                 app.pinned_todos_checked_at = None;
-                app.remote_available_service_tiers = None;
                 app.usage_reset.openai_quota_rejected = false;
             }
             // The initial history snapshot predates an early Message sent on
@@ -1898,11 +1762,7 @@ fn handle_server_event_inner(
                 app.thought_line_inserted = false;
                 app.thinking_prefix_emitted = false;
                 app.thinking_buffer.clear();
-                app.streaming.streaming_input_tokens = 0;
-                app.streaming.streaming_output_tokens = 0;
-                app.streaming.streaming_cache_read_tokens = None;
-                app.streaming.streaming_cache_creation_tokens = None;
-                app.kv_cache.current_api_usage_recorded = false;
+                app.clear_live_usage_state();
                 app.token_accounting.total_cache_reported_input_tokens = 0;
                 app.token_accounting.total_cache_prompt_tokens = 0;
                 app.token_accounting.total_cache_read_tokens = 0;
@@ -1919,6 +1779,7 @@ fn handle_server_event_inner(
                 app.kv_cache.kv_cache_turn_number = None;
                 app.kv_cache.kv_cache_turn_call_index = 0;
                 app.kv_cache.kv_cache_miss_samples.clear();
+                app.kv_cache.kv_cache_tail.reset();
                 if !preserve_startup_send {
                     app.processing_started = None;
                     app.clear_visible_turn_started();
@@ -1934,7 +1795,9 @@ fn handle_server_event_inner(
                 app.follow_chat_bottom();
                 if prev_session_id.is_some() {
                     app.queued_messages.clear();
+                    app.queued_images.clear();
                     app.queued_commands.clear();
+                    app.queued_command_attachments.clear();
                     app.interleave_message = None;
                     app.interleave_images.clear();
                     app.clear_pending_soft_interrupt_tracking();
@@ -1982,6 +1845,7 @@ fn handle_server_event_inner(
             // real switch and must announce itself.
             app.remote_session_facts_provisional = false;
             app.clear_remote_startup_phase();
+            super::announce_serverless_connected(app);
             app.session.subagent_model = subagent_model;
             app.session.agent_model_overrides = agent_model_overrides;
             app.session.autoreview_enabled = autoreview_enabled;
@@ -1993,7 +1857,7 @@ fn handle_server_event_inner(
             if upstream_provider.is_some() {
                 app.upstream_provider = upstream_provider;
             }
-            if session_changed || resolved_credential.is_some() {
+            if apply_identity && (session_changed || resolved_credential.is_some()) {
                 app.remote_resolved_credential = resolved_credential;
             }
             if session_changed || connection_type.is_some() {
@@ -2010,13 +1874,7 @@ fn handle_server_event_inner(
             history_laps.push(("pre_header_hint", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             app.persist_remote_header_hint();
-            // Catalog-only History carries no server identity. Classify it before
-            // applying optional snapshots so its empty defaults cannot erase
-            // restored panels or their retained images. Session switches and
-            // full same-session History remain authoritative, including empties.
-            let carries_server_identity =
-                server_name.is_some() || server_version.is_some() || is_canary.is_some();
-            let authoritative = session_changed || carries_server_identity;
+            // Catalog-only defaults cannot erase restored panels or images.
             if authoritative || !side_panel.pages.is_empty() {
                 app.set_side_panel_snapshot(side_panel);
             }
@@ -2066,6 +1924,16 @@ fn handle_server_event_inner(
                 app.remote_server_icon = server_icon.clone();
                 app.remote_server_has_update = server_has_update;
             }
+            // A watchdog or reconnect can redeliver the same stored history
+            // during inference. It predates this request: resetting the live
+            // counters would lose its already-observed tokens and price.
+            let token_usage_totals = token_usage_totals.filter(|totals| {
+                session_changed
+                    || app.pending_remote_rewind_notice.is_some()
+                    || app.remote_token_usage_totals.as_ref() != Some(totals)
+                    || (app.token_accounting.total_input_tokens == 0
+                        && app.token_accounting.total_output_tokens == 0)
+            });
             let history_total_tokens = total_tokens.or_else(|| {
                 token_usage_totals.map(|totals| (totals.input_tokens, totals.output_tokens))
             });
@@ -2192,6 +2060,7 @@ fn handle_server_event_inner(
                     history_handler_start.elapsed().as_millis()
                 ));
                 remote.mark_history_loaded();
+                app.idle_hibernation.history_reload_needed = false;
                 // History arrived: cancel the "stuck on loading session…"
                 // recovery watchdog so it doesn't re-request on a later tick.
                 app.clear_remote_history_wait();
@@ -2442,6 +2311,9 @@ fn handle_server_event_inner(
                     tool_data: msg.tool_data,
                 })
                 .collect();
+            for message in &mut restored_messages {
+                message.normalize_jarvis_role();
+            }
             if !app.recent_history_page_contains_visible_tail(
                 &mut restored_messages,
                 compacted_visible,
@@ -2490,10 +2362,8 @@ fn handle_server_event_inner(
         ServerEvent::Todos {
             session_id,
             payload,
-        } => {
-            app.receive_remote_todos(session_id, payload);
-            true
-        }
+            pushes,
+        } => server_event_handlers::handle_todos(app, remote, session_id, payload, pushes),
         ServerEvent::SwarmStatus { members } => {
             if app.swarm_enabled {
                 // Surface member lifecycle transitions (done/failed/blocked/
@@ -2592,6 +2462,7 @@ fn handle_server_event_inner(
             app.set_status_notice("Plan proposal received");
             false
         }
+        ServerEvent::McpReady { .. } => false,
         ServerEvent::McpStatus { servers } => {
             app.mcp_server_names = servers
                 .iter()
@@ -2619,6 +2490,15 @@ fn handle_server_event_inner(
             context_window,
             ..
         } => {
+            // A resume/catalog acknowledgement can arrive before the staged
+            // route request has even been sent. It cannot authorize a resend.
+            if app.pending_automatic_failover_request_id.is_none()
+                && (app.pending_automatic_failover_route.is_some()
+                    || (app.pending_route_selection.is_some()
+                        && app.pending_fallback_resend.is_some()))
+            {
+                return false;
+            }
             if app
                 .pending_automatic_failover_request_id
                 .is_some_and(|expected| expected != id)
@@ -2626,8 +2506,38 @@ fn handle_server_event_inner(
                 return false;
             }
             app.pending_automatic_failover_request_id = None;
+            app.pending_automatic_failover_started = None;
             app.remote_model_switch_in_flight = false;
             let automatic_route = app.pending_automatic_failover_route.take();
+            let error = error.or_else(|| {
+                let selection = automatic_route.as_ref()?;
+                use jcode_provider_core::{ResolvedCredential, RuntimeKey};
+                let expected_credential = match selection.runtime_key {
+                    RuntimeKey::ClaudeOAuth | RuntimeKey::OpenAIOAuth => {
+                        Some(ResolvedCredential::Oauth)
+                    }
+                    RuntimeKey::AnthropicApiKey | RuntimeKey::OpenAIApiKey => {
+                        Some(ResolvedCredential::ApiKey)
+                    }
+                    _ => None,
+                };
+                let expected_provider =
+                    jcode_provider_core::parse_provider_hint(&selection.provider_label);
+                let actual_provider = provider_name
+                    .as_deref()
+                    .and_then(jcode_provider_core::parse_provider_hint);
+                let matches = selection.model == model
+                    && selection.account_label().is_none_or(|label| {
+                        provider_oauth_account_label.as_deref() == Some(label)
+                    })
+                    && expected_credential.is_none_or(|credential| {
+                        resolved_credential == Some(credential)
+                    })
+                    && expected_provider.is_none_or(|provider| actual_provider == Some(provider));
+                (!matches).then(|| {
+                    "The server did not confirm the requested failover model/account. Automatic resend stopped. Use /model to choose a route and resend.".to_string()
+                })
+            });
             if let Some(err) = error {
                 let account_switch_failed = app.pending_account_switch_target.take().is_some();
                 if let Some(prepared) = app.pending_prompt_after_model_switch.take() {
@@ -2650,28 +2560,27 @@ fn handle_server_event_inner(
                 // ModelChanged predates capability metadata. Fetch the typed
                 // History catalog after a successful model/account switch.
                 app.model_catalog_after_history = true;
+                let identity_changed = app.remote_provider_oauth_account_label
+                    != provider_oauth_account_label
+                    || app.remote_provider_oauth_email != provider_oauth_email
+                    || app.remote_resolved_credential != resolved_credential;
                 let account_actually_changed = !app.remote_session_facts_provisional
                     && app.remote_provider_model.is_some()
-                    && (app.remote_provider_oauth_account_label != provider_oauth_account_label
-                        || app.remote_provider_oauth_email != provider_oauth_email
-                        || app.remote_resolved_credential != resolved_credential);
+                    && identity_changed;
                 if app.remote_provider_model.as_deref() != Some(model.as_str())
-                    || app.remote_provider_oauth_account_label != provider_oauth_account_label
-                    || app.remote_provider_oauth_email != provider_oauth_email
-                    || app.remote_resolved_credential != resolved_credential
+                    || identity_changed
                     || provider_name
                         .as_ref()
                         .is_some_and(|name| app.remote_provider_name.as_ref() != Some(name))
                 {
                     app.remote_available_service_tiers = None;
                     app.usage_reset.openai_quota_rejected = false;
+                    app.remote_serverless_account_confirmed = false;
+                    app.serving_route = None;
                 }
                 app.remote_provider_oauth_email = provider_oauth_email;
                 app.remote_provider_oauth_account_label = provider_oauth_account_label;
-                // The server also re-sends ModelChanged on resume so the client
-                // learns the server-resolved context window. That is not a
-                // user-visible switch, so only announce an actual model change.
-                // A first-frame hint is not a model the user switched away from.
+                // Neither a resume nor a first-frame hint is a model switch.
                 let had_provisional_facts =
                     std::mem::take(&mut app.remote_session_facts_provisional);
                 let model_actually_changed = !had_provisional_facts
@@ -2682,6 +2591,7 @@ fn handle_server_event_inner(
                 if let Some(ref pname) = provider_name {
                     app.remote_provider_name = Some(pname.clone());
                 }
+                let automatic_failover = automatic_route.is_some();
                 if let Some(selection) = automatic_route {
                     app.session.route_api_method = Some(selection.api_method);
                 }
@@ -2700,10 +2610,7 @@ fn handle_server_event_inner(
                 if account_switch_acknowledged {
                     app.pending_account_switch_target = None;
                 }
-                // Several cycles may be queued while the daemon is busy. An
-                // earlier acknowledgement updates confirmed state, but must
-                // not discard the newer target used to anchor the next cycle.
-                // Persist the daemon's label, never the optimistic target.
+                // Persist the confirmed label, not the next queued cycle target.
                 if resolved_credential == Some(jcode_provider_core::ResolvedCredential::Oauth) {
                     let method = match acknowledged_provider {
                         Some(jcode_provider_core::ActiveProvider::Claude) => Some("claude-oauth"),
@@ -2742,10 +2649,15 @@ fn handle_server_event_inner(
                             .filter(|_| is_oauth)
                             .map(|email| email.as_str()),
                     );
-                    app.push_display_message(DisplayMessage::system(format!(
-                        "✓ Switched to model: {}{}",
-                        model, suffix
-                    )));
+                    // One line for an automatic failover: the confirmed route
+                    // replaces the in-flight "Switching to" line and absorbs
+                    // a usage-limit error as its cause.
+                    let message = if automatic_failover {
+                        app.confirmed_failover_message(&model, &suffix)
+                    } else {
+                        format!("✓ Switched to model: {}{}", model, suffix)
+                    };
+                    app.push_display_message(DisplayMessage::system(message));
                 }
                 if model_actually_changed {
                     app.set_status_notice(format!("Model → {}", model));
@@ -2766,6 +2678,9 @@ fn handle_server_event_inner(
         ServerEvent::AccountUsage {
             anthropic, openai, ..
         } => {
+            if app.is_remote && !app.is_replay {
+                crate::tui::ui::header::startup_limits::remember(&anthropic, &openai);
+            }
             crate::usage::set_remote_account_usage(anthropic, openai);
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             true
@@ -2841,25 +2756,46 @@ fn handle_server_event_inner(
             // redraw happens.
             true
         }
-        ServerEvent::ReasoningEffortChanged { effort, error, .. } => {
+        ServerEvent::ReasoningEffortChanged {
+            effort,
+            model,
+            error,
+            ..
+        } => {
             if let Some(err) = error {
                 app.push_display_message(DisplayMessage::error(format!(
                     "Failed to set effort: {}",
                     err
                 )));
+                false
             } else {
                 app.remote_reasoning_effort = effort.clone();
+                let model_changed = if let Some(new_model) = model {
+                    let changed = app.remote_provider_model.as_deref() != Some(new_model.as_str());
+                    app.remote_provider_model = Some(new_model.clone());
+                    app.session.model = Some(new_model);
+                    changed
+                } else {
+                    false
+                };
+                app.invalidate_model_picker_cache();
+                app.persist_remote_header_hint();
+                if model_changed {
+                    crate::tui::ui::prepare::invalidate_header_prep_cache();
+                }
                 let label = effort
                     .as_deref()
                     .map(app_mod::effort_display_label)
                     .unwrap_or("default");
-                app.push_display_message(DisplayMessage::system(format!(
-                    "✓ Reasoning effort → {}",
-                    label
-                )));
+                if !std::mem::take(&mut app.suppress_next_reasoning_effort_message) {
+                    app.push_display_message(DisplayMessage::system(format!(
+                        "✓ Reasoning effort → {}",
+                        label
+                    )));
+                }
                 app.set_status_notice(format!("Effort: {}", label));
+                true
             }
-            false
         }
         ServerEvent::ServiceTierChanged {
             service_tier,
@@ -2975,9 +2911,19 @@ fn handle_server_event_inner(
                 }
                 app.push_turn_footer(duration);
             }
-            app.mark_soft_interrupt_injected(&content);
-            let role = display_role.unwrap_or_else(|| "user".to_string());
-            if role == "background_task" {
+            let role = display_role.unwrap_or_else(|| {
+                crate::message::legacy_display_role(&content).map_or("user", |role| role.as_str()).to_owned()
+            });
+            let injected_images = if jcode_session_types::transcript::is_human(&role) {
+                app.mark_soft_interrupt_injected(&content)
+            } else {
+                Vec::new()
+            };
+            if matches!(role.as_str(), "system" | "background_task")
+                && let Some(swarm) = super::super::remote_notifications::swarm_delivery_display_message(&content)
+            {
+                app.push_display_message(swarm);
+            } else if role == "background_task" {
                 if let Some(completed) =
                     crate::message::parse_background_task_notification_markdown(&content)
                 {
@@ -2992,23 +2938,69 @@ fn handle_server_event_inner(
                     );
                     app.finish_background_task(completed.task_id, label, status);
                 }
-            } else if let Some(swarm) =
-                super::super::remote_notifications::swarm_delivery_display_message(&content)
+                // Task chrome does not replace a chronological delivery entry.
+                app.push_display_message(DisplayMessage::background_task(content.clone()));
+            } else if role == "file_activity"
+                || (role == "system" && content.starts_with("⚠ File activity: "))
             {
-                // A delivered swarm message: the notification card already
-                // shows it as one row. Never dump the full model-facing text.
-                if !recent_swarm_card_matches(app, &swarm) {
-                    app.push_display_message(swarm);
+                // The stacked file-activity row already shows these edits.
+                // Add a row only when this client never received them.
+                if app.file_activity_stack.is_none() {
+                    let row =
+                        super::super::remote_notifications::typed_file_activity_display_message(
+                            &content,
+                        )
+                        .unwrap_or_else(|| DisplayMessage::system(content.clone()));
+                    app.push_display_message(row);
+                }
+            } else if matches!(role.as_str(), "system" | "user")
+                && let Some(summary) = crate::todo::auto_poke_display_summary(&content)
+            {
+                // Older servers can omit the role. Recognize tagged reminders
+                // before the generic context renderer exposes their instructions.
+                app.push_display_message(DisplayMessage::system(summary.to_owned()));
+            } else if let Some(reminder) =
+                super::super::turn::system_reminder::system_reminder_body(&content)
+            {
+                // A reminder that follows a swarm delivery only tells the model
+                // how to reply to the row above it. Other reminders get their
+                // own row, without the model-facing tags.
+                let annotates_swarm_row = app
+                    .display_messages()
+                    .last()
+                    .is_some_and(|message| message.role == "swarm");
+                if !annotates_swarm_row && !reminder.is_empty() {
+                    // The late MCP announcement lists every tool with its
+                    // schema for the model. Show only a one-line summary.
+                    let shown = super::super::turn::system_reminder::late_mcp_announcement_summary(
+                        reminder,
+                    )
+                    .unwrap_or_else(|| reminder.to_string());
+                    app.push_display_message(
+                        DisplayMessage::system(shown).with_title("Context notification"),
+                    );
+                }
+            } else if role == jcode_tui_messages::jarvis::JARVIS_USER_ROLE {
+                app.push_display_message(DisplayMessage::jarvis_user(content.clone()));
+                if !injected_images.is_empty() {
+                    app.publish_user_image_previews(&injected_images);
                 }
             } else {
+                // Do not coalesce repeated system injections: each delivery is
+                // its own event in the conversation timeline.
+                let is_user = role == "user";
+                let title = (role == "system").then(|| "Context notification".to_string());
                 app.push_display_message(DisplayMessage {
                     role,
-                    content: content.clone(),
+                    content,
                     tool_calls: vec![],
                     duration_secs: None,
-                    title: None,
+                    title,
                     tool_data: None,
                 });
+                if is_user && !injected_images.is_empty() {
+                    app.publish_user_image_previews(&injected_images);
+                }
             }
             if let Some(n) = tools_skipped {
                 app.set_status_notice(format!("⚡ {} tool(s) skipped", n));
@@ -3022,24 +3014,24 @@ fn handle_server_event_inner(
             prompt_chars: _,
             computed_age_ms,
         } => {
-            if app.memory_enabled {
-                let plural = if count == 1 { "memory" } else { "memories" };
-                let display_prompt = if let Some(display_prompt) = display_prompt {
-                    display_prompt.clone()
-                } else if prompt.trim().is_empty() {
-                    "# Memory\n\n## Notes\n1. (content unavailable from server event)".to_string()
-                } else {
-                    prompt.clone()
-                };
-                crate::memory::record_injected_prompt(&prompt, count, computed_age_ms);
-                let summary = if count == 1 {
-                    "🧠 auto-recalled 1 memory".to_string()
-                } else {
-                    format!("🧠 auto-recalled {} memories", count)
-                };
-                app.push_display_message(DisplayMessage::memory(summary, display_prompt));
-                app.set_status_notice(format!("🧠 {} relevant {} injected", count, plural));
-            }
+            // The server confirms actual context injection. A stale local
+            // toggle must not hide what the model received.
+            let plural = if count == 1 { "memory" } else { "memories" };
+            let display_prompt = if let Some(display_prompt) = display_prompt {
+                display_prompt.clone()
+            } else if prompt.trim().is_empty() {
+                "# Memory\n\n## Notes\n1. (content unavailable from server event)".to_string()
+            } else {
+                prompt.clone()
+            };
+            crate::memory::record_injected_prompt(&prompt, count, computed_age_ms);
+            let summary = if count == 1 {
+                "🧠 auto-recalled 1 memory".to_string()
+            } else {
+                format!("🧠 auto-recalled {} memories", count)
+            };
+            app.push_display_message(DisplayMessage::memory(summary, display_prompt));
+            app.set_status_notice(format!("🧠 {} relevant {} injected", count, plural));
             false
         }
         ServerEvent::MemoryActivity { activity } => {
@@ -3054,6 +3046,17 @@ fn handle_server_event_inner(
             notification_type,
             message,
         } => {
+            // The daemon emits one progress notification per dispatched
+            // follow-up, not a Done/TurnStarted pair. A skipped poke, worker
+            // message or sync-wait notice is not a turn boundary.
+            if from_session == "runtime"
+                && from_name.as_deref() == Some("daemon continuation")
+                && matches!(&notification_type, crate::protocol::NotificationType::Message {
+                    scope: Some(scope), ..
+                } if scope == "runtime")
+            {
+                app.note_daemon_poke();
+            }
             let sender = from_name
                 .clone()
                 .or_else(|| crate::id::extract_session_name(&from_session).map(str::to_string))
@@ -3226,6 +3229,19 @@ fn handle_server_event_inner(
                 ));
                 return false;
             }
+            if let Some(edit) =
+                super::super::remote_notifications::FileActivityEdit::from_notification(
+                    &sender,
+                    &notification_type,
+                )
+            {
+                // Peer edits stack into one row instead of adding one each.
+                if let Some(row) = app.push_file_activity(edit) {
+                    persist_replay_display_message(app, "swarm", row.title, &row.content);
+                }
+                app.set_status_notice(presentation.status_notice);
+                return false;
+            }
             let now = std::time::Instant::now();
             let since_last = app
                 .swarm_last_message_at
@@ -3246,11 +3262,11 @@ fn handle_server_event_inner(
         }
         ServerEvent::Transcript { text, mode } => {
             apply_transcript_event(app, text, mode);
-            false
+            true
         }
         ServerEvent::VoiceActivity { activity } => {
             app.apply_external_voice_activity(activity);
-            false
+            true
         }
         ServerEvent::InputShellResult { result } => {
             app.push_display_message(DisplayMessage::system(
@@ -3305,7 +3321,42 @@ fn handle_server_event_inner(
                 return false;
             }
             if crate::tui::is_ssh_remote() {
+                finish_remote_split_launch(app);
                 app.pending_split_request = false;
+                app.pending_split_model_override = None;
+                app.pending_split_provider_key_override = None;
+                app.pending_split_label = None;
+                // The armed-prompt hotkey forks on the VM. Stage the prompt for
+                // a second SSH client, which submits it once attached.
+                if let Some(prompt) = app.pending_split_prompt.take() {
+                    App::save_startup_submission_for_session(
+                        &new_session_id,
+                        prompt.content,
+                        prompt.images,
+                    );
+                    let manual = app_mod::ssh_child_manual_command(&new_session_id);
+                    match app_mod::spawn_ssh_child_in_new_terminal(&new_session_id) {
+                        Ok(true) => {
+                            app.push_display_message(DisplayMessage::system(format!(
+                                "Prompt launched in {new_session_name} on the remote host (opened in new window)",
+                            )));
+                            app.set_status_notice(format!("Prompt → {new_session_name}"));
+                        }
+                        Ok(false) => {
+                            app.push_display_message(DisplayMessage::system(format!(
+                                "Remote session {new_session_name} created with your prompt staged.\n\nNo terminal found. Open it manually:\n  {manual}",
+                            )));
+                            app.set_status_notice("Prompt session created");
+                        }
+                        Err(error) => {
+                            app.push_display_message(DisplayMessage::error(format!(
+                                "Remote session {new_session_name} was created but failed to open a window: {error}\n\nOpen it manually:\n  {manual}",
+                            )));
+                            app.set_status_notice("Prompt window failed");
+                        }
+                    }
+                    return true;
+                }
                 app.set_status_notice(format!(
                     "Remote session created: {new_session_id}. Resume using --ssh and --resume."
                 ));
@@ -3343,7 +3394,7 @@ fn handle_server_event_inner(
                 .filter(|path| path.is_dir())
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
-            let socket = std::env::var("JCODE_SOCKET").ok();
+            let socket = jcode_env::var("JCODE_SOCKET").ok();
             match spawn_in_new_terminal(&exe, &new_session_id, &cwd, socket.as_deref()) {
                 Ok(true) => {
                     if let Some(label) = split_label.as_deref() {
@@ -3393,29 +3444,10 @@ fn handle_server_event_inner(
         }
         ServerEvent::CompactResult {
             message, success, ..
-        } => {
-            if success {
-                app.push_display_message(DisplayMessage::system(message));
-                app.set_status_notice("Compacting context");
-            } else {
-                app.push_display_message(DisplayMessage::system(message));
-                app.set_status_notice("Compaction failed");
-            }
-            false
-        }
+        } => super::server_event_handlers::handle_compact_result(app, message, success),
         ServerEvent::ResumeAllResult {
             resumed, message, ..
-        } => {
-            app.push_display_message(DisplayMessage::system(message));
-            if resumed == 0 {
-                app.set_status_notice("No sessions to resume");
-            } else if resumed == 1 {
-                app.set_status_notice("Resuming 1 session");
-            } else {
-                app.set_status_notice(format!("Resuming {} sessions", resumed));
-            }
-            false
-        }
+        } => super::server_event_handlers::handle_resume_all_result(app, resumed, message),
         ServerEvent::StdinRequest { .. } => {
             app.set_status_notice("⌨ Interactive terminal detected (command will timeout)");
             false
@@ -3426,18 +3458,6 @@ fn handle_server_event_inner(
         }
         _ => false,
     }
-}
-
-/// True when one of the recent transcript rows is already the swarm card for
-/// the same delivered message (same title and full body).
-fn recent_swarm_card_matches(app: &App, candidate: &DisplayMessage) -> bool {
-    use super::super::remote_notifications::swarm_display_full_body;
-    let body = swarm_display_full_body(&candidate.content);
-    app.display_messages().iter().rev().take(40).any(|message| {
-        message.role == "swarm"
-            && message.title == candidate.title
-            && swarm_display_full_body(&message.content) == body
-    })
 }
 
 #[path = "server_events/activity_notice.rs"]

@@ -1,11 +1,11 @@
 use super::*;
 
 #[test]
-fn schedule_description_preserves_blocker_routing_within_budget() {
+fn schedule_description_stays_one_short_sentence() {
     let tool = ScheduleTool::new();
     let description = tool.description();
     assert!(description.contains("independent future tasks"));
-    assert!(description.contains("todo external_blocker"));
+    assert!(!description.contains("blocker"));
     assert!(crate::util::estimate_tokens(description) <= 20);
     let schema = tool.parameters_schema();
     for action in ["create", "list", "cancel"] {
@@ -433,7 +433,7 @@ fn test_parse_schedule_target_rejects_removed_session_alias() {
 async fn test_schedule_tool_defaults_to_resuming_originating_session() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let tool = ScheduleTool::new();

@@ -8,6 +8,7 @@ name = "jcode_provider_env"
 path = "src/lib.rs"
 
 [dependencies]
+jcode-env = { path = "../jcode-env" }
 anyhow = "1"
 jcode-core = { path = "../jcode-core" }
 jcode-logging = { path = "../jcode-logging" }
@@ -16,3 +17,6 @@ jcode-storage = { path = "../jcode-storage" }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

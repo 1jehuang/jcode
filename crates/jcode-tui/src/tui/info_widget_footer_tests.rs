@@ -143,11 +143,11 @@ fn footer_probe(kind: WidgetKind, data: &InfoWidgetData, width: u16) -> (String,
 }
 
 #[test]
-fn public_runtime_footer_keeps_throughput_once_without_wrapping() {
+fn public_runtime_footer_omits_throughput_without_wrapping() {
     let data = InfoWidgetData {
         provider_name: Some("openai".into()),
         service_tier: Some("priority".into()),
-        connection_type: Some("websocket".into()),
+        upstream_provider: Some("fireworks".into()),
         tokens_per_second: Some(61.7),
         ..Default::default()
     };
@@ -155,12 +155,9 @@ fn public_runtime_footer_keeps_throughput_once_without_wrapping() {
         let (above, footer) = footer_probe(WidgetKind::ModelInfo, &data, width);
         assert!(!above.contains("tok/s"));
         assert!(!footer.contains("Runtime"));
-        if width >= 24 {
-            assert!(footer.contains("62 tok/s"), "{footer}");
-            assert_eq!(footer.matches("62 tok/s").count(), 1);
-        }
+        assert!(!footer.contains("tok/s"));
         if width == 44 {
-            assert!(above.contains("fast tier") && above.contains("websocket"));
+            assert!(footer.contains("fast tier") && above.contains("via fireworks"));
         }
     }
 }

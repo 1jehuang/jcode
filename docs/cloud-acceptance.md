@@ -139,7 +139,8 @@ report or successful cleanup.
 ## CI and evidence
 
 `.github/workflows/cloud-acceptance.yml` runs daily at 09:23 UTC, on manual dispatch,
-and on relevant PRs/pushes targeting `main` or `master`. Its intentionally broad
+and on relevant PRs targeting `main` or `master`, not on direct branch pushes.
+Its intentionally broad PR
 `src/**`, `crates/**`, `scripts/**` and `tests/**` filters include TUI input/remote
 handling, cloud CLI, transport, credential code and harness changes. Cargo/build
 configuration and this documentation also trigger it.

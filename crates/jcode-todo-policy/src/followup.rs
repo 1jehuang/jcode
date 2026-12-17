@@ -1,20 +1,19 @@
 //! Turn-end follow-up policy: auto-poke and the todo quality gates.
 //!
-//! This is the client-side state machine that decides, after a turn ends, what
-//! (if anything) to send next: the incomplete-todo poke, the one-shot
-//! long-session review, the ownership gate, the completion-confidence and
-//! confidence-spike checks, and the final-response
-//! handoff. It is a faithful port of the TUI's `schedule_auto_poke_followup`
-//! so every client (TUI, Desktop, SDK users) runs the same policy.
+//! This state machine decides, after a model turn ends, what (if anything)
+//! should run next: incomplete-todo pokes, the one-shot long-session review,
+//! ownership, completion-confidence and confidence-spike checks, and the final
+//! response handoff. The daemon owns it for connected sessions, so clients must
+//! not independently dispatch these follow-ups. Standalone embeddings may use
+//! the same pure policy when they own their agent runtime.
 //!
-//! It is pure: callers fetch a [`TodoSnapshot`] (the SDK's `todo_state`),
-//! call [`FollowUpPolicy::decide`], send the returned message, and apply the
-//! returned [`TodoEffects`] (the SDK's `ack_todo_follow_up`).
+//! Callers load a [`TodoSnapshot`], call [`FollowUpPolicy::decide`], run the
+//! returned message, and apply [`TodoEffects`] before deciding again.
 
 use crate::{
     ConfidenceState, GateObservation, TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE,
-    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan, build_actionable_poke_message,
-    build_todo_completion_continuation_message, build_todo_confidence_spike_continuation_message,
+    TODO_LONG_SESSION_REVIEW_MESSAGE, TodoGoal, TodoItem, TodoPlan,
+    build_actionable_poke_message_with_notes, build_todo_confidence_spike_continuation_message,
     build_todo_ownership_continuation_message, completed_groups_have_sufficient_delivery,
     completion_confidence_passes, spike_completed_todos, todo_status_is_cancelled,
     todo_status_is_completed,
@@ -25,40 +24,11 @@ use serde::{Deserialize, Serialize};
 /// than loop on a gate the model is no longer making progress on.
 pub const MAX_GATE_ATTEMPTS: u8 = 5;
 
-/// Automatic incomplete-todo follow-ups allowed for one unchanged open state.
-pub const INCOMPLETE_TODO_MAX_ATTEMPTS: u8 = 3;
-
-/// Shared retry budget for clients that handle their own turn-end loop.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IncompleteTodoBudget {
-    fingerprint: Option<Vec<TodoItem>>,
-    attempts: u8,
-}
-
-impl IncompleteTodoBudget {
-    /// Consume an incomplete follow-up attempt. Completed/empty lists clear
-    /// the cycle and return true so unrelated completion gates can proceed.
-    pub fn allow_follow_up(&mut self, todos: &[TodoItem]) -> bool {
-        let incomplete: Vec<_> = todos
-            .iter()
-            .filter(|todo| is_incomplete_todo(todo))
-            .collect();
-        if incomplete.is_empty() {
-            *self = Self::default();
-            return true;
-        }
-        // Compare the actual policy inputs instead of fallible JSON serialization.
-        let fingerprint: Vec<TodoItem> = incomplete.into_iter().cloned().collect();
-        if self.fingerprint.as_ref() != Some(&fingerprint) {
-            self.fingerprint = Some(fingerprint);
-            self.attempts = 0;
-        }
-        if self.attempts >= INCOMPLETE_TODO_MAX_ATTEMPTS {
-            return false;
-        }
-        self.attempts += 1;
-        true
-    }
+pub fn incomplete_poke_notice(count: usize) -> String {
+    format!(
+        "👉 {count} incomplete todo{}. Auto-poke continuing. /poke off to stop.",
+        if count == 1 { "" } else { "s" }
+    )
 }
 
 /// Everything the policy reads about a session's todo state at turn end.
@@ -80,6 +50,9 @@ pub struct TodoSnapshot {
     /// or terminal task IDs must not suppress actionable work.
     #[serde(default)]
     pub running_background_tasks: Vec<String>,
+    /// Assigned worker sessions confirmed to have a live turn, never the root itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub running_workers: Vec<String>,
 }
 
 /// A dependency blocks a todo only while the referenced task is running.
@@ -92,26 +65,34 @@ pub fn todo_waits_on_running_task(
     todo.waiting_on.iter().any(|task_id| is_running(task_id))
 }
 
-/// Explicit external waits remain incomplete. Their review time only restores
-/// actionability so the agent can reassess, never marks them done.
-pub fn todo_has_external_blocker_at(todo: &TodoItem, now: chrono::DateTime<chrono::Utc>) -> bool {
-    is_incomplete_todo(todo)
-        && todo
-            .external_blocker
-            .as_ref()
-            .is_some_and(|blocker| !blocker.reason.trim().is_empty() && blocker.review_at > now)
+/// The declared reason a goal is impossible to complete, if any.
+pub fn goal_cannot_complete(goal: &TodoGoal) -> Option<&str> {
+    goal.cannot_complete
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
 }
 
-pub fn todo_has_external_blocker(todo: &TodoItem) -> bool {
-    todo_has_external_blocker_at(todo, chrono::Utc::now())
+/// Items carry no block of their own. Unfinished work stops being continued
+/// only when its whole goal was declared impossible to complete.
+pub fn todo_goal_cannot_complete(todo: &TodoItem, goals: &[TodoGoal]) -> bool {
+    is_incomplete_todo(todo) && todo_cannot_complete_reason(todo, goals).is_some()
 }
 
-/// Only valid, incomplete complete blockers suppress work. Programmatically
-/// constructed snapshots may bypass the persisted type's field validation.
-pub fn todo_completely_blocked(todo: &TodoItem) -> bool {
+pub fn todo_cannot_complete_reason<'a>(todo: &TodoItem, goals: &'a [TodoGoal]) -> Option<&'a str> {
+    let group = crate::normalized_group(todo.group.as_deref());
+    goals
+        .iter()
+        .find(|goal| crate::normalized_group(goal.group.as_deref()) == group)
+        .and_then(goal_cannot_complete)
+}
+
+/// Only a valid authorization request on unfinished work pauses it.
+/// Programmatically constructed snapshots may bypass field validation.
+pub fn todo_requires_user_auth(todo: &TodoItem) -> bool {
     is_incomplete_todo(todo)
         && todo
-            .completely_blocked
+            .requires_user_auth
             .as_ref()
             .is_some_and(|required| !required.reason.trim().is_empty())
 }
@@ -175,11 +156,20 @@ impl Decision {
         }
     }
 
+    fn skipped(reason: impl std::fmt::Display) -> Self {
+        Self {
+            notice: Some(format!("Auto-poke skipped: {reason}")),
+            ..Self::default()
+        }
+    }
+
     fn with_effects(mut self, effects: TodoEffects) -> Self {
         self.effects = effects;
         self
     }
 }
+
+type CanonicalTodoWork = Vec<(String, String, Option<String>, String)>;
 
 /// Per-session follow-up state. Keep one per session and reuse it across turns.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,13 +181,30 @@ pub struct FollowUpPolicy {
     gate_attempts: u8,
     spike_challenged: bool,
     last_ownership_fingerprint: Option<String>,
-    incomplete_budget: IncompleteTodoBudget,
+    #[serde(default)]
+    last_ownership_work: Option<CanonicalTodoWork>,
     gate_digest_enabled: bool,
     gate_digest_delivered: bool,
 }
 
 pub fn is_incomplete_todo(todo: &TodoItem) -> bool {
     !todo_status_is_completed(&todo.status) && !todo_status_is_cancelled(&todo.status)
+}
+
+fn canonical_todo_work(todos: &[TodoItem]) -> CanonicalTodoWork {
+    let mut items: Vec<_> = todos
+        .iter()
+        .map(|todo| {
+            (
+                todo.id.clone(),
+                todo.content.clone(),
+                crate::normalized_group(todo.group.as_deref()),
+                todo.status.clone(),
+            )
+        })
+        .collect();
+    items.sort();
+    items
 }
 
 impl FollowUpPolicy {
@@ -268,6 +275,9 @@ impl FollowUpPolicy {
         if self.default_on && todos.iter().any(is_incomplete_todo) {
             self.armed = true;
         }
+        if !self.armed && todos.iter().any(is_incomplete_todo) {
+            return Decision::skipped("auto-poke is off. Use /poke on to enable it.");
+        }
         if !self.armed {
             return Decision::default();
         }
@@ -285,28 +295,48 @@ impl FollowUpPolicy {
             self.spike_challenged = false;
             self.gate_digest_delivered = false;
             self.last_ownership_fingerprint = None;
+            self.last_ownership_work = None;
         }
 
         let incomplete: Vec<&TodoItem> = todos.iter().filter(|t| is_incomplete_todo(t)).collect();
-        let actionable: Vec<&TodoItem> = incomplete
-            .iter()
-            .copied()
-            .filter(|todo| {
-                !todo_completely_blocked(todo)
-                    && !todo_has_external_blocker(todo)
-                    && !todo_waits_on_running_task(todo, |id| {
-                        snapshot
-                            .running_background_tasks
-                            .iter()
-                            .any(|running| running == id)
-                    })
-            })
-            .collect();
-        if !incomplete.is_empty() && actionable.is_empty() {
+        let mut actionable = Vec::new();
+        let mut blockers = Vec::new();
+        for &todo in &incomplete {
+            let reason = if let Some(auth) = todo
+                .requires_user_auth
+                .as_ref()
+                .filter(|_| todo_requires_user_auth(todo))
+            {
+                format!("needs your authorization: {}", auth.reason.trim())
+            } else if let Some(worker) = todo
+                .assigned_to
+                .as_ref()
+                .filter(|id| snapshot.running_workers.contains(id))
+            {
+                format!("worker {worker} is running")
+            } else if let Some(reason) = todo_cannot_complete_reason(todo, goals) {
+                format!("goal cannot be completed: {reason}")
+            } else if let Some(task) = todo
+                .waiting_on
+                .iter()
+                .find(|id| snapshot.running_background_tasks.contains(id))
+            {
+                format!("waiting for running task {task}")
+            } else {
+                actionable.push(todo);
+                continue;
+            };
+            blockers.push(format!("{}: {reason}", todo.content));
+        }
+        let delivery_message = if actionable.is_empty() {
+            crate::undelivered_goal_message(todos, goals)
+        } else {
+            None
+        };
+        if !incomplete.is_empty() && actionable.is_empty() && delivery_message.is_none() {
             // Waiting is not resistance or completion. A completion wake will
-            // re-enter the policy with fresh runtime facts and a fresh budget.
-            self.incomplete_budget = IncompleteTodoBudget::default();
-            return Decision::default();
+            // re-enter the policy with fresh runtime facts.
+            return Decision::skipped(blockers.join(". "));
         }
 
         if self.gate_digest_enabled && !todos.is_empty() && snapshot.long_session_review_due {
@@ -321,17 +351,20 @@ impl FollowUpPolicy {
             });
         }
 
-        if !incomplete.is_empty() {
-            return self.poke_incomplete(&actionable);
+        if !actionable.is_empty() {
+            // Balance is judged on the whole plan, not just the actionable subset.
+            let balance = crate::throughput::imbalance_nudge(&snapshot.todos);
+            let notes: Vec<String> = balance.into_iter().collect();
+            return self.poke_incomplete(&actionable, &notes);
         }
 
-        // Completing or removing the list ends the prior poke cycle.
-        self.incomplete_budget = IncompleteTodoBudget::default();
-        if todos.is_empty() {
+        if todos.is_empty() && delivery_message.is_none() {
             // Stay armed: a todo-free turn must not disable poking for later
             // turns that do leave work open.
             self.final_response_requested = false;
+            self.gate_attempts = 0;
             self.last_ownership_fingerprint = None;
+            self.last_ownership_work = None;
             self.gate_digest_delivered = false;
             return Decision::default();
         }
@@ -356,18 +389,37 @@ impl FollowUpPolicy {
             .with_effects(effects);
         }
 
-        let ownership_needs_followup =
-            self.gate_digest_enabled && !completed_groups_have_sufficient_delivery(todos, goals);
+        let ownership_needs_followup = delivery_message.is_some()
+            || (self.gate_digest_enabled
+                && !completed_groups_have_sufficient_delivery(todos, goals));
+        let ownership_work = canonical_todo_work(todos);
+        let todo_work_progressed = self
+            .last_ownership_work
+            .as_ref()
+            .is_some_and(|previous| previous != &ownership_work);
+        if ownership_needs_followup && todo_work_progressed {
+            // New todo work was completed since the last ownership poke; treat
+            // this as forward progress rather than a stall on the same gap.
+            self.last_ownership_fingerprint = None;
+            self.gate_attempts = 0;
+        }
         let gate_budget_left = self.gate_attempts < MAX_GATE_ATTEMPTS;
-        let ownership_message = build_todo_ownership_continuation_message(todos, goals);
+        let ownership_message = delivery_message
+            .unwrap_or_else(|| build_todo_ownership_continuation_message(todos, goals));
         let ownership_fingerprint = Some(ownership_message.clone());
         if ownership_needs_followup && self.last_ownership_fingerprint == ownership_fingerprint {
             // Already asked about this exact gap: keep the honest assessment
             // and stop rather than buy a turn that repeats the final answer.
-            return Decision::default().with_effects(effects);
+            return if incomplete.is_empty() {
+                Decision::default()
+            } else {
+                Decision::skipped("the delivery gap is unchanged after the previous reminder.")
+            }
+            .with_effects(effects);
         }
         if ownership_needs_followup && gate_budget_left {
             self.last_ownership_fingerprint = ownership_fingerprint;
+            self.last_ownership_work = Some(ownership_work);
             self.gate_attempts = self.gate_attempts.saturating_add(1);
             return Decision::send(
                 FollowUpKind::Ownership,
@@ -380,13 +432,16 @@ impl FollowUpPolicy {
         let summary = ConfidenceSummary::of(todos);
         let needs_spike_challenge =
             self.gate_digest_enabled && summary.spike_detected && !self.spike_challenged;
-        let needs_validation = self.gate_digest_enabled && summary.needs_validation;
+        // Goals that document why validation stopped exempt their todos:
+        // asking again cannot change an exhausted constraint.
+        let validation_targets = crate::todos_needing_validation(todos, goals);
+        let needs_validation = self.gate_digest_enabled && !validation_targets.is_empty();
         if (needs_validation || needs_spike_challenge) && gate_budget_left {
             self.gate_attempts = self.gate_attempts.saturating_add(1);
-            let decision = if summary.needs_validation {
+            let decision = if needs_validation {
                 Decision::send(
                     FollowUpKind::CompletionValidation,
-                    build_todo_completion_continuation_message(todos),
+                    crate::build_todo_validation_continuation_message(&validation_targets),
                     "🔍 Double-checking confidence for you...",
                 )
             } else {
@@ -439,19 +494,15 @@ impl FollowUpPolicy {
         Decision::default().with_effects(effects)
     }
 
-    fn poke_incomplete(&mut self, incomplete: &[&TodoItem]) -> Decision {
+    fn poke_incomplete(&mut self, incomplete: &[&TodoItem], notes: &[String]) -> Decision {
         self.final_response_requested = false;
         // Open work begins a new completion cycle.
         self.gate_digest_delivered = false;
         self.spike_challenged = false;
         self.last_ownership_fingerprint = None;
+        self.last_ownership_work = None;
         let todos: Vec<_> = incomplete.iter().map(|todo| (*todo).clone()).collect();
-        let message = build_actionable_poke_message(&todos);
-        if !self.incomplete_budget.allow_follow_up(&todos) {
-            // Stop after three automatic retries without progress. Keep the
-            // configured enablement so changed work can start a fresh budget.
-            return Decision::default();
-        }
+        let message = build_actionable_poke_message_with_notes(&todos, notes);
         // Open todos mean the model is iterating; gate exhaustion only trips
         // when the gate itself stops moving.
         self.gate_attempts = 0;
@@ -459,10 +510,7 @@ impl FollowUpPolicy {
         Decision::send(
             FollowUpKind::IncompleteTodos,
             message,
-            format!(
-                "👉 {count} incomplete todo{}. We poked it for you. /poke off to stop.",
-                if count == 1 { "" } else { "s" }
-            ),
+            incomplete_poke_notice(count),
         )
     }
 }
@@ -470,8 +518,8 @@ impl FollowUpPolicy {
 /// Completion-confidence summary over the completed todos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfidenceSummary {
-    /// Priority-weighted average of recorded completion confidence (0-100).
-    pub average: Option<u8>,
+    /// Priority-weighted average of recorded completion confidence.
+    pub average: Option<ConfidenceState>,
     pub needs_validation: bool,
     pub spike_detected: bool,
 }
@@ -494,11 +542,12 @@ impl ConfidenceSummary {
         for todo in &completed {
             if let Some(state) = todo.completion_confidence {
                 let w = priority_weight(&todo.priority);
-                sum += u32::from(state.legacy_score()) * w;
+                sum += u32::from(state.level()) * w;
                 weight += w;
             }
         }
-        let average = (weight > 0).then(|| ((sum + weight / 2) / weight) as u8);
+        let average =
+            (weight > 0).then(|| ConfidenceState::from_level(((sum + weight / 2) / weight) as u8));
         let needs_validation = !completed.is_empty()
             && completed.iter().any(|todo| {
                 todo.completion_confidence.is_none()
@@ -513,7 +562,6 @@ impl ConfidenceSummary {
 
     pub fn label(&self) -> String {
         self.average
-            .map(ConfidenceState::from_legacy_score)
             .map(|state| state.as_str().to_string())
             .unwrap_or_else(|| "unknown".to_string())
     }

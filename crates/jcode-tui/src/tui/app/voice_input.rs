@@ -20,11 +20,11 @@ const HOLD_TO_TALK: Duration = Duration::from_millis(400);
 /// Presses closer together than this are one continuous hold, not a toggle.
 const REPEAT_DEBOUNCE: Duration = Duration::from_millis(300);
 /// Meter and live transcript refresh cadence while voice input is active.
-const METER_TICK: Duration = Duration::from_millis(80);
+const METER_TICK: Duration = Duration::from_millis(50);
 const METER_BARS: usize = 10;
-/// Level history kept for the composer waveform, which is wider than the
-/// status-line meter.
-const LEVEL_HISTORY: usize = 64;
+/// Level history kept for the composer waveform (2 samples per Braille cell,
+/// up to 48 cells wide).
+const LEVEL_HISTORY: usize = 96;
 const LIVE_TAIL_CHARS: usize = 56;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +129,10 @@ impl App {
     }
 
     pub(crate) fn toggle_voice_input(&mut self) {
+        if crate::tui::jarvis::always_on() {
+            self.toggle_always_listening();
+            return;
+        }
         match self.voice_input.as_ref().map(|voice| voice.phase) {
             None => self.start_voice_input(),
             Some(VoicePhase::Recording) => self.stop_voice_input(),
@@ -139,6 +143,7 @@ impl App {
     }
 
     fn start_voice_input(&mut self) {
+        self.cancel_jarvis_speech();
         let Some(key) = voice::nari_api_key() else {
             self.push_display_message(DisplayMessage::error(
                 "Voice input needs a Nari API key. Set `NARI_API_KEY`, or add \
@@ -279,6 +284,9 @@ impl App {
         &mut self,
         activity: crate::protocol::VoiceActivity,
     ) {
+        if matches!(activity, crate::protocol::VoiceActivity::Recording { .. }) {
+            self.cancel_jarvis_speech();
+        }
         self.external_voice = match activity {
             crate::protocol::VoiceActivity::Idle => None,
             activity => Some((activity, Instant::now())),
@@ -297,10 +305,12 @@ impl App {
     /// Status-line text while voice input is active: `(recording, text)`.
     /// Empty when the composer shows it instead.
     pub(crate) fn voice_input_status_line(&self) -> Option<(bool, String)> {
-        if crate::config::config().dictation.composer_preview {
-            return None;
+        if !crate::config::config().dictation.composer_preview
+            && let Some(status) = self.voice_status_line_text()
+        {
+            return Some(status);
         }
-        self.voice_status_line_text()
+        None
     }
 
     /// Live voice state for the composer, built-in recording first, then
@@ -340,13 +350,8 @@ impl App {
         Some(match voice.phase {
             VoicePhase::Recording => {
                 let secs = voice.started.elapsed().as_secs();
-                let start = voice.levels.len().saturating_sub(METER_BARS);
-                let meter: String = voice
-                    .levels
-                    .iter()
-                    .skip(start)
-                    .map(|level| meter_bar(*level))
-                    .collect();
+                let levels: Vec<f32> = voice.levels.iter().copied().collect();
+                let meter = braille_meter(&levels, METER_BARS);
                 let heard = if live.is_empty() {
                     "listening…".to_string()
                 } else {
@@ -423,8 +428,7 @@ fn external_voice_line(
                 return None;
             }
             let secs = elapsed_ms / 1000;
-            let start = levels.len().saturating_sub(METER_BARS);
-            let meter: String = levels[start..].iter().map(|l| meter_bar(*l)).collect();
+            let meter = braille_meter(levels, METER_BARS);
             let live = live_tail(live);
             let heard = if live.is_empty() {
                 "listening…".to_string()
@@ -491,12 +495,40 @@ fn spawn_voice_waker(notify: Arc<tokio::sync::Notify>, done: Arc<AtomicBool>) {
     });
 }
 
-/// RMS level to a meter glyph. Speech RMS sits around 0.02 to 0.2, so the
-/// scale is compressed to keep normal speech visibly moving.
-fn meter_bar(level: f32) -> char {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let scaled = (level.max(0.0) * 4.0).sqrt().min(1.0);
-    BARS[(scaled * 7.0).round() as usize]
+/// Normalize an RMS level to 0..=1 relative to the visible window's peak.
+fn meter_height(level: f32, peak: f32) -> f32 {
+    const NOISE_FLOOR: f32 = 0.002;
+    const MIN_PEAK: f32 = 0.03;
+    if level <= NOISE_FLOOR {
+        return 0.0;
+    }
+    let span = (peak.max(MIN_PEAK) - NOISE_FLOOR).max(f32::EPSILON);
+    ((level - NOISE_FLOOR) / span).clamp(0.0, 1.0).powf(0.55)
+}
+
+/// Pack up to `cells * 2` recent RMS levels into 2-column Braille dot bars,
+/// newest on the right.
+fn braille_meter(levels: &[f32], cells: usize) -> String {
+    const LEFT_COL: [u32; 4] = [0x40, 0x44, 0x46, 0x47];
+    const RIGHT_COL: [u32; 4] = [0x80, 0xA0, 0xB0, 0xB8];
+    let max_samples = cells * 2;
+    let start = levels.len().saturating_sub(max_samples);
+    let visible = &levels[start..];
+    let peak = visible.iter().copied().fold(0.03f32, f32::max);
+    let mut out = String::with_capacity(visible.len().div_ceil(2) * 3);
+    let mut i = 0;
+    if visible.len() % 2 == 1 {
+        let r = RIGHT_COL[(meter_height(visible[0], peak) * 3.0).round() as usize];
+        out.push(char::from_u32(0x2800 | r).unwrap_or('⣀'));
+        i = 1;
+    }
+    while i + 1 < visible.len() {
+        let l = LEFT_COL[(meter_height(visible[i], peak) * 3.0).round() as usize];
+        let r = RIGHT_COL[(meter_height(visible[i + 1], peak) * 3.0).round() as usize];
+        out.push(char::from_u32(0x2800 | l | r).unwrap_or('⣀'));
+        i += 2;
+    }
+    out
 }
 
 fn live_tail(text: &str) -> String {
@@ -515,12 +547,12 @@ mod tests {
 
     #[test]
     fn meter_is_flat_for_silence_and_full_for_loud_speech() {
-        assert_eq!(meter_bar(0.0), '▁');
-        assert_eq!(meter_bar(-1.0), '▁');
-        assert_eq!(meter_bar(0.25), '█');
-        assert_eq!(meter_bar(1.0), '█');
-        let speech = meter_bar(0.05);
-        assert!(speech != '▁' && speech != '█', "{speech}");
+        assert_eq!(braille_meter(&[0.0, 0.0], 4), "⣀");
+        assert_eq!(braille_meter(&[-1.0, -1.0], 4), "⣀");
+        assert_eq!(braille_meter(&[0.25, 0.25], 4), "⣿");
+        assert_eq!(braille_meter(&[1.0, 1.0], 4), "⣿");
+        let speech = braille_meter(&[0.015, 0.015], 4);
+        assert!(speech != "⣀" && speech != "⣿", "{speech}");
     }
 
     #[test]
@@ -528,17 +560,19 @@ mod tests {
         use crate::protocol::VoiceActivity;
         let recording = VoiceActivity::Recording {
             elapsed_ms: 65_000,
-            levels: vec![0.0; 14].into_iter().chain([1.0]).collect(),
+            levels: vec![0.0; 19].into_iter().chain([1.0]).collect(),
             live: "hello there".into(),
         };
         let (rec, line) = external_voice_line(&recording, Duration::ZERO).unwrap();
         assert!(rec);
         assert!(line.starts_with("● 1:05 "), "{line}");
         assert_eq!(
-            line.chars().filter(|c| "▁▂▃▄▅▆▇█".contains(*c)).count(),
+            line.chars()
+                .filter(|c| ('\u{2800}'..='\u{28ff}').contains(c))
+                .count(),
             METER_BARS
         );
-        assert!(line.contains('█') && line.contains("hello there"));
+        assert!(line.contains('⣸') && line.contains("hello there"), "{line}");
         assert!(external_voice_line(&recording, Duration::from_secs(4)).is_none());
         let transcribing = VoiceActivity::Transcribing {
             live: String::new(),

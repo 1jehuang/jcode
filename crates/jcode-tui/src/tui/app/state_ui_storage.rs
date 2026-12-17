@@ -11,13 +11,32 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
         serde_json::Value::Object(map)
     };
 
-    match crate::tui::ui::tools_ui::canonical_tool_name(name) {
+    let mut compact = match crate::tui::ui::tools_ui::canonical_tool_name(name) {
+        // Unlike an optional technical summary, the source is the codemode
+        // card's body. Keep it on insertion and subsequent snapshot compaction
+        // so completed calls and restored history render the same preview.
+        "codemode" => obj(vec![(
+            "code",
+            input
+                .get("code")
+                .filter(|value| value.is_string())
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        )]),
         "bash" => obj(vec![(
             "command",
             input
                 .get("command")
                 .and_then(|v| v.as_str())
-                .map(|s| serde_json::Value::String(crate::util::truncate_str(s, 160).to_string()))
+                .map(|s| {
+                    const LIMIT: usize = 160;
+                    let command = if s.len() > LIMIT {
+                        format!("{}…", crate::util::truncate_str(s, LIMIT - '…'.len_utf8()))
+                    } else {
+                        s.to_string()
+                    };
+                    serde_json::Value::String(command)
+                })
                 .unwrap_or(serde_json::Value::Null),
         )]),
         "read" => obj(vec![
@@ -448,7 +467,9 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
                 .cloned()
                 .unwrap_or(serde_json::Value::Null),
         )]),
-    }
+    };
+    jcode_tui_tool_display::retain_null_argument_context(name, input, &mut compact);
+    compact
 }
 
 pub(crate) fn compact_display_message_tool_data(message: &mut DisplayMessage) {
@@ -502,6 +523,90 @@ pub(super) fn infer_spawned_session_startup_hints(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_diagnostics_survive_display_compaction_without_retaining_payloads() {
+        use serde_json::json;
+        let edit = json!({"file_path":"a.rs", "edits":[
+            {"old_string":"private", "replace_all":false},
+            {"new_string":"private", "replace_all":null}
+        ]});
+        let mut message = tool_message("edit", edit.clone());
+        message.content = "Error: invalid type: null, expected a boolean".into();
+        compact_display_message_tool_data(&mut message);
+        compact_display_messages_for_storage(std::slice::from_mut(&mut message));
+        let _guard = crate::tui::ui::render_state_test_lock();
+        let rows =
+            crate::tui::ui::render_tool_message(&message, 100, crate::config::DiffDisplayMode::Off);
+        assert!(rows.iter().any(|row| {
+            row.to_string()
+                .contains("Edit 2: replace_all must be true or false, not null")
+        }));
+        let batch = json!({"tool_calls":[
+            {"tool":"edit", "parameters":edit},
+            {"tool":"schedule", "action":"create", "relevant_files":null},
+            {"tool":"schedule", "relevant_files":["private"]},
+            {"tool":"edit", "replace_all":null},
+            {"tool":"edit"}
+        ]});
+        let compact = compact_tool_input_for_display("batch", &batch);
+        assert_eq!(compact_tool_input_for_display("batch", &compact), compact);
+        assert!(!compact.to_string().contains("private"));
+        let calls = &compact["tool_calls"];
+        assert_eq!(calls[0]["edits"], json!([null, {"replace_all":null}]));
+        assert_eq!(calls[1].get("relevant_files"), Some(&json!(null)));
+        assert!(calls[2].get("relevant_files").is_none());
+        assert_eq!(calls[3].get("replace_all"), Some(&json!(null)));
+        assert!(calls[4].get("replace_all").is_none());
+    }
+
+    #[test]
+    fn compacted_shell_aliases_retain_hints_but_not_unfinished_commands() {
+        let input = serde_json::json!({"tool_calls":[
+            {"name":"functions.shell_exec", "args":{"command":"rg clue"}},
+            {"tool":"Bash", "command":format!("rg {} && false", "x".repeat(200))}
+        ]});
+        let compact = compact_tool_input_for_display("functions.batch", &input);
+        assert_eq!(
+            compact_tool_input_for_display("functions.batch", &compact),
+            compact
+        );
+        let calls = &compact["tool_calls"];
+        let hint = |i: usize| {
+            jcode_tui_tool_display::failure_reason_for_call("bash", &calls[i], "Exit code: 1")
+        };
+        assert_eq!(hint(0).as_deref(), Some("no matches · exit 1"));
+        assert_eq!(hint(1).as_deref(), Some("exit 1"));
+        assert!(calls[1]["command"].as_str().unwrap().len() <= 160);
+    }
+
+    #[test]
+    fn codemode_source_survives_compaction_without_reappearing_inline() {
+        let _guard = crate::tui::ui::render_state_test_lock();
+        let code = "const value = 1\n  return value";
+        let mut message = tool_message(
+            "codemode",
+            serde_json::json!({
+                "code": code, "intent": "Inspect project", "accept_large_output": false,
+            }),
+        );
+        compact_display_message_tool_data(&mut message);
+        compact_display_messages_for_storage(std::slice::from_mut(&mut message));
+        let tool = message.tool_data.as_ref().unwrap();
+        assert_eq!(tool.input, serde_json::json!({"code": code}));
+        assert_eq!(tool.intent.as_deref(), Some("Inspect project"));
+        let lines =
+            crate::tui::ui::render_tool_message(&message, 100, crate::config::DiffDisplayMode::Off);
+        let text = lines
+            .iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("codemode"), "{text}");
+        assert!(text.contains("Inspect project"), "{text}");
+        assert!(!text.contains("const value = 1"), "{text}");
+        assert!(!text.contains("return value"), "{text}");
+    }
 
     fn tool_message(name: &str, input: serde_json::Value) -> DisplayMessage {
         DisplayMessage {

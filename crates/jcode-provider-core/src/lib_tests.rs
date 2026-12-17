@@ -4,6 +4,8 @@ use super::*;
 struct SimpleFailureProvider {
     error_event: bool,
     fail: bool,
+    resolved_model: Option<String>,
+    retry: bool,
     model_reads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -28,6 +30,26 @@ impl Provider for SimpleFailureProvider {
                 cache_creation_input_tokens: None,
             }),
         ];
+        if self.retry {
+            events.push(Ok(StreamEvent::ResolvedModel {
+                model: "discarded-model".into(),
+            }));
+            events.push(Ok(StreamEvent::RetryRollback { attempt: 1, max: 2 }));
+            events.push(Ok(StreamEvent::TextDelta("retried".into())));
+            events.push(Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(9),
+                output_tokens: None,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            }));
+        }
+        // Actual identity can arrive after usage.
+        if let Some(model) = &self.resolved_model {
+            events.push(Ok(StreamEvent::ResolvedModel {
+                model: model.clone(),
+            }));
+            events.push(Ok(StreamEvent::ResolvedModel { model: "  ".into() }));
+        }
         if self.fail {
             events.push(if self.error_event {
                 Ok(StreamEvent::Error {
@@ -83,8 +105,13 @@ async fn simple_completion_failure_preserves_partial_usage_and_source() {
     assert_eq!(failure.usage.input_tokens, Some(42));
     assert_eq!(failure.usage.output_tokens, None);
     assert_eq!(failure.usage.cache_read_input_tokens, Some(12));
-    assert_eq!(failure.provider, "upstream");
-    assert_eq!(failure.model, "test-model");
+    assert_eq!(failure.provider, "route");
+    assert_eq!(failure.model, "requested-alias");
+    assert_eq!(
+        failure.usage.requested_model.as_deref(),
+        Some("requested-alias")
+    );
+    assert_eq!(failure.usage.resolved_model, None);
     assert!(
         error
             .chain()
@@ -129,6 +156,53 @@ async fn simple_completion_success_returns_usage_once() {
     assert_eq!(text, "partial");
     assert_eq!(usage.input_tokens, Some(42));
     assert_eq!(usage.output_tokens, Some(7));
+    assert_eq!(usage.requested_model.as_deref(), Some("requested-alias"));
+    assert_eq!(usage.resolved_model, None);
+}
+
+#[tokio::test]
+async fn simple_completion_preserves_alias_and_late_actual_model_on_success_and_failure() {
+    for fail in [false, true] {
+        let provider = SimpleFailureProvider {
+            fail,
+            resolved_model: Some(" actual-snapshot ".into()),
+            ..Default::default()
+        };
+        let result = provider
+            .complete_simple_with_usage("prompt", "system")
+            .await;
+        let usage = match result {
+            Ok((_, usage)) => usage,
+            Err(error) => error
+                .downcast_ref::<SimpleCompletionError>()
+                .unwrap()
+                .usage
+                .clone(),
+        };
+        assert_eq!(usage.requested_model.as_deref(), Some("requested-alias"));
+        assert_eq!(usage.resolved_model.as_deref(), Some("actual-snapshot"));
+        assert_eq!(usage.input_tokens, Some(42));
+    }
+}
+
+#[tokio::test]
+async fn simple_completion_retry_resets_actual_model_and_usage() {
+    for resolved in [None, Some("retry-model".to_owned())] {
+        let provider = SimpleFailureProvider {
+            retry: true,
+            resolved_model: resolved.clone(),
+            ..Default::default()
+        };
+        let (text, usage) = provider
+            .complete_simple_with_usage("prompt", "system")
+            .await
+            .unwrap();
+        assert_eq!(text, "retried");
+        assert_eq!(usage.input_tokens, Some(9));
+        assert_eq!(usage.cache_read_input_tokens, None);
+        assert_eq!(usage.requested_model.as_deref(), Some("requested-alias"));
+        assert_eq!(usage.resolved_model, resolved);
+    }
 }
 
 #[test]
@@ -517,4 +591,67 @@ fn grok_build_runtime_key_is_internally_tagged_wire_safe() {
     assert_eq!(json, serde_json::json!({"kind": "grok-build"}));
     let decoded: RuntimeKey = serde_json::from_value(json).expect("GrokBuild must deserialize");
     assert_eq!(decoded, RuntimeKey::GrokBuild);
+}
+
+#[test]
+fn antigravity_acp_switch_preserves_runtime_for_shared_model_names() {
+    for method in ["acp", "cli", "https"] {
+        let route = ModelRoute {
+            model: "gemini-future".into(),
+            provider: "Antigravity".into(),
+            api_method: method.into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        let selection = RouteSelection::from_model_route(&route);
+        assert_eq!(selection.runtime_key, RuntimeKey::Antigravity);
+        assert_eq!(selection.routed_model_spec(), "antigravity:gemini-future");
+        assert_eq!(selection.api_method, method);
+    }
+    assert_ne!(
+        RuntimeKey::from_api_method(&ModelRouteApiMethod::parse("acp"), "Other Agent"),
+        RuntimeKey::Antigravity
+    );
+}
+
+/// #2543: every typed consumer of an Antigravity ACP route (catalog
+/// validation, session restore, fallback ranking) must see the Antigravity
+/// method, never `Other("acp")`, while a generic ACP agent stays generic.
+#[test]
+fn antigravity_acp_api_method_parses_as_antigravity_only_in_provider_context() {
+    for method in ["acp", "ACP", "cli", "https"] {
+        for provider in ["Antigravity", "antigravity"] {
+            assert_eq!(
+                ModelRouteApiMethod::parse_for_provider(method, provider),
+                ModelRouteApiMethod::Antigravity,
+                "{method} via {provider}"
+            );
+        }
+        let route = ModelRoute {
+            model: "gemini-4-carbon".into(),
+            provider: "Antigravity".into(),
+            api_method: method.into(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        assert_eq!(route.api_method_kind(), ModelRouteApiMethod::Antigravity);
+        assert_eq!(
+            crate::route_pool_key_for_provider(method, "Antigravity").as_deref(),
+            Some("antigravity")
+        );
+    }
+    for provider in ["Other Agent", "Gemini", ""] {
+        assert_eq!(
+            ModelRouteApiMethod::parse_for_provider("acp", provider),
+            ModelRouteApiMethod::Other("acp".into())
+        );
+    }
+    assert_eq!(
+        ModelRouteApiMethod::parse_for_provider("claude-oauth", "Antigravity"),
+        ModelRouteApiMethod::ClaudeOAuth
+    );
 }

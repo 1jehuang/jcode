@@ -122,7 +122,7 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read a file. Supports text files, image files, and PDFs."
+        "Read a file. Supports text files, image files, videos (up to 16 MiB on supported models), and PDFs."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -166,6 +166,14 @@ impl Tool for ReadTool {
                     suggestions.join(", ")
                 ));
             }
+        }
+
+        if crate::message::video::media_type(&path).is_some() {
+            let (mime, data) = crate::message::video::load(&path)?;
+            return Ok(
+                ToolOutput::new(format!("Video: {} ({mime})", params.file_path))
+                    .with_image(mime, data),
+            );
         }
 
         // Check for image files and display in terminal if supported
@@ -228,6 +236,8 @@ impl Tool for ReadTool {
             path: path.to_path_buf(),
             op: FileOp::Read,
             intent: None,
+            added: 0,
+            removed: 0,
             summary: Some(format!(
                 "read lines {}-{} of {}",
                 range.offset + 1,

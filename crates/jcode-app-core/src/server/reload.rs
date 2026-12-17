@@ -12,6 +12,37 @@ use super::SessionAgents;
 
 const RELOAD_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub(super) fn hosted_daemon() -> bool {
+    jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
+        .is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// A hint for History and Reload replies only. Admission below is authoritative:
+/// a peer can start work after this check, including before its first stream.
+pub(super) fn hosted_turn_running() -> bool {
+    hosted_daemon() && !crate::turn_cancel_registry::active_session_ids().is_empty()
+}
+
+/// A hosted stream is a relay, not the owner of the turn. Interrupting it
+/// drops the worker while the old gateway can still hold the session lease.
+/// Don't queue a writer behind an active turn: nested tool calls and Stop
+/// must still be admitted. Hold the idle reservation all the way to exec.
+async fn wait_for_hosted_idle(
+    gate: &crate::runtime_activity::ActivityGate,
+) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+    loop {
+        if let Some(idle) = gate.try_idle() {
+            return idle;
+        }
+        // A release can race the notification subscription, and the last
+        // reader can still hold its runtime lock when it notifies waiters.
+        tokio::select! {
+            () = gate.changed() => {},
+            () = tokio::time::sleep(Duration::from_secs(1)) => {},
+        }
+    }
+}
+
 fn prepare_server_exec(cmd: &mut std::process::Command, socket_path: &std::path::Path) {
     // The replacement daemon must own the published socket paths. Unlink them
     // before exec so we never inherit a stale on-disk endpoint through reload.
@@ -61,11 +92,25 @@ mod inherited_serve_flags_tests {
     #[test]
     fn keeps_provider_and_model_before_serve_only() {
         assert_eq!(
-            inherited_serve_flags(args(&["jcode", "--provider", "jcode", "serve", "--socket", "/x"])),
+            inherited_serve_flags(args(&[
+                "jcode",
+                "--provider",
+                "jcode",
+                "serve",
+                "--socket",
+                "/x"
+            ])),
             args(&["--provider", "jcode"])
         );
         assert_eq!(
-            inherited_serve_flags(args(&["jcode", "--no-update", "--model=x", "serve", "--provider", "y"])),
+            inherited_serve_flags(args(&[
+                "jcode",
+                "--no-update",
+                "--model=x",
+                "serve",
+                "--provider",
+                "y"
+            ])),
             args(&["--model=x"])
         );
         assert!(inherited_serve_flags(args(&["jcode", "serve"])).is_empty());
@@ -135,6 +180,11 @@ pub(super) async fn await_reload_signal(
                 "prefer_selfdev_binary": signal.prefer_selfdev_binary,
             }),
         );
+        let hosted_idle = if hosted_daemon() {
+            Some(wait_for_hosted_idle(crate::runtime_activity::global()).await)
+        } else {
+            None
+        };
         let reload_started = std::time::Instant::now();
         crate::server::write_reload_state(
             &signal.request_id,
@@ -143,8 +193,11 @@ pub(super) async fn await_reload_signal(
             signal.triggering_session.clone(),
         );
         super::acknowledge_reload_signal(&signal);
+        if hosted_idle.is_some() {
+            super::client_session::notify_reloading(&swarm_members).await;
+        }
 
-        if std::env::var("JCODE_TEST_SESSION")
+        if jcode_env::var("JCODE_TEST_SESSION")
             .map(|value| {
                 let trimmed = value.trim();
                 !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -161,6 +214,7 @@ pub(super) async fn await_reload_signal(
             &signal.request_id,
             &swarm_members,
             signal.triggering_session.as_deref(),
+            hosted_idle.is_none(),
         )
         .await;
         super::reload_trace::record_value(
@@ -169,15 +223,18 @@ pub(super) async fn await_reload_signal(
             serde_json::json!({}),
         );
 
-        graceful_shutdown_sessions(
-            &signal.request_id,
-            &sessions,
-            &swarm_members,
-            &shutdown_signals,
-            &swarm_event_tx,
-            signal.triggering_session.as_deref(),
-        )
-        .await;
+        if hosted_idle.is_none() {
+            graceful_shutdown_sessions(
+                &signal.request_id,
+                &sessions,
+                &swarm_members,
+                &shutdown_signals,
+                &swarm_event_tx,
+                signal.triggering_session.as_deref(),
+            )
+            .await;
+        }
+        persist_unpersisted_live_sessions(&signal.request_id, &sessions).await;
         crate::logging::info(&format!(
             "Server: graceful shutdown completed for reload request={} after {}ms state={}",
             signal.request_id,
@@ -242,7 +299,7 @@ pub(super) async fn await_reload_signal(
                 if label == "managed-cloud" {
                     cmd.args(inherited_serve_flags(std::env::args()));
                 }
-                cmd.arg("serve").arg("--socket").arg(socket.as_os_str());
+                super::lifecycle::append_reexec_serve_args(&mut cmd, &socket);
                 // Auto provider detection is dominated by credential-file probes.
                 // The replacement process is the same trusted daemon with the same
                 // environment, so carry the already-resolved, non-secret status
@@ -286,13 +343,94 @@ pub(super) async fn await_reload_signal(
     }
 }
 
+/// Swarm status can lag turn startup (or the member can be absent entirely).
+/// Union actual turn registrations with running members and the reload initiator,
+/// retaining known headless metadata even for members not marked running.
+fn reload_recovery_candidates<'a>(
+    members: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
+    active_session_ids: Vec<String>,
+    triggering_session: Option<&str>,
+) -> Vec<(String, bool)> {
+    let members: HashMap<_, _> = members
+        .into_iter()
+        .map(|(id, status, headless)| (id, (status, headless)))
+        .collect();
+    let mut candidates: HashMap<String, bool> = members
+        .iter()
+        .filter(|(_, (status, _))| *status == "running")
+        .map(|(id, (_, headless))| ((*id).to_string(), *headless))
+        .collect();
+    for id in active_session_ids
+        .into_iter()
+        .chain(triggering_session.map(str::to_string))
+    {
+        let headless = members
+            .get(id.as_str())
+            .is_some_and(|(_, headless)| *headless);
+        candidates.entry(id).or_insert(headless);
+    }
+    let mut candidates: Vec<_> = candidates.into_iter().collect();
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates
+}
+
+#[cfg(test)]
+mod recovery_candidate_tests {
+    use super::reload_recovery_candidates;
+    use crate::turn_cancel_registry::{active_session_ids, register_active_turn};
+    use jcode_agent_runtime::InterruptSignal;
+
+    #[test]
+    fn includes_registered_ready_and_absent_members_preserving_headless_metadata() {
+        let ready = "reload_candidates_ready";
+        let absent = "reload_candidates_absent";
+        let _ready_turn = register_active_turn(ready, InterruptSignal::new());
+        let _absent_turn = register_active_turn(absent, InterruptSignal::new());
+        let candidates = reload_recovery_candidates(
+            [(ready, "ready", true), ("idle", "ready", false)],
+            active_session_ids(),
+            Some(ready),
+        );
+        assert!(candidates.contains(&(ready.to_string(), true)));
+        assert!(candidates.contains(&(absent.to_string(), false)));
+        assert!(!candidates.iter().any(|(id, _)| id == "idle"));
+        assert_eq!(candidates.iter().filter(|(id, _)| id == ready).count(), 1);
+    }
+
+    #[test]
+    fn unions_running_active_and_triggering_sessions_in_sorted_unique_order() {
+        assert_eq!(
+            reload_recovery_candidates(
+                [("running", "running", true), ("trigger", "ready", true)],
+                vec![
+                    "running".to_string(),
+                    "active".to_string(),
+                    "active".to_string()
+                ],
+                Some("trigger"),
+            ),
+            vec![
+                ("active".to_string(), false),
+                ("running".to_string(), true),
+                ("trigger".to_string(), true),
+            ]
+        );
+        assert_eq!(
+            reload_recovery_candidates([], Vec::new(), Some("unknown-trigger")),
+            vec![("unknown-trigger".to_string(), false)]
+        );
+    }
+}
+
 async fn persist_reload_recovery_intents(
     reload_id: &str,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     triggering_session: Option<&str>,
+    interrupting: bool,
 ) {
-    let mut candidates: Vec<(String, bool)> = {
+    let candidates = {
         let members = swarm_members.read().await;
+        let active_session_ids = crate::turn_cancel_registry::active_session_ids();
         let snapshot = members
             .iter()
             .map(|(session_id, member)| {
@@ -311,25 +449,17 @@ async fn persist_reload_recovery_intents(
             serde_json::json!({
                 "triggering_session": triggering_session,
                 "members": snapshot,
+                "active_session_ids": active_session_ids,
             }),
         );
-        members
-            .iter()
-            .filter(|(_, member)| member.status == "running")
-            .map(|(session_id, member)| (session_id.clone(), member.is_headless))
-            .collect()
+        reload_recovery_candidates(
+            members
+                .iter()
+                .map(|(id, member)| (id.as_str(), member.status.as_str(), member.is_headless)),
+            active_session_ids,
+            triggering_session,
+        )
     };
-
-    if let Some(triggering_session) = triggering_session
-        && !candidates
-            .iter()
-            .any(|(session_id, _)| session_id == triggering_session)
-    {
-        candidates.push((triggering_session.to_string(), false));
-    }
-
-    candidates.sort_by(|a, b| a.0.cmp(&b.0));
-    candidates.dedup_by(|a, b| a.0 == b.0);
 
     for (session_id, is_headless) in candidates {
         let reload_ctx = ReloadContext::peek_for_session(&session_id).ok().flatten();
@@ -337,7 +467,10 @@ async fn persist_reload_recovery_intents(
         let Some(directive) = ReloadContext::recovery_directive_for_session(
             &session_id,
             reload_ctx.as_ref(),
-            is_headless || !is_triggering,
+            // A hosted turn drained before exec. Swarm status can still say
+            // running until its client handles Done. Preserve explicit reload
+            // context, never manufacture a continuation from that stale row.
+            interrupting && (is_headless || !is_triggering),
             None,
         ) else {
             super::reload_trace::record_value(
@@ -404,6 +537,76 @@ async fn persist_reload_recovery_intents(
             );
         }
     }
+}
+
+/// Snapshot live in-memory sessions that have no durable file in `sessions/`
+/// yet (for example newly opened empty panels in Desktop/iOS/SDK/TUI) into the
+/// transient reload-handoff store so reconnecting clients do not hit
+/// `Unknown session` after the daemon execs into its replacement binary.
+pub(super) async fn persist_unpersisted_live_sessions(
+    reload_id: &str,
+    sessions: &SessionAgents,
+) -> usize {
+    let pruned = crate::session::prune_expired_reload_handoffs();
+    let live: Vec<(String, Arc<tokio::sync::Mutex<crate::agent::Agent>>)> = {
+        let guard = sessions.read().await;
+        guard
+            .iter()
+            .map(|(id, agent)| (id.clone(), Arc::clone(agent)))
+            .collect()
+    };
+
+    let mut snapshots = Vec::new();
+    let mut skipped_busy = 0usize;
+    for (session_id, agent_arc) in live {
+        if crate::session::session_exists(&session_id) {
+            continue;
+        }
+        match tokio::time::timeout(Duration::from_millis(50), agent_arc.lock()).await {
+            Ok(agent) => {
+                if !crate::session::session_exists(&session_id) {
+                    snapshots.push(agent.session_for_split().clone());
+                }
+            }
+            Err(_) => {
+                skipped_busy += 1;
+            }
+        }
+    }
+
+    let mut saved = 0usize;
+    let mut failed = 0usize;
+    for snapshot in snapshots {
+        match crate::session::save_reload_handoff(&snapshot) {
+            Ok(()) => saved += 1,
+            Err(error) => {
+                failed += 1;
+                crate::logging::warn(&format!(
+                    "Server: failed to persist reload handoff for unpersisted live session {}: {}",
+                    snapshot.id, error
+                ));
+            }
+        }
+    }
+
+    if saved > 0 || failed > 0 || pruned > 0 || skipped_busy > 0 {
+        crate::logging::info(&format!(
+            "Server: reload live-session handoff complete request={} saved={} failed={} skipped_busy={} pruned={}",
+            reload_id, saved, failed, skipped_busy, pruned
+        ));
+        super::reload_trace::record_value(
+            reload_id,
+            "live_session_handoffs_persisted",
+            serde_json::json!({
+                "saved": saved,
+                "failed": failed,
+                "skipped_busy": skipped_busy,
+                "pruned": pruned,
+            }),
+        );
+    }
+
+    saved
 }
 
 pub(super) async fn graceful_shutdown_sessions(

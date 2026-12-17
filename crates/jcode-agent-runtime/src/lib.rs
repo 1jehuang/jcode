@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use std::sync::Arc;
 
 /// A soft interrupt message queued for injection at the next safe point.
@@ -15,9 +16,13 @@ pub struct SoftInterruptMessage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoftInterruptSource {
+    JarvisUser,
     User,
     System,
     BackgroundTask,
+    /// A swarm peer changed a file this agent edited. Typed so clients can
+    /// render it without the notice text carrying an identifying prefix.
+    FileActivity,
 }
 
 /// Thread-safe soft interrupt queue that can be accessed without holding the agent lock.

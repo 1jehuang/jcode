@@ -3,18 +3,42 @@ use super::*;
 
 use super::streaming::StreamUsageRecorder;
 
+/// Only these tools may use local execution when an SDK supplies no receipt.
+pub const JCODE_NATIVE_TOOLS: &[&str] = &["selfdev", "desktop_selfdev", "communicate"];
+
 #[path = "tool_handoff.rs"]
 mod tool_handoff;
-pub(super) use tool_handoff::execute_with_background;
 use tool_handoff::{
     auto_background_allowed, incomplete_turn_stop, reload_interrupted_tool_result,
     wait_for_tool_handoff,
 };
+pub(super) use tool_handoff::{execute_with_background, has_user_prompt};
+#[path = "stream_request_preparation.rs"]
+mod stream_request_preparation;
+
+pub(super) use turn_network_recovery_mpsc::NetworkRecoveryAction;
+#[path = "turn_network_recovery_mpsc.rs"]
+mod turn_network_recovery_mpsc;
+
 impl Agent {
+    #[cfg(test)]
     pub(super) async fn run_turn_streaming_mpsc(
         &mut self,
-        event_tx: mpsc::UnboundedSender<ServerEvent>,
+        raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
     ) -> Result<()> {
+        self.run_reserved_turn_streaming_mpsc(&self.claim_server_turn()?, raw_event_tx)
+            .await
+    }
+
+    pub(super) async fn run_reserved_turn_streaming_mpsc(
+        &mut self,
+        lease: &TurnLease,
+        raw_event_tx: mpsc::UnboundedSender<ServerEvent>,
+    ) -> Result<()> {
+        // Holds streamed text back while no attached client is focused. Every
+        // other event flushes it first, and so does dropping this on return.
+        let event_tx =
+            crate::stream_batching::BatchingSender::new(raw_event_tx, self.session.id.clone());
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.ensure_session_lease()?;
@@ -37,15 +61,18 @@ impl Agent {
         let mut empty_post_tool_continuations = 0u32;
         let mut fable_guardrail_reconsiderations = 0u32;
         let mut consecutive_malformed_tool_rounds = 0u32;
+        let mut receipts = super::streaming::ToolReceipts::default();
+        let mut network_recovery = crate::network_retry::NetworkRecoveryTracker::new();
 
-        loop {
+        'turn_loop: loop {
+            self.ensure_creation_policy_provider()?;
             // Never open a new provider request after a cancel. Several paths
             // `continue` this loop (compaction retry, incomplete/stranded
             // continuation, empty-response recovery, soft-interrupt injection),
             // and without this check an Esc that landed during a stream could
             // be followed by another full request, which looks to the user like
             // the interrupt was ignored (issue #732, regression of #428).
-            if self.is_graceful_shutdown() {
+            if lease.was_interrupted(&self.graceful_shutdown) {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
             }
@@ -62,56 +89,28 @@ impl Agent {
                     repaired
                 ));
             }
-            // Start provider transport setup before deriving and potentially
-            // compacting the request history. This is the first point where the
-            // stable request settings are available.
-            let mut tools = self.tool_definitions().await;
-            let mut split_prompt = self.build_system_prompt_split(None);
-            self.provider
-                .prewarm(&tools, &split_prompt.static_part)
-                .await;
-            let (messages, compaction_event) = self.messages_for_provider();
-            if let Some(event) = compaction_event {
-                // Reset cache tracker and tool lock on compaction since the message history changes
-                self.cache_tracker.reset();
-                self.kv_cache_monitor.reset();
-                self.locked_tools = None;
-                logging::info(&format!(
-                    "Context compacted ({}{})",
-                    event.trigger,
-                    event
-                        .pre_tokens
-                        .map(|t| format!(" {} tokens", t))
-                        .unwrap_or_default()
-                ));
-                let _ = event_tx.send(ServerEvent::Compaction {
-                    trigger: event.trigger.clone(),
-                    pre_tokens: event.pre_tokens,
-                    post_tokens: event.post_tokens,
-                    tokens_saved: event.tokens_saved,
-                    duration_ms: event.duration_ms,
-                    messages_dropped: event.messages_dropped,
-                    messages_compacted: event.messages_compacted,
-                    summary_chars: event.summary_chars,
-                    active_messages: event.active_messages,
-                });
-                // Compaction clears the tool lock, so rebuild the foreground
-                // request metadata rather than relying on the pre-compaction snapshot.
-                tools = self.tool_definitions().await;
-                split_prompt = self.build_system_prompt_split(None);
+            let (tools, split_prompt, messages) = self.prepare_stream_request(&event_tx).await;
+            if self.provider.owns_agent_loop() && messages.is_empty() {
+                break;
             }
 
+            let messages =
+                crate::message::video::request_snapshot(messages, self.provider.as_ref())?;
             let messages: std::sync::Arc<[Message]> = messages.into();
             // Non-blocking memory: uses pending result from last turn, spawns check for next turn
-            let memory_pending = self.build_memory_prompt_nonblocking_shared(
-                std::sync::Arc::clone(&messages),
-                Some(std::sync::Arc::new({
-                    let event_tx = event_tx.clone();
-                    move |event| {
-                        let _ = event_tx.send(event);
-                    }
-                })),
-            );
+            let memory_pending = if self.provider.owns_agent_loop() {
+                None
+            } else {
+                self.build_memory_prompt_nonblocking_shared(
+                    std::sync::Arc::clone(&messages),
+                    Some(std::sync::Arc::new({
+                        let event_tx = event_tx.raw().clone();
+                        move |event| {
+                            let _ = event_tx.send(event);
+                        }
+                    })),
+                )
+            };
             // Use split prompt for better caching - static content cached, dynamic not
             self.log_prompt_prefix_accounting(&split_prompt, &tools);
 
@@ -161,8 +160,7 @@ impl Agent {
             }
             // Surface background plan-limit hits once so the user sees the
             // upgrade prompt in the reply (see turn_loops for rationale).
-            if let Some(notice) = self
-                .memory_enabled
+            if let Some(notice) = (self.memory_enabled && !self.provider.owns_agent_loop())
                 .then(crate::subscription_notice::take)
                 .flatten()
             {
@@ -179,10 +177,9 @@ impl Agent {
             ));
             let api_start = Instant::now();
 
-            let stamped = crate::config::config()
-                .features
-                .message_timestamps
-                .then(|| Message::with_timestamps(&messages_with_memory));
+            let stamped = (crate::config::config().features.message_timestamps
+                && !self.provider.owns_agent_loop())
+            .then(|| Message::with_timestamps(&messages_with_memory));
             let send_messages = stamped.as_deref().unwrap_or(&messages_with_memory);
             let prompt_has_recent_tool_result = Self::messages_end_with_tool_result(send_messages);
             let provider = Arc::clone(&self.provider);
@@ -194,10 +191,34 @@ impl Agent {
             // model. Compare against this after the stream so we can emit a
             // `ModelChanged` and resync the UI/context-limit.
             let model_at_request_start = provider.model().to_string();
-            let credential_at_request_start = provider.active_resolved_credential();
-            let oauth_account_label_at_request_start = provider.serving_oauth_account_label();
-            let oauth_email_at_request_start =
-                crate::server::provider_oauth_email(provider.as_ref());
+            let serving_identity = || {
+                (
+                    provider.active_resolved_credential(),
+                    provider.serving_oauth_account_label(),
+                    crate::server::provider_oauth_email(provider.as_ref()),
+                )
+            };
+            let mut reported_identity = serving_identity();
+            let publish_identity = |model, identity| {
+                let (resolved_credential, provider_oauth_account_label, provider_oauth_email) =
+                    identity;
+                if event_tx
+                    .send(ServerEvent::ModelChanged {
+                        id: 0,
+                        model,
+                        provider_name: Some(provider.display_name()),
+                        context_window: Some(provider.context_window() as u64),
+                        error: None,
+                        resolved_credential,
+                        provider_oauth_email,
+                        provider_oauth_account_label,
+                        reasoning_effort: provider.reasoning_effort(),
+                    })
+                    .is_err()
+                {
+                    logging::debug("Client disconnected before the serving identity update");
+                }
+            };
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
             // Hash the whole system prompt, not only the static block.
@@ -231,6 +252,7 @@ impl Agent {
             let mut keepalive = stream_keepalive_ticker();
             let mut stream = {
                 provider.set_session_id(&self.session.id);
+                provider.set_soft_interrupt_queue(self.soft_interrupt_queue());
                 let mut complete_future = std::pin::pin!(provider.complete_split(
                     send_messages,
                     &tools,
@@ -241,7 +263,7 @@ impl Agent {
                 loop {
                     tokio::select! {
                         _ = keepalive.tick() => {
-                            send_stream_keepalive_mpsc(&event_tx);
+                            send_stream_keepalive_mpsc(event_tx.raw());
                         }
                         _ = self.graceful_shutdown.notified() => {
                             logging::info(
@@ -253,9 +275,17 @@ impl Agent {
                             self.sync_bound_account_route();
                             match result {
                                 Ok(stream) => break stream,
+                                Err(e) if self.provider.owns_agent_loop() => {
+                                    self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                                    return Err(e);
+                                }
+                                Err(e) if self.provider.handles_tools_internally() => {
+                                    return Err(e.context(crate::network_retry::INFERENCE_NO_REPLAY));
+                                }
                                 Err(e) => {
-                                    self.record_failed_account_route(&e.to_string());
-                                    if self.try_auto_compact_after_context_limit(&e.to_string()) {
+                                    let err_chain = crate::util::format_error_chain(&e);
+                                    if self.try_auto_compact_after_context_limit(&err_chain) {
+                                        self.record_failed_account_route(&err_chain);
                                         context_limit_retries += 1;
                                         if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
                                             logging::warn(
@@ -272,8 +302,30 @@ impl Agent {
                                             ));
                                         }
                                         let _ = event_tx.send(self.take_recovery_compaction_event());
-                                        continue;
+                                        continue 'turn_loop;
                                     }
+                                    if let Some(reason) =
+                                        crate::network_retry::classify_network_interruption(
+                                            e.as_ref(),
+                                        )
+                                    {
+                                        match self
+                                            .wait_for_network_recovery_mpsc(
+                                                &mut network_recovery,
+                                                &reason,
+                                                &err_chain,
+                                                false,
+                                                false,
+                                                &event_tx,
+                                            )
+                                            .await
+                                        {
+                                            NetworkRecoveryAction::Retry => continue 'turn_loop,
+                                            NetworkRecoveryAction::Cancelled => return Ok(()),
+                                            NetworkRecoveryAction::GiveUp => {}
+                                        }
+                                    }
+                                    self.record_failed_account_route(&err_chain);
                                     return Err(e);
                                 }
                             }
@@ -290,9 +342,6 @@ impl Agent {
             drop(memory_pending);
             drop(messages);
             drop(split_prompt);
-
-            // Successful API call - reset retry counter
-            context_limit_retries = 0;
 
             logging::info(&format!(
                 "API stream opened in {:.2}s",
@@ -329,7 +378,10 @@ impl Agent {
             let mut usage_cache_read: Option<u64> = None;
             let mut usage_cache_creation: Option<u64> = None;
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
+            let mut serving_auth = None;
             let mut saw_message_end = false;
+            let mut executed_native_tool = false;
+            let mut retry_after_network_recovery = false;
             let mut stop_reason: Option<String> = None;
             let mut sdk_tool_results: std::collections::HashMap<String, (String, bool)> =
                 std::collections::HashMap::new();
@@ -346,7 +398,6 @@ impl Agent {
             // Last time hidden (non-displayed) reasoning activity was relayed
             // to clients as a keepalive; throttles issue #451 keepalives.
             let mut hidden_activity_last = Instant::now();
-            let mut openai_reasoning_items: Vec<ContentBlock> = Vec::new();
             // Provider-executed tool items (e.g. native web search), stored
             // verbatim at their position in the response for exact replay.
             let mut provider_native_items =
@@ -363,7 +414,16 @@ impl Agent {
                 let next_event = std::pin::pin!(stream.next());
                 let event = tokio::select! {
                     _ = keepalive.tick() => {
-                        send_stream_keepalive_mpsc(&event_tx);
+                        send_stream_keepalive_mpsc(event_tx.raw());
+                        continue;
+                    }
+                    _ = async {
+                        match event_tx.deadline() {
+                            Some(at) => tokio::time::sleep_until(at).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => {
+                        event_tx.flush();
                         continue;
                     }
                     _ = self.graceful_shutdown.notified() => {
@@ -404,15 +464,57 @@ impl Agent {
                             ("saw_message_end", saw_message_end.to_string()),
                         ],
                     );
+                    let has_partial_output = !text_content.is_empty()
+                        || !tool_calls.is_empty()
+                        || !streaming_tools.is_empty()
+                        || reasoning_open
+                        || !reasoning_content.is_empty()
+                        || !provider_native_items.is_empty();
+                    if !saw_message_end
+                        && !self.provider.owns_agent_loop()
+                        && !executed_native_tool
+                        && !self.provider.handles_tools_internally()
+                        && !self.is_graceful_shutdown()
+                    {
+                        match self
+                            .wait_for_network_recovery_mpsc(
+                                &mut network_recovery,
+                                "stream ended unexpectedly without message completion",
+                                "stream EOF before message_end",
+                                true,
+                                has_partial_output,
+                                &event_tx,
+                            )
+                            .await
+                        {
+                            NetworkRecoveryAction::Retry => {
+                                retry_after_network_recovery = true;
+                                break;
+                            }
+                            NetworkRecoveryAction::Cancelled => return Ok(()),
+                            NetworkRecoveryAction::GiveUp => {}
+                        }
+                    }
                     break;
                 };
-                let event = match event {
+                let event = match self.prepare_stream_item(
+                    event,
+                    executed_native_tool || saw_message_end,
+                    &mut text_content,
+                    &mut tool_calls,
+                    &mut sdk_tool_results,
+                ) {
                     Ok(event) => event,
-                    Err(e) => {
-                        self.record_failed_account_route(&e.to_string());
+                    Err(e) if self.provider.owns_agent_loop() => {
                         usage_recorder.finish();
-                        let err_str = e.to_string();
+                        self.checkpoint_relay_error(&crate::util::format_error_chain(&e));
+                        return Err(e);
+                    }
+                    Err(e) => {
+                        usage_recorder.finish();
+                        let err_str = crate::util::format_error_chain(&e);
                         if self.try_auto_compact_after_context_limit(&err_str) {
+                            self.record_failed_account_route(&err_str);
                             log_agent_provider_stream_lifecycle(
                                 logging::LogLevel::Warn,
                                 self,
@@ -446,9 +548,47 @@ impl Agent {
                                 ));
                             }
                             retry_after_compaction = true;
+                            if !text_content.is_empty()
+                                || !tool_calls.is_empty()
+                                || !streaming_tools.is_empty()
+                                || reasoning_open
+                                || !reasoning_content.is_empty()
+                            {
+                                let _ = event_tx.send(ServerEvent::RetryRollback {
+                                    attempt: context_limit_retries + 1,
+                                    max: Self::MAX_CONTEXT_LIMIT_RETRIES + 1,
+                                });
+                            }
                             let _ = event_tx.send(self.take_recovery_compaction_event());
                             break;
                         }
+                        if let Some(reason) = super::streaming::stream_interruption(&e) {
+                            let has_partial_output = !text_content.is_empty()
+                                || !tool_calls.is_empty()
+                                || !streaming_tools.is_empty()
+                                || reasoning_open
+                                || !reasoning_content.is_empty()
+                                || !provider_native_items.is_empty();
+                            match self
+                                .wait_for_network_recovery_mpsc(
+                                    &mut network_recovery,
+                                    &reason,
+                                    &err_str,
+                                    false,
+                                    has_partial_output,
+                                    &event_tx,
+                                )
+                                .await
+                            {
+                                NetworkRecoveryAction::Retry => {
+                                    retry_after_network_recovery = true;
+                                    break;
+                                }
+                                NetworkRecoveryAction::Cancelled => return Ok(()),
+                                NetworkRecoveryAction::GiveUp => {}
+                            }
+                        }
+                        self.record_failed_account_route(&err_str);
                         log_agent_provider_stream_lifecycle(
                             logging::LogLevel::Error,
                             self,
@@ -460,6 +600,8 @@ impl Agent {
                     }
                 };
 
+                receipts.observe(&event, saw_message_end)?;
+                executed_native_tool |= crate::network_retry::stream_event_commits_work(&event);
                 let input_tool_id = match &event {
                     StreamEvent::ToolInputDeltaFor { id, .. }
                     | StreamEvent::ToolUseEndFor { id } => Some(id.clone()),
@@ -499,7 +641,7 @@ impl Agent {
                             // identical to a dead connection and the client stall
                             // guard would cancel a healthy stream (issue #451).
                             hidden_activity_last = Instant::now();
-                            send_stream_keepalive_mpsc(&event_tx);
+                            send_stream_keepalive_mpsc(event_tx.raw());
                         }
                         // Always capture reasoning text so it can be persisted as a
                         // history-only trace, regardless of provider replay support.
@@ -638,11 +780,18 @@ impl Agent {
                         }
                     }
                     StreamEvent::ToolUseStart { id, name } => {
-                        if streaming_tools.contains_key(&id)
-                            || tool_calls.iter().any(|tool: &ToolCall| tool.id == id)
+                        if streaming_tools
+                            .get(&id)
+                            .is_some_and(|(tc, _)| tc.name == name)
                         {
                             continue;
                         }
+                        anyhow::ensure!(
+                            !streaming_tools.contains_key(&id)
+                                && !tool_calls.iter().any(|tool: &ToolCall| tool.id == id),
+                            "{}: duplicate tool ID",
+                            crate::network_retry::INFERENCE_NO_REPLAY
+                        );
                         if reasoning_open {
                             reasoning_open = false;
                             let _ = event_tx.send(ServerEvent::ReasoningDone {
@@ -741,6 +890,11 @@ impl Agent {
                             },
                         });
                         sdk_tool_results.insert(tool_use_id, (content, is_error));
+                        self.checkpoint_receipts(
+                            &mut text_content,
+                            &mut tool_calls,
+                            &mut sdk_tool_results,
+                        )?;
                     }
                     StreamEvent::GeneratedImage {
                         id,
@@ -803,12 +957,12 @@ impl Agent {
                         if cache_creation_input_tokens.is_some() {
                             usage_cache_creation = cache_creation_input_tokens;
                         }
-                        // Publish observed counters immediately, not only when
-                        // the response finishes. Do not manufacture a missing
-                        // input or output count from context/session totals.
-                        if let (Some(input), Some(output)) = (usage_input, usage_output) {
+                        // Don't hold output updates until the provider reports
+                        // its prompt. Use the same wire zero as the final flush,
+                        // never a previous request's context or session totals.
+                        if let Some(output) = usage_output {
                             let _ = event_tx.send(ServerEvent::TokenUsage {
-                                input,
+                                input: usage_input.unwrap_or(0),
                                 output,
                                 cache_read_input: usage_cache_read,
                                 cache_creation_input: usage_cache_creation,
@@ -833,10 +987,23 @@ impl Agent {
                             );
                         }
                     }
+                    StreamEvent::CacheObservation(observation) => {
+                        self.kv_cache_monitor.observe_wire(observation);
+                    }
                     StreamEvent::ConnectionType { connection } => {
+                        let cache = self.kv_cache_monitor.note_connection(&connection);
                         crate::telemetry::record_connection_type(&connection);
                         self.last_connection_type = Some(connection.clone());
-                        let _ = event_tx.send(ServerEvent::ConnectionType { connection });
+                        let _ = event_tx.send(ServerEvent::ConnectionType { connection, cache });
+                    }
+                    StreamEvent::SoftInterruptRelayed {
+                        content,
+                        display_role,
+                        client_ids,
+                    } => {
+                        let event =
+                            self.record_relayed_soft_interrupt(content, display_role, client_ids);
+                        let _ = event_tx.send(event);
                     }
                     StreamEvent::ConnectionPhase { phase } => {
                         let _ = event_tx.send(ServerEvent::ConnectionPhase {
@@ -850,7 +1017,57 @@ impl Agent {
                     StreamEvent::ServiceTier { tier, requested } => {
                         let _ = event_tx.send(ServerEvent::ServiceTierReported { requested, tier });
                     }
+                    StreamEvent::ServingAccount { .. } => {
+                        // A hosted turn can span hours and many inferences. The
+                        // provider applied the receipt before yielding this item.
+                        // Do not wait for MessageEnd or change the requested pin.
+                        // A future/opaque model id cannot identify the provider.
+                        // Supply its family before the account so the router can
+                        // mark the right row even on a legacy gateway.
+                        let selected = provider.model();
+                        if jcode_provider_core::core_provider_for_model(&selected).is_none()
+                            && let Some(family) = provider.serving_provider()
+                        {
+                            let _ = event_tx.send(ServerEvent::UpstreamProvider {
+                                provider: family,
+                                auth_method: None,
+                                model: Some(
+                                    provider.serving_model().unwrap_or_else(|| selected.clone()),
+                                ),
+                            });
+                        }
+                        reported_identity = serving_identity();
+                        publish_identity(selected, reported_identity.clone());
+                    }
+                    StreamEvent::ServingRoute { ref model, .. }
+                    | StreamEvent::ResolvedModel { ref model } => {
+                        if let StreamEvent::ServingRoute { auth_method, .. } = event {
+                            serving_auth = Some(auth_method);
+                        }
+                        // Only a provider's response model can refine usage.
+                        // The accepted request is for display, never a pin.
+                        if let Some(model) = jcode_provider_core::display_response_model(model) {
+                            let _ = event_tx.send(ServerEvent::UpstreamProvider {
+                                provider: provider
+                                    .serving_provider()
+                                    .unwrap_or_else(|| provider.display_name()),
+                                model: Some(model.to_owned()),
+                                auth_method: serving_auth,
+                            });
+                        }
+                        if let StreamEvent::ResolvedModel { model } = event {
+                            usage_recorder.resolve_model(model);
+                        }
+                    }
                     StreamEvent::RetryRollback { attempt, max } => {
+                        serving_auth = None;
+                        // Preserve reported usage from the failed attempt, but
+                        // never let its model or counters bleed into the retry.
+                        usage_recorder.finish();
+                        usage_input = None;
+                        usage_output = None;
+                        usage_cache_read = None;
+                        usage_cache_creation = None;
                         // A transient transport fault hit mid-stream after partial
                         // output was already emitted; the provider is replaying the
                         // request from the top. Discard everything accumulated for
@@ -891,7 +1108,6 @@ impl Agent {
                         reasoning_content.clear();
                         reasoning_signature.clear();
                         reasoning_open = false;
-                        openai_reasoning_items.clear();
                         provider_native_items.clear();
                         provider_native_tracker.clear();
                         openai_native_compaction = None;
@@ -927,6 +1143,11 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::MessageEnd {
                             stop_reason: stop_reason.clone(),
                         });
+                        let _ = event_tx.send(ServerEvent::StatusDetail {
+                            detail: crate::protocol::turn_step_detail(
+                                "waiting for provider to close stream",
+                            ),
+                        });
                     }
                     StreamEvent::SessionId(sid) => {
                         // This is the *provider's* session id (Gemini/Claude
@@ -946,13 +1167,15 @@ impl Agent {
                         encrypted_content,
                         status,
                     } => {
-                        if store_reasoning_content {
-                            openai_reasoning_items.push(ContentBlock::OpenAIReasoning {
+                        if store_reasoning_content && !self.provider.relays_remote_agent_activity()
+                        {
+                            provider_native_items.push_openai_reasoning(
+                                text_content.len(),
                                 id,
                                 summary,
                                 encrypted_content,
                                 status,
-                            });
+                            );
                         }
                     }
                     StreamEvent::Compaction {
@@ -974,108 +1197,44 @@ impl Agent {
                         tool_name,
                         input,
                     } => {
-                        // Execute native tool and send result back to SDK bridge
-                        let ctx = ToolContext {
-                            session_id: self.session.id.clone(),
-                            message_id: self.session.id.clone(),
-                            tool_call_id: request_id.clone(),
-                            working_dir: self.working_dir().map(PathBuf::from),
-                            stdin_request_tx: self.stdin_request_tx.clone(),
-                            graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
-                            execution_mode: ToolExecutionMode::AgentTurn,
-                        };
-                        crate::telemetry::record_tool_call();
-                        let tool_result = super::turn_streaming_mpsc::execute_with_background(
-                            self.registry.clone(),
-                            tool_name.clone(),
-                            ToolCall::normalize_input_to_object(input),
-                            ctx,
-                        )
-                        .await;
-                        if tool_result.is_err() {
-                            crate::telemetry::record_tool_failure();
-                        }
-                        let native_result = match tool_result {
-                            Ok(output) => NativeToolResult::success(request_id, output.output),
-                            Err(e) => NativeToolResult::error(request_id, e.to_string()),
-                        };
-                        if let Some(sender) = self.provider.native_result_sender() {
-                            // The provider can end its stream before the tool completes.
-                            // Keep the completed tool result in history, but expose the delivery failure.
-                            if let Err(error) = sender.send(native_result).await {
-                                logging::warn(&format!(
-                                    "Could not deliver native tool result to provider: {error}"
-                                ));
-                            }
-                        }
+                        anyhow::ensure!(
+                            !streaming_tools.contains_key(&request_id)
+                                && !tool_calls.iter().any(|tc| tc.id == request_id),
+                            "{}: native call duplicates a drafted tool",
+                            crate::network_retry::INFERENCE_NO_REPLAY
+                        );
+                        self.run_native_callback(&mut receipts, request_id, tool_name, input)
+                            .await?;
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         self.last_upstream_provider = Some(provider.clone());
-                        let _ = event_tx.send(ServerEvent::UpstreamProvider { provider });
+                        let _ = event_tx.send(ServerEvent::UpstreamProvider {
+                            provider,
+                            model: None,
+                            auth_method: None,
+                        });
                     }
+                    // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {
                         message,
                         retry_after_secs,
                     } => {
-                        usage_recorder.finish();
-                        if self.try_auto_compact_after_context_limit(&message) {
-                            log_agent_provider_stream_lifecycle(
-                                logging::LogLevel::Warn,
-                                self,
-                                "stream_event_retry_after_compaction",
-                                api_start,
-                                vec![
-                                    ("mode", "mpsc".to_string()),
-                                    ("error", message.clone()),
-                                    (
-                                        "context_limit_retries",
-                                        (context_limit_retries + 1).to_string(),
-                                    ),
-                                ],
-                            );
-                            context_limit_retries += 1;
-                            if context_limit_retries > Self::MAX_CONTEXT_LIMIT_RETRIES {
-                                logging::warn(
-                                    "Context-limit compaction retry limit reached; giving up",
-                                );
-                                let _ = event_tx.send(ServerEvent::TurnStopped {
-                                    reason: crate::protocol::TurnStopReason::LimitReached,
-                                    message: format!(
-                                        "Context limit exceeded after {} compaction retries",
-                                        Self::MAX_CONTEXT_LIMIT_RETRIES
-                                    ),
-                                    provider_stop_reason: None,
-                                });
-                                return Err(anyhow::anyhow!(
-                                    "Context limit exceeded after {} compaction retries",
-                                    Self::MAX_CONTEXT_LIMIT_RETRIES
-                                ));
-                            }
-                            retry_after_compaction = true;
-                            let _ = event_tx.send(self.take_recovery_compaction_event());
-                            break;
-                        }
-                        log_agent_provider_stream_lifecycle(
-                            logging::LogLevel::Error,
-                            self,
-                            "stream_event_error",
-                            api_start,
-                            vec![
-                                ("mode", "mpsc".to_string()),
-                                ("error", message.clone()),
-                                (
-                                    "retry_after_secs",
-                                    retry_after_secs
-                                        .map(|seconds| seconds.to_string())
-                                        .unwrap_or_else(|| "none".to_string()),
-                                ),
-                            ],
-                        );
                         return Err(StreamError::new(message, retry_after_secs).into());
                     }
                 }
             }
 
+            if saw_message_end {
+                let _ = event_tx.send(ServerEvent::StatusDetail {
+                    detail: crate::protocol::turn_step_detail(if tool_calls.is_empty() {
+                        "saving response"
+                    } else {
+                        "saving response, preparing tools"
+                    }),
+                });
+            }
+            // The stream is over, so no timer will flush what is still held.
+            event_tx.flush();
             usage_recorder.finish();
             if retry_after_compaction {
                 log_agent_provider_stream_lifecycle(
@@ -1085,8 +1244,33 @@ impl Agent {
                     api_start,
                     vec![("mode", "mpsc".to_string())],
                 );
-                continue;
+                continue 'turn_loop;
             }
+            if retry_after_network_recovery {
+                log_agent_provider_stream_lifecycle(
+                    logging::LogLevel::Info,
+                    self,
+                    "retry_after_network_recovery",
+                    api_start,
+                    vec![("mode", "mpsc".to_string())],
+                );
+                continue 'turn_loop;
+            }
+            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            if self.is_graceful_shutdown() {
+                break 'turn_loop;
+            }
+            receipts.finish_attempt(
+                self.provider.as_ref(),
+                &mut tool_calls,
+                saw_message_end,
+                !streaming_tools.is_empty() || !sdk_tool_results.is_empty(),
+                stop_reason.as_deref(),
+            )?;
+            // Opening a stream is not success: the provider can reject the
+            // context in a later SSE error or terminate the body early.
+            context_limit_retries = 0;
+            network_recovery.record_success();
 
             let api_elapsed = api_start.elapsed();
             logging::info(&format!(
@@ -1155,13 +1339,16 @@ impl Agent {
                 || usage_cache_read.is_some()
                 || usage_cache_creation.is_some()
             {
-                let _ = event_tx.send(ServerEvent::TokenUsage {
-                    input: usage_input.unwrap_or(0),
-                    output: usage_output.unwrap_or(0),
-                    cache_read_input: usage_cache_read,
-                    cache_creation_input: usage_cache_creation,
-                    effective_budget: Some(self.effective_context_budget().await),
-                });
+                // All snapshots with output were already published live.
+                if usage_output.is_none() {
+                    let _ = event_tx.send(ServerEvent::TokenUsage {
+                        input: usage_input.unwrap_or(0),
+                        output: 0,
+                        cache_read_input: usage_cache_read,
+                        cache_creation_input: usage_cache_creation,
+                        effective_budget: Some(self.effective_context_budget().await),
+                    });
+                }
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
                 // evidence from the completed stream, not the later event or
@@ -1210,26 +1397,9 @@ impl Agent {
             }
             // Refresh authoritative credential identity after every upstream
             // request, including auto credential resolution and OAuth failover.
-            let oauth_email_after_stream =
-                crate::server::provider_oauth_email(self.provider.as_ref());
-            let credential_after_stream = self.provider.active_resolved_credential();
-            let oauth_account_label_after_stream = self.provider.serving_oauth_account_label();
-            if model_after_stream != model_at_request_start
-                || credential_after_stream != credential_at_request_start
-                || oauth_email_after_stream != oauth_email_at_request_start
-                || oauth_account_label_after_stream != oauth_account_label_at_request_start
-            {
-                let _ = event_tx.send(ServerEvent::ModelChanged {
-                    id: 0,
-                    model: model_after_stream,
-                    provider_name: Some(self.provider.display_name()),
-                    context_window: Some(self.provider.context_window() as u64),
-                    error: None,
-                    resolved_credential: credential_after_stream,
-                    provider_oauth_email: oauth_email_after_stream,
-                    provider_oauth_account_label: oauth_account_label_after_stream,
-                    reasoning_effort: self.provider.reasoning_effort(),
-                });
+            let final_identity = serving_identity();
+            if model_after_stream != model_at_request_start || final_identity != reported_identity {
+                publish_identity(model_after_stream, final_identity);
             }
 
             // Add assistant message to history
@@ -1242,15 +1412,14 @@ impl Agent {
                     cache_control: None,
                 });
             }
-            crate::message::push_reasoning_blocks(
-                &mut content_blocks,
-                &provider_name,
-                &reasoning_content,
-                Some(&reasoning_signature),
-                store_reasoning_content,
-            );
-            if store_reasoning_content {
-                content_blocks.extend(openai_reasoning_items.iter().cloned());
+            if !self.provider.relays_remote_agent_activity() {
+                crate::message::push_reasoning_blocks(
+                    &mut content_blocks,
+                    &provider_name,
+                    &reasoning_content,
+                    Some(&reasoning_signature),
+                    store_reasoning_content,
+                );
             }
             for tc in &tool_calls {
                 content_blocks.push(tc.to_tool_use_block());
@@ -1268,6 +1437,7 @@ impl Agent {
                     output_tokens: self.last_usage.output_tokens,
                     cache_read_input_tokens: self.last_usage.cache_read_input_tokens,
                     cache_creation_input_tokens: self.last_usage.cache_creation_input_tokens,
+                    request_elapsed_ms: Some(api_elapsed.as_millis() as u64),
                 });
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
@@ -1311,13 +1481,22 @@ impl Agent {
                 });
             }
 
-            // If stop_reason indicates truncation (e.g. max_tokens), discard tool calls
-            // with null/empty inputs since they were likely truncated mid-generation.
-            self.filter_truncated_tool_calls(
-                stop_reason.as_deref(),
-                &mut tool_calls,
-                assistant_message_id.as_ref(),
-            );
+            // The official agent already completed its own task/tool loop. Never
+            // synthesize inference continuations or execute its tools in Jcode.
+            if self.provider.owns_agent_loop() {
+                break;
+            }
+
+            if self.provider.handles_tools_internally() && tool_calls.is_empty() {
+                let injected = self.inject_soft_interrupts();
+                if injected.is_empty() {
+                    break;
+                }
+                for event in Self::build_soft_interrupt_events(injected, "D", None) {
+                    let _ = event_tx.send(event);
+                }
+                continue;
+            }
 
             if tool_calls.is_empty() && !generated_image_contexts.is_empty() {
                 for blocks in generated_image_contexts.drain(..) {
@@ -1349,7 +1528,7 @@ impl Agent {
                 // non-streaming loop's recovery behavior (issue #672).
                 if saw_message_end
                     && !self.is_graceful_shutdown()
-                    && self.maybe_continue_empty_post_tool_response(
+                    && self.maybe_retry_streaming_empty_post_tool_response(
                         text_content.trim().is_empty(),
                         prompt_has_recent_tool_result,
                         stop_reason.as_deref(),
@@ -1433,30 +1612,20 @@ impl Agent {
                 tool_calls.len()
             ));
 
-            if self.provider.handles_tools_internally() {
-                tool_calls.retain(|tc| JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
-                if tool_calls.is_empty() {
-                    // === INJECTION POINT D: After provider-handled tools, before next API call ===
-                    let injected = self.inject_soft_interrupts();
-                    if !injected.is_empty() {
-                        for event in Self::build_soft_interrupt_events(injected, "D", None) {
-                            let _ = event_tx.send(event);
-                        }
-                        // Don't break - continue loop to process injected message
-                        continue;
-                    }
-                    break;
-                }
-            }
-
             // Execute tools and add results
             let tool_count = tool_calls.len();
             let mut malformed_calls: Vec<MalformedToolCallInfo> = Vec::new();
             let mut executed_valid_call = false;
             let mut tool_results_dirty = false;
             for tool_index in 0..tool_count {
-                // === INJECTION POINT C (before): Check for urgent abort before each tool (except first) ===
-                if tool_index > 0 && self.has_urgent_interrupt() {
+                if self.is_graceful_shutdown() {
+                    self.checkpoint_stopped_tools()?;
+                    break 'turn_loop;
+                }
+                // Point C: never start dependent calls concurrently with a handed-off tool.
+                if tool_index > 0
+                    && (self.has_urgent_interrupt() || has_user_prompt(&self.soft_interrupt_queue))
+                {
                     crate::telemetry::record_user_cancelled();
                     // Add tool_results for all remaining skipped tools to maintain valid history
                     for skipped_tc in &tool_calls[tool_index..] {
@@ -1528,29 +1697,6 @@ impl Agent {
                 executed_valid_call = true;
                 self.validate_tool_allowed(&tc.name)?;
 
-                let is_native_tool = JCODE_NATIVE_TOOLS.contains(&tc.name.as_str());
-
-                if let Some((sdk_content, sdk_is_error)) = sdk_tool_results.remove(&tc.id) {
-                    // For native tools, ignore SDK errors and execute locally
-                    if !(is_native_tool && sdk_is_error) {
-                        let sdk_content = cap_sdk_tool_content_for_history(&tc.name, sdk_content);
-                        self.add_message(
-                            Role::User,
-                            vec![ContentBlock::ToolResult {
-                                tool_use_id: tc.id.clone(),
-                                content: sdk_content,
-                                is_error: if sdk_is_error { Some(true) } else { None },
-                            }],
-                        );
-                        tool_results_dirty = true;
-
-                        // NOTE: No injection here - wait for Point D after all tools
-
-                        continue;
-                    }
-                    // Fall through to local execution for native tools with SDK errors
-                }
-
                 let ctx = ToolContext {
                     session_id: self.session.id.clone(),
                     message_id: message_id.clone(),
@@ -1576,43 +1722,52 @@ impl Agent {
                 }
                 let tool_start = Instant::now();
 
-                // Spawn independently so automatic and Alt+B handoffs keep it running.
+                let foreground = tool_handoff::requires_receipt(self.session_id(), &tc.name);
+                // Spawn independently so eligible Alt+B handoffs keep running.
                 let registry_clone = self.registry.clone();
                 let tool_name_for_spawn = tc.name.clone();
                 let tool_input_for_spawn = tc.input.clone();
-                let tool_handle =
-                    crate::runtime_activity::spawn_session(&self.session.id, async move {
+                let tool_handle = crate::runtime_activity::spawn_session(
+                    &self.session.id,
+                    crate::tool::inline_html::for_call(&self.session.id, &tc.name, async move {
                         registry_clone
                             .execute(&tool_name_for_spawn, tool_input_for_spawn, ctx)
                             .await
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("Session transfer in progress; tool not accepted")
-                    })?;
+                    }),
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Session transfer in progress; tool not accepted")
+                })?;
 
                 // Reset background signal before waiting
                 self.background_tool_signal.reset();
 
-                // All tools share the same default foreground budget, including
-                // tools without their own background execution support.
+                // A caller-side handoff cannot acknowledge a pending external effect.
                 let bg_signal = self.background_tool_signal.clone();
                 let shutdown_signal = self.graceful_shutdown.clone();
                 let foreground_budget = tool_handoff::foreground_budget();
+                let allow_background = !foreground && auto_background_allowed(&tc.name, &tc.input);
+                let waiting = !foreground && tool_handoff::is_bg_wait(&tc.name, &tc.input);
                 let allow_reload_handoff = tc.name == "bash";
                 let tool_result;
                 let mut automatic_background = false;
-                let mut tool_handle = tool_handle;
-                let running_tool_guard =
-                    crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name);
+                let mut prompt_background = false;
+                let mut tool_handle = tokio_util::task::AbortOnDropHandle::new(tool_handle);
+                let running_tool_guard = (!foreground).then(|| {
+                    crate::running_tool_registry::register(self.session_id(), &tc.id, &tc.name)
+                });
                 tokio::select! {
                     biased;
                     res = &mut tool_handle => {
-                        tool_result = Some(match res {
-                            Ok(r) => r,
-                            Err(e) => Err(anyhow::anyhow!("Tool task panicked: {}", e)),
-                        });
+                        tool_result = Some(tool_handoff::joined_tool(res));
                     }
-                    automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, auto_background_allowed(&tc.name, &tc.input), foreground_budget) => {
+                    _ = shutdown_signal.notified(), if foreground => {
+                        tool_handle.abort();
+                        tool_result = Some(Err(crate::tool::remote_exec::UnknownToolOutcome::new(
+                            "Tool wait interrupted before its receipt arrived."
+                        ).into()));
+                    }
+                    automatic = wait_for_tool_handoff(&bg_signal, &shutdown_signal, allow_background, foreground_budget), if !foreground => {
                         automatic_background = automatic;
                         if self.is_graceful_shutdown() && allow_reload_handoff {
                             tool_result = match tokio::time::timeout(
@@ -1621,14 +1776,19 @@ impl Agent {
                             )
                             .await
                             {
-                                Ok(res) => Some(match res {
-                                    Ok(r) => r,
-                                    Err(e) => Err(anyhow::anyhow!("Tool task panicked: {}", e)),
-                                }),
+                                Ok(res) => Some(tool_handoff::joined_tool(res)),
                                 Err(_) => None,
                             };
                         } else {
                             tool_result = None;
+                        }
+                    }
+                    _ = tool_handoff::user_prompt(self.session_id(), &self.soft_interrupt_queue), if allow_background || waiting => {
+                        if allow_background {
+                            prompt_background = true;
+                            tool_result = None;
+                        } else {
+                            tool_result = Some(Ok(tool_handoff::stop_wait(&tool_handle)));
                         }
                     }
                 };
@@ -1685,24 +1845,24 @@ impl Agent {
                             );
                             tool_results_dirty = true;
                         }
-                        Err(e) => {
-                            let error_msg = format!("Error: {}", e);
+                        Err(mut e) => {
+                            let (error_msg, blocks) = tool_error_result(&tc.id, &mut e);
                             let _ = event_tx.send(ServerEvent::ToolDone {
                                 id: tc.id.clone(),
                                 name: tc.name.clone(),
-                                output: error_msg.clone(),
-                                error: Some(error_msg.clone()),
+                                output: error_msg,
+                                error: Some(format!("Error: {e}")),
                             });
 
                             self.add_message_with_duration(
                                 Role::User,
-                                vec![ContentBlock::ToolResult {
-                                    tool_use_id: tc.id.clone(),
-                                    content: error_msg,
-                                    is_error: Some(true),
-                                }],
+                                blocks,
                                 Some(tool_elapsed.as_millis() as u64),
                             );
+                            if e.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                                self.checkpoint_stopped_tools()?;
+                                return Err(e);
+                            }
                             tool_results_dirty = true;
                         }
                     }
@@ -1757,7 +1917,7 @@ impl Agent {
                     self.session.save()?;
                     return Ok(());
                 } else {
-                    // Foreground budget expired or user pressed Alt+B.
+                    // Budget expired, Alt+B, or an ASAP prompt arrived.
                     logging::info(&format!(
                         "Tool '{}' moved to background after {:.1}s",
                         tc.name,
@@ -1771,11 +1931,13 @@ impl Agent {
                             &self.session.id,
                             true,
                             false,
-                            tool_handle,
+                            tool_handle.detach(),
                         )
                         .await;
 
-                    let reason = if automatic_background {
+                    let reason = if prompt_background {
+                        tool_handoff::PROMPT_REASON.to_string()
+                    } else if automatic_background {
                         tool_handoff::automatic_handoff_reason(foreground_budget)
                     } else {
                         "by the user".to_string()
@@ -1808,10 +1970,6 @@ impl Agent {
 
                     self.background_tool_signal.reset();
                 }
-
-                // NOTE: We do NOT inject between tools (non-urgent) because that would
-                // place user text between tool_results, which may violate API constraints.
-                // All non-urgent injection happens at Point D after all tools are done.
             }
 
             if tool_results_dirty {
@@ -1841,11 +1999,18 @@ impl Agent {
             // This is the safest point for non-urgent injection since all tool_results
             // have been added and the conversation is in a valid state.
             if let PostToolInterruptOutcome::SoftInterrupt { injected, point } =
-                self.take_post_tool_soft_interrupt()
+                self.take_post_tool_soft_interrupt(&lease.swarm_nudge, &tools)
             {
                 for event in Self::build_soft_interrupt_events(injected, point, None) {
                     let _ = event_tx.send(event);
                 }
+            }
+            // No provider stream or foreground tool is live at point D. The
+            // gateway will send a receipt instead of committing a partial answer.
+            if !self.is_graceful_shutdown()
+                && crate::serverless_runtime::yield_after_tools(self).await
+            {
+                break;
             }
         }
 
@@ -1856,3 +2021,43 @@ impl Agent {
 #[cfg(test)]
 #[path = "turn_streaming_mpsc_tests.rs"]
 mod tests;
+
+/// Split off the remote tool round that has finished: the assistant text and
+/// tool_use blocks whose results arrived, plus the matching tool_result
+/// message. Tools still running stay in `tool_calls`.
+pub fn take_relayed_round(
+    text: &mut String,
+    tool_calls: &mut Vec<ToolCall>,
+    results: &mut std::collections::HashMap<String, (String, bool)>,
+) -> Option<(Vec<ContentBlock>, Vec<ContentBlock>)> {
+    if results.is_empty() || !tool_calls.iter().any(|tc| results.contains_key(&tc.id)) {
+        return None;
+    }
+    let (done, pending): (Vec<ToolCall>, Vec<ToolCall>) = std::mem::take(tool_calls)
+        .into_iter()
+        .partition(|tc| results.contains_key(&tc.id));
+    *tool_calls = pending;
+    let mut assistant = Vec::new();
+    if !text.trim().is_empty() {
+        assistant.push(ContentBlock::Text {
+            text: std::mem::take(text),
+            cache_control: None,
+        });
+    }
+    text.clear();
+    let mut user = Vec::new();
+    for tc in &done {
+        assistant.push(tc.to_tool_use_block());
+        let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
+        user.push(ContentBlock::ToolResult {
+            tool_use_id: tc.id.clone(),
+            content: cap_sdk_tool_content_for_history(&tc.name, content),
+            is_error: is_error.then_some(true),
+        });
+    }
+    Some((assistant, user))
+}
+
+#[cfg(test)]
+#[path = "relayed_round_tests.rs"]
+mod relayed_round_tests;

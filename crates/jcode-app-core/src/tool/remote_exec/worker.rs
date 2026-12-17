@@ -1,0 +1,853 @@
+//! Worker side of the remote execution seam: serve tool calls, hooks and env
+//! probes inside the execution environment.
+
+use super::*;
+use tokio_util::sync::CancellationToken;
+
+/// Retirement is only for a turn rotation within one unchanged binding. The
+/// owner still cancels the whole connection by dropping its task on revocation.
+#[derive(Default)]
+pub(crate) struct WorkerLifecycle {
+    pub(crate) ready: Option<oneshot::Sender<()>>,
+    pub(crate) retire: CancellationToken,
+}
+
+/// Serve tool calls from `reader`, answering on `writer`, until EOF.
+///
+/// This unbound command transport cannot handle inference or video requests.
+pub async fn run_worker<R, W>(reader: R, writer: W) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_worker_inner(reader, writer, true).await
+}
+
+pub(super) async fn run_worker_inner<R, W>(
+    reader: R,
+    writer: W,
+    set_global_worker_mode: bool,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_worker_bound(
+        reader,
+        writer,
+        set_global_worker_mode,
+        None,
+        WorkerLifecycle::default(),
+    )
+    .await
+}
+
+/// Run a routed call so Alt+B/Ctrl+B can hand it off to the background.
+///
+/// For hosted (serverless) sessions the agent loop lives in the gateway, so
+/// the local agent never registers the call it is "awaiting". Without this,
+/// the server answered every background request with "No running tool to
+/// move to background" while e.g. a long `bg wait` blocked the turn.
+async fn execute_backgroundable(
+    registry: &Registry,
+    name: String,
+    input: serde_json::Value,
+    ctx: ToolContext,
+) -> Result<ToolOutput> {
+    let session_id = ctx.session_id.clone();
+    let Some(signal) = crate::server::background_tool_signal_for_session(&session_id) else {
+        return registry.execute_local(&name, input, ctx).await;
+    };
+    let display_name = input
+        .get("intent")
+        .and_then(|v| v.as_str())
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|s| !s.is_empty())
+        .map(|s| crate::util::truncate_str(&s, 28).to_string());
+    let call_id = ctx.tool_call_id.clone();
+    let registry = registry.clone();
+    let tool_name = name.clone();
+    let work = tokio::spawn(async move { registry.execute_local(&tool_name, input, ctx).await });
+    // Aborting the outer call (gateway Cancel, disconnect) must still stop
+    // foreground work. Disarmed once the work is adopted by the background.
+    struct AbortGuard(Option<tokio::task::AbortHandle>);
+    impl Drop for AbortGuard {
+        fn drop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+            }
+        }
+    }
+    let mut guard = AbortGuard(Some(work.abort_handle()));
+    let mut work = work;
+    signal.reset();
+    let running = crate::running_tool_registry::register(&session_id, &call_id, &name);
+    let result = tokio::select! {
+        biased;
+        res = &mut work => res.map_err(|e| anyhow::anyhow!("Tool task panicked: {e}"))?,
+        _ = signal.notified() => {
+            drop(running);
+            guard.0 = None;
+            signal.reset();
+            let info = crate::background::global()
+                .adopt_with_options(&name, display_name, &session_id, true, false, work)
+                .await;
+            return Ok(ToolOutput::new(format!(
+                "Tool '{}' was moved to background by user request (task_id: {}).\n\n{}",
+                name,
+                info.task_id,
+                crate::tool::BACKGROUND_WAIT_GUIDANCE
+            )));
+        }
+    };
+    drop(running);
+    guard.0 = None;
+    result
+}
+
+pub(super) async fn run_worker_bound<R, W>(
+    reader: R,
+    writer: W,
+    set_global_worker_mode: bool,
+    binding: Option<(String, Option<PathBuf>)>,
+    lifecycle: WorkerLifecycle,
+) -> Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    if set_global_worker_mode {
+        WORKER_MODE.store(true, Ordering::Relaxed);
+    }
+    let registry = Registry::new(Arc::new(NoModel)).await;
+    let (results, outgoing) = mpsc::unbounded_channel::<Frame>();
+    let mut write_task = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
+        transport::write_frames(writer, outgoing),
+    ));
+    let mut tasks = tokio::task::JoinSet::<u64>::new();
+    let mut seen = std::collections::HashSet::new();
+    let callbacks = worker_callbacks::ReturnPaths::default();
+    if let Some(ready) = lifecycle.ready {
+        ready
+            .send(())
+            .map_err(|()| anyhow::anyhow!("worker startup cancelled"))?;
+    }
+    let mut running: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
+    let mut reader = BufReader::new(reader);
+    let mut draining = false;
+    let mut deadline = std::pin::pin!(tokio::time::sleep(TOOL_REPLY_TIMEOUT));
+    loop {
+        // Pin across task completions. Recreating a partially read frame here
+        // could discard its prefix or accidentally accept a different request.
+        let mut next = std::pin::pin!(transport::read_frame(&mut reader));
+        let frame = loop {
+            if draining && tasks.is_empty() {
+                // Joining a request only means its reply was queued. Close the
+                // last sender and let write_frames flush through the old socket.
+                drop(results);
+                return tokio::time::timeout_at(deadline.deadline(), write_task)
+                    .await
+                    .context("execution worker drain timed out")?
+                    .context("execution worker writer task failed")?;
+            }
+            tokio::select! {
+                biased;
+                _ = lifecycle.retire.cancelled(), if !draining => {
+                    draining = true;
+                    deadline.as_mut().reset(tokio::time::Instant::now() + TOOL_REPLY_TIMEOUT);
+                }
+                _ = &mut deadline, if draining => anyhow::bail!("execution worker drain timed out"),
+                result = &mut write_task => {
+                    result.context("execution worker writer task failed")??;
+                    anyhow::bail!("execution worker writer disconnected");
+                }
+                Some(result) = tasks.join_next(), if !tasks.is_empty() => match result {
+                    Ok(id) => { running.remove(&id); }
+                    Err(err) if err.is_cancelled() => {}
+                    Err(err) => return Err(err).context("execution worker request task failed"),
+                },
+                frame = &mut next => break frame?,
+            }
+        };
+        let Some(frame) = frame else { break };
+        if let Some(id) = frame.request_id() {
+            // Check at admission too: retirement can race a ready frame. Only
+            // cancels and inference receipts for existing RPCs may still pass.
+            if lifecycle.retire.is_cancelled() {
+                continue;
+            }
+            // IDs may arrive out of order under parallel dispatch. Retain the
+            // ledger after completion and cancellation, not just while running.
+            anyhow::ensure!(
+                id != 0 && seen.len() < 1_000_000 && seen.insert(id),
+                "duplicate or invalid worker request ID"
+            );
+        }
+        match frame {
+            Frame::Call {
+                id,
+                name,
+                input,
+                session_id,
+                message_id,
+                tool_call_id,
+                working_dir,
+            } => {
+                let session_bound = working_dir.is_none()
+                    && binding
+                        .as_ref()
+                        .is_some_and(|(bound, _)| bound == &session_id);
+                let (session_id, working_dir) =
+                    binding.clone().unwrap_or((session_id, working_dir));
+                let results = results.clone();
+                let registry = registry.clone();
+                let task = tasks.spawn(async move {
+                    let outcome = if name == video::METHOD {
+                        video::sample_on_worker(session_bound, input).await
+                    } else if name == speech::METHOD && session_bound {
+                        crate::tool::sdk::execute_jarvis_speech(&session_id, input).await
+                    } else if ROUTED.contains(&name.as_str()) {
+                        let ctx = ToolContext {
+                            session_id,
+                            message_id,
+                            tool_call_id,
+                            working_dir,
+                            stdin_request_tx: None,
+                            graceful_shutdown_signal: None,
+                            execution_mode: ToolExecutionMode::AgentTurn,
+                        };
+                        execute_backgroundable(&registry, name.clone(), input, ctx).await
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "tool `{name}` does not run in the execution environment"
+                        ))
+                    };
+                    let frame = match outcome {
+                        Ok(output) => Frame::Result {
+                            id,
+                            output: output.output,
+                            title: output.title,
+                            metadata: output.metadata,
+                            images: output
+                                .images
+                                .into_iter()
+                                .map(|image| WireImage {
+                                    media_type: image.media_type,
+                                    data: image.data,
+                                    label: image.label,
+                                })
+                                .collect(),
+                            error: None,
+                        },
+                        Err(error) => Frame::Result {
+                            id,
+                            output: String::new(),
+                            title: None,
+                            metadata: None,
+                            images: Vec::new(),
+                            error: Some(format!("{error:#}")),
+                        },
+                    };
+                    if results.send(frame).is_err() {
+                        crate::logging::debug(&format!(
+                            "Execution worker output closed for call {id}"
+                        ));
+                    }
+                    id
+                });
+                running.insert(id, task);
+            }
+            Frame::Infer {
+                id,
+                binding: capability,
+                messages,
+                tools,
+                system,
+                callback_v1,
+            } => {
+                let callbacks = callbacks.clone();
+                let results = results.clone();
+                let session = binding.as_ref().map(|(session, _)| session.clone());
+                let task = tasks.spawn(async move {
+                    let result = async {
+                        anyhow::ensure!(
+                            session.is_some() && !capability.trim().is_empty(),
+                            "inference requires a bound reverse worker"
+                        );
+                        let (provider, observe) =
+                            crate::serverless_client::bound_inference_provider(
+                                &capability,
+                                session.as_deref().context("missing worker session")?,
+                                callback_v1.is_some_and(|mode| mode.coordinator),
+                            )?;
+                        if let Some(mode) = callback_v1 {
+                            anyhow::ensure!(
+                                mode.owns_loop == provider.owns_agent_loop()
+                                    && mode.handles_tools == provider.handles_tools_internally(),
+                                "worker provider ownership changed before inference"
+                            );
+                        } else {
+                            anyhow::ensure!(
+                                !provider.handles_tools_internally() || provider.owns_agent_loop(),
+                                "worker native callbacks require an upgraded gateway"
+                            );
+                        }
+                        let outbound =
+                            crate::message::video::for_provider(&messages, provider.as_ref())?;
+                        let stream = provider.complete(&outbound, &tools, &system, None).await?;
+                        // Only observe the bound provider's own stream, never a gateway receipt.
+                        let stream = Box::pin(futures::StreamExt::inspect(stream, observe));
+                        callbacks
+                            .forward(id, provider.as_ref(), callback_v1, stream, &results)
+                            .await
+                    }
+                    .await;
+                    if results
+                        .send(Frame::InferEnd {
+                            id,
+                            error: result.err().map(|error| format!("{error:#}")),
+                        })
+                        .is_err()
+                    {
+                        crate::logging::debug("Inference writer closed before completion");
+                    }
+                    id
+                });
+                running.insert(id, task);
+            }
+            Frame::Cancel { id } => {
+                if let Some(task) = running.remove(&id) {
+                    task.abort();
+                }
+            }
+            Frame::ProbeEnv { id, working_dir } => {
+                let results = results.clone();
+                let working_dir = binding
+                    .as_ref()
+                    .map(|(_, dir)| dir.clone())
+                    .unwrap_or(working_dir);
+                let task = tasks.spawn(async move {
+                    let info = collect_worker_env(working_dir).await;
+                    if results.send(Frame::EnvInfo { id, info }).is_err() {
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
+                    }
+                    id
+                });
+                running.insert(id, task);
+            }
+            Frame::RunHook {
+                id,
+                command,
+                stdin_json,
+                working_dir,
+                timeout_ms,
+            } => {
+                let working_dir = binding
+                    .as_ref()
+                    .map(|(_, dir)| dir.clone())
+                    .unwrap_or(working_dir);
+                let results = results.clone();
+                let task = tasks.spawn(async move {
+                    let outcome =
+                        execute_worker_hook(&command, &stdin_json, working_dir, timeout_ms).await;
+                    if results.send(Frame::HookResult { id, outcome }).is_err() {
+                        crate::logging::debug("Remote event receiver disconnected before delivery");
+                    }
+                    id
+                });
+                running.insert(id, task);
+            }
+            Frame::InferReceipt {
+                id,
+                request_id,
+                content,
+                is_error,
+            } => {
+                callbacks.deliver(id, request_id, content, is_error)?;
+            }
+            _ => anyhow::bail!("unexpected reply on worker request channel"),
+        }
+    }
+    // Dropping JoinSet and the writer also covers malformed frames, task
+    // panics, transport errors and owner cancellation, including pending probes.
+    Ok(())
+}
+
+pub(super) async fn collect_worker_env(working_dir: Option<PathBuf>) -> WorkerEnvInfo {
+    let dir = working_dir.or_else(|| match std::env::current_dir() {
+        Ok(dir) => Some(dir),
+        Err(error) => {
+            crate::logging::warn(&format!("Could not determine worker directory: {error}"));
+            None
+        }
+    });
+    let hostname = match jcode_env::var("HOSTNAME") {
+        Ok(name) if !name.trim().is_empty() => Some(name),
+        Err(error) if !matches!(error, std::env::VarError::NotPresent) => {
+            crate::logging::warn(&format!("Invalid worker HOSTNAME: {error}"));
+            None
+        }
+        _ => match std::fs::read_to_string("/etc/hostname") {
+            Ok(name) => Some(name.trim().to_string()).filter(|name| !name.is_empty()),
+            Err(error) => {
+                crate::logging::debug(&format!("Worker hostname file unavailable: {error}"));
+                None
+            }
+        },
+    };
+    let git_branch = if let Some(ref dir) = dir {
+        match jcode_env::tokio_command("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .await
+        {
+            Ok(output) if output.status.success() => {
+                Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+                    .filter(|branch| !branch.is_empty())
+            }
+            Ok(output) => {
+                crate::logging::debug(&format!(
+                    "Worker directory has no git branch: {}",
+                    output.status
+                ));
+                None
+            }
+            Err(error) => {
+                crate::logging::debug(&format!("Worker git probe failed: {error}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    WorkerEnvInfo {
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        hostname,
+        working_dir: dir,
+        git_branch,
+    }
+}
+
+// The caller keeps the leader unreaped until output is drained, so its PID
+// cannot be recycled while this guard can still signal the group.
+#[cfg(unix)]
+struct HookGroup(Option<tokio::process::Child>);
+
+#[cfg(unix)]
+impl Drop for HookGroup {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take()
+            && let Some(id) = child.id()
+        {
+            if let Err(error) = jcode_sys::kill_group(id as i32, libc::SIGKILL)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                crate::logging::warn("Could not terminate remote hook process group");
+            }
+            // Aborting the request drops its future. Keep an explicit waiter:
+            // Tokio orphan cleanup need not run while a peer hook stays live.
+            tokio::spawn(async move {
+                if child.wait().await.is_err() {
+                    crate::logging::warn("Could not reap remote hook process");
+                }
+            });
+        }
+    }
+}
+
+pub(super) async fn execute_worker_hook(
+    command: &str,
+    stdin_json: &str,
+    working_dir: Option<PathBuf>,
+    timeout_ms: u64,
+) -> RemoteHookOutcome {
+    let mut cmd = jcode_env::tokio_command("sh");
+    cmd.arg("-c")
+        .arg(command)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = working_dir {
+        cmd.current_dir(dir);
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+    let Ok(child) = cmd.spawn() else {
+        return RemoteHookOutcome {
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: format!("failed to spawn hook command `{command}`"),
+            timed_out: false,
+        };
+    };
+    #[cfg(unix)]
+    let mut group = HookGroup(Some(child));
+    #[cfg(not(unix))]
+    let mut child = child;
+    let timeout =
+        std::time::Duration::from_millis(timeout_ms.clamp(100, BACKGROUND_COMMAND_TIMEOUT_MS));
+    let complete = async {
+        use tokio::io::AsyncReadExt;
+        #[cfg(unix)]
+        let child = group.0.as_mut().context("hook child unavailable")?;
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut out = child.stdout.take().context("hook stdout unavailable")?;
+        let mut err = child.stderr.take().context("hook stderr unavailable")?;
+        let stdin = child.stdin.take();
+        let input = async move {
+            if let Some(mut stdin) = stdin {
+                stdin.write_all(stdin_json.as_bytes()).await?;
+                stdin.shutdown().await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        tokio::try_join!(
+            async { input.await.context("failed to write hook input") },
+            async {
+                out.read_to_end(&mut stdout)
+                    .await
+                    .context("read hook stdout")
+            },
+            async {
+                err.read_to_end(&mut stderr)
+                    .await
+                    .context("read hook stderr")
+            },
+        )?;
+        let status = child.wait().await?;
+        Ok::<_, anyhow::Error>(RemoteHookOutcome {
+            exit_code: status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            timed_out: false,
+        })
+    };
+    match tokio::time::timeout(timeout, complete).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(err)) => RemoteHookOutcome {
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: format!("hook execution failed: {err:#}"),
+            timed_out: false,
+        },
+        Err(_) => RemoteHookOutcome {
+            exit_code: 124,
+            stdout: String::new(),
+            stderr: format!("hook timed out after {}ms", timeout.as_millis()),
+            timed_out: true,
+        },
+    }
+}
+
+/// `jcode server exec-worker`: the worker over this process's stdin/stdout.
+/// Connect outbound from a local machine (even behind NAT) to a remote
+/// `ServerlessGateway` at `gateway_addr` and serve workspace tools for
+/// `session_id` over the upgraded TCP stream.
+pub async fn connect_worker_to_gateway(
+    gateway_addr: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+) -> Result<()> {
+    connect_worker_to_gateway_ready(
+        gateway_addr,
+        session_id,
+        grant,
+        working_dir,
+        uuid::Uuid::new_v4(),
+        None,
+    )
+    .await
+}
+
+/// Like `connect_worker_to_gateway`, notifying only after upgrade and tool initialization.
+/// Dropping the returned future cancels the connection and all worker-owned tasks.
+pub async fn connect_worker_to_gateway_ready(
+    gateway_addr: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
+    ready: Option<oneshot::Sender<()>>,
+) -> Result<()> {
+    connect_worker_to_gateway_controlled(
+        gateway_addr,
+        session_id,
+        grant,
+        working_dir,
+        client_env,
+        WorkerLifecycle {
+            ready,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub(crate) async fn connect_worker_to_gateway_controlled(
+    gateway_addr: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
+    lifecycle: WorkerLifecycle,
+) -> Result<()> {
+    if session_id.is_empty()
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        anyhow::bail!("invalid execution worker session id");
+    }
+    if grant.contains(['\r', '\n'])
+        || working_dir.is_some_and(|dir| dir.to_string_lossy().contains(['\r', '\n']))
+    {
+        anyhow::bail!("invalid execution worker upgrade header");
+    }
+    let (tls, rest) = if let Some(rest) = gateway_addr.strip_prefix("https://") {
+        (true, rest)
+    } else {
+        (
+            false,
+            gateway_addr.strip_prefix("http://").unwrap_or(gateway_addr),
+        )
+    };
+    let host_port = rest.split('/').next().unwrap_or(rest).trim_end_matches('/');
+    let (host, addr) = match host_port.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), host_port.to_string()),
+        _ => (
+            host_port.to_string(),
+            format!("{host_port}:{}", if tls { 443 } else { 80 }),
+        ),
+    };
+    let tcp = tokio::net::TcpStream::connect(&addr)
+        .await
+        .with_context(|| format!("could not connect to serverless gateway at {addr}"))?;
+    if let Err(error) = tcp.set_nodelay(true) {
+        crate::logging::warn(&format!("serverless worker: TCP_NODELAY failed: {error}"));
+    }
+    // Keep NAT and proxies from silently dropping an idle worker link.
+    let sock = socket2::SockRef::from(&tcp);
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(30))
+        .with_interval(std::time::Duration::from_secs(10));
+    if let Err(error) = sock.set_tcp_keepalive(&keepalive) {
+        crate::logging::debug(&format!("worker keepalive not set: {error}"));
+    }
+    if tls {
+        let mut roots = tokio_rustls::rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut config = tokio_rustls::rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        // HTTP Upgrade only exists in HTTP/1.1.
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())
+            .context("invalid gateway host name")?;
+        let stream = connector
+            .connect(name, tcp)
+            .await
+            .with_context(|| format!("TLS handshake with {host} failed"))?;
+        upgrade_and_serve_ready(
+            stream,
+            &host,
+            session_id,
+            grant,
+            working_dir,
+            client_env,
+            lifecycle,
+        )
+        .await
+    } else {
+        upgrade_and_serve_ready(
+            tcp,
+            &addr,
+            session_id,
+            grant,
+            working_dir,
+            client_env,
+            lifecycle,
+        )
+        .await
+    }
+}
+
+async fn upgrade_and_serve_ready<S>(
+    mut stream: S,
+    host_header: &str,
+    session_id: &str,
+    grant: &str,
+    working_dir: Option<&std::path::Path>,
+    client_env: uuid::Uuid,
+    lifecycle: WorkerLifecycle,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let addr = host_header;
+    // Only the on-demand application worker signals readiness. The standalone
+    // CLI retries on EOF, so it must never advertise idle-close support.
+    let idle = if lifecycle.ready.is_some() {
+        format!(",{}", jcode_serverless::gateway::CAP_IDLE_CLOSE_V1)
+    } else {
+        String::new()
+    };
+    let mut req = format!(
+        "POST /v1/sessions/{session_id}/worker HTTP/1.1\r\nHost: {addr}\r\n{}: {grant}\r\n{}: {},{},{},{}{idle}\r\nUpgrade: {}\r\nConnection: Upgrade\r\n",
+        jcode_serverless::auth_proxy::GRANT_HEADER,
+        jcode_serverless::gateway::CAPABILITIES_HEADER,
+        jcode_serverless::gateway::CAP_EXEC_WORKER_V1,
+        jcode_serverless::gateway::CAP_OUTPUT_CHUNK_V1,
+        jcode_serverless::gateway::CAP_PROBE_ENV_V1,
+        jcode_serverless::gateway::CAP_RUN_HOOK_V1,
+        jcode_serverless::gateway::WORKER_UPGRADE_PROTOCOL,
+    );
+    req.push_str(&format!(
+        "{}: {client_env}\r\n",
+        jcode_serverless::gateway::CLIENT_ENV_HEADER
+    ));
+    let env_name = worker_env_name();
+    if let Some(name) = env_name
+        .map(|n| sanitize_env_name(&n))
+        .filter(|n| !n.is_empty())
+    {
+        req.push_str(&format!(
+            "{}: {name}\r\n",
+            jcode_serverless::gateway::ENV_NAME_HEADER
+        ));
+    }
+    if let Some(dir) = working_dir {
+        req.push_str(&format!(
+            "{}: {}\r\n",
+            jcode_serverless::gateway::WORKDIR_HEADER,
+            dir.display()
+        ));
+    }
+    req.push_str("\r\n");
+    stream.write_all(req.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    if reader.read_line(&mut status_line).await? == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    let mut status = status_line.split_whitespace();
+    let (version, code) = (status.next(), status.next());
+    if (version, code) != (Some("HTTP/1.1"), Some("101")) {
+        if version == Some("HTTP/1.1")
+            && let Some(code) = code
+            && crate::network_retry::transient_gateway_status(
+                code.parse().context("invalid worker upgrade status code")?,
+            )
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "gateway temporarily unavailable for worker upgrade",
+            )
+            .into());
+        }
+        anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
+    }
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "worker upgrade ended before headers completed",
+            )
+            .into());
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    // Preserve protocol bytes that arrived in the same packet as the headers.
+    let (read_half, write_half) = tokio::io::split(reader);
+    run_worker_bound(
+        read_half,
+        write_half,
+        false,
+        Some((
+            session_id.to_string(),
+            working_dir.map(std::path::Path::to_path_buf),
+        )),
+        lifecycle,
+    )
+    .await
+}
+
+/// Environment name to announce: `JCODE_EXEC_ENV_NAME`, else the hostname.
+pub(super) fn worker_env_name() -> Option<String> {
+    let non_empty = |v: String| Some(v.trim().to_string()).filter(|v| !v.is_empty());
+    if let Ok(name) = jcode_env::var(ENV_NAME_ENV)
+        && let Some(name) = non_empty(name)
+    {
+        return Some(name);
+    }
+    if let Ok(host) = std::fs::read_to_string("/etc/hostname")
+        && let Some(host) = non_empty(host)
+    {
+        return Some(host);
+    }
+    jcode_env::var("HOSTNAME").map_or(None, non_empty)
+}
+
+pub async fn run_worker_stdio() -> Result<()> {
+    run_worker(tokio::io::stdin(), tokio::io::stdout()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn retiring_worker_flushes_a_backpressured_terminal_reply_before_eof() {
+        let (mut input, reader) = tokio::io::duplex(1024);
+        let (writer, mut output) = tokio::io::duplex(1);
+        let lifecycle = WorkerLifecycle::default();
+        let retire = lifecycle.retire.clone();
+        let mut worker = tokio::spawn(run_worker_bound(reader, writer, false, None, lifecycle));
+        // An unsupported tool gives a deterministic terminal result without
+        // invoking any local tools. Only one byte can reach the peer at a time.
+        let call = serde_json::json!({
+            "type": "call", "id": 7, "name": "unsupported", "input": {},
+            "session_id": "s", "message_id": "m", "tool_call_id": "t"
+        });
+        input
+            .write_all(format!("{call}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut bytes = vec![0];
+        timeout(Duration::from_secs(5), output.read_exact(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        retire.cancel();
+        tokio::time::pause();
+        assert!(timeout(Duration::from_secs(1), &mut worker).await.is_err());
+        tokio::time::resume();
+        timeout(Duration::from_secs(5), output.read_to_end(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        worker.await.unwrap().unwrap();
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        assert!(matches!(
+            serde_json::from_slice::<Frame>(&bytes).unwrap(),
+            Frame::Result {
+                id: 7,
+                error: Some(_),
+                ..
+            }
+        ));
+    }
+}

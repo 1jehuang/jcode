@@ -1,6 +1,67 @@
 // Built-in voice input (Ctrl+Space / /voice), matching Jcode Desktop.
 
 #[test]
+fn voice_transcript_remote_honors_armed_new_session() {
+    for busy in [false, true] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.is_processing = busy;
+        app.set_input_for_test("keep my draft");
+        app.cursor_pos = 4;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            app.handle_remote_key(KeyCode::Char(' '), KeyModifiers::SUPER, &mut remote)
+                .await
+                .unwrap();
+            super::remote::submit_remote_voice_transcript(&mut app, &mut remote, "fix the test")
+                .await
+                .unwrap();
+        });
+        assert!(!app.route_next_prompt_to_new_session);
+        assert_eq!(
+            app.pending_split_prompt.as_ref().unwrap().content,
+            "<transcription>\nfix the test\n</transcription>"
+        );
+        assert_eq!(app.input(), "keep my draft");
+        assert_eq!(app.cursor_pos(), 4);
+        assert!(app.interleave_message.is_none());
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_turn);
+        assert!(app.current_message_id.is_none());
+    }
+}
+
+#[test]
+fn external_transcript_remote_honors_armed_new_session() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.is_processing = true;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.handle_remote_key(KeyCode::Char(' '), KeyModifiers::SUPER, &mut remote)
+            .await
+            .unwrap();
+        super::remote::apply_remote_transcript_event(
+            &mut app,
+            &mut remote,
+            "fix the test".into(),
+            crate::protocol::TranscriptMode::Send,
+        )
+        .await
+        .unwrap();
+    });
+    assert!(!app.route_next_prompt_to_new_session);
+    assert_eq!(
+        app.pending_split_prompt.as_ref().unwrap().content,
+        "[transcription] fix the test"
+    );
+    assert!(app.interleave_message.is_none());
+    assert!(app.queued_messages.is_empty());
+}
+
+#[test]
 fn voice_transcript_local_send_wraps_tags_and_keeps_typed_draft() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -131,4 +192,92 @@ fn korean_jamo_voice_chord_is_normalized_before_voice_interception() {
         KeyModifiers::NONE,
     ));
     assert_eq!(plain.code, KeyCode::Char('ㅠ'), "plain Korean typing is untouched");
+}
+
+#[test]
+fn voice_key_matches_legacy_null_ctrl_space() {
+    let mut app = create_test_app();
+    let null_key = crossterm::event::KeyEvent::new(KeyCode::Null, KeyModifiers::NONE);
+    assert!(
+        app.handle_voice_key_event(&null_key),
+        "legacy NUL encoding of Ctrl+Space should trigger built-in voice input"
+    );
+}
+
+#[test]
+fn server_voice_activity_requests_redraw_and_allows_unfocused_repaint() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.set_client_focused(false);
+    assert!(!app.unfocused_redraw_warranted());
+
+    let redraw = app.handle_server_event(
+        crate::protocol::ServerEvent::VoiceActivity {
+            activity: crate::protocol::VoiceActivity::Recording {
+                elapsed_ms: 100,
+                levels: vec![0.2],
+                live: "testing".to_string(),
+            },
+        },
+        &mut remote,
+    );
+    assert!(redraw, "VoiceActivity must schedule a TUI redraw");
+    assert!(
+        app.unfocused_redraw_warranted(),
+        "live companion voice waveform must be allowed to repaint"
+    );
+
+    let redraw_idle = app.handle_server_event(
+        crate::protocol::ServerEvent::VoiceActivity {
+            activity: crate::protocol::VoiceActivity::Idle,
+        },
+        &mut remote,
+    );
+    assert!(redraw_idle, "clearing VoiceActivity must schedule a redraw");
+}
+
+#[test]
+fn unfocused_session_id_does_not_clobber_last_focused_session() {
+    let _guard = crate::storage::lock_test_env();
+    let prev = jcode_env::var_os("JCODE_HOME");
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    crate::env::set_var("JCODE_HOME", temp.path());
+
+    let active_dir = temp.path().join("active_pids");
+    std::fs::create_dir_all(&active_dir).expect("create active_pids");
+    std::fs::write(active_dir.join("session_foreground_1"), "111").expect("active fg");
+    std::fs::write(active_dir.join("session_background_2"), "222").expect("active bg");
+    crate::client_focus::remember_last_focused_session("session_foreground_1").expect("fg focus");
+
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    app.is_remote = true;
+    app.set_client_focused(false);
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    app.handle_server_event(
+        crate::protocol::ServerEvent::SessionId {
+            session_id: "session_background_2".to_string(),
+        },
+        &mut remote,
+    );
+
+    assert_eq!(
+        crate::client_focus::last_focused_session().expect("read last focused"),
+        Some("session_foreground_1".to_string()),
+        "unfocused client receiving SessionId must not overwrite last_focused_session"
+    );
+    assert_eq!(
+        crate::client_focus::registered_client_session(std::process::id()),
+        Some("session_background_2".to_string()),
+        "unfocused client should still register its own PID session marker"
+    );
+
+    if let Some(prev) = prev {
+        crate::env::set_var("JCODE_HOME", prev);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
 }

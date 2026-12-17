@@ -3,17 +3,15 @@
 use super::{ContentBlock, RenderedMessage, Role};
 use jcode_session_types::{ResponseStats, StoredMessage};
 
-fn is_user_prompt(message: &StoredMessage) -> bool {
+pub(super) fn is_user_prompt(message: &StoredMessage) -> bool {
     matches!(message.role, Role::User)
-        && message.display_role.is_none()
+        && jcode_session_types::transcript::is_human(super::super::display_role(message))
         && !super::is_internal_system_reminder(message)
-        && !super::is_auto_poke_user_message(message)
-        && !super::super::is_scheduled_task_message(message)
         && message.content.iter().any(|block| match block {
             ContentBlock::Text { text, .. } => {
                 !text.trim().is_empty() && super::parse_attached_image_label(text).is_none()
             }
-            ContentBlock::Image { .. } => true,
+            ContentBlock::Image { .. } | ContentBlock::Video { .. } => true,
             _ => false,
         })
         // Tool-result rows can include synthetic text and images. They are a
@@ -96,7 +94,8 @@ mod tests {
             content: vec![ContentBlock::Text {
                 text: text.into(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             display_role: None,
             timestamp: None,
             tool_duration_ms: None,
@@ -110,6 +109,7 @@ mod tests {
             output_tokens: 2,
             cache_read_input_tokens: Some(3),
             cache_creation_input_tokens: Some(4),
+            request_elapsed_ms: None,
         })
     }
     fn row(index: usize) -> RenderedMessage {
@@ -129,7 +129,8 @@ mod tests {
             name: "read".into(),
             input: serde_json::json!({}),
             thought_signature: None,
-        }];
+        }]
+        .into();
     }
 
     #[test]
@@ -147,7 +148,8 @@ mod tests {
             tool_use_id: "tool".into(),
             content: "result".into(),
             is_error: None,
-        }];
+        }]
+        .into();
         messages[2].tool_duration_ms = Some(1234);
         let mut rows = vec![row(3), row(5)];
         attach(&messages, &mut rows);
@@ -165,6 +167,28 @@ mod tests {
         let mut tail = vec![row(3)];
         attach(&messages, &mut tail);
         assert_eq!(tail[0].response_stats, rows[0].response_stats);
+    }
+
+    #[test]
+    fn jarvis_user_starts_a_separate_historical_turn() {
+        let mut messages = vec![
+            text(Role::User, "typed", None),
+            text(Role::Assistant, "first", usage(10)),
+            text(Role::User, "voice", None),
+            text(Role::Assistant, "second", usage(20)),
+        ];
+        messages[2].display_role = Some(jcode_session_types::StoredDisplayRole::JarvisUser);
+        assert!(super::super::stored_message_is_user_turn(&messages[2]));
+        let mut rows = vec![row(1), row(3)];
+        attach(&messages, &mut rows);
+        assert_eq!(
+            rows[0].response_stats.as_ref().unwrap().input_tokens,
+            Some(10)
+        );
+        assert_eq!(
+            rows[1].response_stats.as_ref().unwrap().input_tokens,
+            Some(20)
+        );
     }
 
     #[test]
@@ -208,19 +232,26 @@ mod tests {
     }
     #[test]
     fn response_stats_survive_stored_json_and_real_rendering() {
+        let receipt = "Swarm wait 1b182cd1-cb68-4341-9b3f-7ec3744add06 satisfied";
         let messages = vec![
             text(Role::User, "prompt", None),
             text(Role::Assistant, "first", usage(10)),
+            text(Role::User, receipt, None),
             text(Role::Assistant, "final", usage(20)),
         ];
         let encoded = serde_json::to_string(&messages).unwrap();
         let mut session = super::super::Session::create(None, None);
         session.messages = serde_json::from_str(&encoded).unwrap();
         let rows = super::super::render_messages(&session);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert!(rows[0].response_stats.is_none());
         assert!(rows[1].response_stats.is_none());
-        let wire = serde_json::to_value(&rows[2]).unwrap();
+        assert_eq!(rows[2].role, "background_task");
+        assert_eq!(rows[2].content, receipt);
+        assert!(!super::super::stored_message_is_user_turn(
+            &session.messages[2]
+        ));
+        let wire = serde_json::to_value(&rows[3]).unwrap();
         assert_eq!(wire["response_stats"]["input_tokens"], 30);
         assert!(wire["response_stats"].get("duration_secs").is_none());
     }

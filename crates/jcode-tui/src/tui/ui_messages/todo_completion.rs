@@ -18,6 +18,108 @@ struct Snapshot {
 struct CompletionPlan {
     #[serde(default)]
     title: Option<String>,
+    #[serde(default)]
+    future_work: Vec<crate::todo::FutureDirection>,
+}
+
+pub(crate) fn completed_at(msg: &DisplayMessage) -> Option<chrono::DateTime<chrono::Utc>> {
+    if msg.title.as_deref() != Some("Todo completion") || !msg.content.contains("\"completed_at\"")
+    {
+        return None;
+    }
+    let snapshot: Snapshot = match serde_json::from_str(&msg.content) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            crate::logging::debug(&format!(
+                "Could not decode todo completion timestamp: {error}"
+            ));
+            return None;
+        }
+    };
+    if snapshot.todo_completion_version != 1 {
+        return None;
+    }
+    snapshot.completed_at
+}
+
+pub(crate) fn format_time_ago_at(
+    time: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let duration = now.signed_duration_since(time);
+    let seconds = duration.num_seconds().max(0);
+    if seconds < 60 {
+        return format!("{}s ago", seconds);
+    }
+    let minutes = duration.num_minutes();
+    if minutes < 60 {
+        return format!("{}m ago", minutes);
+    }
+    let hours = duration.num_hours();
+    if hours < 24 {
+        return format!("{}h ago", hours);
+    }
+    let days = duration.num_days();
+    if days < 7 {
+        return format!("{}d ago", days);
+    }
+    if days < 30 {
+        return format!("{}w ago", days / 7);
+    }
+    format!("{}mo ago", days / 30)
+}
+
+pub(crate) fn next_age_change_delay(
+    completed_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> std::time::Duration {
+    let secs = now.signed_duration_since(completed_at).num_seconds();
+    if secs < 0 {
+        return std::time::Duration::from_secs(1);
+    }
+    let next_secs = if secs < 60 {
+        secs + 1
+    } else if secs < 3600 {
+        (secs / 60 + 1) * 60
+    } else if secs < 86_400 {
+        (secs / 3600 + 1) * 3600
+    } else {
+        (secs / 86_400 + 1) * 86_400
+    };
+    let next_at = completed_at + chrono::Duration::seconds(next_secs);
+    next_at
+        .signed_duration_since(now)
+        .to_std()
+        .unwrap_or(std::time::Duration::from_secs(1))
+        .max(std::time::Duration::from_millis(50))
+}
+
+/// Update an already-rendered todo completion line's trailing `"  finished ..."`
+/// span in place so cached transcript frames stay live without rebuilding the
+/// body cache.
+pub(crate) fn refresh_age_in_line(
+    line: &mut Line<'static>,
+    completed_at: chrono::DateTime<chrono::Utc>,
+    now: chrono::DateTime<chrono::Utc>,
+    width: usize,
+) -> bool {
+    let Some(span) = line
+        .spans
+        .iter_mut()
+        .rev()
+        .find(|span| span.content.starts_with("  finished "))
+    else {
+        return false;
+    };
+    span.content = std::borrow::Cow::Owned(format!(
+        "  finished {}",
+        format_time_ago_at(completed_at, now)
+    ));
+    let alignment = line.alignment;
+    let mut updated = super::super::truncate_line_with_ellipsis_to_width(line, width.max(1));
+    updated.alignment = alignment;
+    *line = updated;
+    true
 }
 
 pub(super) fn render(
@@ -86,6 +188,7 @@ fn render_with_gate_diagnostics(
             );
         }
     }
+    todo_summary::push_future_directions(&mut lines, &snapshot.plan.future_work, "", width);
     if show_gate_diagnostics {
         lines.extend(render_gate_categories(&snapshot.observations, width));
     }
@@ -136,6 +239,115 @@ fn render_gate_categories(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn future_directions_follow_the_finished_rows_without_moving_the_age() {
+        let content = serde_json::json!({
+            "todo_completion_version": 1,
+            "completed_at": chrono::Utc::now(),
+            "todos": [{"id":"1","content":"Check readback","status":"completed","priority":"high","group":"bootstrap"}],
+            "plan": {"title":"Host I/O", "future_work":[
+                {"name":"Check readback", "relevance":"requested", "promoted_in":1},
+                {"name":"Inspect hardware", "relevance":"necessary"},
+                {"name":"Compare alternatives", "relevance":"related", "promoted_in":1},
+                {"name":"Document 界\nassumptions in the walkthrough", "relevance":"optional"}
+            ]}
+        }).to_string();
+        let mut snapshot = DisplayMessage::system(content.clone());
+        snapshot.title = Some("Todo completion".into());
+        let card = DisplayMessage::todos(content);
+        let mode = crate::config::DiffDisplayMode::Off;
+        for width in 1..=100 {
+            let lines = render_with_gate_diagnostics(&snapshot, width, false).unwrap();
+            let compact = render_todos_message(&card, width, mode);
+            assert_eq!(lines.len(), 7, "width {width}");
+            assert_eq!(compact.len(), 6, "width {width}");
+            assert!(
+                lines
+                    .iter()
+                    .chain(&compact)
+                    .all(|l| l.width() <= width as usize)
+            );
+            if width == 80 {
+                assert!(lines[1].to_string().contains("finished"));
+                for heading in [&lines[2], &compact[1]] {
+                    assert_eq!(heading.to_string().trim(), "Future directions");
+                    for span in heading
+                        .spans
+                        .iter()
+                        .filter(|s| !s.content.trim().is_empty())
+                    {
+                        assert_eq!(
+                            span.style.fg,
+                            Some(jcode_tui_style::theme::header_icon_color())
+                        );
+                        assert_ne!(span.style.fg, Some(todo_group_color()));
+                        assert!(span.style.add_modifier.contains(Modifier::BOLD));
+                    }
+                }
+                for (i, (expected, color)) in [
+                    ("● [requested]  Check readback", todo_failure_color()),
+                    ("◌ [necessary]  Inspect hardware", rgb(245, 150, 65)),
+                    ("● [related]    Compare alternatives", rgb(235, 210, 85)),
+                    (
+                        "○ [optional]   Document 界 assumptions in the walkthrough",
+                        rgb(105, 205, 120),
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    for row in [&lines[i + 3], &compact[i + 2]] {
+                        assert_eq!(row.to_string().trim(), expected);
+                        let badge = row
+                            .spans
+                            .iter()
+                            .find(|s| s.content.starts_with('['))
+                            .unwrap();
+                        let dot = row
+                            .spans
+                            .iter()
+                            .find(|s| !s.content.trim().is_empty())
+                            .unwrap();
+                        assert_eq!(
+                            dot.style.fg,
+                            Some(if expected.starts_with('◌') {
+                                todo_warning_color()
+                            } else {
+                                jcode_tui_style::theme::info_color()
+                            })
+                        );
+                        assert_eq!(badge.style.fg, Some(color));
+                        assert!(badge.style.add_modifier.contains(Modifier::BOLD));
+                        assert_eq!(
+                            row.spans.last().unwrap().style.fg,
+                            Some(jcode_tui_style::theme::info_color())
+                        );
+                    }
+                }
+            }
+            if width == 32 {
+                assert!(
+                    lines[6]
+                        .to_string()
+                        .starts_with("○ [optional]   Document 界")
+                );
+                assert!(lines[6].to_string().ends_with('…'));
+            }
+            if width == 18 {
+                assert_eq!(lines[2].to_string(), "Future directions");
+                assert_eq!(lines[5].to_string(), "● related Compare…");
+                assert!(lines[5].spans.iter().any(|span| {
+                    span.content == "related " && span.style.fg == Some(rgb(235, 210, 85))
+                }));
+            }
+        }
+        assert!(
+            !render_pinned_todos_message(&card, 80, mode)
+                .iter()
+                .any(|l| l.to_string().contains("Future directions"))
+        );
+    }
 
     #[test]
     fn todo_completion_plan_title_precedes_lanes_and_age() {
@@ -293,7 +505,7 @@ mod tests {
             let mut msg = DisplayMessage::system(serde_json::json!({
                 "todo_completion_version":1,
                 "todos":[{"id":"done","content":"Finished","status":"completed","priority":"high"}],
-                "plan":{"understands_user_intent":"complete","user_intention":intention}
+                "plan":{"understands_user_intent":"clear","user_intention":intention}
             }).to_string());
             msg.title = Some("Todo completion".into());
             let lines = render(&msg, 80, crate::config::DiffDisplayMode::Off).unwrap();
@@ -387,6 +599,53 @@ mod tests {
             }
         }
         assert_eq!(saved, msg.content);
+    }
+
+    #[test]
+    fn todo_completion_refresh_age_in_line_updates_cached_timestamp_and_delays() {
+        let completed_at = chrono::DateTime::parse_from_rfc3339("2026-11-28T07:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut msg = DisplayMessage::system(
+            serde_json::json!({
+                "todo_completion_version": 1,
+                "todos": [{"id": "a", "content": "Hidden", "status": "completed", "priority": "high", "group": "main"}],
+                "completed_at": completed_at
+            })
+            .to_string(),
+        );
+        msg.title = Some("Todo completion".into());
+        assert_eq!(super::completed_at(&msg), Some(completed_at));
+
+        let mut line = Line::from(vec![
+            Span::raw("✓ main  ●"),
+            Span::styled("  finished 0s ago", Style::default().fg(todo_meta_color())),
+        ]);
+        let five_secs_later = completed_at + chrono::Duration::seconds(5);
+        assert!(refresh_age_in_line(
+            &mut line,
+            completed_at,
+            five_secs_later,
+            80
+        ));
+        assert_eq!(line.to_string(), "✓ main  ●  finished 5s ago");
+        assert_eq!(
+            next_age_change_delay(completed_at, five_secs_later),
+            std::time::Duration::from_secs(1)
+        );
+
+        let two_mins_later = completed_at + chrono::Duration::seconds(125);
+        assert!(refresh_age_in_line(
+            &mut line,
+            completed_at,
+            two_mins_later,
+            80
+        ));
+        assert_eq!(line.to_string(), "✓ main  ●  finished 2m ago");
+        assert_eq!(
+            next_age_change_delay(completed_at, two_mins_later),
+            std::time::Duration::from_secs(55)
+        );
     }
 
     #[test]

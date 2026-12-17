@@ -18,7 +18,8 @@ fn direct_openai_compatible_chat_request_requests_usage_chunk() {
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -31,9 +32,17 @@ fn direct_openai_compatible_chat_request_requests_usage_chunk() {
             .complete(&messages, &[], "", None)
             .await
             .expect("fake chat request should start");
+        let mut saw_route = false;
         while let Some(event) = stream.next().await {
-            event.expect("stream event should parse");
+            if let StreamEvent::ServingRoute { model, auth_method } =
+                event.expect("stream event should parse")
+            {
+                assert_eq!(auth_method, jcode_provider_core::ServingAuth::ApiKey);
+                assert_eq!(model, provider.model());
+                saw_route = true;
+            }
         }
+        assert!(saw_route);
     });
 
     let request = request_rx
@@ -66,7 +75,8 @@ fn direct_openai_compatible_chat_request_allows_stream_options_override() {
         content: vec![ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];

@@ -39,7 +39,8 @@ class FakeAPI:
     def __call__(self, endpoint, paginated=False):
         self.calls.append((endpoint, paginated))
         if "/workflows/ci.yml/runs?" in endpoint:
-            return [{"workflow_runs": copy.deepcopy(self.runs)}]
+            page = {"workflow_runs": copy.deepcopy(self.runs)}
+            return [page] if paginated else page
         if "/jobs?" in endpoint:
             return [{"jobs": copy.deepcopy(self.jobs)}]
         self.details += 1
@@ -50,12 +51,56 @@ class ReleaseCITests(unittest.TestCase):
     def authorize(self, api, **kwargs):
         return gate.authorize(REPO, SHA, timeout=0, api=api, emit=lambda _: None, **kwargs)
 
-    def test_success_queries_only_exact_sha_push_and_attempt(self):
+    def test_historical_push_queries_exact_sha_and_attempt_across_events(self):
         api = FakeAPI()
         self.authorize(api)
-        self.assertIn(f"head_sha={SHA}&event=push", api.calls[0][0])
+        self.assertIn(f"head_sha={SHA}&per_page=100", api.calls[0][0])
+        self.assertNotIn('event=', api.calls[0][0])
         self.assertIn("/attempts/1/jobs?", api.calls[2][0])
         self.assertTrue(api.calls[2][1])
+
+    def test_dispatch_must_be_same_repository_main_branch_and_exact_sha(self):
+        dispatched = run(event='workflow_dispatch', head_repository={'full_name': REPO})
+        self.authorize(FakeAPI(runs=[dispatched], detail=dispatched))
+        for changes in (dict(head_branch='feature'), dict(head_sha='b' * 40),
+                        dict(event='pull_request'), dict(event='workflow_run')):
+            with self.subTest(changes=changes), self.assertRaises(gate.WaitExpired):
+                self.authorize(FakeAPI(runs=[dict(dispatched, **changes)]))
+        for changes in (dict(head_repository=None), dict(head_repository={'full_name': 'fork/repo'}),
+                        dict(path='.github/workflows/ci.yml@main')):
+            with self.subTest(changes=changes), self.assertRaises(gate.Rejected):
+                self.authorize(FakeAPI(runs=[dict(dispatched, **changes)]))
+        for changes in (dict(event='push'), dict(head_branch='main'), dict(head_repository=None)):
+            changed = dict(dispatched, **changes)
+            for api in (FakeAPI(runs=[dispatched], detail=changed),
+                        FakeAPI(runs=[dispatched], detail=dispatched, confirmation=changed)):
+                with self.subTest(changes=changes), self.assertRaises(gate.Rejected):
+                    self.authorize(api)
+
+    def test_red_dispatch_supersedes_green_push_and_ignores_newer_pr(self):
+        failed = run(id=101, run_number=11, event='workflow_dispatch',
+                     head_repository={'full_name': REPO}, conclusion='failure')
+        pr = run(id=102, run_number=12, event='pull_request')
+        api = FakeAPI(runs=[pr, run(), failed], detail=failed)
+        with self.assertRaisesRegex(gate.Rejected, 'CI run 101'):
+            self.authorize(api)
+        self.assertTrue(api.calls[1][0].endswith('/runs/101'))
+
+    def test_new_dispatch_missing_from_sha_search_blocks_old_green_run(self):
+        api = FakeAPI()
+        pending = run(id=101, run_number=11, event='workflow_dispatch',
+                      head_repository={'full_name': REPO}, status='queued', conclusion=None)
+
+        def delayed_index(endpoint, paginated=False):
+            if endpoint.endswith('/workflows/ci.yml/runs?per_page=20'):
+                self.assertFalse(paginated)
+                return {'workflow_runs': [pending, run()]}
+            return api(endpoint, paginated)
+
+        with self.assertRaisesRegex(gate.WaitExpired, 'Newer CI run'):
+            self.authorize(delayed_index)
+        pending['head_sha'] = 'b' * 40
+        self.authorize(delayed_index)
 
     def advisory_jobs(self, step="Check formatting"):
         items = jobs()
@@ -185,6 +230,13 @@ class ReleaseCITests(unittest.TestCase):
         with self.assertRaisesRegex(gate.WaitExpired, "in_progress"):
             self.authorize(FakeAPI(detail=run(status="in_progress", conclusion=None)))
 
+    def test_red_format_fails_fast_even_while_macos_is_queued(self):
+        items = jobs() + [dict(name="Format", status="completed", conclusion="failure")]
+        items[2].update(status="queued", conclusion=None)
+        api = FakeAPI(detail=run(status="queued", conclusion=None), job_list=items)
+        with self.assertRaisesRegex(gate.Rejected, "CI run 100: Format concluded failure"):
+            self.authorize(api)
+
     def test_each_mandatory_job_missing_failed_pending(self):
         for index, name in enumerate(gate.MANDATORY_JOBS):
             with self.subTest(name=name, state="missing"), self.assertRaisesRegex(gate.Rejected, "missing mandatory job"):
@@ -263,6 +315,121 @@ class ReleaseCITests(unittest.TestCase):
             with self.assertRaises(gate.Rejected):
                 gate.gh_api("repos/owner/repo/actions/runs")
 
+    def test_queued_mac_survives_one_unavailable_read_then_rechecks_every_job(self):
+        api = FakeAPI(detail=run(status="queued", conclusion=None))
+        mac = next(j for j in api.jobs if j["name"] == "Build & Test (macos-latest)")
+        mac.update(status="queued", conclusion=None)
+        messages, sleeps = [], []
+
+        def read(endpoint, paginated=False):
+            if len(sleeps) == 1:
+                error = subprocess.CalledProcessError(1, "gh", stderr="connection reset: secret")
+                with patch.object(gate.subprocess, "run", side_effect=error):
+                    return gate.gh_api(endpoint, paginated)
+            if len(sleeps) == 2:
+                api.detail, api.jobs = run(), jobs()
+            return api(endpoint, paginated)
+
+        gate.authorize(REPO, SHA, timeout=90, api=read, clock=lambda: sum(sleeps),
+                       sleep=sleeps.append, emit=messages.append)
+        self.assertEqual(sleeps, [30, 30])
+        self.assertIn("macos-latest", messages[0])
+        self.assertNotIn("secret", str(messages))
+        self.assertEqual(sum("/jobs?" in url for url, _ in api.calls), 2)
+        self.assertTrue(messages[-1].startswith("AUTHORIZED:"))
+
+    def test_confirmation_outage_cannot_reuse_previous_success(self):
+        api = FakeAPI()
+        sleeps = []
+
+        def read(endpoint, paginated=False):
+            if len(api.calls) == 3 and not sleeps:
+                api.detail = run(run_attempt=2, conclusion="failure")
+                with patch.object(gate.subprocess, "run", side_effect=subprocess.TimeoutExpired("gh", 60)):
+                    return gate.gh_api(endpoint, paginated)
+            return api(endpoint, paginated)
+
+        with self.assertRaisesRegex(gate.Rejected, "attempt 2.*failure"):
+            gate.authorize(REPO, SHA, timeout=90, api=read, sleep=sleeps.append, emit=lambda _: None)
+        self.assertEqual(sleeps, [30])
+        self.assertEqual(api.calls[0], api.calls[3])
+
+    def test_read_outage_cannot_roll_back_a_newer_run_or_attempt(self):
+        for newest, fail_on in ((run(id=101, run_number=11), '/runs/101'),
+                                (run(run_attempt=2), '/attempts/2/jobs')):
+            with self.subTest(fail_on=fail_on):
+                sleeps = []
+                stale = FakeAPI()
+                fresh = FakeAPI(runs=[newest], detail=newest)
+
+                def read(endpoint, paginated=False):
+                    if sleeps:
+                        return stale(endpoint, paginated)
+                    if fail_on in endpoint:
+                        raise gate.ReadUnavailable('offline')
+                    return fresh(endpoint, paginated)
+
+                with self.assertRaisesRegex(gate.Rejected, 'older'):
+                    gate.authorize(REPO, SHA, timeout=90, api=read, clock=lambda: sum(sleeps),
+                                   sleep=sleeps.append, emit=lambda _: None)
+                self.assertEqual(sleeps, [30])
+
+    def test_wait_never_polls_at_deadline_or_authorizes_late_confirmation(self):
+        elapsed = []
+        api = FakeAPI()
+
+        def read(endpoint, paginated=False):
+            if not elapsed:
+                raise gate.ReadUnavailable('offline')
+            return api(endpoint, paginated)
+
+        with self.assertRaises(gate.WaitExpired):
+            gate.authorize(REPO, SHA, timeout=15, api=read, clock=lambda: sum(elapsed),
+                           sleep=elapsed.append, emit=lambda _: None)
+        self.assertEqual(api.calls, [])
+
+        def late_confirmation(endpoint, paginated=False):
+            response = api(endpoint, paginated)
+            if api.details == 2:
+                elapsed.append(16)
+            return response
+
+        with self.assertRaises(gate.WaitExpired):
+            gate.authorize(REPO, SHA, timeout=15, api=late_confirmation, clock=lambda: sum(elapsed),
+                           sleep=self.fail, emit=lambda _: None)
+
+    def test_read_outages_are_bounded_and_never_relax_the_immediate_tag_gate(self):
+        for timeout, error, attempts in (
+                (600, subprocess.TimeoutExpired("gh", 60), 5),
+                (0, subprocess.TimeoutExpired("gh", 60), 1),
+                (600, subprocess.CalledProcessError(1, "gh", stderr="denied (HTTP 403)"), 1),
+                (600, FileNotFoundError("gh"), 1)):
+            with self.subTest(error=error, timeout=timeout), patch.object(
+                    gate.subprocess, "run", side_effect=error) as process:
+                sleeps = []
+                with self.assertRaises(gate.Rejected):
+                    gate.authorize(REPO, SHA, timeout=timeout, clock=lambda: sum(sleeps),
+                                   sleep=sleeps.append, emit=lambda _: None)
+                self.assertEqual(process.call_count, attempts)
+        with patch.object(gate.subprocess, "run", return_value=Mock(stdout="invalid")) as process:
+            with self.assertRaises(gate.Rejected):
+                gate.authorize(REPO, SHA, timeout=600, sleep=self.fail, emit=lambda _: None)
+            process.assert_called_once()
+
+    def test_recovered_read_resets_failure_streak_but_never_extends_deadline(self):
+        sleeps = []
+        pending = FakeAPI(detail=run(status="queued", conclusion=None))
+
+        def read(endpoint, paginated=False):
+            if len(sleeps) != 4:
+                raise gate.ReadUnavailable("offline")
+            return pending(endpoint, paginated)
+
+        with self.assertRaisesRegex(gate.WaitExpired, "offline"):
+            gate.authorize(REPO, SHA, timeout=161, api=read, clock=lambda: sum(sleeps),
+                           sleep=sleeps.append, emit=lambda _: None)
+        self.assertEqual(sleeps, [30] * 5 + [11])
+
     def test_process_fixed_gh_inherits_environment(self):
         with patch.object(gate.subprocess, "run", return_value=Mock(stdout='[{"jobs": []}]')) as process:
             gate.gh_api("repos/owner/repo/actions/runs/1/jobs", paginated=True)
@@ -325,6 +492,8 @@ class ReleaseCITests(unittest.TestCase):
         self.assertIn("os: [ubuntu-latest, macos-latest]", workflow)
         self.assertIn("name: Build & Test (windows-latest)", workflow)
         self.assertIn("name: Windows ARM64 Release Configuration", workflow)
+        self.assertIn("name: Linux Release Build", workflow)
+        self.assertIn("Linux Release Build", gate.MANDATORY_JOBS)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,47 @@ use crate::tui::TuiState as _;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 #[test]
+fn swarm_view_cycles_directly_between_chat_and_full_page() {
+    use super::SwarmPanelView;
+    let mut app = crate::tui::app::App::new_for_remote(None);
+    app.swarm_enabled = true;
+    app.debug_force_inline_gallery = true;
+    app.remote_swarm_members = vec![crate::protocol::SwarmMemberStatus {
+        session_id: "navigation-worker".to_string(),
+        friendly_name: Some("worker".to_string()),
+        status: "running".to_string(),
+        detail: None,
+        task_label: None,
+        role: None,
+        is_headless: Some(true),
+        live_attachments: None,
+        status_age_secs: None,
+        output_tail: None,
+        report_back_to_session_id: None,
+        todo_progress: None,
+        todo_items: Vec::new(),
+        runtime: crate::protocol::SwarmMemberRuntime::default(),
+    }];
+    app.swarm_panel_selected = usize::MAX;
+    for _ in 0..2 {
+        assert_eq!(app.cycle_swarm_panel_view(), SwarmPanelView::FullPage);
+        assert!(app.swarm_panel_focused);
+        assert!(app.swarm_panel_full_page);
+        assert_eq!(app.swarm_panel_selected, 0);
+        assert_eq!(app.cycle_swarm_panel_view(), SwarmPanelView::Chat);
+        assert!(!app.swarm_panel_focused);
+        assert!(!app.swarm_panel_full_page);
+    }
+    // A stale controls-only focus state must not revive the retired strip.
+    app.swarm_panel_focused = true;
+    assert_eq!(app.cycle_swarm_panel_view(), SwarmPanelView::FullPage);
+    app.remote_swarm_members.clear();
+    assert_eq!(app.cycle_swarm_panel_view(), SwarmPanelView::Chat);
+    assert!(!app.swarm_panel_focused);
+    assert!(!app.swarm_panel_full_page);
+}
+
+#[test]
 fn agent_badge_chords_decode_only_alt_digits() {
     for (index, digit) in "1234567890".chars().enumerate() {
         assert_eq!(
@@ -124,7 +165,7 @@ fn local_popout_uses_shared_launcher_command_but_ssh_remains_client_mode() {
 #[test]
 fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
     const CHILD: &str = "JCODE_TEST_SWARM_POPOUT_CHILD";
-    let scenario = std::env::var(CHILD).ok();
+    let scenario = jcode_env::var(CHILD).ok();
     if scenario.is_none() {
         let wrapper_home = tempfile::tempdir().expect("disposable wrapper home");
         let test_name = std::thread::current()
@@ -138,7 +179,7 @@ fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
             std::fs::create_dir_all(&jcode_home).expect("create disposable JCODE_HOME");
             std::fs::create_dir_all(&runtime).expect("create disposable runtime");
             let socket = runtime.join("connected.sock");
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            let mut command = jcode_env::command(std::env::current_exe().unwrap());
             command
                 .args(["--exact", &test_name, "--nocapture"])
                 .env_clear()
@@ -249,9 +290,9 @@ fn swarm_popout_daemon_client_preserves_runtime_and_ssh_stays_context_free() {
         assert!(context.client_terminal_env.is_empty());
         println!("SWARM_POPOUT_ssh_VERIFIED");
     } else {
-        let runtime = std::env::var("JCODE_RUNTIME_DIR").unwrap();
-        let home = std::env::var("JCODE_HOME").unwrap();
-        let socket = std::env::var("JCODE_SOCKET").unwrap();
+        let runtime = jcode_env::var("JCODE_RUNTIME_DIR").unwrap();
+        let home = jcode_env::var("JCODE_HOME").unwrap();
+        let socket = jcode_env::var("JCODE_SOCKET").unwrap();
         let runtime_value = |key: &str| {
             context
                 .runtime_env

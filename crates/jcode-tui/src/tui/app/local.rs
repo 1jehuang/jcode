@@ -81,6 +81,8 @@ pub(super) async fn process_turn_with_input(
 
 pub(super) fn handle_tick(app: &mut App) -> bool {
     let reset_redraw = app.poll_usage_reset() | app.poll_cloud_job();
+    app.expire_presumed_focus();
+    crate::tui::window_visibility::poll(app.client_focused(), app.is_processing);
     app.refresh_terminal_title_metrics();
     app.sync_herdr_agent_state();
     // Liveness breadcrumb: if the UI loop wedges, the watchdog reports this as
@@ -94,6 +96,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     let mut needs_redraw = reset_redraw
         | crate::tui::periodic_redraw_required(app)
         | crate::tui::terminal_events::theme_redraw_pending();
+    needs_redraw |= app.poll_experience_feedback();
     needs_redraw |= app.poll_oauth_account_telemetry();
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.flush_pending_resize_redraw();
@@ -108,6 +111,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     needs_redraw |= app.update_pinned_images_auto_hide();
     // Dissolve stale (off-screen) reasoning traces with zero visible motion.
     needs_redraw |= app.gc_offscreen_reasoning_traces();
+    needs_redraw |= app.maybe_backfill_expanded_prompt_history();
     // Adopt the resolved scroll position once a frame containing newly loaded
     // older history has rendered, so manual scrolling resumes seamlessly.
     needs_redraw |= app.reconcile_history_anchor();
@@ -143,6 +147,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     needs_redraw |= app.refresh_completed_todo_report(false);
     needs_redraw |= app.refresh_pinned_todos_if_needed();
     needs_redraw |= app.refresh_justrust_status();
+    needs_redraw |= app.sync_wait_ratio.sample(&app.status);
     needs_redraw |= app.prune_irrelevant_background_tasks();
     needs_redraw |= app.refresh_side_panel_linked_content_if_due();
     needs_redraw |= app.poll_model_picker_load();
@@ -463,8 +468,8 @@ fn apply_terminal_event(
             let key = jcode_tui_core::korean_input::normalize_key_event(key);
             crate::tui::ui::note_key_event_read();
             app.note_client_interaction();
-            let before_release = (key.kind == KeyEventKind::Release)
-                .then(|| app.key_release_visible_state());
+            let before_release =
+                (key.kind == KeyEventKind::Release).then(|| app.key_release_visible_state());
             app.update_copy_badge_key_event(key);
             app.observe_voice_key_release(&key);
             if app.handle_voice_key_event(&key) {
@@ -513,12 +518,14 @@ fn handle_background_task_completed(app: &mut App, task: BackgroundTaskCompleted
     app.set_status_notice(background_task_status_notice(&task));
 
     if !app.is_processing {
+        app.push_display_message(DisplayMessage::background_task(notification.clone()));
         app.add_provider_message(Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
                 text: notification,
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         });
@@ -539,7 +546,7 @@ fn handle_background_task_completed(app: &mut App, task: BackgroundTaskCompleted
             if app.processing_started.is_none() {
                 app.processing_started = Some(std::time::Instant::now());
             }
-            app.visible_turn_started = Some(std::time::Instant::now());
+            app.start_visible_turn();
         }
     }
 }
@@ -563,22 +570,31 @@ fn handle_background_task_stalled(app: &mut App, task: crate::bus::BackgroundTas
         ),
         percent,
     );
-    app.set_status_notice(format!(
-        "Background task stalled · {} · no output for {}s",
-        crate::message::background_task_display_label(
-            &task.tool_name,
-            task.display_name.as_deref()
-        ),
-        task.stall_wake_seconds
-    ));
+    let label = crate::message::background_task_display_label(
+        &task.tool_name,
+        task.display_name.as_deref(),
+    );
+    app.set_status_notice(if task.elapsed_review {
+        format!(
+            "Background task review · {label} · running {:.0}s",
+            task.running_secs
+        )
+    } else {
+        format!(
+            "Background task stalled · {label} · no output for {}s",
+            task.stall_wake_seconds
+        )
+    });
 
     if !app.is_processing {
+        app.push_display_message(DisplayMessage::background_task(notification.clone()));
         app.add_provider_message(Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
                 text: notification.clone(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         });
@@ -599,7 +615,7 @@ fn handle_background_task_stalled(app: &mut App, task: crate::bus::BackgroundTas
             if app.processing_started.is_none() {
                 app.processing_started = Some(std::time::Instant::now());
             }
-            app.visible_turn_started = Some(std::time::Instant::now());
+            app.start_visible_turn();
         }
     }
 }
@@ -655,10 +671,7 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 
 pub(super) fn finish_turn(app: &mut App) {
     app.remember_terminal_title_work();
-    let turn_duration_secs = app.display_turn_duration_secs();
-    app.token_accounting.total_input_tokens += app.streaming.streaming_input_tokens;
-    app.token_accounting.total_output_tokens += app.streaming.streaming_output_tokens;
-    app.update_cost_impl();
+    let elapsed = app.visible_turn_elapsed();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
@@ -670,14 +683,19 @@ pub(super) fn finish_turn(app: &mut App) {
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();
     app.note_runtime_memory_event_force("turn_completed", "local_turn_finished");
-    let followup_scheduled = app.schedule_turn_end_followups_after_response(
-        app.last_stream_error.is_none() && app.streaming.response_output.has_final_response(),
-    );
-    if !followup_scheduled {
-        app.clear_visible_turn_started();
-        if !app.pending_queued_dispatch && app.queued_messages.is_empty() {
-            app.maybe_notify_turn_complete(turn_duration_secs);
-        }
+    let stopped = app
+        .last_stream_error
+        .as_deref()
+        .and_then(crate::network_retry::hosted_turn_stop)
+        .is_some();
+    let followup_scheduled = !stopped
+        && app.schedule_turn_end_followups_after_response(
+            app.last_stream_error.is_none() && app.streaming.response_output.has_final_response(),
+        );
+    app.finish_visible_turn(elapsed, followup_scheduled);
+    if !followup_scheduled && !app.pending_queued_dispatch && app.queued_messages.is_empty() {
+        app.maybe_offer_experience_feedback();
+        app.maybe_notify_turn_complete(elapsed.map(|d| d.as_secs_f32()));
     }
     let _ = super::commands::maybe_begin_pending_local_transfer(app);
 }

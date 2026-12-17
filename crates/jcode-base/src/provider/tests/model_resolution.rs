@@ -1,27 +1,4 @@
 #[test]
-fn test_provider_for_model_claude() {
-    assert_eq!(provider_for_model("claude-opus-4-6"), Some("claude"));
-    assert_eq!(provider_for_model("claude-opus-4-6[1m]"), Some("claude"));
-    assert_eq!(provider_for_model("claude-sonnet-4-6"), Some("claude"));
-}
-
-#[test]
-fn test_provider_for_model_openai() {
-    assert_eq!(provider_for_model("gpt-5.2-codex"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.5"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.4"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.4[1m]"), Some("openai"));
-    assert_eq!(provider_for_model("gpt-5.4-pro"), Some("openai"));
-}
-
-#[test]
-fn test_provider_for_model_gemini() {
-    assert_eq!(provider_for_model("gemini-2.5-pro"), Some("gemini"));
-    assert_eq!(provider_for_model("gemini-2.5-flash"), Some("gemini"));
-    assert_eq!(provider_for_model("gemini-3-pro-preview"), Some("gemini"));
-}
-
-#[test]
 fn test_provider_for_model_bedrock() {
     assert_eq!(provider_for_model("amazon.nova-pro-v1:0"), Some("bedrock"));
     assert_eq!(
@@ -427,7 +404,7 @@ fn test_state_space_openrouter_default_survives_switch_to_nvidia_nim() {
             .set_model("nvidia-nim:nvidia/llama-3.1-nemotron-ultra-253b-v1")
             .expect("NVIDIA NIM model should be selectable after OpenRouter default");
         assert!(
-            std::env::var_os("JCODE_OPENROUTER_API_BASE").is_none(),
+            jcode_env::var_os("JCODE_OPENROUTER_API_BASE").is_none(),
             "profile route selection should not mutate global OpenRouter API base env"
         );
 
@@ -1048,7 +1025,7 @@ fn test_named_config_provider_models_appear_in_picker_and_are_selectable() {
     // profile, and selecting the emitted `<name>:<model>` spec must bind the
     // named profile runtime.
     with_clean_provider_test_env(|| {
-        let jcode_home = std::env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
+        let jcode_home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
         std::fs::write(
             std::path::PathBuf::from(jcode_home).join("config.toml"),
             r#"
@@ -1238,7 +1215,7 @@ fn test_profile_prefixed_model_switch_reinitializes_direct_compatible_runtime() 
 #[test]
 fn test_openai_auth_mode_prefixed_model_switch_changes_credentials() {
     with_clean_provider_test_env(|| {
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_PROVIDER");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_PROVIDER");
         crate::env::remove_var("JCODE_RUNTIME_PROVIDER");
         crate::env::set_var("OPENAI_API_KEY", "sk-test-openai-api-key");
         crate::auth::codex::upsert_account_from_tokens(
@@ -1758,14 +1735,7 @@ fn test_deepseek_direct_profile_supports_reasoning_effort_via_multi_provider() {
 
             assert_eq!(
                 provider.available_efforts(),
-                vec![
-                    "none",
-                    "low",
-                    "medium",
-                    "high",
-                    "max",
-                    "swarm"
-                ]
+                vec!["none", "low", "medium", "high", "max", "swarm"]
             );
             provider
                 .set_reasoning_effort("max")
@@ -1854,13 +1824,13 @@ struct OrEnvVarGuard {
 
 impl OrEnvVarGuard {
     fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, previous }
     }
 
     fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         crate::env::remove_var(key);
         Self { key, previous }
     }
@@ -2000,7 +1970,8 @@ model_catalog = false
         content: vec![crate::message::ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -2101,7 +2072,8 @@ default_model = "opaque/model@id"
         content: vec![crate::message::ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -2246,3 +2218,6 @@ fn bare_openai_compatible_model_ids_route_to_their_profile_not_the_active_provid
         );
     });
 }
+
+#[path = "model_resolution_additional_tests.rs"]
+mod additional_test_provider_for_model_claude;

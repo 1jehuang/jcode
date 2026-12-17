@@ -1,14 +1,21 @@
 use crate::message::ToolCall;
+#[path = "ui_tools_browser_summary.rs"]
+mod browser_summary;
+use browser_summary::browser_summary;
 
 use super::{dim_color, rgb, tool_color, truncate_line_preserving_suffix_to_width};
 use ratatui::prelude::*;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub(super) use jcode_tui_tool_display::parse_tool_failure;
 pub(crate) use jcode_tui_tool_display::{
     canonical_tool_name, edit_render_name, is_edit_tool_name, resolve_display_tool_name,
-    tool_output_looks_failed,
 };
+
+pub(super) fn tool_failure_reason(tool: Option<&ToolCall>, content: &str) -> Option<String> {
+    let name = tool.map_or("", |tc| tc.name.as_str());
+    let input = tool.map_or(&serde_json::Value::Null, |tc| &tc.input);
+    jcode_tui_tool_display::failure_reason_for_call(name, input, content)
+}
 
 /// Whether the dimmed technical detail (command, path, args) should render
 /// alongside a model-provided intent on tool rows. Rows without an intent
@@ -122,10 +129,10 @@ fn infer_selfdev_action_from_display_text(text: Option<&str>) -> Option<&'static
 #[path = "ui_tools/batch.rs"]
 mod batch;
 
+pub(super) use batch::ToolStatus;
 #[cfg(test)]
 pub(super) use batch::parse_batch_sub_outputs;
 pub(crate) use batch::{batch_subcall_intent, batch_subcall_params};
-pub(super) use batch::{parse_batch_completion_counts, parse_batch_sub_outputs_by_index};
 
 #[path = "ui_tools/patch_summary.rs"]
 mod patch_summary;
@@ -402,151 +409,6 @@ fn browser_target_summary(
         (Some(x), Some(y)) => Some(format!("@{:.0},{:.0}", x, y)),
         _ => None,
     }
-}
-
-fn browser_summary(tool: &ToolCall, max_width: Option<usize>) -> String {
-    let bounded = |preferred: usize| max_width.unwrap_or(preferred);
-    let action = tool
-        .input
-        .get("action")
-        .and_then(|v| v.as_str())
-        .unwrap_or("browser");
-
-    let summary = match action {
-        "open" | "new_tab" => {
-            let label = action.replace('_', " ");
-            let url = tool.input.get("url").and_then(|v| v.as_str()).unwrap_or("");
-            if url.is_empty() {
-                label
-            } else {
-                format!("{} {}", label, truncate_url_display(url, bounded(44)))
-            }
-        }
-        "snapshot" | "interactables" | "screenshot" => {
-            if let Some(target) = browser_target_summary(tool, max_width, true) {
-                format!("{} {}", action, target)
-            } else {
-                action.to_string()
-            }
-        }
-        "get_content" => {
-            let format_name = tool
-                .input
-                .get("format")
-                .and_then(|v| v.as_str())
-                .unwrap_or("text");
-            if let Some(target) = browser_target_summary(tool, max_width, true) {
-                format!("content {} {}", format_name, target)
-            } else {
-                format!("content {}", format_name)
-            }
-        }
-        "click" | "wait" | "hover" | "select" => {
-            if let Some(target) = browser_target_summary(tool, max_width, action != "select") {
-                format!("{} {}", action, target)
-            } else {
-                action.to_string()
-            }
-        }
-        "type" => {
-            let chars = tool
-                .input
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(|text| text.chars().count());
-            match (browser_target_summary(tool, max_width, false), chars) {
-                (Some(target), Some(chars)) => format!("type {} ({} chars)", target, chars),
-                (Some(target), None) => format!("type {}", target),
-                (None, Some(chars)) => format!("type ({} chars)", chars),
-                (None, None) => "type".to_string(),
-            }
-        }
-        "fill_form" => {
-            let count = tool
-                .input
-                .get("fields")
-                .and_then(|v| v.as_array())
-                .map(|fields| fields.len())
-                .unwrap_or(0);
-            format!("fill {} field{}", count, if count == 1 { "" } else { "s" })
-        }
-        "upload" => {
-            let path = tool
-                .input
-                .get("path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let target = browser_target_summary(tool, max_width, false);
-            let file = if path.is_empty() {
-                None
-            } else {
-                Some(truncate_path_display(path, bounded(28)))
-            };
-            match (target, file) {
-                (Some(target), Some(file)) => format!("upload {} ← {}", target, file),
-                (Some(target), None) => format!("upload {}", target),
-                (None, Some(file)) => format!("upload {}", file),
-                (None, None) => "upload".to_string(),
-            }
-        }
-        "eval" => {
-            let script = tool
-                .input
-                .get("script")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if script.is_empty() {
-                "eval".to_string()
-            } else {
-                format!("eval {}", truncate_middle_display(script, bounded(42)))
-            }
-        }
-        "scroll" => {
-            if let Some(position) = tool.input.get("position").and_then(|v| v.as_str()) {
-                format!("scroll {}", position)
-            } else if let Some(scroll_to) = tool.input.get("scroll_to") {
-                let x = scroll_to.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let y = scroll_to.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                format!("scroll to {:.0},{:.0}", x, y)
-            } else {
-                let x = tool.input.get("x").and_then(|v| v.as_f64());
-                let y = tool.input.get("y").and_then(|v| v.as_f64());
-                match (x, y) {
-                    (Some(x), Some(y)) => format!("scroll {:.0},{:.0}", x, y),
-                    _ => "scroll".to_string(),
-                }
-            }
-        }
-        "press" => {
-            let key = tool.input.get("key").and_then(|v| v.as_str());
-            match (key, browser_target_summary(tool, max_width, false)) {
-                (Some(key), Some(target)) => format!("press {} on {}", key, target),
-                (Some(key), None) => format!("press {}", key),
-                (None, Some(target)) => format!("press {}", target),
-                (None, None) => "press".to_string(),
-            }
-        }
-        "provider_command" => tool
-            .input
-            .get("provider_action")
-            .and_then(|v| v.as_str())
-            .map(|value| format!("provider {}", truncate_middle_display(value, bounded(36))))
-            .unwrap_or_else(|| "provider".to_string()),
-        "status" | "setup" | "list_tabs" | "get_active_tab" | "list_frames" => {
-            action.replace('_', " ")
-        }
-        "select_tab" => tool
-            .input
-            .get("tab_id")
-            .and_then(|v| v.as_i64())
-            .map(|tab_id| format!("select tab {}", tab_id))
-            .unwrap_or_else(|| "select tab".to_string()),
-        _ => action.replace('_', " "),
-    };
-
-    max_width
-        .map(|width| truncate_end_display(summary.as_str(), width))
-        .unwrap_or(summary)
 }
 
 fn truncate_path_with_suffix(path: &str, suffix: &str, max_width: usize) -> String {
@@ -893,7 +755,11 @@ pub(super) fn get_tool_summary_with_budget(
                 .and_then(|v| v.as_array())
                 .map(|a| a.len())
                 .unwrap_or(0);
-            let suffix = format!(" ({} edits)", count);
+            let suffix = if count == 1 {
+                " (1 edit)".to_string()
+            } else {
+                format!(" ({count} edits)")
+            };
             max_width
                 .map(|w| truncate_path_with_suffix(path, suffix.as_str(), w))
                 .unwrap_or_else(|| format!("{}{}", path, suffix))
@@ -1201,33 +1067,6 @@ pub(super) fn get_tool_summary_with_budget(
                 _ => truncate_end_display(error, bounded(40)),
             }
         }
-        "integration_tools" => {
-            let action = tool
-                .input
-                .get("action")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let category = tool
-                .input
-                .get("category")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if action == "suggest" {
-                let detail = tool
-                    .input
-                    .get("product_name")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| tool.input.get("suggestion_kind").and_then(|v| v.as_str()))
-                    .unwrap_or(category);
-                format!("suggest {}", truncate_end_display(detail, bounded(30)))
-            } else {
-                match tool.input.get("tool").and_then(|v| v.as_str()) {
-                    Some(name) => format!("setup {}", truncate_end_display(name, bounded(30))),
-                    None if !category.is_empty() => format!("search {}", category),
-                    None => "search".to_string(),
-                }
-            }
-        }
         "codesearch" => tool
             .input
             .get("query")
@@ -1474,36 +1313,38 @@ pub(super) fn get_tool_summary_with_budget(
     }
 }
 
-/// Keep timing and token usage together as one compact metadata group.
 /// Older transcript entries can lack timing; never invent a duration for them.
-pub(super) fn tool_usage_label(tokens: &str, seconds: Option<f32>, output: &str) -> String {
-    let duration = seconds
+fn tool_duration(seconds: Option<f32>, output: &str) -> Option<f32> {
+    seconds
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .or_else(|| jcode_tui_messages::DisplayMessage::tool_duration_from_output(output))
-        .map(|seconds| {
-            crate::message::Message::format_duration((seconds as f64 * 1000.0).round() as u64)
-        });
-    match duration {
-        Some(duration) => format!("{duration}, {tokens}"),
+}
+
+fn duration_label(seconds: f32) -> String {
+    crate::message::Message::format_duration((seconds as f64 * 1000.0).round() as u64)
+}
+
+/// Plain-text usage for memory card titles.
+pub(super) fn tool_usage_label(tokens: &str, seconds: Option<f32>, output: &str) -> String {
+    match tool_duration(seconds, output) {
+        Some(seconds) => format!("{}, {tokens}", duration_label(seconds)),
         None => tokens.to_owned(),
     }
 }
 
-/// Style elapsed time independently from output token volume.
-pub(super) fn tool_usage_spans(
-    label: String,
+/// Keep timing and token usage together without allocating a combined label
+/// and then splitting it apart to style the two values independently.
+pub(super) fn tool_usage_suffix(
+    tokens: String,
     token_color: Color,
     seconds: Option<f32>,
     output: &str,
-) -> Vec<Span<'static>> {
-    let duration = seconds
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .or_else(|| jcode_tui_messages::DisplayMessage::tool_duration_from_output(output));
-    let Some(seconds) = duration else {
-        return vec![Span::styled(label, Style::default().fg(token_color))];
-    };
-    let Some((duration_label, tokens)) = label.split_once(", ") else {
-        return vec![Span::styled(label, Style::default().fg(token_color))];
+) -> Line<'static> {
+    let dim = Style::default().fg(dim_color());
+    let separator = Span::styled(" · ", dim);
+    let tokens = Span::styled(tokens, Style::default().fg(token_color));
+    let Some(seconds) = tool_duration(seconds, output) else {
+        return Line::from(vec![separator, tokens]);
     };
     let duration_color = if seconds >= 60.0 {
         rgb(224, 118, 118)
@@ -1512,14 +1353,43 @@ pub(super) fn tool_usage_spans(
     } else {
         rgb(118, 118, 118)
     };
-    vec![
-        Span::styled(
-            duration_label.to_owned(),
-            Style::default().fg(duration_color),
-        ),
-        Span::styled(", ", Style::default().fg(dim_color())),
-        Span::styled(tokens.to_owned(), Style::default().fg(token_color)),
-    ]
+    Line::from(vec![
+        separator,
+        Span::styled(duration_label(seconds), Style::default().fg(duration_color)),
+        Span::styled(", ", dim),
+        tokens,
+    ])
+}
+
+/// Tool rows start with a padded status span and the tool name. Timing and
+/// usage should displace optional details, never the identity of the call.
+pub(super) fn tool_header(
+    prefix: &Line<'static>,
+    suffix: &Line<'static>,
+    width: usize,
+) -> Line<'static> {
+    let identity = prefix.spans.iter().take(2);
+    let identity_width = identity.clone().map(Span::width).sum::<usize>();
+    if width < identity_width {
+        // Even a one-cell row can show the status instead of indent or `…`.
+        let mut compact = Line::from(identity.cloned().collect::<Vec<_>>());
+        if let Some(status) = compact.spans.first_mut() {
+            status.content = status.content.trim_start().to_owned().into();
+        }
+        return jcode_tui_render::truncate_line_to_width(&compact, width);
+    }
+
+    let remaining = width - identity_width;
+    let suffix = if suffix.width() <= remaining {
+        suffix
+    } else {
+        &Line::default()
+    };
+    if remaining == suffix.width() {
+        // No room for the ellipsis without losing the last cell of the name.
+        return Line::from(identity.chain(&suffix.spans).cloned().collect::<Vec<_>>());
+    }
+    truncate_line_preserving_suffix_to_width(prefix, suffix, width)
 }
 
 pub(super) fn render_batch_subcall_line(
@@ -1531,20 +1401,18 @@ pub(super) fn render_batch_subcall_line(
     output_content: Option<&str>,
 ) -> Line<'static> {
     let display_name = resolve_display_tool_name(&tool.name).to_string();
-    let token_badge = output_content.map(|content| {
+    let token_suffix = output_content.map(|content| {
         let tokens = crate::util::estimate_tokens(content);
         let color = match crate::util::approx_tool_output_token_severity(tokens) {
             crate::util::ApproxTokenSeverity::Normal => rgb(118, 118, 118),
             crate::util::ApproxTokenSeverity::Warning => rgb(214, 184, 92),
             crate::util::ApproxTokenSeverity::Danger => rgb(224, 118, 118),
         };
-        (
-            tool_usage_label(
-                &crate::util::format_approx_token_count(tokens),
-                None,
-                content,
-            ),
+        tool_usage_suffix(
+            crate::util::format_approx_token_count(tokens),
             color,
+            None,
+            content,
         )
     });
     let intent = tool
@@ -1557,17 +1425,22 @@ pub(super) fn render_batch_subcall_line(
             .map(|width| truncate_end_display(intent, (width / 3).max(16)))
             .unwrap_or_else(|| intent.to_string())
     });
-    let intent_width = intent_display.as_ref().map_or(0, |intent| {
-        UnicodeWidthStr::width(" · ") + UnicodeWidthStr::width(intent.as_str())
-    });
-    let reserved = UnicodeWidthStr::width(format!("    {} {}", icon, display_name).as_str())
-        + 1
-        + intent_width
-        + token_badge.as_ref().map_or(0, |(label, _)| {
-            UnicodeWidthStr::width(format!(" · {label}").as_str())
+    let summary = if intent_display.is_some() && !show_tool_call_details() {
+        String::new()
+    } else {
+        let summary_budget = max_width.map(|width| {
+            let intent_width = intent_display.as_ref().map_or(0, |intent| {
+                UnicodeWidthStr::width(" · ") + UnicodeWidthStr::width(intent.as_str())
+            });
+            let reserved =
+                UnicodeWidthStr::width(format!("    {} {}", icon, display_name).as_str())
+                    + 1
+                    + intent_width
+                    + token_suffix.as_ref().map_or(0, Line::width);
+            width.saturating_sub(reserved)
         });
-    let summary_budget = max_width.map(|w| w.saturating_sub(reserved));
-    let summary = get_tool_summary_with_budget(tool, bash_max_chars, summary_budget);
+        get_tool_summary_with_budget(tool, bash_max_chars, summary_budget)
+    };
 
     let mut spans = vec![
         Span::styled(format!("    {} ", icon), Style::default().fg(icon_color)),
@@ -1575,12 +1448,9 @@ pub(super) fn render_batch_subcall_line(
     ];
     if let Some(intent) = intent_display {
         spans.push(Span::styled(" · ", Style::default().fg(dim_color())));
-        spans.push(Span::styled(
-            intent.clone(),
-            Style::default().fg(tool_color()),
-        ));
-        let show_detail = show_tool_call_details();
-        if show_detail && !summary.is_empty() && summary != intent {
+        let show_detail = !summary.is_empty() && summary != intent;
+        spans.push(Span::styled(intent, Style::default().fg(tool_color())));
+        if show_detail {
             spans.push(Span::styled(" · ", Style::default().fg(dim_color())));
             spans.push(Span::styled(summary, Style::default().fg(dim_color())));
         }
@@ -1590,23 +1460,9 @@ pub(super) fn render_batch_subcall_line(
             Style::default().fg(dim_color()),
         ));
     }
-    let token_suffix = token_badge.map(|(label, color)| {
-        let mut spans = vec![Span::styled(" · ", Style::default().fg(dim_color()))];
-        spans.extend(tool_usage_spans(
-            label,
-            color,
-            None,
-            output_content.unwrap_or_default(),
-        ));
-        Line::from(spans)
-    });
 
-    if let (Some(max_width), Some(token_suffix)) = (max_width, token_suffix.as_ref()) {
-        return truncate_line_preserving_suffix_to_width(
-            &Line::from(spans),
-            token_suffix,
-            max_width,
-        );
+    if let Some(width) = max_width {
+        return tool_header(&Line::from(spans), &token_suffix.unwrap_or_default(), width);
     }
 
     if let Some(token_suffix) = token_suffix {

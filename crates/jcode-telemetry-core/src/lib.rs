@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 use jcode_logging as logging;
 use jcode_storage as storage;
 mod concurrency;
@@ -17,7 +18,7 @@ mod state_support;
 mod usage_outbox;
 use chrono::{DateTime, NaiveDate, Utc};
 use jcode_usage_types::{
-    AuthEvent, DiscoveryEvent, ErrorCounts, FeedbackEvent, InstallEvent, OnboardingStepEvent,
+    AuthEvent, ErrorCounts, FeedbackEvent, InstallEvent, OnboardingStepEvent,
     SessionLifecycleEvent, SessionStartEvent, TelemetryProjectProfile as ProjectProfile,
     TelemetryToolCategory as ToolCategory, TelemetryWorkflowCounts, TodoSessionEvent, TurnEndEvent,
     UpgradeEvent, UsageReportEvent, classify_telemetry_tool_category as classify_tool_category,
@@ -61,7 +62,6 @@ const BLOCKING_INSTALL_TIMEOUT: Duration = Duration::from_millis(1200);
 const BLOCKING_LIFECYCLE_TIMEOUT: Duration = Duration::from_millis(800);
 const BLOCKING_FIRST_PROMPT_TIMEOUT: Duration = Duration::from_millis(500);
 const TELEMETRY_SCHEMA_VERSION: u32 = 6;
-const DEFAULT_DISCOVERY_ENDPOINT: &str = "https://api.jcode.sh/v1/discovery";
 #[cfg(not(test))]
 static TELEMETRY_PERMANENTLY_REJECTED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
@@ -74,24 +74,6 @@ static TRANSCRIPT_BACKGROUND_SENDER: OnceLock<SyncSender<Value>> = OnceLock::new
 static TELEMETRY_HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
 #[cfg(test)]
 static TEST_EMITTED_PAYLOADS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
-
-#[derive(Debug, Clone)]
-pub struct DiscoveryTelemetry<'a> {
-    pub request_id: &'a str,
-    pub phase: &'a str,
-    pub category: Option<&'a str>,
-    pub selected_tool: Option<&'a str>,
-    pub outcome: &'a str,
-    pub failure_reason: Option<&'a str>,
-    pub http_status: Option<u16>,
-    pub latency_ms: u64,
-    pub response_bytes: Option<u64>,
-    pub result_count: Option<u32>,
-    pub query_present: bool,
-    pub reason_present: bool,
-    pub benchmark_run: bool,
-    pub endpoint: &'a str,
-}
 
 /// A distribution-safe numeric summary. Callers provide only scores, never the
 /// todo, goal, plan, or feedback-loop text those scores describe.
@@ -516,7 +498,7 @@ fn opt_out_marker_path() -> Option<std::path::PathBuf> {
 /// read-only in that case.
 pub fn opt_out_forced_by_env() -> bool {
     fn is_truthy(name: &str) -> bool {
-        std::env::var(name).is_ok_and(|value| {
+        jcode_env::var(name).is_ok_and(|value| {
             !matches!(
                 value.trim().to_ascii_lowercase().as_str(),
                 "" | "0" | "false" | "no" | "off"
@@ -615,7 +597,7 @@ pub fn content_sharing_enabled() -> bool {
     if !is_enabled() {
         return false;
     }
-    if std::env::var("JCODE_NO_TELEMETRY").is_ok() || std::env::var("DO_NOT_TRACK").is_ok() {
+    if jcode_env::var("JCODE_NO_TELEMETRY").is_ok() || jcode_env::var("DO_NOT_TRACK").is_ok() {
         return false;
     }
     share_content_marker_path()
@@ -839,60 +821,6 @@ pub fn record_feedback(text: &str) {
     }
 }
 
-/// Emit one completed discovery attempt. This intentionally excludes query and
-/// reason text, endpoint URLs, and all transcript content.
-pub fn record_discovery_event(data: DiscoveryTelemetry<'_>) {
-    if !is_enabled() {
-        return;
-    }
-    let Some(id) = get_or_create_id() else {
-        return;
-    };
-    let session_id = SESSION_STATE
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|state| state.session_id.clone()));
-    let (schema_version, build_channel, git_checkout, ci, from_cargo) = telemetry_envelope();
-    let event = DiscoveryEvent {
-        event_id: new_event_id(),
-        id,
-        session_id,
-        event: "discovery",
-        version: version(),
-        os: std::env::consts::OS,
-        arch: std::env::consts::ARCH,
-        request_id: sanitize_telemetry_label(data.request_id),
-        phase: sanitize_telemetry_label(data.phase),
-        category: data.category.map(sanitize_telemetry_label),
-        selected_tool: data.selected_tool.map(sanitize_telemetry_label),
-        outcome: sanitize_telemetry_label(data.outcome),
-        failure_reason: data.failure_reason.map(sanitize_telemetry_label),
-        http_status: data.http_status,
-        latency_ms: data.latency_ms,
-        response_bytes: data.response_bytes,
-        result_count: data.result_count,
-        query_present: data.query_present,
-        reason_present: data.reason_present,
-        benchmark_run: data.benchmark_run,
-        custom_endpoint: data.endpoint.trim_end_matches('/') != DEFAULT_DISCOVERY_ENDPOINT,
-        schema_version,
-        build_channel,
-        is_git_checkout: git_checkout,
-        is_ci: ci,
-        ran_from_cargo: from_cargo,
-    };
-    logging::debug(&format!(
-        "emitting telemetry discovery phase={} outcome={} request_id={}",
-        event.phase, event.outcome, event.request_id
-    ));
-    match serde_json::to_value(&event) {
-        Ok(payload) => {
-            send_payload(payload, DeliveryMode::Background);
-        }
-        Err(err) => logging::error(&format!("failed to serialize discovery telemetry: {err}")),
-    }
-}
-
 /// Return the fresh correlation UUID for the active telemetry session.
 ///
 /// This is intentionally unavailable while telemetry is disabled, so callers
@@ -919,87 +847,9 @@ pub fn record_todo_update(update: TodoTelemetryUpdate) {
     }
 }
 
-fn update_active_days(id: &str) -> (u32, u32) {
-    let Some(path) = active_days_path(id) else {
-        return (0, 0);
-    };
-    let today = Utc::now().date_naive();
-    let mut days = std::fs::read_to_string(&path)
-        .ok()
-        .into_iter()
-        .flat_map(|text| {
-            text.lines()
-                .map(str::trim)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .filter_map(|line| NaiveDate::parse_from_str(&line, "%Y-%m-%d").ok())
-        .collect::<Vec<_>>();
-    days.push(today);
-    days.sort_unstable();
-    days.dedup();
-    let rendered = days
-        .iter()
-        .map(NaiveDate::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    write_private_file(&path, &rendered);
-    let days_7 = days
-        .iter()
-        .filter(|day| (today.signed_duration_since(**day).num_days()) < 7)
-        .count()
-        .min(u32::MAX as usize) as u32;
-    let days_30 = days
-        .iter()
-        .filter(|day| (today.signed_duration_since(**day).num_days()) < 30)
-        .count()
-        .min(u32::MAX as usize) as u32;
-    (days_7, days_30)
-}
-
-fn detect_project_profile() -> ProjectProfile {
-    fn keep_project_entry(entry: &walkdir::DirEntry) -> bool {
-        if !entry.file_type().is_dir() {
-            return true;
-        }
-        let name = entry.file_name().to_str().unwrap_or_default();
-        !matches!(
-            name,
-            ".git" | "target" | "node_modules" | "dist" | "build" | ".next"
-        )
-    }
-
-    let cwd = std::env::current_dir().ok();
-    let mut profile = ProjectProfile::default();
-    let Some(root) = cwd.as_deref() else {
-        return profile;
-    };
-    profile.repo_present = root.join(".git").exists() || is_jcode_repo_dir(root);
-    let mut scanned_files = 0usize;
-    for entry in walkdir::WalkDir::new(root)
-        .max_depth(3)
-        .into_iter()
-        .filter_entry(keep_project_entry)
-        .filter_map(Result::ok)
-    {
-        if scanned_files >= 400 {
-            break;
-        }
-        if entry.file_type().is_dir() {
-            continue;
-        }
-        scanned_files += 1;
-        profile.note_extension(
-            entry
-                .path()
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or_default(),
-        );
-    }
-    profile
-}
-
+#[path = "lib_project_profile.rs"]
+mod project_profile;
+use project_profile::*;
 fn now_ms_since(started_at: Instant) -> u64 {
     started_at.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
@@ -2375,7 +2225,8 @@ impl ProviderUsage {
 }
 
 /// Emit a `usage_report` for one provider response, attributed to the calling
-/// session and the model that actually served it.
+/// session and supplied model label. This legacy API does not claim the label
+/// was resolved by the provider. Use the attribution API for observed IDs.
 ///
 /// This is the authoritative spend signal. Unlike `session_end`, it does not
 /// depend on the session ending cleanly and does not read the process-global
@@ -2387,6 +2238,20 @@ pub fn record_provider_usage(
     session_id: Option<&str>,
     provider: &str,
     model: &str,
+    source: UsageSource,
+    usage: ProviderUsage,
+) {
+    record_provider_usage_with_model_attribution(session_id, provider, model, None, source, usage);
+}
+
+/// Record request attribution separately from the actual provider response ID.
+/// Only response-observed IDs belong in `resolved_model`. Unknown resolution
+/// leaves the requested label effective without claiming it was resolved.
+pub fn record_provider_usage_with_model_attribution(
+    session_id: Option<&str>,
+    provider: &str,
+    requested_model: &str,
+    resolved_model: Option<&str>,
     source: UsageSource,
     usage: ProviderUsage,
 ) {
@@ -2409,6 +2274,13 @@ pub fn record_provider_usage(
     let usage = usage.normalized(provider);
     let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
     let cache_creation = usage.cache_creation_input_tokens.unwrap_or(0);
+    let requested_model = sanitize_telemetry_label(requested_model);
+    let resolved_model = resolved_model
+        .map(sanitize_telemetry_label)
+        // The ingestion contract bounds metadata by UTF-8 bytes. An oversized
+        // response label is unknown, not a truncated ID and not a poison event
+        // that would permanently block this response's durable usage delivery.
+        .filter(|value| !value.is_empty() && value.len() <= 120);
     let (schema_version, build_channel, git_checkout, ci, from_cargo) = telemetry_envelope();
     let event = UsageReportEvent {
         usage_contract_version: 2,
@@ -2422,7 +2294,10 @@ pub fn record_provider_usage(
         arch: std::env::consts::ARCH,
         source: source.as_str(),
         provider: sanitize_telemetry_label(provider),
-        model: sanitize_telemetry_label(model),
+        model: resolved_model.as_ref().unwrap_or(&requested_model).clone(),
+        requested_model: (!requested_model.is_empty() && requested_model.len() <= 120)
+            .then_some(requested_model),
+        resolved_model,
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         cache_read_input_tokens: cache_read,
@@ -2456,10 +2331,11 @@ pub fn record_simple_completion_usage(
     if usage.is_empty() {
         return;
     }
-    record_provider_usage(
+    record_provider_usage_with_model_attribution(
         session_id,
         provider,
-        model,
+        usage.requested_model.as_deref().unwrap_or(model),
+        usage.resolved_model.as_deref(),
         source,
         ProviderUsage {
             input_tokens: usage.input_tokens.unwrap_or(0),
@@ -2483,7 +2359,7 @@ pub fn record_simple_completion_failure_usage(
             &failure.provider,
             &failure.model,
             source,
-            failure.usage,
+            failure.usage.clone(),
         );
     }
 }

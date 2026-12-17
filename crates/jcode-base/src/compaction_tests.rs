@@ -47,267 +47,14 @@ fn make_text_message(role: Role, text: &str) -> Message {
         content: vec![ContentBlock::Text {
             text: text.to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }
 }
 
-#[test]
-fn test_new_manager() {
-    let manager = CompactionManager::new();
-    assert_eq!(manager.compacted_count, 0);
-    assert!(manager.active_summary.is_none());
-    assert!(!manager.is_compacting());
-}
-
-#[test]
-fn test_notify_message_added() {
-    let mut manager = CompactionManager::new();
-    manager.notify_message_added();
-    manager.notify_message_added();
-    assert_eq!(manager.total_turns, 2);
-}
-
-#[test]
-fn test_restored_messages_do_not_trigger_compaction_immediately() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    let mut messages = Vec::new();
-    for i in 0..20 {
-        messages.push(make_text_message(Role::User, &format!("restored {}", i)));
-    }
-    manager.seed_restored_messages(messages.len());
-    manager.update_observed_input_tokens(900);
-
-    assert!(
-        !manager.should_compact_with(&messages),
-        "restored history should not compact until a new message is added"
-    );
-}
-
-#[test]
-fn test_new_message_after_restore_reenables_compaction() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    let mut messages = Vec::new();
-    for i in 0..20 {
-        messages.push(make_text_message(Role::User, &format!("restored {}", i)));
-    }
-    manager.seed_restored_messages(messages.len());
-    manager.update_observed_input_tokens(900);
-    assert!(!manager.should_compact_with(&messages));
-
-    messages.push(make_text_message(Role::User, "new turn after restore"));
-    manager.notify_message_added();
-
-    assert!(
-        manager.should_compact_with(&messages),
-        "compaction should resume once a genuinely new message is added"
-    );
-}
-
-#[test]
-fn test_token_estimate() {
-    let _lock = crate::storage::lock_test_env();
-    let manager = CompactionManager::new();
-    // 100 chars = ~25 tokens (plus 18k overhead for full budget)
-    let messages = vec![make_text_message(Role::User, &"x".repeat(100))];
-    let estimate = manager.token_estimate_with(&messages);
-    // With DEFAULT_TOKEN_BUDGET and 18k overhead: 25 + 18000 = 18025
-    assert!((18_000..19_000).contains(&estimate));
-}
-
-#[test]
-fn test_should_compact() {
-    let mut manager = CompactionManager::new().with_budget(100); // Very small budget
-
-    let mut messages = Vec::new();
-    for i in 0..20 {
-        messages.push(make_text_message(
-            Role::User,
-            &format!("Message {} with some content", i),
-        ));
-        manager.notify_message_added();
-    }
-
-    assert!(manager.should_compact_with(&messages));
-}
-
-#[test]
-fn test_context_usage_prefers_observed_tokens() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    let messages = vec![make_text_message(Role::User, "short message")];
-    manager.notify_message_added();
-    manager.update_observed_input_tokens(900);
-
-    assert!(manager.context_usage_with(&messages) >= 0.90);
-    assert!(manager.effective_token_count_with(&messages) >= 900);
-}
-
-#[test]
-fn reactive_threshold_accepts_tokens_or_percentage() {
-    let _lock = crate::storage::lock_test_env();
-    let mut manager = CompactionManager::new().with_budget(1_000_000);
-    manager.set_mode(crate::config::CompactionMode::Reactive);
-    manager.compaction_config.reactive_threshold = 0.80;
-    manager.compaction_config.reactive_threshold_tokens = 200_000;
-    let messages: Vec<_> = (0..20)
-        .map(|_| make_text_message(Role::User, "x"))
-        .collect();
-    for _ in &messages {
-        manager.notify_message_added();
-    }
-    manager.update_observed_input_tokens(199_999);
-    assert!(!manager.should_compact_with(&messages));
-    manager.update_observed_input_tokens(200_000);
-    assert!(manager.should_compact_with(&messages));
-    assert!(!manager.should_compact_with(&messages[..1]));
-
-    manager.compaction_config.reactive_threshold_tokens = 0;
-    assert!(!manager.should_compact_with(&messages));
-    manager.update_observed_input_tokens(800_000);
-    assert!(manager.should_compact_with(&messages));
-
-    manager.compaction_config.reactive_threshold_tokens = 200_000;
-    manager.compaction_config.reactive_threshold = 0.60;
-    manager.set_budget(100_000);
-    manager.update_observed_input_tokens(59_999);
-    assert!(!manager.should_compact_with(&messages));
-    manager.update_observed_input_tokens(60_000);
-    assert!(manager.should_compact_with(&messages));
-    manager.suppress_compaction_until_new_message = true;
-    assert!(!manager.should_compact_with(&messages));
-}
-
-#[test]
-fn test_should_compact_uses_observed_tokens() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-
-    let mut messages = Vec::new();
-    for _ in 0..12 {
-        messages.push(make_text_message(Role::User, "x"));
-        manager.notify_message_added();
-    }
-    manager.update_observed_input_tokens(850);
-
-    assert!(manager.should_compact_with(&messages));
-}
-
-#[test]
-fn test_messages_for_api_no_summary() {
-    let mut manager = CompactionManager::new();
-    let messages = vec![
-        make_text_message(Role::User, "Hello"),
-        make_text_message(Role::Assistant, "Hi!"),
-    ];
-    manager.notify_message_added();
-    manager.notify_message_added();
-
-    let msgs = manager.messages_for_api_with(&messages);
-    assert_eq!(msgs.len(), 2);
-}
-
-#[tokio::test]
-async fn test_force_compact_applies_summary() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    let mut messages = Vec::new();
-    for i in 0..30 {
-        messages.push(make_text_message(
-            Role::User,
-            &format!("Turn {} {}", i, "x".repeat(120)),
-        ));
-        manager.notify_message_added();
-    }
-
-    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
-    manager
-        .force_compact_with(&messages, provider)
-        .expect("manual compaction should start");
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline {
-        manager.check_and_apply_compaction();
-        if manager.stats().has_summary {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
-    assert!(
-        manager.stats().has_summary,
-        "summary should be applied after compaction task completes"
-    );
-
-    // After compaction, compacted_count should be > 0
-    assert!(manager.compacted_count > 0);
-
-    let msgs = manager.messages_for_api_with(&messages);
-    assert!(msgs.len() < 30);
-    let first = msgs.first().expect("summary message missing");
-    assert_eq!(first.role, Role::User);
-    match &first.content[0] {
-        ContentBlock::Text { text, .. } => {
-            assert!(text.contains("Previous Conversation Summary"));
-        }
-        _ => panic!("expected text summary block"),
-    }
-}
-
 // ── ensure_context_fits tests ──────────────────────────────
-
-#[tokio::test]
-async fn test_guard_below_80_does_nothing() {
-    let mut manager = CompactionManager::new().with_budget(10_000);
-    let mut messages = Vec::new();
-    for i in 0..15 {
-        messages.push(make_text_message(Role::User, &format!("msg {}", i)));
-        manager.notify_message_added();
-    }
-    // Char estimate is tiny, observed tokens well below 80%
-    manager.update_observed_input_tokens(5_000);
-
-    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
-    let action = manager.ensure_context_fits(&messages, provider);
-    assert_eq!(
-        action,
-        CompactionAction::None,
-        "should do nothing below 80%"
-    );
-    assert!(
-        !manager.is_compacting(),
-        "should NOT start background compaction below 80%"
-    );
-    assert_eq!(manager.compacted_count, 0);
-}
-
-#[tokio::test]
-async fn test_guard_between_80_and_95_starts_background_only() {
-    let mut manager = CompactionManager::new().with_budget(1_000);
-    let mut messages = Vec::new();
-    for i in 0..20 {
-        messages.push(make_text_message(Role::User, &format!("msg {}", i)));
-        manager.notify_message_added();
-    }
-    // 85% usage — above 80% threshold but below 95% critical
-    manager.update_observed_input_tokens(850);
-
-    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
-    let action = manager.ensure_context_fits(&messages, provider);
-    assert_eq!(
-        action,
-        CompactionAction::BackgroundStarted {
-            trigger: "reactive".to_string()
-        },
-        "should start background compaction at 85%"
-    );
-    assert!(
-        manager.is_compacting(),
-        "SHOULD start background compaction at 85%"
-    );
-    assert_eq!(
-        manager.compacted_count, 0,
-        "compacted_count should stay 0 (no hard compact)"
-    );
-}
 
 /// Regression: a hard compact that runs while a background (reactive)
 /// compaction is in flight must abort the background task and discard its
@@ -559,7 +306,8 @@ fn test_safe_cutoff_preserves_tool_pairs() {
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "ls"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -569,7 +317,8 @@ fn test_safe_cutoff_preserves_tool_pairs() {
                 tool_use_id: "tool_1".to_string(),
                 content: "file1.txt\nfile2.txt".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -610,7 +359,8 @@ fn test_safe_cutoff_handles_chained_tool_dependencies_without_rescan() {
                 name: "read".to_string(),
                 input: serde_json::json!({"file": "a.txt"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -629,7 +379,8 @@ fn test_safe_cutoff_handles_chained_tool_dependencies_without_rescan() {
                     input: serde_json::json!({"pattern": "foo"}),
                     thought_signature: None,
                 },
-            ],
+            ]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -639,7 +390,8 @@ fn test_safe_cutoff_handles_chained_tool_dependencies_without_rescan() {
                 tool_use_id: "tool_b".to_string(),
                 content: "foo".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -668,7 +420,8 @@ fn test_emergency_truncate_large_tool_results() {
                 name: "bash".to_string(),
                 input: serde_json::json!({"command": "cat bigfile"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -678,7 +431,8 @@ fn test_emergency_truncate_large_tool_results() {
                 tool_use_id: "tool_1".to_string(),
                 content: big_result.clone(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -715,7 +469,8 @@ fn test_emergency_truncate_skips_small_results() {
             tool_use_id: "tool_1".to_string(),
             content: "small output".to_string(),
             is_error: Some(false),
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -981,6 +736,133 @@ fn test_persisted_state_round_trip_preserves_compacted_view() {
     }
 }
 
+#[test]
+fn persisted_state_restore_and_exports_share_encrypted_body() {
+    let body: Arc<str> = "encrypted-body-".repeat(128 * 1024).into();
+    let state = crate::session::StoredCompactionState {
+        summary_text: "summary".into(),
+        openai_encrypted_content: Some(body.clone()),
+        covers_up_to_turn: 3,
+        original_turn_count: 7,
+        compacted_count: 2,
+    };
+    let before = serde_json::to_vec(&state).unwrap();
+    let mut manager = CompactionManager::new();
+    manager.restore_persisted_state(&state, 10);
+    assert!(Arc::ptr_eq(
+        &body,
+        manager
+            .active_summary
+            .as_ref()
+            .unwrap()
+            .openai_encrypted_content
+            .as_ref()
+            .unwrap()
+    ));
+    let mut exported = manager.persisted_state().unwrap();
+    let second_export = manager.persisted_state().unwrap();
+    assert!(Arc::ptr_eq(
+        &body,
+        exported.openai_encrypted_content.as_ref().unwrap()
+    ));
+    assert!(Arc::ptr_eq(
+        &body,
+        second_export.openai_encrypted_content.as_ref().unwrap()
+    ));
+    assert_eq!(serde_json::to_vec(&exported).unwrap(), before);
+    exported.summary_text.push_str(" changed");
+    assert!(Arc::ptr_eq(
+        &body,
+        exported.openai_encrypted_content.as_ref().unwrap()
+    ));
+    exported.openai_encrypted_content = None;
+    assert!(manager.persisted_state_matches(Some(&state)));
+    assert_eq!(
+        serde_json::to_vec(&manager.persisted_state().unwrap()).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn test_persisted_state_matches_is_exact_for_every_field_and_absence() {
+    let mut manager = CompactionManager::new();
+    assert!(manager.persisted_state_matches(None));
+    let state = crate::session::StoredCompactionState {
+        summary_text: "summary".into(),
+        openai_encrypted_content: Some("encrypted".repeat(128 * 1024).into()),
+        covers_up_to_turn: 3,
+        original_turn_count: 7,
+        compacted_count: 2,
+    };
+    assert!(!manager.persisted_state_matches(Some(&state)));
+    manager.restore_persisted_state(&state, 10);
+    assert!(!manager.persisted_state_matches(None));
+    assert!(manager.persisted_state_matches(Some(&state)));
+    let mut variants = vec![state.clone(); 6];
+    variants[0].summary_text.push('!');
+    variants[1].openai_encrypted_content = Some(
+        format!(
+            "{}!",
+            variants[1].openai_encrypted_content.as_ref().unwrap()
+        )
+        .into(),
+    );
+    variants[2].openai_encrypted_content = None;
+    variants[3].covers_up_to_turn += 1;
+    variants[4].original_turn_count += 1;
+    variants[5].compacted_count += 1;
+    for candidate in variants.iter().chain(std::iter::once(&state)) {
+        assert_eq!(
+            manager.persisted_state_matches(Some(candidate)),
+            manager.persisted_state().as_ref() == Some(candidate),
+        );
+    }
+    // Restoration may clamp the compacted count. Compare the exported view,
+    // not the original input or just the summary text.
+    manager.restore_persisted_state(&state, 1);
+    assert!(!manager.persisted_state_matches(Some(&state)));
+    assert!(manager.persisted_state_matches(manager.persisted_state().as_ref()));
+    let mut text_only = state;
+    text_only.openai_encrypted_content = None;
+    manager.restore_persisted_state(&text_only, 10);
+    assert!(manager.persisted_state_matches(Some(&text_only)));
+}
+
+#[test]
+#[ignore = "optional large-payload comparison timing probe, not RSS"]
+fn persisted_state_comparison_probe() {
+    let state = crate::session::StoredCompactionState {
+        summary_text: "summary".into(),
+        openai_encrypted_content: Some("encrypted".repeat(1024 * 1024).into()),
+        covers_up_to_turn: 3,
+        original_turn_count: 7,
+        compacted_count: 2,
+    };
+    let mut manager = CompactionManager::new();
+    manager.restore_persisted_state(&state, 10);
+    let iterations = 128;
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        assert_eq!(
+            std::hint::black_box(manager.persisted_state()).as_ref(),
+            Some(&state)
+        );
+    }
+    let owned_us = start.elapsed().as_micros();
+    let start = std::time::Instant::now();
+    for _ in 0..iterations {
+        assert!(manager.persisted_state_matches(Some(std::hint::black_box(&state))));
+    }
+    let borrowed_us = start.elapsed().as_micros();
+    eprintln!(
+        "payload_bytes={} comparisons={} owned_export_us={} borrowed_exact_us={}",
+        state.openai_encrypted_content.as_ref().unwrap().len(),
+        iterations,
+        owned_us,
+        borrowed_us
+    );
+}
+
 // ── context_usage accuracy ──────────────────────────────────────
 
 #[test]
@@ -1096,7 +978,8 @@ fn test_recover_within_budget_truncates_when_tail_still_too_large() {
                 name: "bash".to_string(),
                 input: serde_json::json!({ "command": "cat big.log" }),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         });
@@ -1107,7 +990,8 @@ fn test_recover_within_budget_truncates_when_tail_still_too_large() {
                 tool_use_id: id,
                 content: format!("huge {} {}", i, "y".repeat(20_000)),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         });
@@ -1154,116 +1038,8 @@ fn test_recover_within_budget_summary_line_variants() {
     assert!(!line.contains("dropped"));
 }
 
-#[test]
-fn max_context_tokens_caps_budget_from_large_window_models() {
-    // A 1M-window model with the default 0.80 trigger lets a session reach
-    // ~800k tokens per request before anything folds. The operator cap bounds
-    // that regardless of what the provider advertises.
-    let cfg = crate::config::CompactionConfig {
-        max_context_tokens: 200_000,
-        ..Default::default()
-    };
-    assert_eq!(CompactionManager::capped_budget(&cfg, 1_000_000), 200_000);
-    // A model smaller than the cap keeps its own window.
-    assert_eq!(CompactionManager::capped_budget(&cfg, 128_000), 128_000);
-}
-
-#[test]
-fn max_context_tokens_zero_means_no_cap() {
-    let cfg = crate::config::CompactionConfig::default();
-    assert_eq!(CompactionManager::capped_budget(&cfg, 1_000_000), 1_000_000);
-}
-
-#[test]
-fn proactive_floor_accepts_tokens_or_percentage() {
-    let _lock = crate::storage::lock_test_env();
-    let mut manager = CompactionManager::new().with_budget(1_000_000);
-    manager.compaction_config = crate::config::CompactionConfig::default();
-    manager.turns_since_last_compact = 10;
-    manager.token_history = [100_000, 120_000, 149_999].into_iter().collect();
-    manager.update_observed_input_tokens(149_999);
-    assert!(manager.anti_signals_block(&[]));
-    manager.update_observed_input_tokens(150_000);
-    assert!(!manager.anti_signals_block(&[]));
-
-    manager.compaction_config.proactive_floor_tokens = 0;
-    assert!(manager.anti_signals_block(&[]));
-    manager.update_observed_input_tokens(400_000);
-    assert!(!manager.anti_signals_block(&[]));
-
-    manager.compaction_config.proactive_floor_tokens = 150_000;
-    manager.set_budget(200_000);
-    manager.update_observed_input_tokens(79_999);
-    assert!(manager.anti_signals_block(&[]));
-    manager.update_observed_input_tokens(80_000);
-    assert!(!manager.anti_signals_block(&[]));
-}
-
-#[test]
-fn max_context_tokens_applies_at_construction_and_reloads_before_requests() {
-    let _lock = crate::storage::lock_test_env();
-    struct RestoreHome(Option<std::ffi::OsString>);
-    impl Drop for RestoreHome {
-        fn drop(&mut self) {
-            if let Some(home) = &self.0 {
-                crate::env::set_var("JCODE_HOME", home);
-            } else {
-                crate::env::remove_var("JCODE_HOME");
-            }
-            crate::config::Config::invalidate_cache();
-        }
-    }
-    let home = tempfile::tempdir().unwrap();
-    let _restore = RestoreHome(std::env::var_os("JCODE_HOME"));
-    crate::env::set_var("JCODE_HOME", home.path());
-    let mut cfg = crate::config::Config::default();
-    cfg.compaction.max_context_tokens = 50_000;
-    cfg.save().unwrap();
-    let mut manager = CompactionManager::new();
-    assert_eq!(manager.token_budget(), 50_000);
-    manager.set_budget(1_000_000);
-    assert_eq!(manager.token_budget(), 50_000);
-
-    cfg.compaction.max_context_tokens = 10_000;
-    cfg.save().unwrap();
-    manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
-    assert_eq!(manager.token_budget(), 10_000);
-
-    cfg.compaction.max_context_tokens = 80_000;
-    cfg.save().unwrap();
-    manager.set_budget(128_000);
-    assert_eq!(manager.token_budget(), 80_000);
-
-    cfg.compaction.max_context_tokens = 0;
-    cfg.save().unwrap();
-    manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
-    assert_eq!(manager.token_budget(), 128_000);
-
-    // An override replaces the global ceiling, but never exceeds the model.
-    cfg.compaction.max_context_tokens = 10_000;
-    cfg.save().unwrap();
-    manager.set_context_cap_override(Some(200_000));
-    assert_eq!(manager.context_cap_override(), Some(200_000));
-    assert_eq!(manager.token_budget(), 128_000);
-    manager.set_budget(1_000_000);
-    assert_eq!(manager.token_budget(), 200_000);
-    cfg.compaction.max_context_tokens = 5_000;
-    cfg.save().unwrap();
-    manager.ensure_context_fits(&[], Arc::new(MockSummaryProvider));
-    assert_eq!(manager.token_budget(), 200_000);
-    manager.set_context_cap_override(Some(2_000));
-    assert_eq!(manager.token_budget(), 2_000);
-    manager.set_budget(1_000);
-    assert_eq!(manager.token_budget(), 1_000);
-    assert_eq!(manager.context_cap_override(), Some(2_000));
-    manager.set_budget(128_000);
-    manager.set_context_cap_override(Some(0));
-    assert_eq!(manager.context_cap_override(), None);
-    assert_eq!(manager.token_budget(), 5_000);
-    manager.set_context_cap_override(Some(30_000));
-    manager.set_context_cap_override(None);
-    assert_eq!(manager.token_budget(), 5_000);
-}
+#[path = "compaction_budget_tests.rs"]
+mod compaction_budget_tests;
 
 #[path = "compaction_native_usage_tests.rs"]
 mod native_usage;
@@ -1348,4 +1124,65 @@ async fn refused_compaction_keeps_original_messages_issue_2089() {
     }
     assert_eq!(manager.compacted_count(), 0);
     assert_eq!(manager.summary_chars(), 0);
+}
+
+#[path = "compaction_tests_additional_tests.rs"]
+mod additional_test_new_manager;
+
+#[tokio::test]
+async fn context_cap_is_soft_and_hard_compact_waits_for_model_window() {
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_context_cap_override(Some(1_000));
+    assert_eq!(manager.token_budget(), 1_000);
+    let mut messages = Vec::new();
+    for i in 0..20 {
+        messages.push(make_text_message(
+            Role::User,
+            &format!("message {} with padding {}", i, "x".repeat(50)),
+        ));
+        manager.notify_message_added();
+    }
+    let provider: Arc<dyn Provider> = Arc::new(MockSummaryProvider);
+
+    // Past the 1K cap but far below the 10K model window: background only.
+    manager.update_observed_input_tokens(990);
+    let action = manager.ensure_context_fits(&messages, provider.clone());
+    assert!(
+        !matches!(action, CompactionAction::HardCompacted(_)),
+        "a soft cap must not trigger emergency compaction"
+    );
+    assert_eq!(
+        manager.compacted_count, 0,
+        "no history dropped below the model window"
+    );
+
+    // Near the real model window: synchronous hard compact. Fresh manager so
+    // the background task started above does not make this wait for it.
+    let mut manager = CompactionManager::new().with_budget(10_000);
+    manager.set_context_cap_override(Some(1_000));
+    for _ in &messages {
+        manager.notify_message_added();
+    }
+    manager.update_observed_input_tokens(9_700);
+    let action = manager.ensure_context_fits(&messages, provider);
+    assert!(matches!(action, CompactionAction::HardCompacted(_)));
+}
+
+#[test]
+fn estimate_calibrates_from_observed_and_survives_reset_of_observed() {
+    let manager = CompactionManager::new().with_budget(200_000);
+    let mut manager = manager;
+    let messages: Vec<Message> = (0..10)
+        .map(|i| make_text_message(Role::User, &format!("{i} {}", "z".repeat(40_000))))
+        .collect();
+    let raw = manager.token_estimate_with(&messages);
+    manager.update_observed_input_tokens((raw * 2) as u64);
+    assert_eq!(manager.effective_token_count_with(&messages), raw * 2);
+    // Compaction clears observed tokens; the estimate must stay honest.
+    manager.observed_input_tokens = None;
+    let calibrated = manager.token_estimate_with(&messages);
+    assert!(
+        calibrated >= raw * 19 / 10,
+        "calibrated {calibrated} vs raw {raw}"
+    );
 }

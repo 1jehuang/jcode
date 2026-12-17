@@ -1,4 +1,9 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+pub mod cache;
+pub mod content_capacity;
 pub mod provider_native;
+mod shared_content;
+pub use shared_content::SharedContent;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolCall {
@@ -16,8 +21,10 @@ pub struct ToolCall {
     pub thought_signature: Option<String>,
 }
 
+mod tool_prompt_size;
+
 /// Tool definition advertised to model providers.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
     /// Prompt-visible text sent to the model by provider adapters.
@@ -63,13 +70,7 @@ impl ToolDefinition {
 
     /// Serialized size of the full tool definition payload sent to providers.
     pub fn prompt_chars(&self) -> usize {
-        serde_json::json!({
-            "name": self.name,
-            "description": self.description,
-            "input_schema": self.input_schema,
-        })
-        .to_string()
-        .len()
+        tool_prompt_size::prompt_chars(self)
     }
 
     /// Approximate prompt-token cost of this tool's top-level description.
@@ -82,14 +83,7 @@ impl ToolDefinition {
 
     /// Approximate prompt-token cost of the full tool definition payload.
     pub fn prompt_token_estimate(&self) -> usize {
-        estimate_tokens(
-            &serde_json::json!({
-                "name": self.name,
-                "description": self.description,
-                "input_schema": self.input_schema,
-            })
-            .to_string(),
-        )
+        self.prompt_chars() / 4
     }
 
     pub fn aggregate_prompt_chars(defs: &[ToolDefinition]) -> usize {
@@ -118,7 +112,7 @@ pub enum Role {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub role: Role,
-    pub content: Vec<ContentBlock>,
+    pub content: SharedContent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +197,12 @@ pub enum ContentBlock {
         media_type: String,
         data: String,
     },
+    /// An original video, not an image or a path on the submitting machine.
+    /// The data is standard base64, without a data URL prefix.
+    Video {
+        media_type: String,
+        data: String,
+    },
     /// Hidden OpenAI Responses compaction item used to preserve native
     /// compaction state across turns/saves when jcode explicitly triggers it.
     OpenAICompaction {
@@ -232,6 +232,18 @@ pub enum ContentBlock {
     },
 }
 
+impl ContentBlock {
+    /// The legacy `images` field on the wire carries MIME-tagged attachments.
+    /// Split them here, before any thumbnailing or image normalization.
+    pub fn attachment(media_type: String, data: String) -> Self {
+        if media_type.starts_with("video/") {
+            Self::Video { media_type, data }
+        } else {
+            Self::Image { media_type, data }
+        }
+    }
+}
+
 impl Message {
     pub fn user(text: &str) -> Self {
         Self {
@@ -239,7 +251,8 @@ impl Message {
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         }
@@ -248,7 +261,7 @@ impl Message {
     pub fn user_with_images(text: &str, images: Vec<(String, String)>) -> Self {
         let mut content: Vec<ContentBlock> = images
             .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+            .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
             .collect();
         content.push(ContentBlock::Text {
             text: text.to_string(),
@@ -256,7 +269,7 @@ impl Message {
         });
         Self {
             role: Role::User,
-            content,
+            content: content.into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         }
@@ -268,7 +281,8 @@ impl Message {
             content: vec![ContentBlock::Text {
                 text: text.to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         }
@@ -290,7 +304,8 @@ impl Message {
                 tool_use_id: tool_use_id.to_string(),
                 content: content.to_string(),
                 is_error: if is_error { Some(true) } else { None },
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms,
         }
@@ -403,14 +418,76 @@ fn stable_hash_bytes(bytes: &[u8]) -> u64 {
 }
 
 pub fn extend_stable_hash(acc: u64, next: u64) -> u64 {
-    stable_hash_bytes(&[acc.to_le_bytes().as_slice(), next.to_le_bytes().as_slice()].concat())
+    let mut bytes = [0; 16];
+    bytes[..8].copy_from_slice(&acc.to_le_bytes());
+    bytes[8..].copy_from_slice(&next.to_le_bytes());
+    stable_hash_bytes(&bytes)
 }
 
-pub fn stable_message_hash(message: &Message) -> u64 {
-    match serde_json::to_vec(message) {
-        Ok(bytes) => stable_hash_bytes(&bytes),
-        Err(_) => stable_hash_bytes(format!("{:?}", message).as_bytes()),
+impl Message {
+    fn metadata_only(&self) -> impl serde::Serialize + '_ {
+        message_metadata::Metadata::new(self)
     }
+
+    /// Exact JSON length without rescanning a shared immutable payload.
+    pub fn serialized_json_bytes(&self) -> usize {
+        message_metadata::json_bytes(&self.metadata_only())
+            .map(|metadata| metadata.saturating_sub(2) + self.content.serialized_json_bytes())
+            .unwrap_or(0)
+    }
+}
+
+mod message_metadata;
+
+/// Streaming FNV-1a sink. JSON is consumed in serializer order without retaining
+/// an allocation proportional to the message payload.
+struct MessageHashWriter {
+    hash: u64,
+    len: usize,
+}
+
+impl std::io::Write for MessageHashWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut hash = self.hash;
+        for &byte in bytes {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(STABLE_HASH_PRIME);
+        }
+        self.hash = hash;
+        self.len += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod message_hash_tests;
+
+pub fn stable_message_hash(message: &Message) -> u64 {
+    let metadata = match serde_json::to_vec(&message.metadata_only()) {
+        Ok(metadata) => metadata,
+        Err(_) => return stable_hash_bytes(format!("{:?}", message).as_bytes()),
+    };
+    message.content.cached_message_hash(&metadata, || {
+        let mut writer = MessageHashWriter {
+            hash: STABLE_HASH_SEED,
+            len: 0,
+        };
+        match serde_json::to_writer(&mut writer, message) {
+            Ok(()) => {
+                // Metadata contains the same envelope with an empty [] array.
+                // Populate the length cache from work already needed for the
+                // first hash, rather than scanning the content a second time.
+                message
+                    .content
+                    .record_serialized_json_bytes(writer.len.saturating_sub(metadata.len()) + 2);
+                writer.hash
+            }
+            Err(_) => stable_hash_bytes(format!("{:?}", message).as_bytes()),
+        }
+    })
 }
 
 /// Project a message down to the fields that actually influence a provider's
@@ -540,7 +617,7 @@ fn is_fresh_user_text_message(message: &Message) -> bool {
                     saw_user_text = true;
                 }
             }
-            ContentBlock::Image { .. } => {}
+            ContentBlock::Image { .. } | ContentBlock::Video { .. } => {}
             _ => return false,
         }
     }
@@ -715,7 +792,7 @@ pub struct InputShellResult {
 }
 
 /// Connection phase for status bar transparency.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ConnectionPhase {
     /// Refreshing OAuth token
     Authenticating,
@@ -746,11 +823,35 @@ impl std::fmt::Display for ConnectionPhase {
     }
 }
 
+/// Display-only access method. It carries no credential material or billing
+/// policy, and is never a request to change the next route.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ServingAuth {
+    Oauth,
+    ApiKey,
+    NoAuth,
+    EntraId,
+    Oidc,
+    Subscription,
+    AwsSdk,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Streaming event from provider.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
     /// Text content delta
     TextDelta(String),
+    /// A queued message or notice was injected into a remote agent loop mid-turn.
+    SoftInterruptRelayed {
+        content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_role: Option<String>,
+        #[serde(default)]
+        client_ids: Vec<String>,
+    },
     /// Correct a completed message using late provider metadata. Only replace
     /// an exact trailing match, preserving earlier messages in the response.
     TextSuffixReplace { old_text: String, new_text: String },
@@ -809,8 +910,8 @@ pub enum StreamEvent {
     /// about to retry the same request from the top. Consumers must discard
     /// any partial output accumulated for the current attempt (text, tool
     /// calls, reasoning) so the replayed stream renders cleanly instead of
-    /// duplicating. Safe for jcode HTTP providers because tools only execute
-    /// after the stream completes, so a partial attempt has no side effects.
+    /// duplicating. Only uncommitted drafts may roll back. Generated files,
+    /// native actions and tool receipts cannot be discarded or replayed.
     RetryRollback { attempt: u32, max: u32 },
     /// Token usage update
     TokenUsage {
@@ -818,6 +919,18 @@ pub enum StreamEvent {
         output_tokens: Option<u64>,
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
+    },
+    /// Process-local diagnostics, never content or evidence of an accepted request.
+    /// Only the compared CacheEvidence may be sent to another process.
+    #[serde(skip)]
+    CacheObservation(cache::CacheObservation),
+    /// The executor's accepted request, before any response alias refinement.
+    /// Local only, so another worker cannot supply our authentication method.
+    /// Unlike ResolvedModel this is not input to usage accounting.
+    #[serde(skip)]
+    ServingRoute {
+        model: String,
+        auth_method: ServingAuth,
     },
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },
@@ -830,6 +943,9 @@ pub enum StreamEvent {
         tier: String,
         requested: Option<String>,
     },
+    /// Confirmed serving route, not a selection request. `account_key` is a
+    /// non-secret vault identifier such as `openai-api` or `claude:work`.
+    ServingAccount { account_key: String },
     /// Error occurred
     Error {
         message: String,
@@ -845,6 +961,9 @@ pub enum StreamEvent {
         /// Provider-native compaction artifact, if one was emitted.
         openai_encrypted_content: Option<String>,
     },
+    /// Actual model identifier reported by the upstream response. This is
+    /// attribution metadata, not a request to change the selected model.
+    ResolvedModel { model: String },
     /// Upstream provider info (e.g., which provider OpenRouter routed to)
     UpstreamProvider { provider: String },
     /// Native tool call from a provider bridge that needs execution by jcode
@@ -981,7 +1100,8 @@ mod tests {
                 role: Role::User,
                 content: vec![ContentBlock::OpenAICompaction {
                     encrypted_content: "compact".into(),
-                }],
+                }]
+                .into(),
                 timestamp: None,
                 tool_duration_ms: None,
             },
@@ -1021,7 +1141,8 @@ mod tests {
             content: vec![ContentBlock::Text {
                 text: "<system-reminder>\n# Memory\n</system-reminder>".to_string(),
                 cache_control: None,
-            }],
+            }]
+            .into(),
             timestamp: Some(chrono::Utc::now()),
             tool_duration_ms: None,
         };
@@ -1035,7 +1156,8 @@ mod tests {
                 ContentBlock::ReasoningTrace {
                     text: "history-only scratch".to_string(),
                 },
-            ],
+            ]
+            .into(),
             timestamp: Some(chrono::Utc::now() + chrono::Duration::seconds(7)),
             tool_duration_ms: Some(42),
         };
@@ -1069,89 +1191,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tool_use_block_tests {
-    use super::*;
-
-    /// A Gemini-3 tool call's `thought_signature` must survive the trip from the
-    /// live stream into the stored assistant message.
-    ///
-    /// Regression: the turn loops each hand-built `ContentBlock::ToolUse` and
-    /// three of the four copies hardcoded `thought_signature: None`. The stream
-    /// captured the signature correctly, but it was dropped the moment the
-    /// assistant message was persisted, so the *next* request replayed a
-    /// fully-unsigned history and the backend rejected it with HTTP 400
-    /// `Function call is missing a thought_signature in functionCall parts`.
-    /// Reported as a failure on the second message of a Gemini session.
-    #[test]
-    fn to_tool_use_block_preserves_thought_signature() {
-        let call = ToolCall {
-            id: "toolu_1".to_string(),
-            name: "websearch".to_string(),
-            input: serde_json::json!({"query": "water testing"}),
-            intent: None,
-            thought_signature: Some("SIG_ABC".to_string()),
-        };
-
-        match call.to_tool_use_block() {
-            ContentBlock::ToolUse {
-                id,
-                name,
-                thought_signature,
-                ..
-            } => {
-                assert_eq!(id, "toolu_1");
-                assert_eq!(name, "websearch");
-                assert_eq!(
-                    thought_signature.as_deref(),
-                    Some("SIG_ABC"),
-                    "signature must be carried onto the stored block"
-                );
-            }
-            other => panic!("expected ToolUse, got {other:?}"),
-        }
-    }
-
-    /// The signature must also survive session serialization, otherwise a
-    /// resumed session replays unsigned calls and hits the same 400.
-    #[test]
-    fn thought_signature_round_trips_through_session_json() {
-        let block = ToolCall {
-            id: "toolu_2".to_string(),
-            name: "bash".to_string(),
-            input: serde_json::json!({"command": "ls"}),
-            intent: None,
-            thought_signature: Some("SIG_PERSIST".to_string()),
-        }
-        .to_tool_use_block();
-
-        let json = serde_json::to_string(&block).expect("serialize");
-        let restored: ContentBlock = serde_json::from_str(&json).expect("deserialize");
-
-        match restored {
-            ContentBlock::ToolUse {
-                thought_signature, ..
-            } => assert_eq!(thought_signature.as_deref(), Some("SIG_PERSIST")),
-            other => panic!("expected ToolUse, got {other:?}"),
-        }
-    }
-
-    /// Providers that do not use signatures must stay clean: no empty-string
-    /// signature, and the field omitted from serialized sessions.
-    #[test]
-    fn absent_signature_stays_absent() {
-        let block = ToolCall {
-            id: "toolu_3".to_string(),
-            name: "read".to_string(),
-            input: serde_json::json!({}),
-            intent: None,
-            thought_signature: None,
-        }
-        .to_tool_use_block();
-
-        let json = serde_json::to_string(&block).expect("serialize");
-        assert!(
-            !json.contains("thought_signature"),
-            "absent signature must be omitted, got {json}"
-        );
-    }
-}
+#[path = "tool_use_block_tests.rs"]
+mod tool_use_block_tests;

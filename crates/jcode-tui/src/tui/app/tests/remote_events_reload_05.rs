@@ -10,6 +10,51 @@
 // reload snapshot must therefore fold it back into the queue.
 
 #[test]
+fn test_reload_soft_interrupt_recovery_preserves_order_across_verdict_groups() {
+    use crate::protocol::ServerEvent;
+    use crate::tui::backend::soft_interrupt_client_id;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for duplicate_content in [false, true] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        remote.mark_history_loaded();
+        let first = "original request";
+        let second = if duplicate_content {
+            first
+        } else {
+            "correction"
+        };
+        app.track_pending_soft_interrupt(41, first.into());
+        app.track_pending_soft_interrupt(42, second.into());
+        app.track_pending_soft_interrupt(43, "final correction".into());
+        app.queued_messages.push("later queued request".into());
+
+        rt.block_on(remote::process_remote_followups(&mut app, &mut remote));
+        let (cancel_id, _) = app.soft_interrupt_recovery.unwrap();
+        app.handle_server_event(
+            ServerEvent::SoftInterruptsCancelled {
+                id: cancel_id,
+                // Deliberately reversed within the group, with the first send
+                // in the other group because its receipt was lost on reload.
+                cancelled: vec![soft_interrupt_client_id(43), soft_interrupt_client_id(42)],
+                not_queued: vec![soft_interrupt_client_id(41)],
+            },
+            &mut remote,
+        );
+        assert_eq!(
+            app.queued_messages,
+            [first, second, "final correction", "later queued request"]
+        );
+        assert!(app.pending_soft_interrupts.is_empty());
+        assert!(app.pending_soft_interrupt_requests.is_empty());
+        assert!(app.sent_soft_interrupts.is_empty());
+    }
+}
+
+#[test]
 fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
     for auto_retry in [false, true] {
         let mut app = create_test_app();
@@ -31,6 +76,15 @@ fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
         ))
         .unwrap();
         let rejected_id = app.current_message_id.unwrap();
+        let retry_reminder = app
+            .rate_limit_pending_message
+            .as_ref()
+            .unwrap()
+            .system_reminder
+            .clone()
+            .unwrap();
+        assert!(retry_reminder.contains("Retry the interrupted execution"));
+        assert!(retry_reminder.ends_with("Continue the pending task"));
         app.handle_server_event(
             crate::protocol::ServerEvent::Error {
                 id: rejected_id,
@@ -44,10 +98,7 @@ fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
         assert!(app.current_message_id.is_none());
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
-        assert_eq!(
-            app.hidden_queued_system_messages,
-            ["Continue the pending task"]
-        );
+        assert_eq!(app.hidden_queued_system_messages, [retry_reminder.clone()]);
         assert!(!app.display_messages().iter().any(|m| m.role == "error"));
         assert!(app.pending_fallback_offer.is_none());
 
@@ -64,10 +115,7 @@ fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
         rt.block_on(remote::handle_tick(&mut app, &mut remote));
         assert!(app.is_processing);
         assert!(app.current_message_id.is_none());
-        assert_eq!(
-            app.hidden_queued_system_messages,
-            ["Continue the pending task"]
-        );
+        assert_eq!(app.hidden_queued_system_messages, [retry_reminder.clone()]);
 
         app.handle_server_event(
             crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
@@ -89,7 +137,7 @@ fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
                 .unwrap()
                 .system_reminder
                 .as_deref(),
-            Some("Continue the pending task")
+            Some(retry_reminder.as_str())
         );
     }
 }
@@ -130,6 +178,7 @@ fn test_disconnect_recovers_inflight_queued_continuation_to_queue() {
     app.status = ProcessingStatus::Streaming;
     app.current_message_id = Some(12);
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "queued follow-up in flight".to_string(),
         images: vec![],
         is_system: true,
@@ -163,6 +212,7 @@ fn test_disconnect_still_clears_pending_for_non_queued_shapes() {
     // clear it rather than re-queueing as a system continuation.
     app.is_processing = true;
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "user retry message".to_string(),
         images: vec![],
         is_system: false,
@@ -190,6 +240,7 @@ fn test_save_input_for_reload_persists_inflight_queued_continuation() {
     // already dequeued into the in-flight pending slot.
     app.queued_messages.push("still queued".to_string());
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice: false,
         content: "dispatched but unfinished".to_string(),
         images: vec![],
         is_system: true,
@@ -239,14 +290,14 @@ fn test_reload_preserves_completed_confidence_spike_challenge() {
                 content: "Validate release result".to_string(),
                 status: "completed".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                external_blocker: None,
-                completely_blocked: None,
+                confidence: Some(crate::todo::ConfidenceState::Verified),
+                completion_confidence: Some(crate::todo::ConfidenceState::Verified),
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
                 confidence_history: vec![
                     crate::todo::ConfidenceState::Speculative,
-                    crate::todo::ConfidenceState::from_legacy_score(100),
+                    crate::todo::ConfidenceState::Verified,
                 ],
                 ..Default::default()
             }],
@@ -256,7 +307,7 @@ fn test_reload_preserves_completed_confidence_spike_challenge() {
         crate::todo::save_goals(
             &reloaded_app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -298,12 +349,12 @@ fn test_completion_gate_nudges_stop_after_budget_exhausted() {
                 content: "Ship the fix".to_string(),
                 status: "completed".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(50)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(50)),
-                external_blocker: None,
-                completely_blocked: None,
+                confidence: Some(crate::todo::ConfidenceState::Speculative),
+                completion_confidence: Some(crate::todo::ConfidenceState::Speculative),
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
-                confidence_history: vec![crate::todo::ConfidenceState::from_legacy_score(50)],
+                confidence_history: vec![crate::todo::ConfidenceState::Speculative],
                 ..Default::default()
             }],
         )
@@ -313,7 +364,7 @@ fn test_completion_gate_nudges_stop_after_budget_exhausted() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -365,12 +416,12 @@ fn low_ownership_is_gated_after_the_completed_todo_was_saved() {
                 status: "completed".to_string(),
                 priority: "high".to_string(),
                 group: Some("release".to_string()),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                external_blocker: None,
-                completely_blocked: None,
+                confidence: Some(crate::todo::ConfidenceState::Verified),
+                completion_confidence: Some(crate::todo::ConfidenceState::Verified),
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
-                confidence_history: vec![crate::todo::ConfidenceState::from_legacy_score(100)],
+                confidence_history: vec![crate::todo::ConfidenceState::Verified],
                 ..Default::default()
             }],
         )
@@ -380,8 +431,8 @@ fn low_ownership_is_gated_after_the_completed_todo_was_saved() {
             &app.session.id,
             &[crate::todo::TodoGoal {
                 group: Some("release".to_string()),
-                delivery_state: Some(crate::todo::DeliveryState::Integrated),
-                closed_feedback_loop: Some(crate::todo::FeedbackLoopState::from_legacy_score(100)),
+                delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
+                closed_feedback_loop: Some(crate::todo::FeedbackLoopState::Closed),
                 feedback_loop: Some("run the end-to-end release check".to_string()),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
                 feedback_loop_coverage: Some(crate::todo::FeedbackLoopCoverage::MainPaths),
@@ -396,7 +447,7 @@ fn low_ownership_is_gated_after_the_completed_todo_was_saved() {
         assert!(app.schedule_auto_poke_followup_if_needed());
         assert!(app.pending_queued_dispatch);
         assert_eq!(app.queued_messages.len(), 1);
-        assert!(app.queued_messages[0].contains("complete workflow"));
+        assert!(app.queued_messages[0].contains("still undelivered"));
 
         let saved = crate::todo::load_todos(&app.session.id).expect("load saved todo");
         assert_eq!(saved[0].status, "completed");
@@ -404,7 +455,7 @@ fn low_ownership_is_gated_after_the_completed_todo_was_saved() {
 }
 
 #[test]
-fn remote_ownership_gate_reads_the_remote_goal_assessment() {
+fn remote_ownership_gate_is_not_evaluated_by_client() {
     with_temp_jcode_home(|| {
         write_test_config("[features]\ntodo_gate_digest = true\n");
         let mut app = create_test_app();
@@ -423,8 +474,8 @@ fn remote_ownership_gate_reads_the_remote_goal_assessment() {
                 group: Some("release".to_string()),
                 confidence: Some(crate::todo::ConfidenceState::Verified),
                 completion_confidence: Some(crate::todo::ConfidenceState::Verified),
-                external_blocker: None,
-                completely_blocked: None,
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
                 confidence_history: vec![crate::todo::ConfidenceState::Verified],
                 ..Default::default()
@@ -435,7 +486,7 @@ fn remote_ownership_gate_reads_the_remote_goal_assessment() {
             &remote_session_id,
             &[crate::todo::TodoGoal {
                 group: Some("release".to_string()),
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -446,14 +497,10 @@ fn remote_ownership_gate_reads_the_remote_goal_assessment() {
         )
         .expect("save remote goal assessment");
 
-        assert!(app.schedule_auto_poke_followup_if_needed());
-        assert_eq!(
-            app.queued_messages,
-            vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
-        );
-        app.queued_messages.clear();
-        app.pending_queued_dispatch = false;
         assert!(!app.schedule_auto_poke_followup_if_needed());
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        assert!(app.auto_poke_incomplete_todos);
     });
 }
 
@@ -466,8 +513,8 @@ fn save_unfinished_ownership_fixture(session_id: &str) {
             status: "completed".to_string(),
             confidence: Some(crate::todo::ConfidenceState::Verified),
             completion_confidence: Some(crate::todo::ConfidenceState::Verified),
-            external_blocker: None,
-            completely_blocked: None,
+            waiting_reason: None,
+            requires_user_auth: None,
             waiting_on: Vec::new(),
             confidence_history: vec![crate::todo::ConfidenceState::Verified],
             ..Default::default()
@@ -478,7 +525,7 @@ fn save_unfinished_ownership_fixture(session_id: &str) {
         session_id,
         &[crate::todo::TodoGoal {
             difficulty: Some(crate::todo::Difficulty::Involved),
-            delivery_state: Some(crate::todo::DeliveryState::Integrated),
+            delivery_state: Some(crate::todo::DeliveryState::PartiallyDelivered),
             autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
             iteration_maturity: Some(crate::todo::IterationMaturity::Improving),
             stopping_evidence: None,
@@ -556,9 +603,9 @@ fn ownership_gate_rechecks_actual_gap_changes_and_respects_budget() {
             // Alternate a delivery gap with an iteration gap, not just wording.
             let delivery_gap = attempt % 2 == 0;
             goals[0].delivery_state = Some(if delivery_gap {
-                crate::todo::DeliveryState::Integrated
+                crate::todo::DeliveryState::PartiallyDelivered
             } else {
-                crate::todo::DeliveryState::WorkflowValidated
+                crate::todo::DeliveryState::Delivered
             });
             goals[0].iteration_maturity = Some(if delivery_gap {
                 crate::todo::IterationMaturity::OutcomeReached
@@ -586,6 +633,7 @@ fn ownership_gate_rechecks_actual_gap_changes_and_respects_budget() {
 #[test]
 fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results() {
     with_temp_jcode_home(|| {
+        write_test_config("[features]\ntodo_gate_digest = true\n");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         for remote_done in [false, true] {
@@ -613,11 +661,17 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                 goals[0].stopping_evidence = Some(
                     "USB read-back passed. Target laptop is unavailable; no further check is possible.".into(),
                 );
-                // Documented stops may retain delivery and check limitations.
+                // A partial outcome needs an explicit impossibility reason:
+                // iteration stopping evidence alone does not retire delivery.
                 // Requested-only success needs no additional ownership work.
                 if maturity == crate::todo::IterationMaturity::OutcomeReached {
-                    goals[0].delivery_state = Some(crate::todo::DeliveryState::WorkflowValidated);
+                    goals[0].delivery_state = Some(crate::todo::DeliveryState::Delivered);
                     goals[0].stopping_evidence = None;
+                } else {
+                    goals[0].cannot_complete = Some(
+                        "The requested target-laptop check is impossible without the unavailable laptop."
+                            .into(),
+                    );
                 }
                 goals[0].difficulty = Some(crate::todo::Difficulty::Complex);
                 crate::todo::save_goals(&session_id, &goals).unwrap();
@@ -634,7 +688,7 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                     } else {
                         assert_eq!(app.schedule_auto_poke_followup_if_needed(), id == 42);
                     }
-                    if id == 42 {
+                    if id == 42 && !remote_done {
                         assert_eq!(
                             app.queued_messages,
                             vec![crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.to_string()]
@@ -647,7 +701,7 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                     app.queued_messages.clear();
                     app.pending_queued_dispatch = false;
                 }
-                assert!(!app.auto_poke_incomplete_todos);
+                assert_eq!(app.auto_poke_incomplete_todos, remote_done);
                 assert!(!app.todo_confidence_spike_challenged);
                 assert!(app.hidden_queued_system_messages.is_empty());
                 assert!(!app.display_messages().iter().any(|message| {
@@ -657,6 +711,53 @@ fn scheduling_and_remote_done_accept_documented_stops_and_requested_only_results
                 }));
                 assert_eq!(crate::todo::load_goals(&session_id).unwrap(), goals);
             }
+        }
+    });
+}
+
+#[test]
+fn documented_iteration_stops_do_not_retire_partially_delivered_goals() {
+    with_temp_jcode_home(|| {
+        // Delivery follow-through is required even without quality reviews.
+        write_test_config("[features]\ntodo_gate_digest = false\n");
+        for maturity in [
+            crate::todo::IterationMaturity::ConstraintsExhausted,
+            crate::todo::IterationMaturity::BudgetExhausted,
+            crate::todo::IterationMaturity::PlateauConfirmed,
+        ] {
+            let mut app = create_test_app();
+            app.auto_poke_incomplete_todos = true;
+            save_unfinished_ownership_fixture(&app.session.id);
+            let mut goals = crate::todo::load_goals(&app.session.id).unwrap();
+            goals[0].iteration_maturity = Some(maturity);
+            goals[0].autonomy = Some(crate::todo::Autonomy::RequestedOnly);
+            goals[0].stopping_evidence = Some(
+                "The current approach stopped; the requested outcome is not yet delivered.".into(),
+            );
+            assert!(goals[0].cannot_complete.is_none());
+            crate::todo::save_goals(&app.session.id, &goals).unwrap();
+
+            assert!(app.schedule_auto_poke_followup_if_needed());
+            assert_eq!(app.queued_messages.len(), 1);
+            let message = app.queued_messages.pop().unwrap();
+            assert!(message.starts_with(crate::todo::TODO_OWNERSHIP_CONTINUATION_MESSAGE));
+            assert!(message.contains("the requested outcome is still undelivered"));
+            app.pending_queued_dispatch = false;
+            assert!(app.display_messages().iter().any(|message| {
+                message
+                    .content
+                    .contains("Checking end-to-end ownership before finishing")
+            }));
+            assert_eq!(app.todo_completion_gate_attempts, 1);
+            // An unchanged delivery gap gets one actionable nudge, not a loop
+            // or a final-response handoff that falsely implies completion.
+            assert!(!app.schedule_auto_poke_followup_if_needed());
+            assert!(app.queued_messages.is_empty());
+            assert!(!app.pending_queued_dispatch);
+            assert!(!app.todo_final_response_requested);
+            assert!(app.auto_poke_incomplete_todos);
+            assert_eq!(app.todo_completion_gate_attempts, 1);
+            assert_eq!(crate::todo::load_goals(&app.session.id).unwrap(), goals);
         }
     });
 }
@@ -723,7 +824,7 @@ fn remote_done_does_not_repeat_ownership_notice() {
             app.status = ProcessingStatus::Streaming;
             app.current_message_id = Some(id);
             app.handle_server_event(crate::protocol::ServerEvent::Done { id }, &mut remote);
-            assert_eq!(app.queued_messages.len(), usize::from(id == 42));
+            assert!(app.queued_messages.is_empty());
             app.queued_messages.clear();
             app.pending_queued_dispatch = false;
         }
@@ -736,7 +837,7 @@ fn remote_done_does_not_repeat_ownership_notice() {
                         .contains("Checking end-to-end ownership before finishing")
                 })
                 .count(),
-            1
+            0
         );
     });
 }
@@ -771,22 +872,11 @@ fn test_save_input_for_reload_removes_stale_file_when_state_is_empty() {
     {
         let stale_age_secs = 400; // > 300s staleness cutoff
         let target = std::time::SystemTime::now() - Duration::from_secs(stale_age_secs);
-        let since_epoch = target
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .expect("clock before epoch");
-        let times = [
-            libc::timespec {
-                tv_sec: since_epoch.as_secs() as libc::time_t,
-                tv_nsec: 0,
-            },
-            libc::timespec {
-                tv_sec: since_epoch.as_secs() as libc::time_t,
-                tv_nsec: 0,
-            },
-        ];
-        let c_path = std::ffi::CString::new(path.to_str().expect("utf8 path")).expect("c path");
-        let rc = unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) };
-        assert_eq!(rc, 0, "backdating the reload file mtime should succeed");
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(target))
+            .expect("backdating the reload file mtime should succeed");
 
         app.save_input_for_reload(&session_id);
         assert!(
@@ -904,14 +994,14 @@ fn test_gate_digest_is_disabled_at_turn_end() {
                 content: "Speed up the parser".to_string(),
                 status: "completed".to_string(),
                 priority: "high".to_string(),
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                completion_confidence: Some(crate::todo::ConfidenceState::from_legacy_score(100)),
-                external_blocker: None,
-                completely_blocked: None,
+                confidence: Some(crate::todo::ConfidenceState::Verified),
+                completion_confidence: Some(crate::todo::ConfidenceState::Verified),
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
                 confidence_history: vec![
-                    crate::todo::ConfidenceState::from_legacy_score(97),
-                    crate::todo::ConfidenceState::from_legacy_score(100),
+                    crate::todo::ConfidenceState::Validated,
+                    crate::todo::ConfidenceState::Verified,
                 ],
                 ..Default::default()
             }],
@@ -921,7 +1011,7 @@ fn test_gate_digest_is_disabled_at_turn_end() {
         crate::todo::save_goals(
             &app.session.id,
             &[crate::todo::TodoGoal {
-                delivery_state: Some(crate::todo::DeliveryState::WorkflowValidated),
+                delivery_state: Some(crate::todo::DeliveryState::Delivered),
                 autonomy: Some(crate::todo::Autonomy::NecessaryFollowthrough),
                 iteration_maturity: Some(crate::todo::IterationMaturity::OutcomeReached),
                 feedback_loop_relevance: Some(crate::todo::FeedbackLoopRelevance::Representative),
@@ -939,7 +1029,7 @@ fn test_gate_digest_is_disabled_at_turn_end() {
                 kind: crate::todo::GateObservationKind::IntentUnderstanding,
                 group: None,
                 state: Some(
-                    crate::todo::IntentUnderstanding::from_legacy_score(70)
+                    crate::todo::IntentUnderstanding::Partial
                         .as_str()
                         .to_string(),
                 ),

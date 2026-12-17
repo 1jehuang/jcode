@@ -2,6 +2,37 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+pub(super) fn run_command_auto_poke_enabled() -> bool {
+    let Ok(value) = jcode_env::var("JCODE_RUN_AUTO_POKE") else {
+        return crate::config::config().features.auto_poke;
+    };
+    let value = value.trim().to_ascii_lowercase();
+    !matches!(value.as_str(), "0" | "false" | "off" | "no")
+}
+
+pub(super) fn run_command_auto_poke_max_turns() -> Option<usize> {
+    let Ok(value) = jcode_env::var("JCODE_RUN_AUTO_POKE_MAX_TURNS") else {
+        return None;
+    };
+    match value.trim().parse::<usize>() {
+        Ok(0) => None,
+        Ok(limit) => Some(limit),
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Ignoring invalid JCODE_RUN_AUTO_POKE_MAX_TURNS: {error}"
+            ));
+            None
+        }
+    }
+}
+
+pub(super) fn run_command_auto_poke_limit_reached(
+    turns_completed: usize,
+    max_turns: Option<usize>,
+) -> bool {
+    max_turns.is_some_and(|max_turns| turns_completed >= max_turns)
+}
+
 #[derive(Debug)]
 pub(super) enum RunAutoPokeFollowUp {
     Incomplete {
@@ -18,6 +49,39 @@ pub(super) enum RunAutoPokeFollowUp {
     GateDigest {
         message: String,
     },
+}
+
+pub(super) const MAX_DELIVERY_ATTEMPTS: usize = 10;
+
+/// Keep a run-wide budget even when the agent alternates goal snapshots.
+#[derive(Default)]
+pub(super) struct RunDeliveryBudget {
+    sent: BTreeSet<String>,
+}
+
+impl RunDeliveryBudget {
+    pub(super) fn follow_up(
+        &mut self,
+        todos: &[crate::todo::TodoItem],
+        goals: impl FnOnce() -> Vec<crate::todo::TodoGoal>,
+        turn_limit_reached: bool,
+    ) -> Option<Result<String, &'static str>> {
+        // Existing incomplete-work and pause handling takes precedence.
+        if todos.iter().any(crate::todo::is_incomplete_todo) {
+            return None;
+        }
+        let message = crate::todo::undelivered_goal_message(todos, &goals())?;
+        Some(if turn_limit_reached {
+            Err("turn_limit")
+        } else if self.sent.contains(&message) {
+            Err("unchanged_delivery")
+        } else if self.sent.len() >= MAX_DELIVERY_ATTEMPTS {
+            Err("delivery_attempt_limit")
+        } else {
+            self.sent.insert(message.clone());
+            Ok(message)
+        })
+    }
 }
 
 pub(super) fn run_todos(session_id: &str) -> Vec<crate::todo::TodoItem> {
@@ -52,12 +116,13 @@ pub(super) fn run_actionable_todos(
     tasks: &[crate::background::TaskStatusFile],
     session_id: &str,
 ) -> Vec<crate::todo::TodoItem> {
+    let goals = run_goals(session_id);
     todos
         .iter()
         .filter(|todo| {
             !crate::todo::is_incomplete_todo(todo)
-                || (!crate::todo::todo_completely_blocked(todo)
-                    && !crate::todo::todo_has_external_blocker(todo)
+                || (!crate::todo::todo_requires_user_auth(todo)
+                    && !crate::todo::todo_goal_cannot_complete(todo, &goals)
                     && !crate::todo::todo_waits_on_running_task(todo, |id| {
                         crate::todo::await_dependency::running(
                             &crate::storage::runtime_dir(),
@@ -77,11 +142,18 @@ pub(super) fn run_actionable_poke_message(
     todos: &[crate::todo::TodoItem],
     actionable: &[crate::todo::TodoItem],
 ) -> String {
-    if todos.iter().any(|todo| {
-        !todo.waiting_on.is_empty()
-            || todo.external_blocker.is_some()
-            || crate::todo::todo_completely_blocked(todo)
-    }) {
+    // Any paused or abandoned work means the generic count would overstate
+    // what is actionable, so name the actionable subset instead.
+    if actionable
+        .iter()
+        .filter(|todo| crate::todo::is_incomplete_todo(todo))
+        .count()
+        != todos
+            .iter()
+            .filter(|todo| crate::todo::is_incomplete_todo(todo))
+            .count()
+        || todos.iter().any(|todo| !todo.waiting_on.is_empty())
+    {
         let incomplete: Vec<_> = actionable
             .iter()
             .filter(|todo| crate::todo::is_incomplete_todo(todo))
@@ -92,28 +164,40 @@ pub(super) fn run_actionable_poke_message(
     message
 }
 
-pub(super) fn run_completely_blocked_notice(todos: &[crate::todo::TodoItem]) -> Option<String> {
+pub(super) fn run_goals(session_id: &str) -> Vec<crate::todo::TodoGoal> {
+    match crate::todo::load_goals(session_id) {
+        Ok(goals) => goals,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Cannot load headless goals for {session_id}: {error}"
+            ));
+            Vec::new()
+        }
+    }
+}
+
+pub(super) fn run_user_auth_notice(todos: &[crate::todo::TodoItem]) -> Option<String> {
     let blockers: Vec<_> = todos
         .iter()
-        .filter(|todo| crate::todo::todo_completely_blocked(todo))
+        .filter(|todo| crate::todo::todo_requires_user_auth(todo))
         .filter_map(|todo| {
-            todo.completely_blocked
+            todo.requires_user_auth
                 .as_ref()
                 .map(|blocker| format!("{}: {}", todo.id, blocker.reason))
         })
         .collect();
-    (!blockers.is_empty()).then(|| {
-        format!(
-            "✋ Completely blocked. No way forward.\n{}",
-            blockers.join("\n")
-        )
-    })
+    (!blockers.is_empty()).then(|| format!("✋ Needs your login.\n{}", blockers.join("\n")))
 }
 
-pub(super) fn run_blocked_notice(todos: &[crate::todo::TodoItem]) -> Option<String> {
+/// Why a headless run stopped with unfinished work nobody is waiting on a
+/// task for: the user must authorize it, or its goal was declared impossible.
+pub(super) fn run_blocked_notice(
+    todos: &[crate::todo::TodoItem],
+    goals: &[crate::todo::TodoGoal],
+) -> Option<String> {
     let notices: Vec<_> = [
-        run_completely_blocked_notice(todos),
-        run_external_blocker_notice(todos),
+        run_user_auth_notice(todos),
+        run_cannot_complete_notice(todos, goals),
     ]
     .into_iter()
     .flatten()
@@ -121,21 +205,21 @@ pub(super) fn run_blocked_notice(todos: &[crate::todo::TodoItem]) -> Option<Stri
     (!notices.is_empty()).then(|| notices.join("\n"))
 }
 
-pub(super) fn run_external_blocker_notice(todos: &[crate::todo::TodoItem]) -> Option<String> {
-    let blocked: Vec<_> = todos
+pub(super) fn run_cannot_complete_notice(
+    todos: &[crate::todo::TodoItem],
+    goals: &[crate::todo::TodoGoal],
+) -> Option<String> {
+    let reasons: BTreeSet<&str> = todos
         .iter()
-        .filter(|todo| crate::todo::todo_has_external_blocker(todo))
-        .filter_map(|todo| {
-            let blocker = todo.external_blocker.as_ref()?;
-            Some(format!(
-                "{}: {} (review {})",
-                todo.id,
-                blocker.reason,
-                blocker.review_at.to_rfc3339()
-            ))
-        })
+        .filter(|todo| crate::todo::is_incomplete_todo(todo))
+        .filter_map(|todo| crate::todo::todo_cannot_complete_reason(todo, goals))
         .collect();
-    (!blocked.is_empty()).then(|| format!("Unfinished todos are externally blocked. The durable scheduler will request reassessment at their review deadlines, not mark them complete.\n{}", blocked.join("\n")))
+    (!reasons.is_empty()).then(|| {
+        format!(
+            "Goal cannot be completed. Its unfinished todos were left as they are.\n{}",
+            reasons.into_iter().collect::<Vec<_>>().join("\n")
+        )
+    })
 }
 
 /// CLI owns continuation while waiting. Unlike a daemon wake, this resumes the
@@ -153,7 +237,7 @@ pub(super) async fn prepare_run_todo_follow_up(
     let dependencies: BTreeSet<_> = todos
         .iter()
         .filter(|todo| {
-            crate::todo::is_incomplete_todo(todo) && !crate::todo::todo_completely_blocked(todo)
+            crate::todo::is_incomplete_todo(todo) && !crate::todo::todo_requires_user_auth(todo)
         })
         .flat_map(|todo| todo.waiting_on.iter().cloned())
         .filter(|id| {
@@ -313,11 +397,24 @@ pub(super) fn take_run_gate_digest(session_id: &str, already_delivered: bool) ->
     if observations.is_empty() {
         return None;
     }
+    let (plan, goals) = run_review_context(session_id)?;
+    let digest = crate::todo::build_gate_digest(&observations, &plan, &goals);
+    if let Err(error) = crate::todo::clear_gate_observations(session_id) {
+        crate::logging::warn(&format!(
+            "Cannot clear quality observations for {session_id}: {error}"
+        ));
+    }
+    digest
+}
+
+fn run_review_context(
+    session_id: &str,
+) -> Option<(crate::todo::TodoPlan, Vec<crate::todo::TodoGoal>)> {
     let plan = match crate::todo::load_plan(session_id) {
         Ok(plan) => plan,
         Err(error) => {
             crate::logging::warn(&format!(
-                "Cannot load quality review plan for {session_id}: {error}"
+                "Cannot load todo review plan for {session_id}: {error}"
             ));
             return None;
         }
@@ -326,18 +423,12 @@ pub(super) fn take_run_gate_digest(session_id: &str, already_delivered: bool) ->
         Ok(goals) => goals,
         Err(error) => {
             crate::logging::warn(&format!(
-                "Cannot load quality review goals for {session_id}: {error}"
+                "Cannot load todo review goals for {session_id}: {error}"
             ));
             return None;
         }
     };
-    let digest = crate::todo::build_gate_digest(&observations, &plan, &goals);
-    if let Err(error) = crate::todo::clear_gate_observations(session_id) {
-        crate::logging::warn(&format!(
-            "Cannot clear quality observations for {session_id}: {error}"
-        ));
-    }
-    digest
+    Some((plan, goals))
 }
 
 /// Consume the observation log only once the turn has actually ended.

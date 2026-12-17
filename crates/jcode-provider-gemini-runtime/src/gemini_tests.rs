@@ -7,21 +7,30 @@ pub(super) struct EnvVarGuard {
 }
 
 impl EnvVarGuard {
+    fn invalidate(key: &str) {
+        if matches!(key, "JCODE_GEMINI_FORCE_OAUTH" | "JCODE_HOME") {
+            jcode_base::config::Config::invalidate_cache();
+        }
+    }
+
     pub(super) fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
+        Self::invalidate(key);
         Self { key, previous }
     }
 
     pub(super) fn set_value(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::set_var(key, value);
+        Self::invalidate(key);
         Self { key, previous }
     }
 
     pub(super) fn unset(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
+        let previous = jcode_env::var_os(key);
         jcode_base::env::remove_var(key);
+        Self::invalidate(key);
         Self { key, previous }
     }
 }
@@ -33,7 +42,34 @@ impl Drop for EnvVarGuard {
         } else {
             jcode_base::env::remove_var(self.key);
         }
+        Self::invalidate(self.key);
     }
+}
+
+#[test]
+fn video_input_follows_the_selected_gemini_model_and_forks() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let provider = GeminiProvider::new();
+    provider.set_model("gemini:gemini-4-hydrogen").unwrap();
+    assert!(provider.supports_video_input());
+    let fork = provider.fork();
+    for model in ["other-model", "gemini-3-pro-image", "gemini-3.8-flash-tts"] {
+        provider.set_model(model).unwrap();
+        assert!(!provider.supports_video_input(), "{model}");
+    }
+    assert!(fork.supports_video_input());
+    let messages = [Message::user_with_images(
+        "Watch this",
+        vec![("video/mp4".into(), "AAAAAGZ0eXA=".into())],
+    )];
+    let result = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(provider.complete(&messages, &[], "", None));
+    let Err(error) = result else {
+        panic!("unsupported video reached Gemini dispatch");
+    };
+    assert!(error.to_string().contains("video"));
 }
 
 #[test]
@@ -51,7 +87,8 @@ fn build_contents_replays_thought_signature_on_function_call() {
                 name: "read".to_string(),
                 input: json!({"path":"README.md"}),
                 thought_signature: Some("SIGNATURE_ABC".to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -62,7 +99,8 @@ fn build_contents_replays_thought_signature_on_function_call() {
                 name: "bash".to_string(),
                 input: json!({"command":"ls"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -100,7 +138,8 @@ fn build_contents_replays_every_signature_across_multi_tool_history() {
                 name: "bash".to_string(),
                 input: json!({ "command": format!("echo {idx}") }),
                 thought_signature: Some(sig.to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         });
@@ -110,7 +149,8 @@ fn build_contents_replays_every_signature_across_multi_tool_history() {
                 tool_use_id: format!("call_{idx}"),
                 content: format!("out {idx}"),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         });
@@ -160,7 +200,8 @@ fn build_contents_carries_first_signature_onto_unsigned_same_turn_siblings() {
                 input: json!({ "path": "a.txt", "content": "hi" }),
                 thought_signature: None,
             },
-        ],
+        ]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -196,7 +237,8 @@ fn build_contents_carries_signature_forward_across_turns_for_unsigned_calls() {
                 name: "read".to_string(),
                 input: json!({ "path": "README.md" }),
                 thought_signature: Some("SIG_TURN_1".to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -206,7 +248,8 @@ fn build_contents_carries_signature_forward_across_turns_for_unsigned_calls() {
                 tool_use_id: "turn1".to_string(),
                 content: "ok".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -217,7 +260,8 @@ fn build_contents_carries_signature_forward_across_turns_for_unsigned_calls() {
                 name: "bash".to_string(),
                 input: json!({ "command": "ls" }),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -247,7 +291,8 @@ fn build_contents_leaves_unsigned_calls_unsigned_when_no_prior_signature_exists(
             name: "bash".to_string(),
             input: json!({ "command": "ls" }),
             thought_signature: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -269,7 +314,8 @@ fn build_contents_preserves_tool_calls_and_results() {
                 name: "read".to_string(),
                 input: json!({"path":"README.md"}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -279,7 +325,8 @@ fn build_contents_preserves_tool_calls_and_results() {
                 tool_use_id: "call_1".to_string(),
                 content: "ok".to_string(),
                 is_error: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -312,7 +359,8 @@ fn build_contents_normalizes_non_object_tool_call_args_for_gemini_struct() {
             name: "read".to_string(),
             input: json!(20),
             thought_signature: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
@@ -483,7 +531,6 @@ fn auth_mode_prefers_api_key_when_present() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
-    jcode_base::config::Config::invalidate_cache();
 
     match GeminiProvider::auth_mode() {
         GeminiAuthMode::ApiKey(key) => assert_eq!(key, "test-developer-key"),
@@ -499,7 +546,6 @@ fn auth_mode_force_oauth_overrides_api_key() {
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "1");
-    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -512,7 +558,6 @@ fn auth_mode_defaults_to_oauth_without_api_key() {
     let _key = EnvVarGuard::unset("GEMINI_API_KEY");
     let _google = EnvVarGuard::unset("GOOGLE_API_KEY");
     let _force = EnvVarGuard::unset("JCODE_GEMINI_FORCE_OAUTH");
-    jcode_base::config::Config::invalidate_cache();
 
     assert!(matches!(GeminiProvider::auth_mode(), GeminiAuthMode::Oauth));
 }
@@ -697,7 +742,8 @@ fn unsigned_tool_history() -> Vec<Message> {
                 name: "bash".to_string(),
                 input: json!({ "command": "ls" }),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -707,7 +753,8 @@ fn unsigned_tool_history() -> Vec<Message> {
                 tool_use_id: "call1".to_string(),
                 content: "total 0".to_string(),
                 is_error: Some(false),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         },
@@ -878,6 +925,7 @@ fn http_retry_policy_does_not_replay_onboarding_or_persistent_quota_errors() {
     use reqwest::StatusCode;
     for body in [
         "daily quota exceeded",
+        "tool outcome unknown: rate limit",
         "GenerateRequestsPerDay",
         "billing disabled",
         "INSUFFICIENT_QUOTA",
@@ -1025,7 +1073,6 @@ fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
     let _home = EnvVarGuard::set_path("JCODE_HOME", home.path());
     let _key = EnvVarGuard::set_value("GEMINI_API_KEY", "test-developer-key");
     let _force = EnvVarGuard::set_value("JCODE_GEMINI_FORCE_OAUTH", "false");
-    jcode_base::config::Config::invalidate_cache();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1050,4 +1097,19 @@ fn ensure_state_replaces_oauth_cache_when_switching_to_api_key() {
             state.session_id
         );
     });
+}
+
+#[test]
+fn http_retry_policy_retries_interactions_high_demand_503() {
+    let body = "gemini-4-hydrogen is currently experiencing high demand, spikes in demand are usually temporary.";
+    assert!(
+        gemini_http_retry_delay(
+            "interactions",
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            body,
+            0,
+            None,
+        )
+        .is_some()
+    );
 }

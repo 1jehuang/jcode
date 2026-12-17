@@ -12,8 +12,8 @@ struct IsolatedEnv {
 impl IsolatedEnv {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
-        let previous_opt_out = std::env::var_os("JCODE_NO_TELEMETRY");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
+        let previous_opt_out = jcode_env::var_os("JCODE_NO_TELEMETRY");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::env::set_var("JCODE_NO_TELEMETRY", "1");
         Self {
@@ -131,7 +131,8 @@ async fn deferred_restore_save_persists_when_called() {
         content: vec![crate::message::ContentBlock::Text {
             text: "hello".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: None,
         tool_duration_ms: None,

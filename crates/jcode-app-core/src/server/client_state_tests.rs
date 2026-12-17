@@ -1,6 +1,4 @@
-use super::handle_get_history;
-use super::handle_get_model_catalog;
-use super::session_activity_snapshot;
+use super::{handle_get_history, handle_get_model_catalog, session_activity_snapshot};
 use crate::agent::Agent;
 use crate::message::{Message, ToolDefinition};
 use crate::provider::{EventStream, Provider};
@@ -21,7 +19,7 @@ struct MockProvider(Option<&'static str>);
 async fn resume_todos_arrive_before_backpressured_large_history() {
     let _env = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let previous_home = std::env::var_os("JCODE_HOME");
+    let previous_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     let session_id = "session_early_todo_backpressure";
     let item: crate::todo::TodoItem = serde_json::from_value(serde_json::json!({
@@ -51,7 +49,7 @@ async fn resume_todos_arrive_before_backpressured_large_history() {
     let elapsed = started.elapsed();
     let event: crate::protocol::ServerEvent = serde_json::from_str(&line).unwrap();
     assert!(
-        matches!(event, crate::protocol::ServerEvent::Todos { session_id: id, payload }
+        matches!(event, crate::protocol::ServerEvent::Todos { session_id: id, payload, .. }
         if id == session_id && payload.contains("Authoritative remote plan"))
     );
     assert!(
@@ -204,7 +202,7 @@ fn model_prefetch_hydrates_capabilities_with_existing_model_names() {
         .expect("test runtime")
         .block_on(async {
             let temp_home = tempfile::TempDir::new().unwrap();
-            let prev_home = std::env::var_os("JCODE_HOME");
+            let prev_home = jcode_env::var_os("JCODE_HOME");
             crate::env::set_var("JCODE_HOME", temp_home.path());
             let provider: Arc<dyn Provider> = Arc::new(CapabilityRefreshProvider {
                 refreshed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -475,7 +473,7 @@ async fn session_activity_snapshot_uses_fallback_when_no_live_connection_is_mark
 async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
     let session_id = "session_identity_busy_history";
     let provider: Arc<dyn Provider> = Arc::new(MockProvider(None));
@@ -571,7 +569,7 @@ async fn handle_get_history_falls_back_to_persisted_snapshot_when_agent_is_busy(
 async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
     let _env_guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().unwrap();
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_fresh_busy_history";
@@ -741,7 +739,7 @@ async fn assert_history_service_tier_and_pdf_capability(
 ) {
     let _guard = crate::storage::lock_test_env();
     let temp_home = tempfile::TempDir::new().expect("create temp home");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp_home.path());
 
     let session_id = "session_busy_history_fallback";
@@ -757,7 +755,8 @@ async fn assert_history_service_tier_and_pdf_capability(
         content: vec![crate::message::ContentBlock::Text {
             text: "persisted fallback history".to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         display_role: None,
         timestamp: None,
         tool_duration_ms: None,
@@ -778,7 +777,8 @@ async fn assert_history_service_tier_and_pdf_capability(
     live_session.messages[0].content = vec![crate::message::ContentBlock::Text {
         text: "live unsaved history".to_string(),
         cache_control: None,
-    }];
+    }]
+    .into();
     let agent = Arc::new(Mutex::new(Agent::new_with_session(
         provider.clone(),
         registry,
@@ -975,6 +975,9 @@ async fn assert_history_service_tier_and_pdf_capability(
 #[path = "client_state_tests/model_catalog.rs"]
 mod model_catalog;
 
+#[path = "client_state_tests/hosted_identity.rs"]
+mod hosted_identity;
+
 struct ReloadHistoryEnvGuard {
     prev_home: Option<std::ffi::OsString>,
     prev_runtime: Option<std::ffi::OsString>,
@@ -982,8 +985,8 @@ struct ReloadHistoryEnvGuard {
 
 impl ReloadHistoryEnvGuard {
     fn new(home: &std::path::Path, runtime: &std::path::Path) -> Self {
-        let prev_home = std::env::var_os("JCODE_HOME");
-        let prev_runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         crate::env::set_var("JCODE_HOME", home);
         crate::env::set_var("JCODE_RUNTIME_DIR", runtime);
         Self {
@@ -1067,6 +1070,36 @@ fn history_reload_recovery_does_not_infer_pending_user_turn_without_reload_marke
     write_pending_user_session(session_id, crate::session::SessionStatus::Active)?;
 
     assert!(super::history_reload_recovery_snapshot(session_id, None).is_none());
+    Ok(())
+}
+
+#[test]
+fn history_reload_recovery_infers_pending_assistant_tool_during_reload() -> Result<()> {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::TempDir::new()?;
+    let runtime = tempfile::TempDir::new()?;
+    let _guard = ReloadHistoryEnvGuard::new(home.path(), runtime.path());
+    let session_id = "session_history_pending_bg";
+    let mut session = crate::session::Session::create_with_id(session_id.into(), None, None);
+    session.status = crate::session::SessionStatus::Active;
+    session.add_message(
+        crate::message::Role::Assistant,
+        vec![crate::message::ContentBlock::ToolUse {
+            id: "wait_1".into(),
+            name: "bg".into(),
+            input: serde_json::json!({"action": "wait", "max_wait_seconds": 400}),
+            thought_signature: None,
+        }],
+    );
+    session.save()?;
+    assert!(super::history_reload_recovery_snapshot(session_id, None).is_none());
+    crate::server::write_reload_state(
+        "reload-pending-bg",
+        "test-hash",
+        crate::server::ReloadPhase::SocketReady,
+        None,
+    );
+    assert!(super::history_reload_recovery_snapshot(session_id, None).is_some());
     Ok(())
 }
 

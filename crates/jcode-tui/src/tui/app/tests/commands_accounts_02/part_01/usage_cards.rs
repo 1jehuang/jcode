@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn test_usage_card_openai_credits_are_not_resets_or_api_charges() {
+    let mut app = create_test_app();
+    let mut report = crate::usage::ProviderUsage {
+        provider_name: "OpenAI (work)".into(),
+        hard_limit_reached: true,
+        openai_credits: Some(crate::usage::OpenAiCredits {
+            workspace: true,
+            balance: Some(1234.5),
+            has_credits: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    app.handle_usage_report(vec![report.clone()]);
+    let text = &app.display_messages().last().unwrap().content;
+    assert!(text.contains("Included limit reached"), "{text}");
+    assert!(
+        text.contains("Workspace credits\t1,234.50 remaining"),
+        "{text}"
+    );
+    assert!(!text.contains("Banked resets") && !text.contains('$'));
+    report.openai_credits.as_mut().unwrap().balance = None;
+    app.handle_usage_report(vec![report.clone()]);
+    let text = &app.display_messages().last().unwrap().content;
+    assert!(text.contains("balance not reported") && !text.contains("remaining"));
+    report.error = Some("offline".into());
+    app.handle_usage_report(vec![report]);
+    assert!(
+        !app.display_messages()
+            .last()
+            .unwrap()
+            .content
+            .contains("Workspace credits")
+    );
+}
+
+#[test]
 fn test_usage_card_reset_balances() {
     let mut app = create_test_app();
     for count in [0, 3] {
@@ -35,7 +72,10 @@ fn test_usage_card_reset_balances() {
         }]);
         let content = &app.display_messages().last().unwrap().content;
         assert!(
-            content.contains(&format!("Session resets\t{} available", u64::from(available))),
+            content.contains(&format!(
+                "Session resets\t{} available",
+                u64::from(available)
+            )),
             "{content}"
         );
         assert_eq!(content.contains("next in"), !available, "{content}");
@@ -193,9 +233,11 @@ fn test_usage_report_updates_display_only_card_without_system_message() {
         }],
         extra_info: vec![("plan".to_string(), "pro".to_string())],
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
+        oauth_source_key: None,
         last_used_unix_secs: None,
     }]);
 
@@ -231,9 +273,11 @@ fn test_usage_progress_updates_card_incrementally() {
             }],
             extra_info: Vec::new(),
             hard_limit_reached: false,
+            openai_credits: None,
             openai_reset_credits: None,
             anthropic_limit_reset: None,
             error: None,
+            oauth_source_key: None,
             last_used_unix_secs: None,
         }],
         completed: 1,

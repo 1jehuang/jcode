@@ -16,8 +16,8 @@ struct HomeGuard {
 }
 impl HomeGuard {
     fn install(path: &Path) -> Self {
-        let home = std::env::var_os("JCODE_HOME");
-        let runtime = std::env::var_os("JCODE_RUNTIME_DIR");
+        let home = jcode_env::var_os("JCODE_HOME");
+        let runtime = jcode_env::var_os("JCODE_RUNTIME_DIR");
         let runtime_path = path.join("runtime");
         std::fs::create_dir_all(&runtime_path).unwrap();
         crate::env::set_var("JCODE_HOME", path);
@@ -65,7 +65,8 @@ fn fixtures(home: &Path, count: usize) -> Vec<SessionInfo> {
             content: vec![crate::message::ContentBlock::Text {
                 text,
                 cache_control: None,
-            }],
+            }]
+            .into(),
             display_role: None,
             timestamp: None,
             tool_duration_ms: None,

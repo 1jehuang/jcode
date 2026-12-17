@@ -59,7 +59,7 @@ struct AmbientRunnerInner {
     active_user_sessions: RwLock<usize>,
     /// Soft interrupt queue for the currently-running ambient agent (if any).
     /// Telegram replies push messages here so they arrive mid-cycle.
-    active_cycle_queue: RwLock<Option<SoftInterruptQueue>>,
+    active_cycle_queue: RwLock<Option<(String, SoftInterruptQueue)>>,
 }
 
 impl AmbientRunnerHandle {
@@ -107,7 +107,7 @@ impl AmbientRunnerHandle {
     /// Returns true if injected into active cycle, false if queued as directive.
     pub async fn inject_message(&self, text: &str, source: &str) -> bool {
         let queue = self.inner.active_cycle_queue.read().await;
-        if let Some(ref q) = *queue
+        if let Some((session_id, q)) = queue.as_ref()
             && let Ok(mut q) = q.lock()
         {
             q.push(SoftInterruptMessage {
@@ -117,6 +117,8 @@ impl AmbientRunnerHandle {
                 source: SoftInterruptSource::User,
                 client_id: None,
             });
+            drop(q);
+            crate::wait_registry::notify_user_input(session_id);
             logging::info(&format!(
                 "{} message injected into active ambient cycle: {}",
                 source,
@@ -296,9 +298,6 @@ impl AmbientRunnerHandle {
                                 ScheduleTarget::Session { session_id } => {
                                     ("session", Some(session_id.clone()), None)
                                 }
-                                ScheduleTarget::TodoReview { session_id, .. } => {
-                                    ("todo_review", Some(session_id.clone()), None)
-                                }
                                 ScheduleTarget::Spawn { parent_session_id } => {
                                     ("spawn", None, Some(parent_session_id.clone()))
                                 }
@@ -388,22 +387,6 @@ impl AmbientRunnerHandle {
         Self::wait_for_request_done(&mut client, request_id).await
     }
 
-    async fn notify_live_todo_review(
-        &self,
-        session_id: &str,
-        message: &str,
-        item: &ScheduledItem,
-    ) -> anyhow::Result<()> {
-        let mut client = crate::server::Client::connect().await?;
-        // Connecting yields to todo writers. Revalidate the exact generation
-        // immediately before injection so an already-cleared review stays inert.
-        if !ambient::scheduled_todo_review_is_current(item) {
-            return Ok(());
-        }
-        let request_id = client.notify_session(session_id, message).await?;
-        Self::wait_for_request_done(&mut client, request_id).await
-    }
-
     async fn resume_dead_session_with_reminder(
         &self,
         provider: &Arc<dyn Provider>,
@@ -420,10 +403,6 @@ impl AmbientRunnerHandle {
         let mut agent = Agent::new(cycle_provider, registry);
         agent.set_debug(session.is_debug);
         agent.restore_session(session_id)?;
-
-        if !ambient::scheduled_todo_review_is_current(item) {
-            return Ok(());
-        }
 
         let reminder = ambient::format_scheduled_session_message(item);
         let _ = agent
@@ -454,8 +433,7 @@ impl AmbientRunnerHandle {
                 );
                 child.replace_messages(parent.messages.clone());
                 child.compaction = parent.compaction.clone();
-                child.provider_key = parent.provider_key.clone();
-                child.route_api_method = parent.route_api_method.clone();
+                child.inherit_provider_route(&parent);
                 child.model = parent
                     .effective_agent_model("ambient", crate::config::Config::load().ambient.model)
                     .filter(|model| model != "inherit")
@@ -524,21 +502,11 @@ impl AmbientRunnerHandle {
         provider: &Arc<dyn Provider>,
         item: &ScheduledItem,
     ) -> anyhow::Result<()> {
-        if !ambient::scheduled_todo_review_is_current(item) {
-            return Ok(());
-        }
         match &item.target {
             ScheduleTarget::Ambient => Ok(()),
-            ScheduleTarget::Session { session_id }
-            | ScheduleTarget::TodoReview { session_id, .. } => {
+            ScheduleTarget::Session { session_id } => {
                 let reminder = ambient::format_scheduled_session_message(item);
-                let delivery = if matches!(item.target, ScheduleTarget::TodoReview { .. }) {
-                    self.notify_live_todo_review(session_id, &reminder, item)
-                        .await
-                } else {
-                    self.notify_live_session(session_id, &reminder).await
-                };
-                match delivery {
+                match self.notify_live_session(session_id, &reminder).await {
                     Ok(()) => {
                         logging::info(&format!(
                             "Ambient runner: delivered scheduled task {} to live session {}",
@@ -675,6 +643,10 @@ impl AmbientRunnerHandle {
                 }
             }
 
+            // Claiming removes items from disk before delivery starts. A
+            // private daemon must not retire between these two operations.
+            let delivery =
+                crate::server::reserve_per_run_delivery(crate::runtime_activity::global()).await;
             // Load manager to check should_run and update queue info
             let (should_run, ready_direct_items, next_direct_due) = match AmbientManager::new() {
                 Ok(mut mgr) => {
@@ -712,6 +684,7 @@ impl AmbientRunnerHandle {
                 self.deliver_ready_direct_items(&provider, ready_direct_items)
                     .await;
             }
+            drop(delivery);
 
             if !should_run {
                 let sleep_secs = if ambient_allowed {
@@ -914,7 +887,7 @@ impl AmbientRunnerHandle {
             let jcode_bin =
                 std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("jcode"));
 
-            std::process::Command::new("kitty")
+            jcode_env::command("kitty")
                 .args([
                     "--title",
                     "🤖 jcode ambient cycle",
@@ -980,7 +953,7 @@ impl AmbientRunnerHandle {
         // Expose the agent's soft interrupt queue so Telegram replies can be injected mid-cycle
         {
             let mut aq = self.inner.active_cycle_queue.write().await;
-            *aq = Some(agent.soft_interrupt_queue());
+            *aq = Some((ambient_session_id.clone(), agent.soft_interrupt_queue()));
         }
 
         self.set_running_detail("running agent").await;

@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "onboarding_validation.rs"]
+mod validation;
+
 impl App {
     /// How long the onboarding flow waits on an in-flight login import before
     /// the tick watchdog assumes the async `LoginCompleted` event is never
@@ -63,6 +66,13 @@ impl App {
             crate::logging::warn(&format!(
                 "onboarding transition {} -> {} is not declared in onboarding_graph; \
                  the graph and the live flow have drifted",
+                from.label(),
+                to.label()
+            ));
+        }
+        if self.onboarding_sim {
+            crate::logging::info(&format!(
+                "onboarding rehearsal: {} -> {}",
                 from.label(),
                 to.label()
             ));
@@ -274,7 +284,7 @@ impl App {
             );
         } else {
             self.set_status_notice(
-                "Log in to OpenAI? Yes/No - hl to move, Enter to choose (No skips for now)",
+                "How would you like to log in? [OpenAI] - arrows/Tab to move, Enter to choose",
             );
         }
     }
@@ -308,6 +318,10 @@ impl App {
         // marker, so there is nothing to write here. Never clear an existing
         // opt-in; re-running onboarding must not change settings the user
         // already chose.
+        if self.onboarding_should_offer_serverless() {
+            self.onboarding_open_serverless();
+            return;
+        }
         self.set_onboarding_phase(OnboardingPhase::ModelSelect);
         self.onboarding_after_model_select();
     }
@@ -372,9 +386,9 @@ impl App {
     /// - `ModelSelect`: we tell the user to run /model; Enter is also a
     ///   shortcut that opens the model picker from the welcome screen.
     /// - `ContinuePrompt`: Y/Enter continues, N/Esc declines.
-    /// - `LoginOpenAi`: Left/h -> Yes, Right/l -> No, toggle with
-    ///   Up/Down/k/j/Tab; y/n commit directly, Enter/Space commit the
-    ///   highlighted default (Yes -> OpenAI sign-in, No -> finish onboarding).
+    /// - `LoginOpenAi`: arrows/hl/jk/Tab move between OpenAI, Claude, API key,
+    ///   and Skip; 1/2/3/4 or o/c/a/s (plus y/n) commit directly; Enter/Space
+    ///   commit the highlighted choice.
     ///
     /// Returns true if the key was consumed.
     pub(super) fn handle_onboarding_continue_prompt_key(&mut self, code: KeyCode) -> bool {
@@ -476,6 +490,12 @@ impl App {
             },
             Some(OnboardingPhase::ContinuePrompt { .. }) => {
                 self.handle_onboarding_continue_choice_key(code)
+            }
+            Some(OnboardingPhase::Serverless { .. }) => {
+                if self.inline_interactive_state.is_some() {
+                    return false;
+                }
+                self.handle_onboarding_serverless_key(code)
             }
             _ => false,
         }
@@ -672,94 +692,136 @@ impl App {
     }
 
     /// Handle a key while the "Log in to OpenAI?" prompt is up. Yes/No sit side
-    /// by side (default highlight is "Yes"):
-    ///   - Left / h  -> highlight "Yes"
-    ///   - Right / l -> highlight "No"
-    ///   - Up / Down / k / j / Tab -> toggle
-    ///   - y / Y -> log in to OpenAI;  n / N -> skip and finish onboarding
-    ///   - Enter / Space -> commit the highlighted choice
+    /// Handle keys while on the first-run login choice screen. Four options are
+    /// offered (default highlight is "OpenAI"):
+    ///   - Left / h / Up / k / BackTab -> previous option
+    ///   - Right / l / Down / j / Tab  -> next option
+    ///   - 1 / o / O / y / Y -> OpenAI
+    ///   - 2 / c / C         -> Claude
+    ///   - 3 / a / A         -> Paste any API key
+    ///   - 4 / s / S / n / N -> Skip and finish onboarding
+    ///   - Enter / Space     -> commit the highlighted choice
     fn handle_onboarding_login_openai_key(&mut self, code: KeyCode) -> bool {
+        use crate::tui::OnboardingLoginChoice;
         let Some(flow) = self.onboarding_flow.as_mut() else {
             return false;
         };
-        let OnboardingPhase::LoginOpenAi { yes_highlighted } = &mut flow.phase else {
+        let OnboardingPhase::LoginOpenAi { choice } = &mut flow.phase else {
             return false;
         };
         match code {
-            KeyCode::Left | KeyCode::Char('h') => {
-                *yes_highlighted = true;
-                self.update_onboarding_login_openai_status();
-                true
-            }
-            KeyCode::Right | KeyCode::Char('l') => {
-                *yes_highlighted = false;
-                self.update_onboarding_login_openai_status();
-                true
-            }
-            KeyCode::Up
-            | KeyCode::Down
+            KeyCode::Left
+            | KeyCode::Char('h')
+            | KeyCode::Up
             | KeyCode::Char('k')
+            | KeyCode::BackTab => {
+                *choice = choice.prev();
+                self.update_onboarding_login_openai_status();
+                true
+            }
+            KeyCode::Right
+            | KeyCode::Char('l')
+            | KeyCode::Down
             | KeyCode::Char('j')
             | KeyCode::Tab => {
-                *yes_highlighted = !*yes_highlighted;
+                *choice = choice.next();
                 self.update_onboarding_login_openai_status();
                 true
             }
-            KeyCode::Char('y') | KeyCode::Char('Y') => {
-                self.onboarding_answer_login_openai(true);
+            KeyCode::Char('1')
+            | KeyCode::Char('o')
+            | KeyCode::Char('O')
+            | KeyCode::Char('y')
+            | KeyCode::Char('Y') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::OpenAi);
                 true
             }
-            KeyCode::Char('n') | KeyCode::Char('N') => {
-                self.onboarding_answer_login_openai(false);
+            KeyCode::Char('2') | KeyCode::Char('c') | KeyCode::Char('C') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::Claude);
+                true
+            }
+            KeyCode::Char('3') | KeyCode::Char('a') | KeyCode::Char('A') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::ApiKey);
+                true
+            }
+            KeyCode::Char('4')
+            | KeyCode::Char('s')
+            | KeyCode::Char('S')
+            | KeyCode::Char('n')
+            | KeyCode::Char('N') => {
+                self.onboarding_choose_login(OnboardingLoginChoice::Skip);
                 true
             }
             KeyCode::Enter | KeyCode::Char(' ') => {
-                let wants_openai = *yes_highlighted;
-                self.onboarding_answer_login_openai(wants_openai);
+                let selected = *choice;
+                self.onboarding_choose_login(selected);
                 true
             }
             _ => false,
         }
     }
 
-    /// Answer the "Log in to OpenAI?" prompt. Yes starts the OpenAI sign-in;
-    /// No exits onboarding and drops the user on the normal new-session screen
-    /// with a system message telling them to run `/login` when they're ready.
-    ///
-    /// We intentionally do NOT open the inline provider picker on "No": that
-    /// flow has a flaky input widget (typed characters were not echoed), and
-    /// finishing onboarding straight to the usual screen is simpler and more
-    /// robust. The user can pick any provider via `/login` at their own pace.
+    /// Compatibility helper mapping Yes/No to OpenAI vs Skip.
+    #[cfg(test)]
     pub(super) fn onboarding_answer_login_openai(&mut self, wants_openai: bool) {
+        use crate::tui::OnboardingLoginChoice;
+        self.onboarding_choose_login(if wants_openai {
+            OnboardingLoginChoice::OpenAi
+        } else {
+            OnboardingLoginChoice::Skip
+        });
+    }
+
+    /// Execute the user's choice on the first-run login screen.
+    pub(super) fn onboarding_choose_login(&mut self, choice: crate::tui::OnboardingLoginChoice) {
+        use crate::tui::OnboardingLoginChoice;
         if !matches!(
             self.onboarding_phase(),
             Some(OnboardingPhase::LoginOpenAi { .. })
         ) {
             return;
         }
-        if wants_openai && Self::openai_already_connected() {
-            // Re-running onboarding with OpenAI already signed in: there is
-            // nothing to sign in to, so continue as if the sign-in just
-            // finished instead of asking the user to log in again.
-            self.onboarding_after_login();
-            self.set_status_notice("OpenAI is already connected");
-        } else if wants_openai {
-            self.onboarding_start_default_login();
-        } else {
-            self.onboarding_finish();
-            let login = Self::onboarding_login_suggestion();
-            let hint = if login == "/login" {
-                "No problem. When you're ready to log in, run /login to pick a provider \
-                 (OpenAI, Anthropic, Gemini, OpenRouter, and more)."
-                    .to_string()
-            } else {
-                format!(
-                    "No problem. When you're ready, run {login} to reuse the credentials \
-                     already on this machine, or /login to pick another provider."
-                )
-            };
-            self.push_display_message(DisplayMessage::system(hint));
-            self.set_status_notice(format!("Run {login} when you're ready"));
+        match choice {
+            OnboardingLoginChoice::OpenAi => {
+                if Self::openai_already_connected() {
+                    self.onboarding_after_login();
+                    self.set_status_notice("OpenAI is already connected");
+                } else {
+                    self.onboarding_start_default_login();
+                }
+            }
+            OnboardingLoginChoice::Claude => {
+                if Self::claude_already_connected() {
+                    self.onboarding_after_login();
+                    self.set_status_notice("Claude is already connected");
+                } else {
+                    crate::telemetry::record_setup_step_once("login_picker_opened");
+                    self.start_claude_login();
+                    self.set_status_notice(
+                        "Login: opening Claude sign-in (or type /login for others)",
+                    );
+                }
+            }
+            OnboardingLoginChoice::ApiKey => {
+                crate::telemetry::record_setup_step_once("login_picker_opened");
+                self.start_auto_api_key_login();
+            }
+            OnboardingLoginChoice::Skip => {
+                self.onboarding_finish();
+                let login = Self::onboarding_login_suggestion();
+                let hint = if login == "/login" {
+                    "No problem. When you're ready to log in, run /login to pick a provider \
+                     (OpenAI, Anthropic, Gemini, OpenRouter, and more)."
+                        .to_string()
+                } else {
+                    format!(
+                        "No problem. When you're ready, run {login} to reuse the credentials \
+                         already on this machine, or /login to pick another provider."
+                    )
+                };
+                self.push_display_message(DisplayMessage::system(hint));
+                self.set_status_notice(format!("Run {login} when you're ready"));
+            }
         }
     }
 
@@ -771,17 +833,22 @@ impl App {
         )
     }
 
-    /// Refresh the status notice for the "Log in to OpenAI?" prompt.
+    /// Whether jcode already has a working Claude/Anthropic login.
+    fn claude_already_connected() -> bool {
+        crate::external_auth::provider_connected_in_jcode(
+            &crate::auth::AuthStatus::check_fast(),
+            "anthropic",
+        )
+    }
+
+    /// Refresh the status notice for the first-run login choice screen.
     fn update_onboarding_login_openai_status(&mut self) {
-        let yes = matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::LoginOpenAi {
-                yes_highlighted: true
-            })
-        );
-        let choice = if yes { "Yes" } else { "No" };
+        let label = match self.onboarding_phase() {
+            Some(OnboardingPhase::LoginOpenAi { choice }) => choice.label(),
+            _ => crate::tui::OnboardingLoginChoice::OpenAi.label(),
+        };
         self.set_status_notice(format!(
-            "Log in to OpenAI? [{choice}] - hl to move, Enter to choose (No skips for now)"
+            "How would you like to log in? [{label}] - arrows/Tab to move, Enter to choose"
         ));
     }
 
@@ -1019,7 +1086,7 @@ impl App {
     /// Native and external session metadata are ranked by frequency and recency,
     /// keeping repository discovery out of the model prompt.
     pub(super) fn onboarding_recent_project_path(&self) -> Option<PathBuf> {
-        let home = dirs::home_dir();
+        let home = jcode_env::home_dir();
         let excluded: Vec<PathBuf> = home.iter().cloned().collect();
 
         if self.is_remote
@@ -1066,7 +1133,7 @@ impl App {
     /// current session and the bare home directory. Blocking: this walks the
     /// session list on disk.
     fn recent_project_path_from_sessions(current_session_id: &str) -> Option<PathBuf> {
-        let excluded: Vec<PathBuf> = dirs::home_dir().into_iter().collect();
+        let excluded: Vec<PathBuf> = jcode_env::home_dir().into_iter().collect();
         let sessions = load_sessions().unwrap_or_default();
         let locations: Vec<SessionLocation> = sessions
             .into_iter()
@@ -1223,7 +1290,8 @@ impl App {
     fn onboarding_default_model_id_is_concrete(&self) -> bool {
         let model = self.onboarding_default_model_id();
         let trimmed = model.trim();
-        !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown")
+        jcode_provider_core::is_listable_model_name(trimmed)
+            && !trimmed.eq_ignore_ascii_case("unknown")
     }
 
     /// Spawn the background validation ping for the current default model.
@@ -1252,7 +1320,7 @@ impl App {
             }
             let (ok, detail) = match Self::onboarding_run_model_validation(provider).await {
                 Ok(()) => (true, None),
-                Err(err) => (false, Some(Self::onboarding_trim_validation_error(&err))),
+                Err(err) => (false, Some(validation::detail(&err))),
             };
             crate::bus::Bus::global().publish(crate::bus::BusEvent::OnboardingModelValidated(
                 crate::bus::OnboardingModelValidated {
@@ -1319,16 +1387,23 @@ impl App {
     fn onboarding_validation_provider(
         &self,
     ) -> Option<std::sync::Arc<dyn crate::provider::Provider>> {
+        if !self.onboarding_default_model_id_is_concrete() {
+            return None;
+        }
         if !self.is_remote {
             return Some(self.provider.fork());
         }
+        let selection = validation::remote_selection(
+            &self.onboarding_default_model_id(),
+            self.current_route_api_method().as_deref(),
+            &self.remote_model_options,
+        )?;
         let provider: std::sync::Arc<dyn crate::provider::Provider> =
             std::sync::Arc::new(crate::provider::MultiProvider::new_fast());
-        let model = self.onboarding_default_model_id();
-        if !model.trim().is_empty() && !model.eq_ignore_ascii_case("unknown") {
-            // Best-effort: if the model can't be set locally we still ping the
-            // provider default, which is enough to confirm credentials work.
-            let _ = provider.set_model(&model);
+        // Never validate a different login (or bill a local API key) just
+        // because the remote session's exact route is unavailable here.
+        if provider.set_route_selection(&selection).is_err() {
+            return None;
         }
         Some(provider)
     }
@@ -1365,41 +1440,6 @@ impl App {
             anyhow::bail!("empty response");
         }
         Ok(())
-    }
-
-    /// Condense a validation error into a short, user-facing detail string.
-    ///
-    /// Provider errors are often a full JSON blob on a single line; we map the
-    /// common cases to a tidy phrase so the onboarding summary stays readable,
-    /// and otherwise fall back to a clipped first line.
-    fn onboarding_trim_validation_error(err: &anyhow::Error) -> String {
-        let msg = err.to_string();
-        let lower = msg.to_ascii_lowercase();
-        // Common, recognizable failures get a short canonical phrase.
-        if lower.contains("401")
-            || lower.contains("unauthorized")
-            || lower.contains("invalid authentication")
-            || lower.contains("invalid api key")
-            || lower.contains("invalid x-api-key")
-        {
-            return "login expired or invalid".to_string();
-        }
-        if lower.contains("timed out") || lower.contains("timeout") {
-            return "timed out".to_string();
-        }
-        if lower.contains("429") || lower.contains("rate limit") {
-            return "rate limited".to_string();
-        }
-        if lower.contains("empty response") {
-            return "no response".to_string();
-        }
-        let first_line = msg.lines().next().unwrap_or(&msg).trim();
-        let trimmed: String = first_line.chars().take(100).collect();
-        if trimmed.is_empty() {
-            "unknown error".to_string()
-        } else {
-            trimmed
-        }
     }
 
     /// Whether a validation detail string looks like an authentication failure
@@ -1583,11 +1623,18 @@ impl App {
             for row in &attention {
                 body.push_str(&format!("- ✕ {row}\n"));
             }
-            let login = Self::onboarding_login_suggestion();
-            let fix_hint = if looks_like_auth || !ready.is_empty() {
-                format!("Run {login} to fix a login, or /model to pick another.")
+            let fix_hint = if let Some(hint) = validation::action(&detail_text) {
+                hint.to_owned()
+            } else if looks_like_auth || !ready.is_empty() {
+                format!(
+                    "Run {} to fix a login, or /model to pick another.",
+                    Self::onboarding_login_suggestion()
+                )
             } else {
-                format!("Run {login} to add a login, or /model to pick another.")
+                format!(
+                    "Run {} to add a login, or /model to pick another.",
+                    Self::onboarding_login_suggestion()
+                )
             };
             body.push_str(&format!("\n{fix_hint}"));
         }
@@ -1612,7 +1659,9 @@ impl App {
                 if attention.len() == 1 { "" } else { "s" }
             ));
         } else {
-            let hint = if looks_like_auth {
+            let hint = if let Some(hint) = validation::action(&detail_text) {
+                hint.to_owned()
+            } else if looks_like_auth {
                 format!(
                     "{} to fix credentials, or /model",
                     Self::onboarding_login_suggestion()
@@ -1748,6 +1797,9 @@ impl App {
         // no-transcripts path calls `onboarding_finish()` before validating), so
         // gating it on `onboarding_flow_active()` would strand it forever.
         if self.onboarding_tick_model_validation() {
+            changed = true;
+        }
+        if self.onboarding_tick_serverless() {
             changed = true;
         }
         if !self.onboarding_flow_active() {

@@ -1,6 +1,8 @@
 #[path = "model_context_commands.rs"]
 mod model_commands;
 pub(super) use model_commands::*;
+#[path = "model_context_fallback_recovery.rs"]
+mod fallback_recovery;
 
 use super::*;
 
@@ -10,23 +12,6 @@ use super::*;
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
 impl App {
-    /// Keep the actionable cause visible without dumping nested transport errors
-    /// or repeated request/configuration advice into the transcript.
-    pub(super) fn compact_provider_failure(reason: &str) -> String {
-        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-        let compact = reason.find('{').and_then(|start| {
-            let mut values = serde_json::Deserializer::from_str(&reason[start..])
-                .into_iter::<serde_json::Value>();
-            let value = values.next()?.ok()?;
-            let message = value
-                .pointer("/error/message")
-                .or_else(|| value.get("message"))
-                .and_then(serde_json::Value::as_str)?;
-            Some(format!("{}{}", &reason[..start], message))
-        });
-        crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
-    }
-
     /// Shared post-switch bookkeeping for every local model/provider switch
     /// path (/model, model cycling, failover, post-login activation).
     ///
@@ -43,31 +28,13 @@ impl App {
         self.provider_session_id = None;
         self.session.provider_session_id = None;
         self.upstream_provider = None;
+        self.serving_route = None;
         self.status_detail = None;
         self.invalidate_model_picker_cache();
         let active_model = self.provider.model();
         self.update_context_limit_for_model(&active_model, None);
-        self.session.provider_key =
-            crate::provider::MultiProvider::session_provider_key_after_model_switch(
-                model_request,
-                self.provider.name(),
-                self.session.provider_key.as_deref(),
-            );
-        if let Some(label) = self.provider.oauth_account_label() {
-            let method = if self.provider.name().eq_ignore_ascii_case("openai") {
-                "openai-oauth"
-            } else {
-                "claude-oauth"
-            };
-            self.session.route_api_method = Some(format!("{method}@{label}"));
-        } else if self
-            .session
-            .route_api_method
-            .as_deref()
-            .is_some_and(|method| jcode_provider_core::oauth_account_label(method).is_some())
-        {
-            self.session.route_api_method = None;
-        }
+        self.session
+            .record_model_switch(self.provider.as_ref(), model_request);
         self.session.model = Some(active_model.clone());
         if let Err(error) = self.session.save() {
             self.push_display_message(DisplayMessage::error(format!(
@@ -158,27 +125,185 @@ impl App {
         Ok(self.finalize_model_switch(route))
     }
 
+    /// Diagnostic metadata only. Never include prompts, reminders, credentials,
+    /// provider error bodies, or image bytes in recovery event fields.
+    pub(super) fn recovery_log_fields(&self, reason: &str) -> Vec<(&'static str, String)> {
+        let pending = self.rate_limit_pending_message.as_ref();
+        vec![
+            (
+                "auto_resume_enabled",
+                self.auto_poke_incomplete_todos.to_string(),
+            ),
+            (
+                "has_final_response",
+                self.streaming
+                    .response_output
+                    .has_final_response()
+                    .to_string(),
+            ),
+            (
+                "runtime_generation",
+                self.remote_turn_fence
+                    .diagnostic_identity()
+                    .map(|turn| turn.runtime_generation.clone())
+                    .unwrap_or_else(|| "none".into()),
+            ),
+            (
+                "turn_id",
+                self.remote_turn_fence
+                    .diagnostic_identity()
+                    .map(|turn| turn.turn_id.to_string())
+                    .unwrap_or_else(|| "none".into()),
+            ),
+            (
+                "retry_delay_ms",
+                self.rate_limit_reset
+                    .map(|deadline| {
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .to_string()
+                    })
+                    .unwrap_or_else(|| "none".into()),
+            ),
+            ("reason", reason.to_string()),
+            (
+                "session_id",
+                self.remote_session_id
+                    .as_deref()
+                    .unwrap_or(&self.session.id)
+                    .to_string(),
+            ),
+            (
+                "request_id",
+                self.current_message_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "none".into()),
+            ),
+            ("pending", pending.is_some().to_string()),
+            (
+                "attempt",
+                pending.map_or(0, |p| p.retry_attempts).to_string(),
+            ),
+            (
+                "auto_retry",
+                pending.is_some_and(|p| p.auto_retry).to_string(),
+            ),
+            (
+                "is_system",
+                pending.is_some_and(|p| p.is_system).to_string(),
+            ),
+            (
+                "image_count",
+                pending.map_or(0, |p| p.images.len()).to_string(),
+            ),
+            (
+                "draft_image_count",
+                self.pending_images
+                    .iter()
+                    .filter(|(_, data)| !data.is_empty())
+                    .count()
+                    .to_string(),
+            ),
+            ("has_draft", (!self.input.is_empty()).to_string()),
+            ("queued_count", self.queued_messages.len().to_string()),
+            (
+                "hidden_queue_count",
+                self.hidden_queued_system_messages.len().to_string(),
+            ),
+            ("processing", self.is_processing.to_string()),
+            (
+                "model_switch_pending",
+                self.remote_model_switch_in_flight.to_string(),
+            ),
+            ("retry_armed", self.rate_limit_reset.is_some().to_string()),
+        ]
+    }
+
+    pub(super) fn log_recovery_event(
+        &self,
+        level: crate::logging::LogLevel,
+        event: &str,
+        reason: &str,
+    ) {
+        crate::logging::event(level, event, self.recovery_log_fields(reason));
+    }
+
     pub(super) fn restore_failover_payload(&mut self, payload: super::FallbackResendPayload) {
+        self.log_recovery_event(
+            crate::logging::LogLevel::Info,
+            "RECOVERY_DRAFT_RESTORE",
+            "held_payload",
+        );
+        let restored = payload.raw_input.unwrap_or(payload.content);
+        let image_indices: Vec<Option<usize>> = payload
+            .images
+            .into_iter()
+            .map(|image| {
+                if image.0.is_empty() || image.1.is_empty() {
+                    return None;
+                }
+                let index = self
+                    .pending_images
+                    .iter()
+                    .position(|existing| existing == &image)
+                    .unwrap_or_else(|| {
+                        self.pending_images.push(image);
+                        self.pending_images.len() - 1
+                    });
+                Some(index + 1)
+            })
+            .collect();
         if self.input.is_empty() {
-            self.input = payload.raw_input.unwrap_or(payload.content);
+            // The composer may already have attachment slots. Remap markers
+            // in the recovered prompt once, so swaps and collisions cannot
+            // associate its text with a different attachment.
+            self.input = crate::tui::attachment::remap(&restored, |kind, slot| {
+                let number = image_indices.get(slot).copied().flatten()?;
+                (crate::tui::attachment::kind(&self.pending_images[number - 1].0) == kind)
+                    .then_some(number)
+            });
             self.cursor_pos = self.input.len();
+        } else if !restored.is_empty() && self.input != restored {
+            // Do not turn a partially typed command or prompt into a different
+            // request. Keep the held request recoverable in the transcript.
+            self.push_display_message(DisplayMessage::system(format!(
+                "Failover request was not resent. Your draft text is preserved. Recover the previous request from here:\n\n{restored}"
+            )));
         }
-        for image in payload.images {
-            if !self.pending_images.contains(&image) {
-                self.pending_images.push(image);
+        // Attachment synchronization intentionally drops payloads without a
+        // marker. Keep recovered media attached even for attachment-only prompts
+        // or when a newer draft was already present.
+        for index in image_indices.into_iter().flatten() {
+            let marker = crate::tui::attachment::marker(&self.pending_images[index - 1].0, index);
+            if !self.input.contains(&marker) {
+                if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+                    self.input.push(' ');
+                }
+                self.input.push_str(&marker);
+                self.cursor_pos = self.input.len();
             }
         }
     }
 
     pub(super) fn cancel_pending_provider_failover(&mut self, notice: impl Into<String>) {
-        if self.pending_automatic_failover_route.take().is_some()
-            && let Some(payload) = self.pending_fallback_resend.take()
-        {
-            self.restore_failover_payload(payload);
+        let notice = notice.into();
+        let staged = self.pending_automatic_failover_route.take().is_some();
+        let awaiting_ack = self.pending_automatic_failover_request_id.take().is_some();
+        self.pending_automatic_failover_started = None;
+        if staged || awaiting_ack {
+            self.remote_model_switch_in_flight = false;
+            if let Some(payload) = self.pending_fallback_resend.take() {
+                self.restore_failover_payload(payload);
+            }
+            self.set_status_notice(notice.clone());
         }
         let Some(pending) = self.pending_provider_failover.take() else {
             return;
         };
+        if !self.is_remote {
+            self.pending_turn = false;
+        }
         if let Some(payload) = pending.remote_resend {
             self.restore_failover_payload(payload);
         }
@@ -240,6 +365,40 @@ impl App {
         format!("↪ Switching to {to_label} in 3s. Esc to cancel.")
     }
 
+    fn failover_switching_message(to_label: &str) -> String {
+        format!("↪ Switching to {to_label} and retrying.")
+    }
+
+    /// The in-flight switch line is superseded by the confirmed
+    /// "Switched to model" notice, which names the model and account.
+    fn remove_failover_switching_message(&mut self) {
+        if let Some(idx) = self.display_messages.iter().rposition(|message| {
+            message.role == "system"
+                && message.content.starts_with("↪ Switching to ")
+                && message.content.ends_with(" and retrying.")
+        }) {
+            self.remove_display_message(idx);
+        }
+    }
+
+    /// The whole outcome of an automatic failover on one line. A spent
+    /// account's error says nothing the notice does not, so it is folded in
+    /// as the cause. Any other error stays visible above the notice.
+    pub(super) fn confirmed_failover_message(&mut self, model: &str, suffix: &str) -> String {
+        self.remove_failover_switching_message();
+        let usage_exhausted = self.display_messages.last().is_some_and(|message| {
+            message.role == "error"
+                && jcode_provider_core::is_definitive_usage_exhaustion(&message.content)
+        });
+        let cause = if usage_exhausted {
+            self.remove_display_message(self.display_messages.len() - 1);
+            "Usage limit reached. "
+        } else {
+            ""
+        };
+        format!("✓ {cause}Switched to model: {model}{suffix}. Retrying.")
+    }
+
     /// The countdown line is only meaningful while the countdown runs. Once the
     /// switch happens (or is canceled), drop it so the transcript keeps just the
     /// outcome rather than how long we waited.
@@ -295,6 +454,7 @@ impl App {
                     .find(|selection| selection.routed_model_spec() == target)
             });
             let Some(selection) = selection else {
+                self.automatic_failover_stopped = true;
                 if let Some(payload) = pending.remote_resend {
                     self.restore_failover_payload(payload);
                 }
@@ -313,11 +473,13 @@ impl App {
             return true;
         }
         match self.apply_provider_switch_for_failover(&pending.prompt) {
-            Ok(_active_model) => {
-                self.push_display_message(DisplayMessage::system(format!(
-                    "Switched {} → {}. Retrying.",
-                    pending.prompt.from_label, pending.prompt.to_label,
-                )));
+            Ok(active_model) => {
+                let suffix = switched_model_account_suffix(
+                    self.provider.active_auth_method_label(),
+                    self.provider.active_oauth_account_email().as_deref(),
+                );
+                let message = self.confirmed_failover_message(&active_model, &suffix);
+                self.push_display_message(DisplayMessage::system(message));
                 self.set_status_notice(format!(
                     "Provider → {} (retrying)",
                     pending.prompt.to_label
@@ -326,6 +488,8 @@ impl App {
                 true
             }
             Err(error) => {
+                self.automatic_failover_stopped = true;
+                self.pending_turn = false;
                 self.push_display_message(DisplayMessage::error(format!(
                     "Failed to switch provider to {}: {}",
                     pending.prompt.to_label, error
@@ -346,6 +510,7 @@ impl App {
             self.rate_limit_pending_message
                 .as_ref()
                 .map(|pending| super::FallbackResendPayload {
+                    retry_attempts: pending.retry_attempts,
                     content: pending.content.clone(),
                     images: pending.images.clone(),
                     is_system: pending.is_system,
@@ -357,87 +522,6 @@ impl App {
             None
         };
         self.handle_provider_failover_prompt_with_payload(prompt, remote_resend);
-    }
-
-    fn handle_provider_failover_prompt_with_payload(
-        &mut self,
-        prompt: crate::provider::ProviderFailoverPrompt,
-        remote_resend: Option<super::FallbackResendPayload>,
-    ) {
-        super::commands::disable_auto_poke(self);
-        self.overnight_auto_poke = None;
-        self.clear_pending_remote_retry();
-        self.pending_provider_failover = None;
-        self.pending_automatic_failover_route = None;
-        self.clear_pending_fallback_offer();
-        let reason = Self::compact_provider_failure(&prompt.reason);
-        let manual_message = format!(
-            "{} unavailable: {}\nUse /model to switch to {} and resend.",
-            prompt.from_label, reason, prompt.to_label,
-        );
-
-        let config = crate::config::Config::load().provider;
-        match config.cross_provider_failover {
-            crate::config::CrossProviderFailoverMode::Manual => {
-                self.push_display_message(DisplayMessage::system(manual_message));
-                self.set_status_notice(format!(
-                    "{} unavailable; switch manually if desired",
-                    prompt.from_label
-                ));
-            }
-            crate::config::CrossProviderFailoverMode::Countdown
-                if prompt.target_route.as_deref().is_some_and(|route| {
-                    self.is_remote
-                        || crate::provider::MultiProvider::is_failover_route_pool_approved(route)
-                }) && (!self.is_remote || remote_resend.is_some()) =>
-            {
-                let immediate = config.exhausted_usage_immediate_failover
-                    && jcode_provider_core::is_definitive_usage_exhaustion(&prompt.reason);
-                self.pending_provider_failover = Some(super::PendingProviderFailover {
-                    prompt: prompt.clone(),
-                    deadline: Instant::now() + Duration::from_secs(if immediate { 0 } else { 3 }),
-                    remote_resend,
-                });
-                // One line for the cause, one line for the switch. Nothing else.
-                // Callers that already printed the provider error skip the cause.
-                if !self
-                    .display_messages
-                    .last()
-                    .is_some_and(|message| message.role == "error")
-                {
-                    self.push_display_message(DisplayMessage::error(format!(
-                        "{}: {}",
-                        prompt.from_label, reason
-                    )));
-                }
-                if immediate {
-                    // Reuse the normal switch path, including target/pool revalidation
-                    // and remote route acknowledgement before resending the payload.
-                    self.maybe_progress_provider_failover_countdown();
-                    if self.pending_automatic_failover_route.is_some() {
-                        self.push_display_message(DisplayMessage::system(format!(
-                            "↪ Switching to {}. Retrying after route confirmation.",
-                            prompt.to_label
-                        )));
-                    }
-                    return;
-                }
-                self.push_display_message(DisplayMessage::system(
-                    Self::failover_countdown_message(&prompt.to_label),
-                ));
-                self.set_status_notice(format!(
-                    "Provider auto-switch → {} in 3s (Esc to cancel)",
-                    prompt.to_label
-                ));
-            }
-            _ => {
-                self.push_display_message(DisplayMessage::system(manual_message));
-                self.set_status_notice(format!(
-                    "{} unavailable; manual switch suggested",
-                    prompt.from_label
-                ));
-            }
-        }
     }
 
     /// The model routes to consider when computing an error fallback, working in
@@ -508,6 +592,11 @@ impl App {
             (Some(ActiveProvider::OpenAI), Some(ResolvedCredential::ApiKey)) => {
                 Some("openai-api".to_string())
             }
+            (Some(ActiveProvider::Antigravity), _) => Some("acp".to_string()),
+            (Some(ActiveProvider::Copilot), _) => Some("copilot".to_string()),
+            (Some(ActiveProvider::Cursor), _) => Some("cursor".to_string()),
+            (Some(ActiveProvider::Bedrock), _) => Some("bedrock".to_string()),
+            (Some(ActiveProvider::Gemini), _) => Some("code-assist-oauth".to_string()),
             _ => self.session.route_api_method.clone(),
         }
     }
@@ -558,6 +647,7 @@ impl App {
             self.rate_limit_pending_message
                 .as_ref()
                 .map(|pending| super::FallbackResendPayload {
+                    retry_attempts: pending.retry_attempts,
                     content: pending.content.clone(),
                     images: pending.images.clone(),
                     is_system: pending.is_system,
@@ -573,184 +663,22 @@ impl App {
 
     /// The pool identity is independent of model availability. A failed source
     /// may be cooling down, but its explicit membership still governs consent.
-    fn fallback_pool_identity(api_method: &str) -> Option<(String, bool)> {
-        if let Some((method, label)) = api_method.split_once('@') {
-            let provider = match method {
-                "claude-oauth" => "claude",
-                "openai-oauth" => "openai",
-                _ => return None,
-            };
-            return Some((
-                crate::auth::account_pool::account_key(provider, Some(label)),
-                false,
-            ));
-        }
-        match api_method {
-            "claude-oauth" | "openai-oauth" | "" => None,
-            "claude-api" | "anthropic-api" | "anthropic-api-key" => {
-                Some(("anthropic-api".into(), true))
-            }
-            "openai-api" | "openai-api-key" => Some(("openai-api".into(), true)),
-            other => Some((other.into(), true)),
-        }
-    }
-
-    /// [`Self::offer_fallback_after_error`] with an explicitly captured resend
-    /// payload, for callers whose error-cleanup already cleared the pending
-    /// retry slot before the offer could be armed.
-    pub(super) fn offer_fallback_after_error_with_payload(
-        &mut self,
-        error: &str,
-        remote_resend: Option<super::FallbackResendPayload>,
-    ) -> bool {
-        // Never compete with the automatic countdown switcher. A migration
-        // lease block is not a provider failure: switching model cannot help.
-        if self.pending_provider_failover.is_some()
-            || error.contains("Session is not runnable here")
-        {
-            return false;
-        }
-        let routes = self.fallback_candidate_routes();
-        let current_model = self.current_model_for_fallback();
-        let current_provider = self.current_provider_label_for_fallback();
-        let current_api_method = self.current_route_api_method().unwrap_or_default();
-
-        // A credential failure (expired OAuth session, failed token refresh,
-        // broken API key) breaks every route behind that credential, so widen
-        // the exclusion set: offering a sibling model on the same broken
-        // credential would fail identically.
-        let failover_decision = jcode_provider_core::classify_failover_error_message(error);
-        let options = crate::provider::FallbackPickOptions {
-            credential_failure: crate::provider::error_looks_like_credential_failure(error)
-                || failover_decision.should_mark_provider_unavailable()
-                || crate::provider::parse_failover_prompt_message(error).is_some(),
-        };
-        if !self.is_remote
-            && failover_decision.should_mark_provider_unavailable()
-            && let Some((method, label)) = current_api_method.split_once('@')
-        {
-            let provider = match method {
-                "claude-oauth" => Some("claude"),
-                "openai-oauth" => Some("openai"),
-                _ => None,
-            };
-            if let Some(provider) = provider {
-                crate::provider::models::record_provider_unavailable_for_account_label(
-                    provider,
-                    Some(label),
-                    error,
-                );
-            }
-        }
-        if routes.is_empty() {
-            return false;
-        }
-        let pool = crate::auth::account_pool::AccountPool::load();
-        let source_identity = Self::fallback_pool_identity(&current_api_method);
-        let source_is_pooled = match source_identity.as_ref() {
-            Some((key, api_key)) => {
-                !pool.excluded.contains(key)
-                    && pool.is_member(
-                        key,
-                        crate::auth::account_pool::default_member(key, *api_key),
-                    )
-            }
-            // An unlabeled OAuth source (e.g. a remote session that does not
-            // know the account label) is still a subscription login, which is
-            // pooled by default. Treat it as pooled unless every account of
-            // that provider was excluded, so failover is automatic instead of
-            // falling back to a manual Ctrl+Y offer.
-            None => {
-                let prefix = match current_api_method.as_str() {
-                    "claude-oauth" => Some("claude:"),
-                    "openai-oauth" => Some("openai:"),
-                    _ => None,
-                };
-                prefix.is_some_and(|prefix| {
-                    let excluded_all = !pool.excluded.is_empty()
-                        && pool.excluded.iter().any(|key| key.starts_with(prefix))
-                        && !pool.members.iter().any(|key| key.starts_with(prefix));
-                    !excluded_all
-                })
-            }
-        };
-        let automatic = crate::provider::parse_failover_prompt_message(error).is_none()
-            && (options.credential_failure || failover_decision.should_failover())
-            && source_is_pooled
-            && !crate::tui::is_ssh_remote()
-            && crate::config::Config::load()
-                .provider
-                .cross_provider_failover
-                == crate::config::CrossProviderFailoverMode::Countdown;
-        // One shared ranking for both the automatic and manual paths: pool
-        // order, then newest generation, then affinity.
-        let ranked = jcode_provider_core::rank_fallback_routes(
-            &routes,
-            &current_model,
-            &current_provider,
-            &current_api_method,
-            options,
-            &pool.ordered_members(),
-        );
-        if automatic {
-            // Never let an excluded preferred route hide an approved later one.
-            let approved = ranked.iter().map(|index| &routes[*index]).find(|route| {
-                let selection = crate::provider::RouteSelection::from_model_route(route);
-                crate::provider::MultiProvider::is_failover_route_pool_approved(
-                    &selection.routed_model_spec(),
-                ) && Self::fallback_pool_identity(&route.api_method) != source_identity
-            });
-            if let Some(route) = approved {
-                let target_route =
-                    crate::provider::RouteSelection::from_model_route(route).routed_model_spec();
-                self.handle_provider_failover_prompt_with_payload(
-                    crate::provider::ProviderFailoverPrompt {
-                        from_provider: current_provider.clone(),
-                        from_label: current_provider,
-                        to_provider: route.provider.clone(),
-                        to_label: Self::describe_route(route),
-                        target_route: Some(target_route),
-                        reason: error.to_string(),
-                        estimated_input_chars: 0,
-                        estimated_input_tokens: 0,
-                    },
-                    remote_resend,
-                );
-                return true;
-            }
-        }
-        // No approved automatic target: preserve unrestricted manual choice,
-        // still ordered by the shared ranking.
-        let Some(&index) = ranked.first() else {
-            return false;
-        };
-        let route = routes[index].clone();
-        let target_label = Self::describe_route(&route);
-        let from_method = crate::provider::ModelRouteApiMethod::parse(&current_api_method);
-        let from_label = if current_api_method.is_empty() {
-            current_provider.clone()
+    fn fallback_pool_identity(api_method: &str, provider: &str) -> Option<(String, bool)> {
+        let key = jcode_provider_core::route_pool_key_for_provider(api_method, provider)?;
+        let api_key = if key.ends_with("-api") {
+            true
+        } else if key.contains(':') || key == crate::auth::account_pool::JCODE_SUBSCRIPTION_KEY {
+            false
         } else {
-            format!("{} via {}", current_provider, from_method.display_label())
+            crate::provider_catalog::login_providers()
+                .iter()
+                .find(|login| login.id == key)
+                .map(|login| {
+                    login.auth_kind == crate::provider_catalog::LoginProviderAuthKind::ApiKey
+                })
+                .unwrap_or(true)
         };
-
-        let remote_resend = if self.is_remote { remote_resend } else { None };
-
-        // The raw error was already shown by the caller just above this offer,
-        // so only name the failed route here instead of echoing the error text
-        // a second time.
-        let key_label = crate::tui::keybind::fallback_switch_key_label();
-        self.push_display_message(DisplayMessage::system(format!(
-            "↪ Press {} to switch to {} and resend.",
-            key_label, target_label,
-        )));
-        self.set_status_notice(format!("Press {} to switch to {}", key_label, route.model));
-        self.pending_fallback_offer = Some(super::PendingFallbackOffer {
-            selection: crate::provider::RouteSelection::from_model_route(&route),
-            target_label,
-            from_label,
-            remote_resend,
-        });
-        true
+        Some((key, api_key))
     }
 
     pub(super) fn clear_pending_fallback_offer(&mut self) {
@@ -817,6 +745,7 @@ impl App {
             self.rate_limit_pending_message
                 .as_ref()
                 .map(|pending| super::FallbackResendPayload {
+                    retry_attempts: pending.retry_attempts,
                     content: pending.content.clone(),
                     images: pending.images.clone(),
                     is_system: pending.is_system,
@@ -873,12 +802,14 @@ impl App {
         if self.is_remote {
             self.upstream_provider = None;
             self.status_detail = None;
-            // Track the method we are switching to so subsequent fallback picks
-            // know the active credential path (remote sessions have no other
-            // client-side route bookkeeping).
-            self.session.route_api_method = Some(offer.selection.api_method.clone());
+            // Route metadata changes only after the server confirms the
+            // selection. A rejected switch must leave the active route intact.
             self.pending_route_selection = Some(offer.selection);
-            self.pending_fallback_resend = offer.remote_resend;
+            self.pending_fallback_resend = offer.remote_resend.map(|mut payload| {
+                // An explicit user action starts a fresh retry budget.
+                payload.retry_attempts = 0;
+                payload
+            });
             self.push_display_message(DisplayMessage::system(format!(
                 "↪ Switching to {} and resending (was {}).",
                 offer.target_label, offer.from_label,
@@ -904,7 +835,7 @@ impl App {
                         self.session.provider_key.as_deref(),
                     );
                 self.session.model = Some(active_model.clone());
-                self.session.route_api_method = Some(offer.selection.api_method.clone());
+                self.session.pin_route(offer.selection.api_method.clone());
                 if let Err(error) = self.session.save() {
                     self.push_display_message(DisplayMessage::error(format!(
                 "Model switched for this session, but the saved route could not be persisted: {error}"
@@ -919,6 +850,7 @@ impl App {
                 true
             }
             Err(error) => {
+                self.pending_turn = false;
                 self.push_display_message(DisplayMessage::error(format!(
                     "Failed to switch to {}: {}",
                     offer.target_label, error
@@ -979,8 +911,7 @@ impl App {
         // stand-in. Local sessions read the real provider. This keeps the cycle
         // and the picker consistent (both expose swarm).
         let efforts = if self.is_remote {
-            let (provider_name, provider_model) = self.remote_effort_identity();
-            inferred_reasoning_efforts(provider_name.as_deref(), provider_model.as_deref())
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1023,8 +954,15 @@ impl App {
             return;
         }
 
+        let prev_model = self.provider.model();
         match self.provider.set_reasoning_effort(next_effort) {
             Ok(()) => {
+                let new_model = self.provider.model();
+                if new_model != prev_model {
+                    self.session.model = Some(new_model);
+                    self.invalidate_model_picker_cache();
+                    crate::tui::ui::prepare::invalidate_header_prep_cache();
+                }
                 let label = effort_display_label(next_effort);
                 let bar = effort_bar(next_index, len);
                 self.set_status_notice(format!("Effort: {} {}", label, bar));
@@ -1117,7 +1055,7 @@ impl App {
         {
             let compaction = self.registry.compaction();
             if let Ok(mut manager) = compaction.try_write() {
-                manager.set_budget(limit);
+                manager.set_budget_for_provider(limit, self.provider.name());
             };
         }
     }
@@ -1134,7 +1072,7 @@ impl App {
         self.context_warning_shown = false;
         let compaction = self.registry.compaction();
         if let Ok(mut manager) = compaction.try_write() {
-            manager.set_budget(limit);
+            manager.set_budget_for_provider(limit, self.provider.name());
         };
     }
 
@@ -1228,6 +1166,11 @@ impl App {
     /// next usage report replaces (rather than merges into) the cache
     /// counters. See [`Self::apply_stream_usage_input_report`].
     pub(super) fn mark_stream_usage_call_boundary(&mut self) {
+        // Server usage events update this snapshot regardless of client mode.
+        // Reset it with the per-call output watermark, not on compaction.
+        self.cost.settle_remote_call();
+        self.cost.remote_call = RemoteCallCost::default();
+        self.kv_cache.current_api_usage_recorded = false;
         self.streaming.streaming_usage_call_reset_pending = true;
     }
 
@@ -1242,6 +1185,35 @@ impl App {
         if let Ok(mut manager) = compaction.try_write() {
             manager.update_observed_input_tokens(tokens);
         };
+    }
+
+    /// Recover the complete user payload before a terminal retry path clears it.
+    /// Restoring only `last_submitted_input` loses consumed image attachments.
+    pub(super) fn restore_terminal_remote_retry_input(&mut self) {
+        self.log_recovery_event(
+            crate::logging::LogLevel::Warn,
+            "RECOVERY_RETRY_RESTORE",
+            "terminal_retry_stop",
+        );
+        if let Some(pending) = self
+            .rate_limit_pending_message
+            .take_if(|pending| !pending.is_system)
+        {
+            let raw_input = self.last_submitted_input.take();
+            self.restore_failover_payload(super::FallbackResendPayload {
+                content: pending.content,
+                images: pending.images,
+                is_system: pending.is_system,
+                system_reminder: pending.system_reminder,
+                auto_retry: pending.auto_retry,
+                retry_attempts: pending.retry_attempts,
+                raw_input,
+            });
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        } else {
+            self.restore_failed_input_to_box();
+        }
     }
 
     /// Put the prompt that started the failed turn back into the input box so the
@@ -1259,6 +1231,7 @@ impl App {
             // User already started a new prompt; do not overwrite it.
             return;
         }
+        self.restored_failed_input = Some(prompt.clone());
         self.input = prompt;
         self.cursor_pos = self.input.len();
         self.reset_tab_completion();
@@ -1266,10 +1239,52 @@ impl App {
         self.set_status_notice("Prompt restored to input after error");
     }
 
+    /// The server resumed the turn whose prompt was restored after an error
+    /// (e.g. reconnect + "resuming interrupted work"). Withdraw the restored
+    /// copy if the user has not edited it, so it is not sent twice.
+    pub(super) fn withdraw_restored_failed_input_on_resume(&mut self) {
+        let Some(restored) = self.restored_failed_input.take() else {
+            return;
+        };
+        if self.input == restored {
+            self.last_submitted_input = Some(restored);
+            self.input.clear();
+            self.cursor_pos = 0;
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+        }
+    }
+
+    /// Attach router chrome to the originating notice only, not to every
+    /// subsequent retry/fallback message that mentions the same failure.
+    pub(super) fn push_turn_notice(&mut self, mut notice: DisplayMessage, cause: &str) {
+        if (crate::provider::error_looks_like_credential_failure(cause)
+            || jcode_provider_core::is_definitive_usage_exhaustion(cause)
+            || cause.contains("selected account is missing from the cloud vault")
+            || cause.to_ascii_lowercase().contains("rate limit"))
+            && !self
+                .display_messages()
+                .iter()
+                .rev()
+                .take_while(|m| m.role != "user")
+                .any(|m| m.role != "account_router" && m.title.as_deref() == Some("Account router"))
+        {
+            notice.title = Some("Account router".into());
+        }
+        self.push_display_message(notice);
+    }
+
     pub(super) fn handle_turn_error(&mut self, error: impl Into<String>) {
         let error = error.into();
-        self.refresh_openai_usage_after_quota_error(&error);
         self.last_stream_error = Some(error.clone());
+        if let Some(stop) = crate::network_retry::hosted_turn_stop(&error) {
+            self.push_display_message(DisplayMessage::error(Self::compact_provider_failure(
+                &error,
+            )));
+            self.stop_hosted_resend(Some(stop), &error);
+            return;
+        }
+        self.refresh_openai_usage_after_quota_error(&error);
 
         if let Some(prompt) = crate::provider::parse_failover_prompt_message(&error) {
             self.handle_provider_failover_prompt(prompt);
@@ -1328,15 +1343,18 @@ impl App {
             if offered && self.pending_provider_failover.is_some() {
                 // The countdown notice already includes the compact cause.
             } else if offered {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {}",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!("Error: {}", visible_error)),
+                    &error,
+                );
             } else {
-                self.push_display_message(DisplayMessage::error(format!(
-                    "Error: {} Run /fix to attempt recovery.",
-                    visible_error
-                )));
+                self.push_turn_notice(
+                    DisplayMessage::error(format!(
+                        "Error: {} Run /fix to attempt recovery.",
+                        visible_error
+                    )),
+                    &error,
+                );
             }
             super::commands::stop_auto_poke_for_non_retryable_error(self, &error);
             self.stop_overnight_auto_poke_for_non_retryable_error(&error);
@@ -1364,10 +1382,9 @@ impl App {
             }
         }
 
-        let observed_tokens = self
-            .current_stream_context_tokens()
-            .unwrap_or(self.context_limit);
-        manager.update_observed_input_tokens(observed_tokens);
+        if let Some(observed_tokens) = self.current_stream_context_tokens() {
+            manager.update_observed_input_tokens(observed_tokens);
+        }
 
         match manager.force_compact_with(&provider_messages, self.provider.clone()) {
             Ok(()) => Some(
@@ -1492,125 +1509,9 @@ impl App {
         }
     }
 
-    /// Attempt automatic compaction and retry when context limit is exceeded.
-    /// Returns true if the retry succeeded.
-    pub(super) async fn try_auto_compact_and_retry(
-        &mut self,
-        terminal: &mut DefaultTerminal,
-        event_stream: &mut EventStream,
-    ) -> bool {
-        if self.is_remote || !self.provider.supports_compaction() {
-            return false;
-        }
-
-        self.push_display_message(DisplayMessage::system(
-            "⚠️ Context limit exceeded - auto-compacting and retrying...".to_string(),
-        ));
-
-        // Force the compaction manager to think we're at the limit
-        let compaction = self.registry.compaction();
-        let compact_started = match compaction.try_write() {
-            Ok(mut manager) => {
-                let mut provider_messages = self.materialized_provider_messages();
-                manager.update_observed_input_tokens(self.context_limit);
-                let usage = manager.context_usage_with(&provider_messages);
-                if usage > 1.5 {
-                    let recovery = manager.recover_within_budget(&mut provider_messages);
-                    if recovery.did_anything() {
-                        self.messages = provider_messages;
-                        self.sync_session_compaction_state_from_manager(&manager);
-                        drop(manager);
-                        self.reset_state_for_compaction_retry();
-
-                        self.push_display_message(DisplayMessage::system(format!(
-                            "{} Retrying...",
-                            recovery.summary_line(usage)
-                        )));
-                        return self.run_compaction_retry_turn(terminal, event_stream).await;
-                    }
-                    false
-                } else {
-                    match manager.force_compact_with(&provider_messages, self.provider.clone()) {
-                        Ok(()) => true,
-                        Err(_) => match manager.hard_compact_with(&provider_messages) {
-                            Ok(_) => {
-                                self.sync_session_compaction_state_from_manager(&manager);
-                                drop(manager);
-                                self.reset_state_for_compaction_retry();
-
-                                self.push_display_message(DisplayMessage::system(
-                                    "✓ Context compacted (emergency). Retrying...".to_string(),
-                                ));
-                                return self
-                                    .run_compaction_retry_turn(terminal, event_stream)
-                                    .await;
-                            }
-                            Err(_) => false,
-                        },
-                    }
-                }
-            }
-            Err(_) => false,
-        };
-
-        if !compact_started {
-            return false;
-        }
-
-        // Wait for compaction to finish (up to 60s), reacting to Bus event
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        self.status = ProcessingStatus::RunningTool("compacting context...".to_string());
-        let mut bus_rx = Bus::global().subscribe();
-
-        loop {
-            if std::time::Instant::now() >= deadline {
-                self.push_display_message(DisplayMessage::error(
-                    "Auto-compaction timed out.".to_string(),
-                ));
-                return false;
-            }
-
-            // Redraw UI while we wait
-            let _ = terminal.draw(|frame| crate::tui::ui::draw(frame, self));
-
-            let compaction = self.registry.compaction();
-            let done = if let Ok(mut manager) = compaction.try_write() {
-                let provider_messages = self.materialized_provider_messages();
-                if let Some(event) = manager.poll_compaction_event_with(&provider_messages) {
-                    self.sync_session_compaction_state_from_manager(&manager);
-                    self.handle_compaction_event(event);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-
-            if done {
-                break;
-            }
-
-            // Wait for Bus notification or timeout (instead of sleep-polling)
-            let timeout = tokio::time::sleep(Duration::from_secs(1));
-            tokio::select! {
-                _ = bus_rx.recv() => {}
-                _ = timeout => {}
-            }
-        }
-
-        self.push_display_message(DisplayMessage::system(
-            "✓ Context compacted. Retrying...".to_string(),
-        ));
-
-        self.reset_state_for_compaction_retry();
-
-        // Retry the turn
-        self.run_compaction_retry_turn(terminal, event_stream).await
-    }
-
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
+        crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);
@@ -1800,7 +1701,14 @@ impl App {
             return lines.join("\n");
         }
         if provider.hard_limit_reached {
-            lines.push("! Hard limit reached".to_string());
+            lines.push(
+                if provider.openai_credits.is_some() {
+                    "! Included limit reached"
+                } else {
+                    "! Hard limit reached"
+                }
+                .to_string(),
+            );
         }
 
         for limit in &provider.limits {
@@ -1818,6 +1726,13 @@ impl App {
         }
 
         let mut details = Vec::new();
+        if let Some(credits) = &provider.openai_credits {
+            details.push(format!(
+                ": {}\t{}",
+                credits.label(),
+                credits.display_value()
+            ));
+        }
         if let Some(credits) = &provider.openai_reset_credits {
             let marker = if credits.available_count > 0 {
                 '+'
@@ -1868,6 +1783,9 @@ impl App {
             return "*crit\terror".to_string();
         }
         if provider.hard_limit_reached {
+            if provider.openai_credits.is_some() {
+                return "*crit\tincluded limit".to_string();
+            }
             return "*crit\thard limit".to_string();
         }
         if let Some(peak) = provider
@@ -1878,6 +1796,7 @@ impl App {
         {
             format!("*%\t{:.0}", peak.clamp(0.0, 100.0))
         } else if provider.extra_info.is_empty()
+            && provider.openai_credits.is_none()
             && provider.openai_reset_credits.is_none()
             && provider.anthropic_limit_reset.is_none()
         {

@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 //! Mermaid diagram rendering for terminal display
 //!
 //! Renders mermaid diagrams to PNG images, then displays them using
@@ -261,8 +262,8 @@ pub use runtime::{
     error_lines_for, get_cached_png, get_font_size, image_protocol_available, init_picker,
     is_video_export_mode, native_image_protocol_available, protocol_type,
     rediscover_external_image, register_external_image, register_inline_image,
-    register_markdown_image, set_video_export_mode, uses_text_image_fallback,
-    with_image_protocol_override,
+    register_markdown_image, register_markdown_image_with_dims, set_video_export_mode,
+    uses_text_image_fallback, with_image_protocol_override,
 };
 pub use viewport_render::{
     InlineFitReadiness, inline_fit_readiness, invalidate_render_state, prewarm_inline_fit_state,
@@ -1595,37 +1596,11 @@ pub fn clear_image_state() {
     }
 }
 
-/// Take terminal control sequences that delete Kitty image allocations evicted
-/// from the in-process caches. Exposed for TUI teardown, where there may be no
-/// later frame in which an image widget can carry the deferred cleanup.
-pub fn take_terminal_image_cleanup_payload() -> String {
-    let mut payload = kitty_classic::take_placement_cleanup();
-    payload.push_str(&viewport_render::take_kitty_delete_payloads());
-    payload
-}
-
-/// Attach pending Kitty deletion commands to the first cell of an ordinary TUI
-/// frame. Escape sequences are zero-width, so preserving the original symbol
-/// keeps the rendered frame visually unchanged even when no image remains.
-pub fn render_pending_terminal_image_cleanup(buf: &mut Buffer) -> bool {
-    let area = *buf.area();
-    if area.width == 0 || area.height == 0 {
-        return false;
-    }
-    let payload = take_terminal_image_cleanup_payload();
-    if payload.is_empty() {
-        return false;
-    }
-    let Some(cell) = buf.cell_mut((area.left(), area.top())) else {
-        return false;
-    };
-    let existing = cell.symbol().to_string();
-    let mut symbol = String::with_capacity(payload.len() + existing.len());
-    symbol.push_str(&payload);
-    symbol.push_str(&existing);
-    cell.set_symbol(&symbol);
-    true
-}
+#[path = "kitty_cleanup.rs"]
+mod kitty_cleanup;
+pub use kitty_cleanup::{
+    render_pending_terminal_image_cleanup, take_terminal_image_cleanup_payload,
+};
 
 #[cfg(test)]
 static IMAGE_TEST_LOCK: Mutex<()> = Mutex::new(());

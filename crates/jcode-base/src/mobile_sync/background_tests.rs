@@ -1,0 +1,464 @@
+use super::*;
+use jcode_env::EnvVarGuard;
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+
+#[test]
+fn staggered_daemons_have_one_sticky_owner_per_home() {
+    let home = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut daemons: [PeriodicSync; 20] = std::array::from_fn(|_| PeriodicSync::default());
+    for _ in 0..3 {
+        for (index, daemon) in daemons.iter_mut().enumerate() {
+            assert_eq!(daemon.try_claim(home.path()).unwrap(), index == 0);
+        }
+    }
+    assert!(daemons[1].try_claim(other.path()).unwrap());
+    // A home change releases the old lock, even when the new home is busy.
+    assert!(!daemons[0].try_claim(other.path()).unwrap());
+    assert!(daemons[2].try_claim(home.path()).unwrap());
+}
+
+async fn request(listener: &TcpListener, expected: &str) -> TcpStream {
+    request_bytes(listener, expected).await.0
+}
+
+async fn request_bytes(listener: &TcpListener, expected: &str) -> (TcpStream, Vec<u8>) {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut reader = BufReader::new(socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut headers).await.unwrap(), 0);
+    }
+    assert_eq!(
+        headers.lines().next().unwrap(),
+        format!("{expected} HTTP/1.1")
+    );
+    let length = headers
+        .to_ascii_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .map_or(0, |value| value.parse::<usize>().unwrap());
+    assert!(length <= MAX_UPLOAD_BYTES);
+    let mut bytes = vec![0; length];
+    reader.read_exact(&mut bytes).await.unwrap();
+    (reader.into_inner(), bytes)
+}
+
+async fn upload_fixture(listener: &TcpListener, id: &str) -> (TcpStream, serde_json::Value) {
+    let (socket, bytes) = request_bytes(listener, &format!("POST /mobile/sessions/{id}")).await;
+    (socket, serde_json::from_slice(&bytes).unwrap())
+}
+
+fn enable_fixture(home: &Path, listener: &TcpListener) -> [EnvVarGuard; 3] {
+    let env = [
+        EnvVarGuard::set("JCODE_HOME", home),
+        EnvVarGuard::set("JCODE_API_KEY", "fixture"),
+        EnvVarGuard::set(
+            "JCODE_API_BASE",
+            format!("http://{}", listener.local_addr().unwrap()),
+        ),
+    ];
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    save_state(&MobileSyncState {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    env
+}
+
+fn fixture(id: &str, count: usize) -> Session {
+    let mut session = Session::create_with_id(id.into(), None, Some(id.into()));
+    session.is_debug = false;
+    for index in 0..count {
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: format!("synthetic {index}"),
+                cache_control: None,
+            }],
+        );
+    }
+    session.save().unwrap();
+    session
+}
+
+#[tokio::test]
+async fn hidden_history_waits_for_first_wire_message_then_syncs_metadata() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    let mut session = fixture("hidden-context", 0);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "<system-reminder>context</system-reminder>".into(),
+            cache_control: None,
+        }],
+    );
+    timeout(Duration::from_secs(5), async {
+        for title in ["initial", "refresh", "legacy"] {
+            if title == "legacy" {
+                // Older clients acknowledged hidden entries with an empty POST.
+                let mut state = load_state();
+                let progress = state.sessions.get_mut(&session.id).unwrap();
+                progress.uploaded = session.messages.len();
+                progress.fingerprint = Some(wire_fingerprint(&[], progress.uploaded));
+                save_state(&state).unwrap();
+            }
+            session.custom_title = Some(title.into());
+            session.save().unwrap();
+            tokio::select! {
+                result = sync_once(&client) => assert_eq!(result.unwrap(), SyncReport::default()),
+                _ = listener.accept() => panic!("{title}: attempted to upload hidden history"),
+            }
+        }
+
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "fixture-call".into(),
+                content: String::new(),
+                is_error: None,
+            }],
+        );
+        session.save().unwrap();
+        let (pass, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (socket, body) = upload_fixture(&listener, &session.id).await;
+            assert_eq!(body["messages"][0]["seq"], 1);
+            assert_eq!(body["messages"][0]["role"], "tool");
+            respond(socket, "200 OK", "{}").await;
+        });
+        assert_eq!(pass.unwrap().messages_uploaded, 1);
+
+        session.custom_title = Some("renamed".into());
+        session.save().unwrap();
+        let (pass, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (socket, body) = upload_fixture(&listener, &session.id).await;
+            assert_eq!(body["title"], "renamed");
+            assert_eq!(body["messages"], serde_json::json!([]));
+            respond(socket, "200 OK", "{}").await;
+        });
+        assert_eq!(pass.unwrap().sessions_uploaded, 1);
+        assert_eq!(load_state().sessions[&session.id].uploaded, 2);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn fresh_upload_and_commit_bypass_stalled_request_without_overlapping_same_session() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    let mut slow = fixture("slow", 1);
+    timeout(Duration::from_secs(5), async {
+        let (pass, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (held, _) = upload_fixture(&listener, "slow").await;
+            slow.add_message(
+                Role::Assistant,
+                vec![ContentBlock::Text {
+                    text: "during".into(),
+                    cache_control: None,
+                }],
+            );
+            slow.save().unwrap();
+            let started = Instant::now();
+            fixture("fresh", 1);
+            let (fresh, _) = timeout(Duration::from_secs(1), upload_fixture(&listener, "fresh"))
+                .await
+                .unwrap();
+            eprintln!(
+                "held upload to fresh upload: {} ms",
+                started.elapsed().as_millis()
+            );
+            respond(fresh, "200 OK", "{}").await;
+            while !load_state().sessions.contains_key("fresh") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(!load_state().sessions.contains_key("slow"));
+            assert!(timeout(SYNC_DEBOUNCE * 2, listener.accept()).await.is_err());
+            respond(held, "200 OK", "{}").await;
+        });
+        assert_eq!(pass.unwrap().sessions_uploaded, 2);
+        assert_eq!(load_state().sessions["slow"].uploaded, 1);
+        let (pass, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (tail, body) = upload_fixture(&listener, "slow").await;
+            assert_eq!(body["messages"][0]["seq"], 1);
+            respond(tail, "200 OK", "{}").await;
+        });
+        assert_eq!(pass.unwrap().messages_uploaded, 1);
+        assert_eq!(load_state().sessions["slow"].uploaded, 2);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn priority_saves_do_not_cross_account_boundaries() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    fixture("previous-account", 1);
+    timeout(Duration::from_secs(4), async {
+        let (result, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (held, _) = upload_fixture(&listener, "previous-account").await;
+            let _changed = EnvVarGuard::set("JCODE_API_KEY", "new-fixture-account");
+            fixture("new-account", 1);
+            assert!(timeout(SYNC_DEBOUNCE * 2, listener.accept()).await.is_err());
+            respond(held, "200 OK", "{}").await;
+        });
+        assert_eq!(result.unwrap().sessions_uploaded, 1);
+        assert!(DIRTY_SESSIONS.lock().unwrap().remove("new-account"));
+        assert!(!load_state().sessions.contains_key("new-account"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn retry_skips_only_verified_acknowledged_chunks_and_never_commits_partial_progress() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    for (id, rewrite) in [("append", false), ("rewrite", true)] {
+        let mut session = fixture(id, MAX_MESSAGES_PER_UPLOAD + 1);
+        timeout(Duration::from_secs(5), async {
+            let (first, ()) = tokio::join!(sync_pass(&client, false), async {
+                let (chunk, body) = upload_fixture(&listener, id).await;
+                assert_eq!(body["messages"][0]["seq"], 0);
+                respond(chunk, "200 OK", "{}").await;
+                let (tail, body) = upload_fixture(&listener, id).await;
+                assert_eq!(body["messages"][0]["seq"], MAX_MESSAGES_PER_UPLOAD);
+                respond(tail, "503 Unavailable", "{}").await;
+            });
+            assert_eq!(
+                first.unwrap(),
+                SyncReport {
+                    sessions_uploaded: 0,
+                    messages_uploaded: MAX_MESSAGES_PER_UPLOAD,
+                    errors: 1
+                }
+            );
+            assert!(!load_state().sessions.contains_key(id));
+            if rewrite {
+                let mut messages = session.messages.clone();
+                messages[0].content = vec![ContentBlock::Text {
+                    text: "changed".into(),
+                    cache_control: None,
+                }]
+                .into();
+                session.replace_messages(messages);
+            }
+            session.add_message(
+                Role::Assistant,
+                vec![ContentBlock::Text {
+                    text: "latest".into(),
+                    cache_control: None,
+                }],
+            );
+            session.save().unwrap();
+            let (retry, ()) = tokio::join!(sync_pass(&client, false), async {
+                if rewrite {
+                    let (chunk, body) = upload_fixture(&listener, id).await;
+                    assert_eq!(body["messages"][0]["seq"], 0);
+                    assert_eq!(body["messages"][0]["text"], "changed");
+                    respond(chunk, "200 OK", "{}").await;
+                }
+                let (tail, body) = upload_fixture(&listener, id).await;
+                assert_eq!(body["messages"][0]["seq"], MAX_MESSAGES_PER_UPLOAD);
+                assert_eq!(body["messages"][1]["text"], "latest");
+                respond(tail, "200 OK", "{}").await;
+            });
+            assert_eq!(
+                retry.unwrap().messages_uploaded,
+                if rewrite {
+                    MAX_MESSAGES_PER_UPLOAD + 2
+                } else {
+                    2
+                }
+            );
+            let progress = load_state().sessions[id].clone();
+            assert_eq!(progress.uploaded, MAX_MESSAGES_PER_UPLOAD + 2);
+            assert_eq!(
+                progress.fingerprint,
+                Some(wire_fingerprint(
+                    &wire_messages(&session, 0),
+                    progress.uploaded
+                ))
+            );
+        })
+        .await
+        .unwrap();
+    }
+}
+
+async fn respond(mut socket: TcpStream, status: &str, body: &str) {
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn entitlement_is_owner_only_and_signed_out_daemon_yields() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let _key = EnvVarGuard::set("JCODE_API_KEY", "fixture");
+    let _base = EnvVarGuard::set(
+        "JCODE_API_BASE",
+        format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let client = reqwest::Client::new();
+    let mut owner = PeriodicSync::default();
+    let mut peer = PeriodicSync::default();
+    timeout(Duration::from_secs(3), async {
+        let (result, ()) = tokio::join!(owner.tick(&client), async {
+            let check = request(&listener, "GET /me").await;
+            respond(check, "503 Unavailable", "{}").await;
+        });
+        result.unwrap();
+        assert!(!is_enabled());
+        // Neither another daemon nor the next 20s tick should repeat /me.
+        peer.tick(&client).await.unwrap();
+        owner.tick(&client).await.unwrap();
+        let _signed_out = EnvVarGuard::remove("JCODE_API_KEY");
+        owner.tick(&client).await.unwrap();
+        assert!(peer.try_claim(home.path()).unwrap());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "child fixture for periodic_owner_fails_over_across_processes"]
+async fn periodic_owner_child() {
+    if jcode_env::var("JCODE_MOBILE_SYNC_CHILD").as_deref() != Ok("1") {
+        return;
+    }
+    let client = reqwest::Client::new();
+    let mut owner = PeriodicSync::default();
+    let first = owner.tick(&client).await.unwrap();
+    assert_eq!(first.errors, 1);
+    assert_eq!(
+        first.sessions_uploaded, 0,
+        "peer already uploaded the next candidate"
+    );
+    assert_eq!(
+        owner.tick(&client).await.unwrap(),
+        SyncReport::default(),
+        "retry must back off"
+    );
+    println!("owner-idle");
+    // The parent closes this pipe to let the child exit normally.
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
+#[tokio::test]
+async fn periodic_owner_fails_over_across_processes() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let _key = EnvVarGuard::set("JCODE_API_KEY", "fixture");
+    let _base = EnvVarGuard::set("JCODE_API_BASE", &base);
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    save_state(&MobileSyncState {
+        enabled: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    for id in ["fresh", "slow"] {
+        let mut session = Session::create_with_id(id.into(), None, None);
+        session.is_debug = false;
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::Text {
+                text: id.into(),
+                cache_control: None,
+            }],
+        );
+        storage::write_json_fast(&sessions.join(format!("{id}.json")), &session).unwrap();
+    }
+    // Reconciliation is newest first. Hold the first request while another
+    // process saves and uploads the second candidate in the same inventory.
+    File::open(sessions.join("fresh.json"))
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    let mut child = jcode_env::tokio_command(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mobile_sync::background::tests::periodic_owner_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("JCODE_MOBILE_SYNC_CHILD", "1")
+        .env("JCODE_HOME", home.path())
+        .env("TMPDIR", home.path())
+        .env("JCODE_TEST_SESSION", "1")
+        .env("JCODE_API_KEY", "fixture")
+        .env("JCODE_API_BASE", base)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    timeout(Duration::from_secs(10), async {
+        let slow = request(&listener, "POST /mobile/sessions/slow").await;
+        let background = tokio::spawn(background_sync());
+        notify_session_persisted("fresh");
+        let fresh = timeout(
+            Duration::from_secs(1),
+            request(&listener, "POST /mobile/sessions/fresh"),
+        )
+        .await
+        .unwrap();
+        respond(fresh, "200 OK", "{}").await;
+        while !load_state().sessions.contains_key("fresh") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        background.abort();
+        assert!(background.await.unwrap_err().is_cancelled());
+        respond(slow, "503 Unavailable", "{}").await;
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        while !lines
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap()
+            .contains("owner-idle")
+        {}
+        assert!(!load_state().sessions.contains_key("slow"));
+        let mut peer = PeriodicSync::default();
+        let client = reqwest::Client::new();
+        assert_eq!(peer.tick(&client).await.unwrap(), SyncReport::default());
+        assert!(child.wait().await.unwrap().success()); // Closes child stdin.
+        let (result, ()) = tokio::join!(peer.tick(&client), async {
+            let retry = request(&listener, "POST /mobile/sessions/slow").await;
+            respond(retry, "200 OK", "{}").await;
+        });
+        assert_eq!(result.unwrap().messages_uploaded, 1);
+        assert_eq!(load_state().sessions.len(), 2);
+    })
+    .await
+    .unwrap();
+}

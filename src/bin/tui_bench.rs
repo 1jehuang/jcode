@@ -598,21 +598,18 @@ fn session_to_display_messages(session: &Session, max_messages: usize) -> Vec<Di
         if text.trim().is_empty() {
             continue;
         }
-        match message.display_role {
-            Some(StoredDisplayRole::System) => {
-                out.push(DisplayMessage::system(text));
-                continue;
+        let display_msg = match message.display_role {
+            Some(StoredDisplayRole::JarvisUser) => DisplayMessage::jarvis_user(text),
+            Some(StoredDisplayRole::System | StoredDisplayRole::FileActivity) => {
+                DisplayMessage::system(text)
             }
-            Some(StoredDisplayRole::BackgroundTask) => {
-                out.push(DisplayMessage::background_task(text));
-                continue;
-            }
-            None => {}
-        }
-        match message.role {
-            Role::User => out.push(DisplayMessage::user(text)),
-            Role::Assistant => out.push(DisplayMessage::assistant(text)),
-        }
+            Some(StoredDisplayRole::BackgroundTask) => DisplayMessage::background_task(text),
+            None => match message.role {
+                Role::User => DisplayMessage::user(text),
+                Role::Assistant => DisplayMessage::assistant(text),
+            },
+        };
+        out.push(display_msg);
     }
 
     if out.is_empty() {
@@ -642,9 +639,8 @@ fn stored_message_visible_text(message: &jcode::session::StoredMessage) -> Strin
                     parts.push(content.trim().to_string());
                 }
             }
-            ContentBlock::Image { media_type, .. } => {
-                parts.push(format!("[image:{}]", media_type));
-            }
+            ContentBlock::Image { media_type, .. } => parts.push(format!("[image:{media_type}]")),
+            ContentBlock::Video { media_type, .. } => parts.push(format!("[video:{media_type}]")),
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::AnthropicThinking { .. }
             | ContentBlock::ReasoningTrace { .. }
@@ -1210,7 +1206,7 @@ fn make_text(len: usize) -> String {
 }
 
 fn main() -> Result<()> {
-    if std::env::var("JCODE_TUI_PROFILE").is_ok() {
+    if jcode_env::var("JCODE_TUI_PROFILE").is_ok() {
         jcode::logging::init();
         if let Some(path) = jcode::logging::log_path() {
             println!("profile_log: {}", path.display());

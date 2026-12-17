@@ -445,7 +445,7 @@ class PreviewWorkflowTests(unittest.TestCase):
     def test_workflow_is_opt_in_debounced_exact_sha_and_nonrecursive(self):
         workflow = (ROOT / ".github/workflows/preview.yml").read_text()
         triggers = workflow.split("on:\n", 1)[1].split("concurrency:", 1)[0]
-        self.assertIn("branches: [master]", triggers)
+        self.assertNotIn("  push:", triggers)
         self.assertIn("  workflow_dispatch:\n", triggers)
         self.assertIn("    inputs:\n      expedite:", triggers)
         self.assertIn("        type: boolean\n        default: false", triggers)
@@ -453,7 +453,7 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertNotIn("tags:", triggers)
         self.assertNotIn("workflow_run:", triggers)
         self.assertNotIn("release:", triggers)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'push' }}", workflow)
+        self.assertIn("cancel-in-progress: false", workflow)
         self.assertIn("group: v1-preview-${{ github.event_name == 'workflow_dispatch' && inputs.expedite && 'pinned' || 'master' }}", workflow)
         self.assertIn("JCODE_PREVIEW_PINNED: ${{ github.event_name == 'workflow_dispatch' && inputs.expedite && 'true' || 'false' }}", workflow)
         self.assertIn("if: env.JCODE_PREVIEW_PINNED != 'true'\n        run: sleep 900", workflow)
@@ -592,14 +592,12 @@ class PreviewWorkflowTests(unittest.TestCase):
         self.assertIn('python3 scripts/test_preview_release.py',
                       (ROOT / '.github/workflows/ci.yml').read_text())
 
-    def test_main_push_ci_is_sha_isolated_but_pr_checks_remain_latest(self):
+    def test_dispatched_ci_is_sha_isolated_but_pr_checks_remain_latest(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         concurrency = workflow.split('concurrency:\n', 1)[1].split('\nenv:', 1)[0]
-        self.assertIn("group: ci-${{ github.workflow }}-${{ github.ref }}-", concurrency)
-        self.assertIn("github.event_name == 'push' && "
-                      "(github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') "
-                      "&& github.sha || 'latest'", concurrency)
-        self.assertIn('cancel-in-progress: true', concurrency)
+        self.assertIn('group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}',
+                      concurrency)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", concurrency)
 
 
 if __name__ == "__main__":

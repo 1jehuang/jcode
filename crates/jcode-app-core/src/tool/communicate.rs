@@ -5,16 +5,17 @@ use crate::plan::PlanItem;
 use crate::protocol::{
     AgentInfo, AgentStatusSnapshot, AwaitedMemberStatus, CommDeliveryMode, ContextEntry,
     HistoryMessage, PlanGraphStatus, Request, ServerEvent, SwarmChannelInfo, ToolCallSummary,
-    comm_cleanup_candidate_session_ids, default_comm_await_target_statuses,
-    default_comm_cleanup_target_statuses, format_comm_awaited_members_with_reports,
-    format_comm_channels, format_comm_context_entries, format_comm_context_history,
-    format_comm_members, format_comm_plan_followup, format_comm_plan_status,
-    format_comm_status_snapshot, format_comm_tool_summary, latest_assistant_comm_report,
-    resolve_optional_comm_target_session,
+    comm_cleanup_candidate_session_ids as cleanup_candidate_session_ids,
+    default_comm_await_target_statuses,
+    default_comm_cleanup_target_statuses as default_cleanup_target_statuses,
+    format_comm_awaited_members_with_reports, format_comm_channels, format_comm_context_entries,
+    format_comm_context_history, format_comm_members, format_comm_plan_followup,
+    format_comm_plan_status, format_comm_status_snapshot, format_comm_tool_summary,
+    latest_assistant_comm_report, resolve_optional_comm_target_session,
 };
 use anyhow::Result;
 use async_trait::async_trait;
-use jcode_swarm_core::validate_swarm_tldr;
+use jcode_swarm_core::{derive_swarm_task_label, validate_swarm_tldr};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -23,6 +24,36 @@ const REQUEST_ID: u64 = 1;
 
 mod transport;
 use transport::{send_request, send_request_with_timeout};
+
+fn prepare_spawn_lane(
+    session_id: &str,
+    label: &str,
+    phase: Option<u32>,
+    prompt: Option<&str>,
+    tasks: &[String],
+) -> Result<(String, usize)> {
+    let write = crate::todo::TodoWrite::lock(session_id)?;
+    let todos = write.load()?;
+    let title = derive_swarm_task_label(label).unwrap_or_else(|| label.to_owned());
+    let mut n = todos.len() + 1;
+    while todos.iter().any(|t| t.id == format!("lane-{n}")) {
+        n += 1;
+    }
+    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane_with_tasks(
+        &todos,
+        label,
+        phase,
+        &title,
+        prompt,
+        &format!("lane-{n}"),
+        tasks,
+    );
+    if updated != todos {
+        write.save_lane(&updated, &lane_id)?;
+    }
+    let count = crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
+    Ok((lane_id, count))
+}
 
 fn fresh_spawn_request_nonce(ctx: &ToolContext) -> String {
     let now_ms = std::time::SystemTime::now()
@@ -65,26 +96,6 @@ async fn fetch_plan_status(session_id: &str) -> Result<PlanGraphStatus> {
 
 fn format_plan_followup(summary: &PlanGraphStatus) -> String {
     format_comm_plan_followup(summary)
-}
-
-fn default_cleanup_target_statuses() -> Vec<String> {
-    default_comm_cleanup_target_statuses()
-}
-
-fn cleanup_candidate_session_ids(
-    owner_session_id: &str,
-    members: &[AgentInfo],
-    target_status: &[String],
-    requested_session_ids: &[String],
-    force: bool,
-) -> Vec<String> {
-    comm_cleanup_candidate_session_ids(
-        owner_session_id,
-        members,
-        target_status,
-        requested_session_ids,
-        force,
-    )
 }
 
 fn auto_assignment_needs_spawn(response: &ServerEvent) -> bool {
@@ -481,7 +492,7 @@ impl CommunicateTool {
 
     fn new_for_working_dir(working_dir: Option<&std::path::Path>) -> Self {
         const BASE_DESCRIPTION: &str =
-            "Coordinate agents: spawn todo-lane workers, message them, and manage plans.";
+            "Coordinate agents: spawn todo-lane workers and exchange messages.";
         let swarm_prompt = crate::prompt::load_swarm_prompt(working_dir);
         let description = if swarm_prompt.is_empty() {
             BASE_DESCRIPTION.to_string()
@@ -542,6 +553,9 @@ struct CommunicateInput {
     initial_message: Option<String>,
     #[serde(default)]
     prompt: Option<String>,
+    /// Spawn: ordered todos to seed into the worker's lane.
+    #[serde(default)]
+    tasks: Option<Vec<String>>,
     #[serde(default)]
     limit: Option<usize>,
     #[serde(default)]
@@ -681,7 +695,7 @@ impl Tool for CommunicateTool {
                 },
                 "to_session": {
                     "type": "string",
-                    "description": "Agent ID/unique name; alias of target_session."
+                    "description": "Agent ID/unique name."
                 },
                 "to_swarm": {
                     "type": "string",
@@ -690,10 +704,6 @@ impl Tool for CommunicateTool {
                 "channel": {
                     "type": "string",
                     "description": "Prefer DMs."
-                },
-                "target_session": {
-                    "type": "string",
-                    "description": "Alias of to_session."
                 },
                 "label": {
                     "type": "string",
@@ -712,9 +722,10 @@ impl Tool for CommunicateTool {
                     "type": "string",
                     "description": "Extra spawn context, not lane tasks."
                 },
-                "initial_message": {
-                    "type": "string",
-                    "description": "Overrides prompt for spawn."
+                "tasks": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Spawn: ordered todos seeded into the lane. Give each worker a multi-item lane, not one tiny task."
                 },
                 "limit": {
                     "type": "integer",
@@ -768,40 +779,10 @@ impl Tool for CommunicateTool {
             }
         });
 
-        // `swarm` is a multi-action tool, so putting `label` in the top-level
-        // `required` array would incorrectly require it for read/list/message and
-        // every other action. Use mutually exclusive action branches instead:
-        // the spawn branch requires label, while the non-spawn branch does not.
-        // `anyOf` object branches are supported by our provider schema adapters
-        // and avoid the less-portable JSON Schema `if`/`then` keywords.
-        let non_spawn_actions: Vec<Value> = schema["properties"]["action"]["enum"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|action| action.as_str() != Some("spawn"))
-            .cloned()
-            .collect();
-        schema["anyOf"] = json!([
-            {
-                "type": "object",
-                "required": ["action", "label"],
-                "properties": {
-                    "action": { "type": "string", "enum": ["spawn"] },
-                    // Gemini validates that every `required` name is defined in
-                    // the same object's `properties` and rejects the whole
-                    // request otherwise (issue #655), so declare `label` here
-                    // instead of relying on the parent schema's declaration.
-                    "label": { "type": "string", "minLength": 1 }
-                }
-            },
-            {
-                "type": "object",
-                "required": ["action"],
-                "properties": {
-                    "action": { "type": "string", "enum": non_spawn_actions }
-                }
-            }
-        ]);
+        // Advertise one spelling per capability. target_session and
+        // initial_message remain accepted by execute for older callers.
+        // required_spawn_label checks spawn's conditional requirement locally,
+        // before dispatch, without repeating the action enum in schema branches.
 
         apply_swarm_model_policy(&mut schema, &crate::config::config().agents);
         schema
@@ -1265,42 +1246,22 @@ impl Tool for CommunicateTool {
                 let label = params.required_spawn_label()?;
                 // Every spawned worker owns one lane in the coordinator's todo
                 // list: the lane named `label` in `phase` (default: the active
-                // phase), created from the prompt when it does not exist. The
+                // phase). When it does not exist it is created with one todo
+                // named after the label, with the prompt as its details. The
                 // worker's own todo list is that lane and syncs only it.
                 let prompt = params.spawn_initial_message();
-                let (lane_id, seeded_count) = {
-                    let todos = crate::todo::load_todos(&ctx.session_id).unwrap_or_default();
-                    let title = prompt
-                        .as_deref()
-                        .and_then(|prompt| prompt.lines().map(str::trim).find(|l| !l.is_empty()))
-                        .map(|line| line.chars().take(60).collect::<String>())
-                        .unwrap_or_else(|| label.clone());
-                    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane(
-                        &todos,
-                        &label,
-                        params.phase,
-                        &title,
-                        prompt.as_deref(),
-                        &{
-                            let mut n = todos.len() + 1;
-                            while todos.iter().any(|t| t.id == format!("lane-{n}")) {
-                                n += 1;
-                            }
-                            format!("lane-{n}")
-                        },
-                    );
-                    if updated != todos {
-                        crate::todo::save_todos(&ctx.session_id, &updated)?;
-                    }
-                    let seeded_count =
-                        crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
-                    (lane_id, seeded_count)
-                };
+                let (lane_id, seeded_count) = prepare_spawn_lane(
+                    &ctx.session_id,
+                    &label,
+                    params.phase,
+                    prompt.as_deref(),
+                    params.tasks.as_deref().unwrap_or_default(),
+                )?;
                 let request = Request::CommSpawn {
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: params.working_dir.clone(),
-                    initial_message: params.spawn_initial_message(),
+                    initial_message: prompt,
                     request_nonce: None,
                     spawn_mode: params.spawn_mode.clone(),
                     model: params.model.clone(),

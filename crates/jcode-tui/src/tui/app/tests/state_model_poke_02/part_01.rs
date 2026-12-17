@@ -1,31 +1,4 @@
 #[test]
-fn test_side_diagram_uses_left_splitter_instead_of_rounded_box() {
-    let _lock = scroll_render_test_lock();
-    let mut app = create_test_app();
-    app.diagram_mode = crate::config::DiagramDisplayMode::Pinned;
-    app.diagram_pane_enabled = true;
-    app.diagram_pane_position = crate::config::DiagramPanePosition::Side;
-
-    crate::tui::mermaid::clear_active_diagrams();
-    crate::tui::mermaid::register_active_diagram(0x444, 900, 450, Some("side".to_string()));
-
-    let backend = ratatui::backend::TestBackend::new(120, 40);
-    let mut terminal = ratatui::Terminal::new(backend).expect("failed to create terminal");
-    let text = render_and_snap(&app, &mut terminal);
-
-    let diagram_area = crate::tui::ui::last_layout_snapshot()
-        .and_then(|layout| layout.diagram_area)
-        .expect("expected side diagram area after render");
-    let buf = terminal.backend().buffer();
-
-    assert_eq!(buf[(diagram_area.x, diagram_area.y)].symbol(), "│");
-    assert_eq!(buf[(diagram_area.x, diagram_area.y + 1)].symbol(), "│");
-    assert!(text.contains("pinned 1/1"), "rendered text: {text}");
-
-    crate::tui::mermaid::clear_active_diagrams();
-}
-
-#[test]
 fn test_tool_side_panel_focus_supports_horizontal_pan_keys() {
     let mut app = create_test_app();
     app.diff_mode = crate::config::DiffDisplayMode::Inline;
@@ -282,9 +255,7 @@ fn test_handterm_native_scroll_client_roundtrips_over_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let socket_path = dir.path().join("handterm-scroll.sock");
     let listener = UnixListener::bind(&socket_path).expect("bind unix listener");
-    unsafe {
-        std::env::set_var("HANDTERM_NATIVE_SCROLL_SOCKET", &socket_path);
-    }
+    jcode_env::set_var("HANDTERM_NATIVE_SCROLL_SOCKET", &socket_path);
 
     let mut client = super::handterm_native_scroll::HandtermNativeScrollClient::connect_from_env()
         .expect("native scroll client should connect from env");
@@ -326,9 +297,7 @@ fn test_handterm_native_scroll_client_roundtrips_over_socket() {
     app.progress_mouse_scroll_animation();
     assert_eq!(app.scroll_offset, 4);
 
-    unsafe {
-        std::env::remove_var("HANDTERM_NATIVE_SCROLL_SOCKET");
-    }
+    jcode_env::remove_var("HANDTERM_NATIVE_SCROLL_SOCKET");
 }
 
 #[test]
@@ -633,7 +602,7 @@ fn test_alt_g_opens_and_closes_commit_log_overlay() {
     // scrolling down one row would clamp back to 0.
     let repo = tempfile::tempdir().expect("tempdir");
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
+        let status = jcode_env::command("git")
             .current_dir(repo.path())
             .args([
                 "-c",
@@ -689,7 +658,14 @@ fn test_fuzzy_command_suggestions() {
 
 #[test]
 fn test_swarm_effort_autocomplete_and_help() {
-    let app = create_test_app();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_provider_name = Some("openai".into());
+    app.remote_provider_model = Some("gpt-6.3-astra".into());
+    for invalid in ["/effort minimal", "/effort none"] {
+        assert!(!app.get_suggestions_for(invalid).iter().any(|(cmd, _)| cmd == invalid));
+    }
+    assert!(app.get_suggestions_for("/effort persistent").iter().any(|(cmd, _)| cmd == "/effort persistent"));
     let suggestions = app.get_suggestions_for("/effort swarm");
     let (_, label) = suggestions
         .iter()
@@ -1199,11 +1175,11 @@ fn test_context_command_reports_session_context_snapshot() {
                 priority: "high".to_string(),
                 blocked_by: Vec::new(),
                 assigned_to: None,
-                confidence: Some(crate::todo::ConfidenceState::from_legacy_score(77)),
+                confidence: Some(crate::todo::ConfidenceState::Plausible),
                 completion_confidence: None,
                 confidence_history: Vec::new(),
-                external_blocker: None,
-                completely_blocked: None,
+                waiting_reason: None,
+                requires_user_auth: None,
                 waiting_on: Vec::new(),
             }],
         )
@@ -1287,7 +1263,7 @@ fn test_goals_show_suggestions_include_goal_ids() {
     let temp = tempfile::tempdir().expect("tempdir");
     let project = temp.path().join("repo");
     std::fs::create_dir_all(&project).expect("project dir");
-    let prev_home = std::env::var_os("JCODE_HOME");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let goal = crate::goal::create_goal(
@@ -1563,3 +1539,6 @@ fn test_agent_model_picker_inherit_row_uses_provider_default_when_inherited_mode
 }
 
 include!("panel_image_preview.rs");
+
+#[path = "part_01_additional_tests.rs"]
+mod additional_test_side_diagram_uses_left_splitter_instead_of_rounded_box;

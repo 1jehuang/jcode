@@ -3,6 +3,8 @@ use super::openai_stream_diagnostics::{
     StreamProgress, add_cache_comparison, reqwest_header_fields, tungstenite_header_fields,
 };
 use super::*;
+use jcode_message_types::cache::{CacheObservation, WebSocketReset};
+use jcode_provider_openai::websocket_health::WebsocketEventClassification;
 
 #[path = "openai_ws_cancel_recovery.rs"]
 mod openai_ws_cancel_recovery;
@@ -10,8 +12,16 @@ use openai_ws_cancel_recovery::{RecoverableAttempt, RecoveryPhase, has_unanswere
 
 // Inspect the wire error, not the parser's lossy message. Envelope metadata
 // must not hide an otherwise opaque rejection, but substantive details do.
+#[cfg(test)]
 fn opaque_ws_rejection(text: &str, response_started: &mut bool) -> bool {
-    let Ok(value) = serde_json::from_str::<Value>(text) else {
+    opaque_ws_rejection_event(&WebsocketEventClassification::parse(text), response_started)
+}
+
+fn opaque_ws_rejection_event(
+    event: &WebsocketEventClassification,
+    response_started: &mut bool,
+) -> bool {
+    let Some(value) = event.value() else {
         return false;
     };
     if value
@@ -67,53 +77,16 @@ fn opaque_ws_rejection(text: &str, response_started: &mut bool) -> bool {
     recoverable
 }
 
-#[test]
-fn opaque_rejection_requires_exact_shape_and_no_response_activity() {
-    let generic = serde_json::json!({"type":"error","error":{"type":"invalid_request_error","message":"Invalid request"}});
-    assert!(opaque_ws_rejection(&generic.to_string(), &mut false));
-    for key in ["code", "param", "detail"] {
-        let mut detailed = generic.clone();
-        detailed["error"][key] = Value::String("specific validation failure".into());
-        assert!(!opaque_ws_rejection(&detailed.to_string(), &mut false));
-    }
-    let mut metadata = generic.clone();
-    metadata["sequence_number"] = serde_json::json!(0);
-    metadata["event_id"] = serde_json::json!("event_fixture");
-    metadata["request_id"] = serde_json::json!("request_fixture");
-    metadata["response"] = Value::Null;
-    metadata["error"]["code"] = Value::Null;
-    assert!(opaque_ws_rejection(&metadata.to_string(), &mut false));
-    metadata["status"] = serde_json::json!(400);
-    assert!(opaque_ws_rejection(&metadata.to_string(), &mut false));
-    metadata["status"] = serde_json::json!(429);
-    assert!(!opaque_ws_rejection(&metadata.to_string(), &mut false));
-    metadata["status"] = serde_json::json!(400);
-    metadata["response"] = serde_json::json!({"id":"resp_started"});
-    assert!(!opaque_ws_rejection(&metadata.to_string(), &mut false));
-    metadata["response"] = Value::Null;
-    metadata["detail"] = serde_json::json!("specific validation failure");
-    assert!(!opaque_ws_rejection(&metadata.to_string(), &mut false));
-    for kind in [
-        "response.created",
-        "response.output_text.delta",
-        "response.reasoning_summary_text.delta",
-        "response.function_call_arguments.delta",
-    ] {
-        let mut started = false;
-        assert!(!opaque_ws_rejection(
-            &serde_json::json!({"type":kind}).to_string(),
-            &mut started
-        ));
-        assert!(!opaque_ws_rejection(&generic.to_string(), &mut started));
-    }
-}
+#[cfg(test)]
+#[path = "opaque_rejection_tests.rs"]
+mod opaque_rejection_tests;
 
 /// This is intentionally outside the generic retry loop. Even a transient
 /// failure of this single HTTPS attempt must not schedule another replay.
 pub(super) async fn recover_opaque_ws_rejection(
     credentials: Arc<RwLock<CodexCredentials>>,
     account_label: Option<String>,
-    request: Value,
+    request: &Value,
     tx: &mpsc::Sender<Result<StreamEvent>>,
 ) {
     emit_status_detail(tx, "opaque websocket rejection: trying HTTPS once").await;
@@ -140,10 +113,7 @@ pub(super) async fn recover_opaque_ws_rejection(
             result = &mut recovery, if !finished => {
                 if let Err(error) = result {
                     failed = true;
-                    failure_detail = Some(match error {
-                        OpenAIStreamFailure::Other(error) | OpenAIStreamFailure::FallbackToHttps(error) => format!("{error:#}"),
-                        OpenAIStreamFailure::OpaqueWsRejection => "invalid_request_error: Invalid request".into(),
-                    });
+                    failure_detail = Some(format!("{:#}", error.into_error()));
                 }
                 finished = true;
             }
@@ -156,7 +126,7 @@ pub(super) async fn recover_opaque_ws_rejection(
                 },
                 Some(Err(error)) => {
                     failed = true;
-                    failure_detail = Some(error.to_string());
+                    failure_detail = Some(format!("{error:#}"));
                     break;
                 },
                 Some(event) => { if tx.send(event).await.is_err() { return; } }
@@ -165,9 +135,8 @@ pub(super) async fn recover_opaque_ws_rejection(
         }
     }
     jcode_base::logging::info(&format!(
-        "OpenAI opaque websocket HTTPS recovery finished: success={} failure={}",
-        !failed,
-        failure_detail.as_deref().unwrap_or("none")
+        "OpenAI opaque websocket HTTPS recovery finished: success={}",
+        !failed
     ));
     if failed {
         emit_status_detail(tx, "opaque websocket rejection: HTTPS recovery failed").await;
@@ -229,33 +198,6 @@ fn bind_requested_service_tier(event: &mut StreamEvent, request_tier: &Option<St
     }
 }
 
-#[test]
-fn service_tier_metadata_uses_serialized_request_not_later_preference() {
-    let request = serde_json::json!({"service_tier": "priority"});
-    let requested = request
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let mut event = StreamEvent::ServiceTier {
-        tier: "default".into(),
-        requested: None,
-    };
-    bind_requested_service_tier(&mut event, &requested);
-    assert!(
-        matches!(event, StreamEvent::ServiceTier { requested: Some(ref tier), .. } if tier == "priority")
-    );
-    // An omitted request field must stay omitted, even if a preference has
-    // changed to Ultrafast while the network request was in flight.
-    bind_requested_service_tier(&mut event, &None);
-    assert!(matches!(
-        event,
-        StreamEvent::ServiceTier {
-            requested: None,
-            ..
-        }
-    ));
-}
-
 #[path = "openai_usage_recording.rs"]
 mod openai_usage_recording;
 use openai_usage_recording::OAuthUsageRecorder;
@@ -292,12 +234,16 @@ pub(super) async fn openai_access_token(
             anyhow::bail!("OpenAI access token is empty");
         }
 
-        let should_refresh = if let Some(expires_at) = tokens.expires_at {
-            expires_at < chrono::Utc::now().timestamp_millis() + 300_000
+        let now = chrono::Utc::now().timestamp_millis();
+        let should_refresh = tokens.expires_at.is_some_and(|expiry| {
+            expiry < now + 300_000
                 && !tokens.refresh_token.is_empty()
-        } else {
-            false
-        };
+                // A rejected refresh grant is not a rejection of the bearer.
+                // Keep using it until expiry or an actual 401/403 response.
+                && (expiry <= now || !jcode_base::auth::refresh_state::refresh_token_is_known_rejected(
+                    "openai", &tokens.refresh_token,
+                ))
+        });
 
         (
             tokens.access_token.clone(),
@@ -460,14 +406,7 @@ fn routing_header_log_fields(headers: &reqwest::header::HeaderMap) -> Vec<(&'sta
 /// Stream the response from OpenAI API
 #[path = "openai_stream_http.rs"]
 mod http;
-pub(super) use http::stream_response;
-
-pub(super) fn is_ws_upgrade_required(err: &WsError) -> bool {
-    match err {
-        WsError::Http(response) => response.status() == WEBSOCKET_UPGRADE_REQUIRED_ERROR,
-        _ => false,
-    }
-}
+pub(super) use http::{stream_response, stream_response_explicit};
 
 /// Result of trying to continue on a persistent WebSocket connection
 pub(super) enum PersistentWsResult {
@@ -478,6 +417,79 @@ pub(super) enum PersistentWsResult {
     NotAvailable,
     Failed(String),
 }
+
+fn persistent_ws_delta_request(
+    request: &Value,
+    incremental_items: &[Value],
+    previous_response_id: &str,
+) -> Value {
+    let mut continuation_request = serde_json::json!({
+        "type": "response.create",
+        "previous_response_id": previous_response_id,
+        "input": incremental_items,
+    });
+    if let Some(model) = request.get("model") {
+        continuation_request["model"] = model.clone();
+    }
+    if let Some(tools) = request.get("tools") {
+        continuation_request["tools"] = tools.clone();
+    }
+    if let Some(tool_choice) = request.get("tool_choice") {
+        continuation_request["tool_choice"] = tool_choice.clone();
+    }
+    if let Some(instructions) = request.get("instructions") {
+        continuation_request["instructions"] = instructions.clone();
+    }
+    if let Some(max_output_tokens) = request.get("max_output_tokens") {
+        continuation_request["max_output_tokens"] = max_output_tokens.clone();
+    }
+    if let Some(reasoning) = request.get("reasoning") {
+        continuation_request["reasoning"] = reasoning.clone();
+    }
+    if let Some(context_management) = request.get("context_management") {
+        continuation_request["context_management"] = context_management.clone();
+    }
+    if let Some(include) = request.get("include") {
+        continuation_request["include"] = include.clone();
+    }
+    if let Some(service_tier) = request.get("service_tier") {
+        continuation_request["service_tier"] = service_tier.clone();
+    }
+    if let Some(prompt_cache_key) = request.get("prompt_cache_key") {
+        continuation_request["prompt_cache_key"] = prompt_cache_key.clone();
+    }
+    if let Some(prompt_cache_retention) = request.get("prompt_cache_retention") {
+        continuation_request["prompt_cache_retention"] = prompt_cache_retention.clone();
+    }
+    if let Some(options) = request.get("prompt_cache_options") {
+        continuation_request["prompt_cache_options"] = options.clone();
+    }
+    continuation_request
+}
+
+/// Clone a full replay once, without constructing a discarded delta request.
+fn persistent_ws_full_replay_request(request: &Value, input: &[Value]) -> Option<Value> {
+    let original = request.as_object()?;
+    // Clone only fields that survive on the wire. In particular, cloning the
+    // old input before replacing it duplicates the largest part of a replay.
+    let mut replay: serde_json::Map<String, Value> = original
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "input" | "type" | "previous_response_id" | "stream" | "background"
+            )
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    replay.insert("type".into(), Value::String("response.create".into()));
+    replay.insert("input".into(), Value::Array(input.to_vec()));
+    Some(Value::Object(replay))
+}
+
+#[cfg(test)]
+#[path = "openai_full_replay_tests.rs"]
+mod full_replay_tests;
 
 /// Try to continue a conversation on an existing persistent WebSocket connection
 /// using `previous_response_id` to send only incremental input. A socket drained
@@ -536,6 +548,29 @@ pub(super) async fn try_persistent_ws_continuation(
     result
 }
 
+pub(super) async fn note_socket_reset(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    reason: WebSocketReset,
+) {
+    if tx
+        .send(Ok(StreamEvent::CacheObservation(
+            CacheObservation::WebSocketReset(reason),
+        )))
+        .await
+        .is_err()
+    {
+        jcode_base::logging::debug("Stream closed before WebSocket reset observation");
+    }
+}
+
+async fn reset_socket(
+    tx: &mpsc::Sender<Result<StreamEvent>>,
+    reason: WebSocketReset,
+) -> PersistentWsResult {
+    note_socket_reset(tx, reason).await;
+    PersistentWsResult::NotAvailable
+}
+
 async fn continue_persistent_ws_locked(
     guard: &mut Option<PersistentWsState>,
     credentials: &Arc<RwLock<CodexCredentials>>,
@@ -577,7 +612,7 @@ async fn continue_persistent_ws_locked(
                 ("reason", "handshake_identity_changed".to_string()),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
 
     if state.cache_key.as_deref() != request.get("prompt_cache_key").and_then(Value::as_str) {
@@ -590,7 +625,7 @@ async fn continue_persistent_ws_locked(
                 ("reason", "cache_session_changed".to_string()),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::CacheKeyChanged).await;
     }
 
     // Check connection age - reconnect before the 60-min server limit
@@ -609,7 +644,7 @@ async fn continue_persistent_ws_locked(
                 ),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::MaxAge).await;
     }
 
     if persistent_ws_idle_needs_healthcheck(state.last_activity_at.elapsed()) {
@@ -637,7 +672,7 @@ async fn continue_persistent_ws_locked(
                     ("detail", detail),
                 ],
             );
-            return PersistentWsResult::NotAvailable;
+            return reset_socket(tx, WebSocketReset::HealthCheck).await;
         }
         Err(err) => {
             jcode_base::logging::warn(&format!(
@@ -655,7 +690,7 @@ async fn continue_persistent_ws_locked(
                     ("error", err.to_string()),
                 ],
             );
-            return PersistentWsResult::NotAvailable;
+            return reset_socket(tx, WebSocketReset::HealthCheck).await;
         }
     }
 
@@ -681,23 +716,31 @@ async fn continue_persistent_ws_locked(
             ],
         );
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::InputNotGrowing).await;
     }
 
     // Canonicalization can move a new tool output before the old cursor, even
     // when the input grows. Slicing by count would silently omit that output.
     // Replay the full normalized history unless the prior input is unchanged.
     let input_item_hashes = persistent_ws_input_item_hashes(input);
+    let cursor_missing = state.last_input_item_hashes.len() != state.last_input_item_count;
     if !full_replay
-        && (state.last_input_item_hashes.len() != state.last_input_item_count
-            || !input_item_hashes.starts_with(&state.last_input_item_hashes))
+        && (cursor_missing || !input_item_hashes.starts_with(&state.last_input_item_hashes))
     {
         log_openai_stream_lifecycle(
             jcode_base::logging::LogLevel::Info,
             "persistent_state_reset",
             vec![
                 ("model", request_model.clone()),
-                ("reason", "input_prefix_changed".to_string()),
+                (
+                    "reason",
+                    if cursor_missing {
+                        "missing_input_cursor"
+                    } else {
+                        "input_prefix_changed"
+                    }
+                    .to_string(),
+                ),
                 ("input_item_count", input_item_count.to_string()),
                 (
                     "last_input_item_count",
@@ -706,7 +749,12 @@ async fn continue_persistent_ws_locked(
             ],
         );
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        let reason = if cursor_missing {
+            WebSocketReset::MissingCursor
+        } else {
+            WebSocketReset::PrefixChanged
+        };
+        return reset_socket(tx, reason).await;
     }
 
     // Compute incremental items: everything after the last_input_item_count.
@@ -718,16 +766,19 @@ async fn continue_persistent_ws_locked(
     // rs_...". The full input still needs reasoning items for fresh requests,
     // but deltas must only contain genuinely new client-side input/tool
     // callbacks.
-    let (incremental_items, skipped_output_items) = if full_replay || state.message_count == 0 {
+    let (incremental_items, skipped_output_items) = if full_replay {
+        (std::borrow::Cow::Borrowed(input), 0)
+    } else if state.message_count == 0 {
         // A generate:false warmup has no model output in its context. Preserve
         // all history (including encrypted reasoning) for its first generation.
-        (input.to_vec(), 0)
+        (std::borrow::Cow::Owned(input.to_vec()), 0)
     } else {
-        persistent_ws_incremental_items(
+        let (items, skipped) = persistent_ws_incremental_items(
             input,
             state.last_input_item_count,
             &state.last_response_output,
-        )
+        );
+        (std::borrow::Cow::Owned(items), skipped)
     };
     if skipped_output_items > 0 {
         jcode_base::logging::info(&format!(
@@ -746,7 +797,7 @@ async fn continue_persistent_ws_locked(
                 ("reason", "empty_incremental_items".to_string()),
             ],
         );
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::EmptyDelta).await;
     }
 
     let requested_tier = request
@@ -846,79 +897,32 @@ async fn continue_persistent_ws_locked(
         ],
     );
 
-    // Build the incremental request - only include new items + previous_response_id
-    let mut continuation_request = serde_json::json!({
-        "type": "response.create",
-        "previous_response_id": previous_response_id,
-        "input": incremental_items,
-    });
-
-    // Copy over model, tools, and other settings from the original request
-    if let Some(model) = request.get("model") {
-        continuation_request["model"] = model.clone();
-    }
-    if let Some(tools) = request.get("tools") {
-        continuation_request["tools"] = tools.clone();
-    }
-    if let Some(tool_choice) = request.get("tool_choice") {
-        continuation_request["tool_choice"] = tool_choice.clone();
-    }
-    if let Some(instructions) = request.get("instructions") {
-        continuation_request["instructions"] = instructions.clone();
-    }
-    if let Some(max_output_tokens) = request.get("max_output_tokens") {
-        continuation_request["max_output_tokens"] = max_output_tokens.clone();
-    }
-    if let Some(reasoning) = request.get("reasoning") {
-        continuation_request["reasoning"] = reasoning.clone();
-    }
-    if let Some(context_management) = request.get("context_management") {
-        continuation_request["context_management"] = context_management.clone();
-    }
-    if let Some(include) = request.get("include") {
-        continuation_request["include"] = include.clone();
-    }
-    if let Some(service_tier) = request.get("service_tier") {
-        continuation_request["service_tier"] = service_tier.clone();
-    }
-    if let Some(prompt_cache_key) = request.get("prompt_cache_key") {
-        continuation_request["prompt_cache_key"] = prompt_cache_key.clone();
-    }
-    if let Some(prompt_cache_retention) = request.get("prompt_cache_retention") {
-        continuation_request["prompt_cache_retention"] = prompt_cache_retention.clone();
-    }
-    if let Some(options) = request.get("prompt_cache_options") {
-        continuation_request["prompt_cache_options"] = options.clone();
-    }
-    if !full_replay && state.message_count > 0 {
-        add_cache_comparison(
-            &mut continuation_request,
-            OpenAIProvider::is_chatgpt_mode(&*credentials.read().await),
-            &previous_response_id,
-        );
-    }
-    continuation_request["store"] = serde_json::json!(false);
-    continuation_request["parallel_tool_calls"] = serde_json::json!(false);
-
-    if full_replay {
+    let continuation_request = if full_replay {
         // A drained cancelled response may contain unseen tool calls. Reuse
         // only its transport, never its server-side conversation context.
-        continuation_request = request.clone();
-        let Some(object) = continuation_request.as_object_mut() else {
+        let Some(replay) = persistent_ws_full_replay_request(request, input) else {
             return PersistentWsResult::Failed("invalid full replay request".into());
         };
-        object.insert("type".into(), serde_json::json!("response.create"));
-        object.insert("input".into(), Value::Array(input.to_vec()));
-        object.remove("previous_response_id");
-        object.remove("stream");
-        object.remove("background");
-    }
+        replay
+    } else {
+        let mut continuation_request =
+            persistent_ws_delta_request(request, &incremental_items, &previous_response_id);
+        if !full_replay && state.message_count > 0 {
+            add_cache_comparison(
+                &mut continuation_request,
+                OpenAIProvider::is_chatgpt_mode(&*credentials.read().await),
+                &previous_response_id,
+            );
+        }
+        continuation_request["store"] = serde_json::json!(false);
+        continuation_request["parallel_tool_calls"] = serde_json::json!(false);
 
-    let continuation_tools = continuation_request
-        .get("tools")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!([]));
-    let continuation_instructions = continuation_request.get("instructions").cloned();
+        continuation_request
+    };
+
+    let empty_tools = serde_json::json!([]);
+    let continuation_tools = continuation_request.get("tools").unwrap_or(&empty_tools);
+    let continuation_instructions = continuation_request.get("instructions");
     let continuation_tool_count = continuation_tools
         .as_array()
         .map(|tools| tools.len())
@@ -956,8 +960,8 @@ async fn continue_persistent_ws_locked(
         },
         &continuation_payload,
         &incremental_items,
-        continuation_instructions.as_ref(),
-        Some(&continuation_tools),
+        continuation_instructions,
+        Some(continuation_tools),
         Some(continuation_tool_count),
         &[
             (
@@ -1020,6 +1024,11 @@ async fn continue_persistent_ws_locked(
         ],
     );
 
+    // These duplicate JSON trees exist only for synchronous fingerprinting.
+    // The actual continuation request owns the input needed for serialization.
+    drop(continuation_payload);
+    drop(incremental_items);
+
     let request_text = match serde_json::to_string(&continuation_request) {
         Ok(t) => t,
         Err(e) => return PersistentWsResult::Failed(format!("serialize error: {}", e)),
@@ -1046,7 +1055,7 @@ async fn continue_persistent_ws_locked(
         )
     {
         *guard = None;
-        return PersistentWsResult::NotAvailable;
+        return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
     let mut usage_recorder = OAuthUsageRecorder::capture(&send_credentials, request);
     let ws_send_timeout = effective_https_idle_timeout(&continuation_request);
@@ -1085,6 +1094,10 @@ async fn continue_persistent_ws_locked(
     let mut logged_first_server_event = false;
     let mut response_started = false;
     let ws_completion_timeout_secs = effective_ws_completion_timeout_secs(&continuation_request);
+    // The frame has been sent and timeout policy is now owned. Keep the retry
+    // owner's original request, not these transformed wire-only copies, while
+    // waiting for a potentially long response.
+    drop(continuation_request);
 
     loop {
         // Only inactivity ends the stream. A wall-clock cap here used to kill
@@ -1145,14 +1158,11 @@ async fn continue_persistent_ws_locked(
         match result {
             Ok(WsMessage::Text(text)) => {
                 let text = text.to_string();
-                if text.contains("response.completed")
-                    && serde_json::from_str::<Value>(&text).is_ok_and(|event| {
-                        event.get("type").and_then(Value::as_str) == Some("response.completed")
-                    })
-                {
+                let classification = WebsocketEventClassification::parse(&text);
+                if classification.kind() == Some("response.completed") {
                     *recovery_phase = RecoveryPhase::Completed;
                 }
-                if opaque_ws_rejection(&text, &mut response_started) {
+                if opaque_ws_rejection_event(&classification, &mut response_started) {
                     return PersistentWsResult::OpaqueWsRejection;
                 }
                 if !logged_first_server_event {
@@ -1165,21 +1175,25 @@ async fn continue_persistent_ws_locked(
                     ));
                     logged_first_server_event = true;
                 }
-                if is_websocket_fallback_notice(&text) {
-                    return PersistentWsResult::Failed("server requested fallback".to_string());
+                if classification.is_fallback_notice(&text) {
+                    let failure =
+                        OpenAIStreamFailure::websocket_control(&text, "server requested fallback");
+                    return PersistentWsResult::Failed(failure.detail());
                 }
 
                 let mut made_api_activity = if saw_api_activity {
-                    is_websocket_activity_payload(&text)
+                    classification.is_activity()
                 } else {
-                    is_websocket_first_activity_payload(&text)
+                    classification.is_first_activity()
                 };
 
-                observe_ws_response_output(&text, &mut response_output);
+                if let Some(value) = classification.value() {
+                    observe_ws_response_output_event(value, &mut response_output);
+                }
 
                 // Extract response_id from response.created event
                 if new_response_id.is_none()
-                    && let Ok(val) = serde_json::from_str::<Value>(&text)
+                    && let Some(val) = classification.value()
                     && val.get("type").and_then(|t| t.as_str()) == Some("response.created")
                     && let Some(id) = val
                         .get("response")
@@ -1218,11 +1232,7 @@ async fn continue_persistent_ws_locked(
                         saw_response_completed = true;
                     }
                     if let StreamEvent::Error { ref message, .. } = event {
-                        let lower = message.to_lowercase();
-                        if is_retryable_error(&lower)
-                            || lower.contains("previous_response_not_found")
-                            || lower.contains("no tool output found for function call")
-                        {
+                        if OpenAIStreamFailure::permits_continuation_replay(message) {
                             return PersistentWsResult::Failed(format!(
                                 "stream error: {}",
                                 message
@@ -1243,11 +1253,7 @@ async fn continue_persistent_ws_locked(
                 while let Some(mut event) = pending.pop_front() {
                     bind_requested_service_tier(&mut event, &requested_tier);
                     if let StreamEvent::Error { ref message, .. } = event {
-                        let lower = message.to_lowercase();
-                        if is_retryable_error(&lower)
-                            || lower.contains("previous_response_not_found")
-                            || lower.contains("no tool output found for function call")
-                        {
+                        if OpenAIStreamFailure::permits_continuation_replay(message) {
                             return PersistentWsResult::Failed(format!(
                                 "stream error: {}",
                                 message
@@ -1293,11 +1299,14 @@ async fn continue_persistent_ws_locked(
                 }
                 state.last_activity_at = Instant::now();
             }
-            Ok(WsMessage::Close(_)) => {
+            Ok(WsMessage::Close(frame)) => {
                 if saw_response_completed {
                     break;
                 }
-                return PersistentWsResult::Failed("server closed connection".to_string());
+                let reason = frame.as_ref().map_or("", |frame| frame.reason.as_ref());
+                let failure =
+                    OpenAIStreamFailure::websocket_control(reason, "server closed connection");
+                return PersistentWsResult::Failed(failure.detail());
             }
             Ok(WsMessage::Pong(_)) | Ok(_) => {}
             Err(e) => {
@@ -1378,12 +1387,34 @@ async fn continue_persistent_ws_locked(
     }
 }
 
+// Build only a shallow, sorted view of the wire envelope. The caller retains
+// the original request for retries and HTTPS fallback, without cloning input,
+// tools, images, or encrypted reasoning. BTreeMap preserves serde_json's sorted
+// object-key wire order, including the replacement response.create type.
+fn serialize_fresh_ws_request(
+    object: &serde_json::Map<String, Value>,
+) -> serde_json::Result<String> {
+    let response_type = Value::String("response.create".to_owned());
+    let mut fields = std::collections::BTreeMap::new();
+    for (key, value) in object {
+        if !matches!(key.as_str(), "stream" | "background" | "type") {
+            fields.insert(key.as_str(), value);
+        }
+    }
+    fields.insert("type", &response_type);
+    serde_json::to_string(&fields)
+}
+
+#[cfg(test)]
+#[path = "openai_fresh_ws_wire_tests.rs"]
+mod fresh_ws_wire_tests;
+
 /// Stream response via WebSocket, saving the connection for reuse.
 /// This replaces the old `stream_response_websocket` for the fresh-connection path.
 pub(super) async fn stream_response_websocket_persistent(
     credentials: Arc<RwLock<CodexCredentials>>,
     account_label: Option<String>,
-    request: Value,
+    request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
     input_item_count: usize,
@@ -1409,7 +1440,7 @@ pub(super) async fn stream_response_websocket_persistent(
 
 async fn stream_response_websocket_authenticated(
     credentials: Arc<RwLock<CodexCredentials>>,
-    request: Value,
+    request: &Value,
     tx: mpsc::Sender<Result<StreamEvent>>,
     persistent_ws: Arc<Mutex<Option<PersistentWsState>>>,
     input_item_count: usize,
@@ -1451,7 +1482,7 @@ async fn stream_response_websocket_authenticated(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, &request);
+    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, request);
     let catalog_scope = OpenAIProvider::catalog_scope_for(&creds);
     let ws_request = openai_websocket_prewarm::websocket_request(
         &creds,
@@ -1509,17 +1540,7 @@ async fn stream_response_websocket_authenticated(
             );
             (stream, response)
         }
-        Err(err) if is_ws_upgrade_required(&err) => {
-            return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                "Falling back from websockets to HTTPS transport"
-            )));
-        }
-        Err(err) => {
-            return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                "Failed to connect websocket stream: {}",
-                err
-            )));
-        }
+        Err(err) => return Err(OpenAIStreamFailure::websocket_connect(err)),
     };
 
     let _ = tx
@@ -1539,33 +1560,19 @@ async fn stream_response_websocket_authenticated(
         .get("prompt_cache_key")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let mut request_event = request;
-    if !request_event.is_object() {
+    let Some(request_object) = request.as_object() else {
         return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
             "Invalid websocket request payload shape; expected an object"
         )));
-    }
-    {
-        let Some(obj) = request_event.as_object_mut() else {
-            return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
-                "Invalid websocket request payload shape; expected an object"
-            )));
-        };
-        obj.insert(
-            "type".to_string(),
-            serde_json::Value::String("response.create".to_string()),
-        );
-        obj.remove("stream");
-        obj.remove("background");
-    }
+    };
 
-    let request_input_stats = request_event
+    let request_input_stats = request
         .get("input")
         .and_then(|value| value.as_array())
         .map(|items| summarize_ws_input(items))
         .unwrap_or_default();
 
-    let request_text = serde_json::to_string(&request_event).map_err(|err| {
+    let request_text = serialize_fresh_ws_request(request_object).map_err(|err| {
         OpenAIStreamFailure::Other(anyhow::anyhow!(
             "Failed to serialize OpenAI websocket request: {}",
             err
@@ -1573,7 +1580,7 @@ async fn stream_response_websocket_authenticated(
     })?;
     let request_send_started_at = Instant::now();
     emit_connection_phase(&tx, ConnectionPhase::SendingRequest).await;
-    let ws_send_timeout = effective_https_idle_timeout(&request_event);
+    let ws_send_timeout = effective_https_idle_timeout(request);
     send_websocket_frame(
         &mut ws_stream,
         WsMessage::Text(request_text),
@@ -1602,7 +1609,7 @@ async fn stream_response_websocket_authenticated(
     let connected_at = Instant::now();
     let mut logged_first_server_event = false;
     let mut response_started = false;
-    let ws_completion_timeout_secs = effective_ws_completion_timeout_secs(&request_event);
+    let ws_completion_timeout_secs = effective_ws_completion_timeout_secs(request);
 
     loop {
         // Only inactivity ends the stream (see the persistent path above):
@@ -1662,7 +1669,8 @@ async fn stream_response_websocket_authenticated(
             Ok(message) => match message {
                 WsMessage::Text(text) => {
                     let text = text.to_string();
-                    if opaque_ws_rejection(&text, &mut response_started) {
+                    let classification = WebsocketEventClassification::parse(&text);
+                    if opaque_ws_rejection_event(&classification, &mut response_started) {
                         return Err(OpenAIStreamFailure::OpaqueWsRejection);
                     }
                     if !logged_first_server_event {
@@ -1674,18 +1682,20 @@ async fn stream_response_websocket_authenticated(
                         ));
                         logged_first_server_event = true;
                     }
-                    if is_websocket_fallback_notice(&text) {
-                        return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                            "{} reported by websocket stream",
-                            WEBSOCKET_FALLBACK_NOTICE
-                        )));
+                    if classification.is_fallback_notice(&text) {
+                        return Err(OpenAIStreamFailure::websocket_control(
+                            &text,
+                            WEBSOCKET_FALLBACK_NOTICE,
+                        ));
                     }
 
-                    observe_ws_response_output(&text, &mut response_output);
+                    if let Some(value) = classification.value() {
+                        observe_ws_response_output_event(value, &mut response_output);
+                    }
 
                     // Extract response_id from response.created event
                     if response_id.is_none()
-                        && let Ok(val) = serde_json::from_str::<Value>(&text)
+                        && let Some(val) = classification.value()
                         && val.get("type").and_then(|t| t.as_str()) == Some("response.created")
                         && let Some(id) = val
                             .get("response")
@@ -1707,9 +1717,9 @@ async fn stream_response_websocket_authenticated(
                     }
 
                     let mut made_api_activity = if saw_api_activity {
-                        is_websocket_activity_payload(&text)
+                        classification.is_activity()
                     } else {
-                        is_websocket_first_activity_payload(&text)
+                        classification.is_first_activity()
                     };
                     if let Some(mut event) = parse_openai_response_event(
                         &text,
@@ -1822,13 +1832,15 @@ async fn stream_response_websocket_authenticated(
                     .await
                     .map_err(|err| OpenAIStreamFailure::Other(anyhow::anyhow!(err)))?;
                 }
-                WsMessage::Close(_) => {
+                WsMessage::Close(frame) => {
                     if saw_response_completed {
                         break;
                     }
-                    return Err(OpenAIStreamFailure::FallbackToHttps(anyhow::anyhow!(
-                        "WebSocket stream closed before response.completed"
-                    )));
+                    let reason = frame.as_ref().map_or("", |frame| frame.reason.as_ref());
+                    return Err(OpenAIStreamFailure::websocket_control(
+                        reason,
+                        "WebSocket stream closed before response.completed",
+                    ));
                 }
                 WsMessage::Binary(_) => {
                     return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
@@ -1910,115 +1922,10 @@ async fn stream_response_websocket_authenticated(
     Ok(())
 }
 
-fn should_refresh_token(status: StatusCode, body: &str) -> bool {
-    if status == StatusCode::UNAUTHORIZED {
-        return true;
-    }
-    if status == StatusCode::FORBIDDEN {
-        let lower = body.to_lowercase();
-        return lower.contains("token")
-            || lower.contains("expired")
-            || lower.contains("unauthorized");
-    }
-    false
-}
-
-fn maybe_record_runtime_model_unavailable_from_stream_error(
-    catalog_scope: &str,
-    model: &str,
-    message: &str,
-) {
-    let reason = classify_unavailable_model_error(StatusCode::BAD_REQUEST, message)
-        .or_else(|| classify_unavailable_model_error(StatusCode::FORBIDDEN, message));
-
-    if let Some(reason) = reason {
-        jcode_base::provider::record_model_unavailable_for_scope(catalog_scope, model, &reason);
-        jcode_base::logging::warn(&format!(
-            "Recorded OpenAI model '{}' as unavailable from stream error: {}",
-            model, reason
-        ));
-    }
-}
-
-fn classify_unavailable_model_error(status: StatusCode, body: &str) -> Option<String> {
-    let lower = body.to_ascii_lowercase();
-
-    let mentions_model = lower.contains("model")
-        || lower.contains("slug")
-        || lower.contains("engine")
-        || lower.contains("deployment");
-    let unavailable = lower.contains("not available")
-        || lower.contains("unavailable")
-        || lower.contains("does not have access")
-        || lower.contains("not enabled")
-        || lower.contains("not found")
-        || lower.contains("unknown model")
-        || lower.contains("unsupported model")
-        || lower.contains("invalid model");
-
-    if !mentions_model || !unavailable {
-        return None;
-    }
-
-    if status == StatusCode::NOT_FOUND
-        || status == StatusCode::FORBIDDEN
-        || status == StatusCode::BAD_REQUEST
-        || status == StatusCode::UNPROCESSABLE_ENTITY
-    {
-        let trimmed = body.trim();
-        let reason = if trimmed.is_empty() {
-            format!("model denied by OpenAI API (status {})", status)
-        } else {
-            format!(
-                "model denied by OpenAI API (status {}): {}",
-                status, trimmed
-            )
-        };
-        return Some(reason);
-    }
-
-    None
-}
-
-/// Check if an error is transient and should be retried
-pub(super) fn is_retryable_error(error_str: &str) -> bool {
-    // Shared transport-layer classifier used by every other provider. This
-    // covers transient TLS/network faults (connection reset/closed/refused/
-    // aborted, broken pipe, timeouts, unexpected EOF, error decoding/reading,
-    // TLS BadRecordMac / fatal-alert, TLS handshake EOF, DNS/route failures,
-    // and HTTP/2 stream/protocol faults). Keeping the OpenAI path delegated
-    // here ensures retry behavior is unified across providers (issue #338).
-    jcode_provider_core::is_transient_transport_error(error_str)
-        // OpenAI-specific transport wrapper.
-        || error_str.contains("failed to send request to openai api")
-        // Stream/decode errors specific to the OpenAI streaming runtime.
-        || error_str.contains("incomplete message")
-        || error_str.contains("stream disconnected before completion")
-        || error_str.contains("ended before message completion marker")
-        || error_str.contains("falling back from websockets to https transport")
-        // Server errors (5xx)
-        || error_str.contains("500 internal server error")
-        || error_str.contains("502 bad gateway")
-        || error_str.contains("503 service unavailable")
-        || error_str.contains("504 gateway timeout")
-        || error_str.contains("overloaded")
-        // Rate limiting (429): transient, recovers on retry. Unified with the
-        // other providers (Anthropic/Copilot) which already retry these.
-        || error_str.contains("429 too many requests")
-        || error_str.contains("rate limit")
-        || error_str.contains("rate_limit")
-        // API-level server errors
-        || error_str.contains("api_error")
-        || error_str.contains("server_error")
-        || error_str.contains("internal server error")
-        || error_str.contains("an error occurred while processing your request")
-        || error_str.contains("please include the request id")
-        // Auth: we just force-refreshed the OpenAI token in place and want the
-        // retry loop to reconnect with the fresh credentials.
-        || error_str.contains("openai token refreshed, retrying")
-        || error_str.contains("openai credentials changed before request, retrying")
-}
-
+#[path = "openai_stream_runtime_model_errors.rs"]
+mod model_errors;
+use model_errors::*;
+pub(super) use model_errors::{is_retryable_error, is_retryable_error_with_hint};
 #[cfg(test)]
 #[path = "openai_stream_runtime/stream_runtime_tests.rs"]
 mod stream_runtime_tests;

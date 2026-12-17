@@ -19,6 +19,56 @@
 use crate::plan::PlanItem;
 use crate::todo::TodoItem;
 
+/// Bounded handoff snapshot from the worker's canonical, lane-synced todos.
+/// Include incomplete tasks even when the worker's runtime status is ready.
+pub(super) fn completion_lane_plan(todos: &[TodoItem]) -> Option<String> {
+    if todos.is_empty() {
+        return None;
+    }
+    let refs: Vec<_> = todos.iter().collect();
+    let mut lines = Vec::new();
+    for stage in crate::todo::stages::stage_layout(&refs) {
+        for lane in stage.lanes {
+            if lines.len() >= 48 {
+                lines.push("… additional lanes omitted (see plan_status)".to_string());
+                return Some(lines.join("\n"));
+            }
+            let completed = lane
+                .items
+                .iter()
+                .filter(|&&i| todos[i].status == "completed")
+                .count();
+            let phase = stage
+                .number
+                .map(|n| format!("Phase {n} · "))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{phase}{}: {completed}/{} completed",
+                jcode_swarm_core::truncate_detail(lane.group.as_deref().unwrap_or("Tasks"), 80),
+                lane.items.len()
+            ));
+            for &index in lane.items.iter().take(12) {
+                let todo = &todos[index];
+                lines.push(format!(
+                    "- [{}] {}",
+                    todo.status,
+                    jcode_swarm_core::truncate_detail(
+                        &todo.content.replace(['\n', '\r'], " "),
+                        180
+                    )
+                ));
+            }
+            if lane.items.len() > 12 {
+                lines.push(format!(
+                    "- … {} more tasks (see plan_status)",
+                    lane.items.len() - 12
+                ));
+            }
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 fn is_open(todo: &TodoItem) -> bool {
     !matches!(todo.status.as_str(), "completed" | "cancelled")
 }
@@ -41,7 +91,18 @@ fn is_lane_task(task_id: &str) -> bool {
 /// Completed and cancelled todos are skipped; a lane with nothing open is
 /// skipped and never blocks.
 pub(crate) fn plan_items_from_todos(todos: &[TodoItem]) -> Vec<PlanItem> {
-    let open: Vec<&TodoItem> = todos.iter().filter(|todo| is_open(todo)).collect();
+    // Index the full plan once. Even when the first member completed, it
+    // still supplies its lane's prerequisites. Keep first-match semantics.
+    let mut first_in_lane = std::collections::HashMap::new();
+    let mut by_id = std::collections::HashMap::new();
+    let mut open = Vec::new();
+    for todo in todos {
+        first_in_lane.entry(lane_id(todo)).or_insert(todo);
+        by_id.entry(todo.id.as_str()).or_insert(todo);
+        if is_open(todo) {
+            open.push(todo);
+        }
+    }
     let mut items = Vec::new();
     let mut previous_stage: Vec<String> = Vec::new();
     for stage in crate::todo::stages::stage_layout(&open) {
@@ -50,18 +111,13 @@ pub(crate) fn plan_items_from_todos(todos: &[TodoItem]) -> Vec<PlanItem> {
             let lane_todos: Vec<&TodoItem> = lane.items.iter().map(|&i| open[i]).collect();
             let first = lane_todos[0];
             let id = lane_id(first);
-            // Use all members, including completed ones: completing the first
-            // item must not lose the lane's prerequisite configuration.
-            let prerequisites = todos
-                .iter()
-                .find(|todo| lane_id(todo) == id)
-                .and_then(|todo| todo.lane_after.as_ref());
+            let prerequisites = first_in_lane[&id].lane_after.as_ref();
             let blocked_by = match prerequisites {
                 None => previous_stage.clone(),
                 Some(dependencies) => {
                     let mut blockers = Vec::new();
                     for dependency in dependencies {
-                        let source = todos.iter().find(|todo| &todo.id == dependency);
+                        let source = by_id.get(dependency.as_str()).copied();
                         if source.is_some_and(|todo| todo.status == "completed") {
                             continue;
                         }
@@ -222,12 +278,20 @@ pub(crate) fn assignment_brief(
     task_id: &str,
     content: &str,
 ) -> Option<String> {
-    let mut todos = crate::todo::load_todos(coordinator_session).ok()?;
+    let mut todos = match crate::todo::load_todos(coordinator_session) {
+        Ok(todos) => todos,
+        Err(error) => {
+            crate::logging::warn(&format!(
+                "Failed to load assignment todos for {coordinator_session}: {error}"
+            ));
+            return None;
+        }
+    };
     if !is_lane_task(task_id) {
         return details_for(&mut todos, task_id, content);
     }
     let lane = crate::todo::stages::lane_todos_for_worker(&todos, task_id);
-    if lane.is_empty() {
+    if !lane.iter().any(is_open) {
         return None;
     }
     Some(lane_brief(&lane))
@@ -263,13 +327,18 @@ pub(crate) fn seed_spawn_lane(
     task_id: &str,
 ) -> anyhow::Result<String> {
     anyhow::ensure!(is_lane_task(task_id), "Invalid todo lane id: {task_id}");
-    let mut todos = crate::todo::load_todos(coordinator_session)?;
-    let lane = crate::todo::stages::lane_todos_for_worker(&todos, task_id);
-    anyhow::ensure!(!lane.is_empty(), "Todo lane {task_id} has no open tasks");
-    apply_assignment(&mut todos, task_id, "", worker_session);
-    crate::todo::save_todos(coordinator_session, &todos)?;
-    let seeded = crate::todo::link_worker_lane(coordinator_session, worker_session, task_id)?;
+    let write = crate::todo::TodoWrite::lock(coordinator_session)?;
+    let mut todos = write.load()?;
+    anyhow::ensure!(
+        todos.iter().any(|t| is_open(t) && lane_id(t) == task_id),
+        "Todo lane {task_id} has no open tasks"
+    );
+    // Publish the assignment only after the worker has a usable plan. On
+    // failure the original worker (if any) must remain the lane's owner.
+    let seeded = write.link_worker(worker_session, task_id)?;
     anyhow::ensure!(!seeded.is_empty(), "Todo lane {task_id} has no open tasks");
+    apply_assignment(&mut todos, task_id, "", worker_session);
+    write.save_lane(&todos, task_id)?;
     Ok(lane_brief(&seeded))
 }
 
@@ -289,16 +358,25 @@ fn details_for(todos: &mut [TodoItem], task_id: &str, content: &str) -> Option<S
         .map(str::to_string)
 }
 
-fn update_todos(session_id: &str, update: impl FnOnce(&mut Vec<TodoItem>) -> bool) {
-    let Ok(mut todos) = crate::todo::load_todos(session_id) else {
-        return;
-    };
-    if todos.is_empty() || !update(&mut todos) {
-        return;
-    }
-    if let Err(error) = crate::todo::save_todos(session_id, &todos) {
+fn update_todos(
+    session_id: &str,
+    link: Option<(&str, &str)>,
+    update: impl FnOnce(&mut Vec<TodoItem>) -> bool,
+) {
+    let result = (|| -> anyhow::Result<()> {
+        let write = crate::todo::TodoWrite::lock(session_id)?;
+        let mut todos = write.load()?;
+        if let Some((worker, lane)) = link {
+            write.link_worker(worker, lane)?;
+        }
+        if !todos.is_empty() && update(&mut todos) {
+            write.save(&todos)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
         crate::logging::warn(&format!(
-            "swarm todo link: failed to save todos for {session_id}: {error}"
+            "swarm todo link: failed to update todos for {session_id}: {error}"
         ));
     }
 }
@@ -311,17 +389,10 @@ pub(crate) fn link_assignment(
     content: &str,
     worker_session: &str,
 ) {
-    update_todos(coordinator_session, |todos| {
+    let link = is_lane_task(task_id).then_some((worker_session, task_id));
+    update_todos(coordinator_session, link, |todos| {
         apply_assignment(todos, task_id, content, worker_session)
     });
-    if is_lane_task(task_id)
-        && let Err(error) =
-            crate::todo::link_worker_lane(coordinator_session, worker_session, task_id)
-    {
-        crate::logging::warn(&format!(
-            "swarm todo link: failed to seed {worker_session} with {task_id}: {error}"
-        ));
-    }
 }
 
 /// Pure whole-plan reconcile: complete todos whose plan item is done and
@@ -354,7 +425,7 @@ pub(crate) fn sync_plan(coordinator_session: &str, items: &[PlanItem]) {
     if items.is_empty() {
         return;
     }
-    update_todos(coordinator_session, |todos| apply_plan(todos, items));
+    update_todos(coordinator_session, None, |todos| apply_plan(todos, items));
 }
 
 /// Re-derive a lane plan from the coordinator's todos, keeping the status and
@@ -461,6 +532,34 @@ mod tests {
         item
     }
 
+    #[test]
+    fn completion_lane_snapshot_preserves_incomplete_and_cancelled_tasks() {
+        let mut completed = laned("offline", 1, "security");
+        completed.status = "completed".into();
+        let mut cancelled = laned("obsolete", 1, "security");
+        cancelled.status = "cancelled".into();
+        let snapshot = completion_lane_plan(&[
+            completed,
+            laned("live acceptance", 1, "security"),
+            cancelled,
+        ])
+        .unwrap();
+        assert!(snapshot.contains("Phase 1 · security: 1/3 completed"));
+        assert!(snapshot.contains("- [completed] task offline"));
+        assert!(snapshot.contains("- [pending] task live acceptance"));
+        assert!(snapshot.contains("- [cancelled] task obsolete"));
+        assert_eq!(completion_lane_plan(&[]), None);
+    }
+
+    #[test]
+    fn completion_lane_snapshot_bounds_tasks_and_preserves_total() {
+        let todos: Vec<_> = (0..30).map(|i| laned(&i.to_string(), 2, "tests")).collect();
+        let snapshot = completion_lane_plan(&todos).unwrap();
+        assert!(snapshot.contains("0/30 completed"));
+        assert!(snapshot.contains("18 more tasks"));
+        assert_eq!(snapshot.lines().count(), 14);
+    }
+
     fn deps(items: &[PlanItem]) -> Vec<(String, Vec<String>)> {
         items
             .iter()
@@ -537,7 +636,7 @@ mod tests {
     fn worker_item_save_unblocks_consumer_while_worker_lane_is_unfinished() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         let mut consumer = laned("consumer", 2, "consumer");
         consumer.lane_after = Some(vec!["contract".into()]);
@@ -807,7 +906,7 @@ mod tests {
     fn spawn_lane_seeding_persists_only_the_explicit_phase_lane() {
         let _guard = crate::storage::lock_test_env();
         let home = tempfile::TempDir::new().unwrap();
-        let previous_home = std::env::var_os("JCODE_HOME");
+        let previous_home = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", home.path());
         crate::todo::save_todos(
             "spawn-coordinator",
@@ -835,9 +934,53 @@ mod tests {
             crate::todo::load_todos("spawn-coordinator").unwrap()[0].status,
             "completed"
         );
+        assert!(assignment_brief("spawn-coordinator", "lane:1:parser", "").is_some());
+        updated[1].status = "completed".into();
+        crate::todo::save_todos("spawn-worker", &updated).unwrap();
+        assert!(assignment_brief("spawn-coordinator", "lane:1:parser", "").is_none());
+        assert!(seed_spawn_lane("spawn-coordinator", "retry", "lane:1:parser").is_err());
+        assert!(!crate::todo::todos_exist("retry").unwrap());
         // A directory at the destination forces the atomic todo save to fail.
         std::fs::create_dir(home.path().join("todos/blocked-worker.json")).unwrap();
+        let before = crate::todo::load_todos("spawn-coordinator").unwrap();
         assert!(seed_spawn_lane("spawn-coordinator", "blocked-worker", "lane:2:parser").is_err());
+        assert_eq!(
+            crate::todo::load_todos("spawn-coordinator").unwrap(),
+            before
+        );
+        assert!(
+            !home
+                .path()
+                .join("todos/blocked-worker-lane-links.json")
+                .exists()
+        );
+
+        seed_spawn_lane("spawn-coordinator", "first", "lane:2:parser").unwrap();
+        let mut late = crate::todo::load_todos("first").unwrap();
+        assert!(seed_spawn_lane("spawn-coordinator", "blocked-worker", "lane:2:parser").is_err());
+        late[0].status = "in_progress".into();
+        crate::todo::save_todos("first", &late).unwrap();
+        let owner = &crate::todo::load_todos("spawn-coordinator").unwrap()[2];
+        assert_eq!(owner.status, "in_progress");
+        assert_eq!(owner.assigned_to.as_deref(), Some("first"));
+        seed_spawn_lane("spawn-coordinator", "second", "lane:2:parser").unwrap();
+        let replaced = crate::todo::load_todos("spawn-coordinator").unwrap();
+        assert_eq!(replaced[2].assigned_to.as_deref(), Some("second"));
+        late[0].status = "completed".into();
+        crate::todo::save_todos("first", &late).unwrap();
+        assert_eq!(
+            crate::todo::load_todos("spawn-coordinator").unwrap(),
+            replaced
+        );
+        assert_eq!(
+            crate::todo::load_todos("second").unwrap()[0].status,
+            "in_progress"
+        );
+        crate::todo::save_todos("second", &late).unwrap();
+        assert_eq!(
+            crate::todo::load_todos("spawn-coordinator").unwrap()[2].status,
+            "completed"
+        );
         if let Some(previous_home) = previous_home {
             crate::env::set_var("JCODE_HOME", previous_home);
         } else {

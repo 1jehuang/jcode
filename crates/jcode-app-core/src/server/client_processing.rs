@@ -1,5 +1,14 @@
 use super::*;
 
+// A client request ID is not a turn identity: clients can reuse it after cancel.
+pub(super) type ProcessingCompletion = (
+    u64,
+    Result<()>,
+    Option<String>,
+    tokio::task::Id,
+    Option<crate::agent::TurnPublicationPin>,
+);
+
 /// Retire finished turns before interpreting a request against client-local state.
 /// The task publishes completion before its terminal event, and never waits on
 /// this actor. Joining it also closes the cross-thread gap between those sends:
@@ -195,6 +204,8 @@ pub(super) async fn start_processing_message(
     swarm: &SwarmStatusRefs<'_>,
 ) {
     let ProcessingMessage {
+        inline_html,
+        jarvis_voice,
         id,
         content,
         images,
@@ -275,7 +286,7 @@ pub(super) async fn start_processing_message(
         system_reminder = None;
     }
     if !agent_guard.set_remote_active_skill(active_skill.clone()) {
-        let skill_name = active_skill.as_deref().unwrap_or_default();
+        let skill_name = active_skill.as_deref().unwrap_or("");
         let _ = client_event_tx.send(ServerEvent::Error {
             id,
             message: format!("Skill '{skill_name}' is not installed on the server"),
@@ -322,6 +333,11 @@ pub(super) async fn start_processing_message(
         .await
         .get(client_session_id)
         .is_some_and(|member| member.report_back_to_session_id.is_some());
+    if owned_worker {
+        crate::agents_status::mark_worker(client_session_id);
+    } else {
+        crate::agents_status::load_plan_from_disk(client_session_id);
+    }
     let (start_message_index, pending_queue) = {
         let mut agent_guard = agent.lock().await;
         if owned_worker {
@@ -351,14 +367,18 @@ pub(super) async fn start_processing_message(
         let mut stop_reason = crate::protocol::TurnStopReason::Failure;
         let result = match std::panic::AssertUnwindSafe(crate::hooks::with_client_terminal_env(
             client_terminal_env,
-            super::super::turn_failover::process_reserved_message_with_server_failover(
-                agent,
-                &turn_lease,
-                &content,
-                images,
-                system_reminder,
-                event_tx,
-                server_failover,
+            crate::tool::inline_html::ISSUER.scope(
+                inline_html.then(|| push_session_id.clone()),
+                super::super::turn_failover::process_reserved_message_with_server_failover(
+                    agent,
+                    &turn_lease,
+                    &content,
+                    images,
+                    system_reminder,
+                    event_tx,
+                    server_failover,
+                    jarvis_voice.then_some(crate::session::StoredDisplayRole::JarvisUser),
+                ),
             ),
         ))
         .catch_unwind()
@@ -391,14 +411,24 @@ pub(super) async fn start_processing_message(
                 id, error
             )),
         }
-        let (completion_report, push_body, push_title) = {
+        let _ = tx.send(ServerEvent::StatusDetail {
+            detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
+        });
+        let (completion_report, push_body, push_title, push_dir, push_prompt) = {
             let agent = report_agent.lock().await;
+            let session = agent.session_for_split();
+            let plan = crate::agents_status::plan_title(&push_session_id);
+            let title = crate::mobile_sync::synced_session_title(session, plan.as_deref())
+                .unwrap_or_else(|| session.display_name());
+            let messages = session.messages.get(start_message_index..).unwrap_or(&[]);
             (
                 agent.recent_assistant_output_tail_after(start_message_index),
                 agent
                     .final_assistant_text_after(start_message_index)
                     .unwrap_or_default(),
-                agent.session_display_title_or_name(),
+                title.to_owned(),
+                agent.working_dir().map(str::to_string),
+                crate::mobile_push::turn_prompt(messages, &content),
             )
         };
         crate::agents_status::turn_finished(
@@ -412,34 +442,42 @@ pub(super) async fn start_processing_message(
         // Mobile push: fire-and-forget, skipped for user cancellation and for
         // swarm worker sessions (their coordinator reports instead).
         if !owned_worker && !crate::mobile_push::take_cancelled(&push_session_id) {
+            let turn = crate::mobile_push::TurnDetails {
+                elapsed: turn_started.elapsed(),
+                prompt: push_prompt,
+            };
             match &result {
                 Ok(())
                     if crate::mobile_push::should_push_turn_done(
                         &push_session_id,
-                        turn_started.elapsed(),
+                        turn.elapsed,
                     ) =>
                 {
-                    crate::mobile_push::notify(
+                    crate::mobile_push::notify_turn(
                         crate::mobile_push::PushKind::TurnDone,
                         &push_session_id,
                         Some(&push_title),
                         &push_body,
                         Some(id),
+                        push_dir.as_deref(),
+                        Some(turn),
                     );
                 }
                 Ok(()) => crate::mobile_push::note_skipped(
                     crate::mobile_push::PushKind::TurnDone,
                     &format!(
                         "turn too short ({}s) for a non-iOS session",
-                        turn_started.elapsed().as_secs()
+                        turn.elapsed.as_secs()
                     ),
                 ),
-                Err(error) => crate::mobile_push::notify(
+                Err(error) => crate::mobile_push::notify_turn(
                     crate::mobile_push::PushKind::TurnError,
                     &push_session_id,
                     Some(&push_title),
                     &crate::util::format_error_chain(error),
                     Some(id),
+                    push_dir.as_deref(),
+                    Some(turn),
                 ),
             }
         }
@@ -528,18 +566,7 @@ pub(super) async fn cancel_processing_message(
         .as_deref()
         .unwrap_or(session_control.session_id.as_str())
         .to_string();
-    // Stopping a session also stops the workers it spawned. This runs first
-    // and on every path, including the idle one: a coordinator waiting on
-    // `await_members` has no running turn of its own while its workers do.
-    super::super::swarm::cancel_spawned_descendant_turns(
-        &session_control.session_id,
-        swarm.members,
-        swarm.swarms_by_id,
-        Some(swarm.event_history),
-        Some(swarm.event_counter),
-        Some(swarm.event_tx),
-    )
-    .await;
+    // Cancel only the addressed session. Workers have independent turns.
     crate::logging::info(&format!(
         "SERVER_INTERRUPT_CANCEL_RECEIVED request_id={:?} session={} control_session={} client_processing={} message_id={:?} has_task={} decoded_age_ms={:?}",
         request_id,
@@ -743,16 +770,22 @@ pub(super) async fn try_available_models_snapshot(agent: &Arc<Mutex<Agent>>) -> 
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn queue_soft_interrupt(
     id: u64,
     content: String,
     images: Vec<(String, String)>,
     urgent: bool,
+    jarvis_voice: bool,
     client_id: Option<String>,
     session_control: &SessionControlHandle,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    let source = SoftInterruptSource::User;
+    let source = if jarvis_voice {
+        SoftInterruptSource::JarvisUser
+    } else {
+        SoftInterruptSource::User
+    };
     let content_bytes = content.len();
     let content_chars = content.chars().count();
     crate::logging::info(&format!(

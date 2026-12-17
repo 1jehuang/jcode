@@ -1,4 +1,9 @@
+#[path = "state_ui_input_helpers_onboarding_state.rs"]
+mod onboarding_state;
+
 use super::*;
+#[path = "state_ui_input_helpers_onboarding.rs"]
+mod onboarding;
 
 #[derive(Clone, Copy)]
 struct RegisteredCommand {
@@ -139,6 +144,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/refactor", "Run a safe refactor loop"),
     RegisteredCommand::public("/compact", "Compact context"),
     RegisteredCommand::public("/fix", "Recover when the model cannot continue"),
+    RegisteredCommand::public(
+        "/jarvis",
+        "Enable spoken replies for this session (on/off/status)",
+    ),
     RegisteredCommand::public("/voice", "Voice input: speak, then send (Ctrl+Space)"),
     RegisteredCommand::public("/dictate", "Run configured external dictation command"),
     RegisteredCommand::public("/dictation", "Alias for /dictate"),
@@ -150,12 +159,14 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     ),
     RegisteredCommand::public("/goals", "Legacy alias for /initiatives"),
     RegisteredCommand::public("/swarm", "Toggle swarm feature"),
+    RegisteredCommand::public("/loop", "Repeat current task for <hours> | status | stop"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
     RegisteredCommand::public("/context", "Show the full session context snapshot"),
     RegisteredCommand::public(
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
     ),
+    RegisteredCommand::public("/id", "Show and copy server, client, and session ID info"),
     RegisteredCommand::public("/version", "Show current version"),
     RegisteredCommand::public("/changelog", "Show recent changes in this build"),
     RegisteredCommand::public("/info", "Show session info and tokens"),
@@ -197,7 +208,10 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/restart", "Restart with current binary"),
     RegisteredCommand::public("/rebuild", "Background rebuild and auto reload"),
     RegisteredCommand::public("/selfdev", "Open a new self-dev jcode session"),
-    RegisteredCommand::public("/update", "Background update and auto reload"),
+    RegisteredCommand::public(
+        "/update",
+        "Update and live-reload (optional: prerelease|stable)",
+    ),
     RegisteredCommand::public("/update-sim", "Preview update UI safely (Alt+_)"),
     RegisteredCommand::hidden(
         "/update-rehearsal",
@@ -833,9 +847,11 @@ impl App {
         }
 
         if prefix.starts_with("/effort ") {
-            let efforts = [
-                "none", "minimal", "low", "medium", "high", "xhigh", "max", "swarm",
-            ];
+            let efforts = if self.is_remote {
+                self.remote_available_efforts()
+            } else {
+                self.provider.available_efforts()
+            };
             return self.rank_suggestions(
                 input,
                 efforts
@@ -973,19 +989,28 @@ impl App {
                 "/account openai effort".into(),
                 "Set OpenAI reasoning effort preference",
             ));
-            if let Ok(accounts) = crate::auth::claude::list_accounts() {
-                for account in accounts {
+            let accounts =
+                super::auth::account_targets(self.is_remote || crate::tui::is_ssh_remote());
+            let tags: Vec<_> = accounts
+                .iter()
+                .map(|account| {
+                    (
+                        account.provider,
+                        crate::auth::account_store::masked_account_name(account.email.as_deref()),
+                    )
+                })
+                .collect();
+            for (provider, tag) in &tags {
+                if tag.contains('@')
+                    && tags
+                        .iter()
+                        .filter(|(p, t)| p == provider && t == tag)
+                        .count()
+                        == 1
+                {
                     suggestions.push((
-                        format!("/account claude switch {}", account.label),
-                        "Switch to this Claude account",
-                    ));
-                }
-            }
-            if let Ok(accounts) = crate::auth::codex::list_accounts() {
-                for account in accounts {
-                    suggestions.push((
-                        format!("/account openai switch {}", account.label),
-                        "Switch to this OpenAI account",
+                        format!("/account {provider} switch {tag}"),
+                        "Switch to this saved account",
                     ));
                 }
             }
@@ -1414,121 +1439,6 @@ impl App {
         self.command_suggestion_selected = 0;
         self.sync_model_picker_preview_from_input();
         true
-    }
-
-    /// Whether to show the dedicated first-run onboarding welcome screen
-    /// (gray telemetry header, prominent donut, welcome text, login prompt).
-    ///
-    /// This is true exactly when the empty screen is showing onboarding
-    /// suggestion prompts (brand-new install / unauthenticated / new user) so
-    /// the welcome layout and the suggestions stay in sync.
-    pub fn onboarding_welcome_active(&self) -> bool {
-        if crate::tui::is_ssh_remote() {
-            return false;
-        }
-        // While the guided onboarding flow is driving the pre-suggestion phases
-        // (model select / continue prompt), keep the welcome screen up even
-        // though the server may have pushed scaffolding messages. The flow
-        // renders its own body via `onboarding_welcome_kind()`.
-        if self.onboarding_flow_drives_welcome() {
-            return true;
-        }
-        // Once the guided phases are done, onboarding lands on the regular
-        // new-session screen. The only remaining welcome body is the
-        // unauthenticated "log in" hint. The preview mimics an empty session,
-        // so it ignores the real transcript here.
-        if (!self.display_messages.is_empty() || self.is_processing)
-            && !self.onboarding_preview_mode
-        {
-            return false;
-        }
-        !self.suggestion_prompts().is_empty()
-    }
-
-    /// What the onboarding welcome screen should render in its body, driven by
-    /// the active guided flow phase. Defaults to the starter suggestion cards.
-    pub fn onboarding_welcome_kind(&self) -> crate::tui::OnboardingWelcomeKind {
-        use crate::tui::OnboardingWelcomeKind;
-        use crate::tui::app::onboarding_flow::{OnboardingPhase, SummaryPill};
-        match self.onboarding_phase() {
-            Some(OnboardingPhase::Login { import }) => {
-                let prompt = import.as_ref().map(|review| {
-                    let rows = review
-                        .candidates
-                        .iter()
-                        .enumerate()
-                        .map(|(i, candidate)| crate::tui::LoginImportRow {
-                            provider_summary: candidate.provider_summary().to_string(),
-                            source_name: candidate.source_name().to_string(),
-                            checked: review.checked.get(i).copied().unwrap_or(false),
-                        })
-                        .collect();
-                    crate::tui::LoginImportPrompt {
-                        rows,
-                        cursor: review.cursor,
-                        continue_focused: review.continue_focused,
-                        choosing: review.choosing,
-                        summary_pill: match review.summary_pill {
-                            SummaryPill::Continue => crate::tui::ImportSummaryPill::Continue,
-                            SummaryPill::ImportLess => crate::tui::ImportSummaryPill::ImportLess,
-                            SummaryPill::Telemetry => crate::tui::ImportSummaryPill::Telemetry,
-                        },
-                        telemetry: review.telemetry.map(|t| crate::tui::TelemetryPage {
-                            cursor: t.cursor,
-                            checked: t.checked,
-                        }),
-                        telemetry_env_forced_off: crate::telemetry::opt_out_forced_by_env(),
-                        checked_count: review.checked_count(),
-                        seconds_left: review.seconds_remaining(),
-                    }
-                });
-                OnboardingWelcomeKind::Login {
-                    import: prompt,
-                    importing: self.onboarding_import_in_progress.is_some(),
-                    error: self.onboarding_import_error.clone(),
-                    // Only offer the agent-repair option on the failure screen,
-                    // and only when we can name an agent the user recently used.
-                    repair_agent_label: self.onboarding_import_error.as_ref().and_then(|_| {
-                        crate::tui::app::onboarding_repair::detect_preferred_repair_agent()
-                            .map(|a| a.label().to_string())
-                    }),
-                }
-            }
-            Some(OnboardingPhase::LoginOpenAi { yes_highlighted }) => {
-                OnboardingWelcomeKind::LoginOpenAi {
-                    yes_highlighted: *yes_highlighted,
-                }
-            }
-            Some(OnboardingPhase::ModelSelect) => OnboardingWelcomeKind::Suggestions,
-            Some(OnboardingPhase::ContinuePrompt {
-                cli,
-                yes_highlighted,
-                shown_at,
-            }) => {
-                let total = crate::tui::app::onboarding_flow::DECISION_TIMEOUT.as_secs();
-                let seconds_left = total.saturating_sub(shown_at.elapsed().as_secs());
-                OnboardingWelcomeKind::ContinuePrompt {
-                    cli_label: cli.label().to_string(),
-                    yes_highlighted: *yes_highlighted,
-                    seconds_left,
-                }
-            }
-            _ => OnboardingWelcomeKind::Suggestions,
-        }
-    }
-
-    /// Whether the guided onboarding flow is in a phase that should take over
-    /// the welcome screen body (login, OpenAI-login prompt, or continue prompt).
-    /// The transcript-pick phase uses the session-picker overlay instead, and
-    /// the suggestions phase is the default welcome body.
-    fn onboarding_flow_drives_welcome(&self) -> bool {
-        use crate::tui::app::onboarding_flow::OnboardingPhase;
-        matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::Login { .. })
-                | Some(OnboardingPhase::LoginOpenAi { .. })
-                | Some(OnboardingPhase::ContinuePrompt { .. })
-        )
     }
 
     /// Get suggestion prompts for new users on the initial empty screen.

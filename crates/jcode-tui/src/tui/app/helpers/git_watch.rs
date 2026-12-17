@@ -46,11 +46,13 @@ pub(super) fn ensure_started(repo_root: &Path, on_change: fn()) {
 
 /// Whether an event on `name` inside the git dir can change the widget.
 /// Lock files and temp objects churn during every git command.
+#[cfg(target_os = "linux")]
 pub(super) fn git_dir_event_relevant(name: &str) -> bool {
     !(name.ends_with(".lock") || name.starts_with("tmp_") || name == "ORIG_HEAD.lock")
 }
 
 /// Directories never worth watching even if not gitignored.
+#[cfg(target_os = "linux")]
 pub(super) fn skip_dir(name: &str) -> bool {
     name == ".git"
 }
@@ -59,8 +61,6 @@ pub(super) fn skip_dir(name: &str) -> bool {
 mod imp {
     use super::{HEALTHY, git_dir_event_relevant, skip_dir};
     use std::collections::{BTreeSet, HashMap};
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -78,24 +78,20 @@ mod imp {
     const GIT_MASK: u32 = WORKTREE_MASK;
 
     struct Watcher {
-        fd: i32,
+        inotify: jcode_sys::Inotify,
         dirs: HashMap<i32, (PathBuf, bool)>, // wd -> (path, is_git_metadata)
         root: PathBuf,
     }
 
     impl Watcher {
         fn add(&mut self, path: &Path, git_meta: bool) -> bool {
-            let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
-                return true;
-            };
             let mask = if git_meta { GIT_MASK } else { WORKTREE_MASK };
-            // SAFETY: valid fd and NUL-terminated path.
-            let wd = unsafe { libc::inotify_add_watch(self.fd, c.as_ptr(), mask) };
-            if wd < 0 {
-                let err = std::io::Error::last_os_error();
-                // ENOSPC: out of watches. Anything else (ENOENT race) is benign.
-                return err.raw_os_error() != Some(libc::ENOSPC);
-            }
+            let wd = match self.inotify.add_watch(path, mask) {
+                Ok(wd) => wd,
+                // ENOSPC: out of watches. Anything else (ENOENT race, NUL in
+                // path) is benign.
+                Err(err) => return err.raw_os_error() != Some(libc::ENOSPC),
+            };
             self.dirs.insert(wd, (path.to_path_buf(), git_meta));
             true
         }
@@ -105,15 +101,8 @@ mod imp {
         }
     }
 
-    impl Drop for Watcher {
-        fn drop(&mut self) {
-            // SAFETY: closing our own fd.
-            unsafe { libc::close(self.fd) };
-        }
-    }
-
     fn git(root: &Path, args: &[&str]) -> Option<String> {
-        let out = match std::process::Command::new("git")
+        let out = match jcode_env::command("git")
             .current_dir(root)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .args(args)
@@ -179,7 +168,7 @@ mod imp {
         let Ok(rel) = path.strip_prefix(root) else {
             return true;
         };
-        std::process::Command::new("git")
+        jcode_env::command("git")
             .current_dir(root)
             .env("GIT_OPTIONAL_LOCKS", "0")
             .args(["check-ignore", "-q", "--"])
@@ -197,13 +186,11 @@ mod imp {
             // Worktrees/submodules use a .git file; keep polling there.
             return;
         }
-        // SAFETY: plain syscall.
-        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
-        if fd < 0 {
+        let Ok(inotify) = jcode_sys::Inotify::new() else {
             return;
-        }
+        };
         let mut w = Watcher {
-            fd,
+            inotify,
             dirs: HashMap::new(),
             root: root.to_path_buf(),
         };
@@ -229,43 +216,23 @@ mod imp {
             } else {
                 -1
             };
-            let mut pfd = libc::pollfd {
-                fd: w.fd,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one valid pollfd.
-            let ready = unsafe { libc::poll(&mut pfd, 1, timeout) };
-            if ready < 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+            match jcode_sys::poll_readable(&w.inotify, timeout) {
+                Ok(true) => {}
+                Ok(false) => {
+                    pending = false;
+                    on_change();
                     continue;
                 }
-                break;
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
             }
-            if ready == 0 {
-                pending = false;
-                on_change();
-                continue;
-            }
-            // SAFETY: reading into our buffer.
-            let n = unsafe { libc::read(w.fd, buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
-                break;
-            }
-            let mut off = 0usize;
-            let header = std::mem::size_of::<libc::inotify_event>();
+            let events = match w.inotify.read_events(&mut buf) {
+                Ok(events) if !events.is_empty() => events,
+                _ => break,
+            };
             let mut new_dirs = Vec::new();
-            while off + header <= n as usize {
-                // SAFETY: kernel guarantees a full event at this offset.
-                let ev: libc::inotify_event =
-                    unsafe { std::ptr::read_unaligned(buf.as_ptr().add(off).cast()) };
-                let name_bytes = &buf[off + header..off + header + ev.len as usize];
-                let name_end = name_bytes
-                    .iter()
-                    .position(|b| *b == 0)
-                    .unwrap_or(name_bytes.len());
-                let name = String::from_utf8_lossy(&name_bytes[..name_end]).into_owned();
-                off += header + ev.len as usize;
+            for ev in events {
+                let name = String::from_utf8_lossy(&ev.name).into_owned();
 
                 if ev.mask & libc::IN_Q_OVERFLOW != 0 {
                     // Lost events: refresh now and stay healthy; a probe
@@ -355,7 +322,7 @@ mod imp {
             let root = dir.path().to_path_buf();
             let git = |args: &[&str]| {
                 assert!(
-                    Command::new("git")
+                    jcode_env::command("git")
                         .current_dir(&root)
                         .args(args)
                         .output()

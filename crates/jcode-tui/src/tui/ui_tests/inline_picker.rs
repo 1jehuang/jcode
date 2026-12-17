@@ -161,6 +161,21 @@ fn model_suggestions_keep_selection_visible_on_short_terminals() {
 }
 
 #[test]
+fn loading_model_picker_renders_a_message_not_a_selection() {
+    let mut state = model_picker_state();
+    let picker = state.inline_interactive_state.as_mut().unwrap();
+    picker.entries.clear();
+    picker.filtered.clear();
+    picker.filter = "gpt".to_string();
+    let text = render_model_suggestions(&state, 100, 20, 12).join("\n");
+    assert!(text.contains("Loading models…"), "{text}");
+    assert!(
+        !text.contains('▸') && !text.contains("Enter select"),
+        "{text}"
+    );
+}
+
+#[test]
 fn model_suggestions_show_empty_filter_and_route_notices() {
     let mut state = model_picker_state();
     let route = &mut state.inline_interactive_state.as_mut().unwrap().entries[0].options[0];

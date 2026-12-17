@@ -1,25 +1,6 @@
 use super::*;
 
 impl SelfDevTool {
-    pub(super) fn optimized_test_shell_command(command: &str) -> String {
-        format!(
-            r#"cargo() {{
-  case "${{1:-}}" in
-    test|check|build|clippy|bench)
-      if [[ "${{JCODE_IN_DEV_CARGO:-0}}" == "1" || -z "${{JCODE_DEV_CARGO_SCRIPT:-}}" ]]; then
-        command cargo "$@"
-      else
-        JCODE_IN_DEV_CARGO=1 "${{JCODE_DEV_CARGO_SCRIPT}}" "$@"
-      fi
-      ;;
-    *) command cargo "$@" ;;
-  esac
-}}
-export -f cargo
-{command}"#
-        )
-    }
-
     async fn append_output_line(file: &mut tokio::fs::File, line: impl AsRef<str>) {
         let _ = file.write_all(line.as_ref().as_bytes()).await;
         let _ = file.write_all(b"\n").await;
@@ -90,7 +71,7 @@ export -f cargo
         command: SelfDevBuildCommand,
         output_path: PathBuf,
     ) -> Result<TaskResult> {
-        let mut cmd = tokio::process::Command::new(&command.program);
+        let mut cmd = jcode_env::tokio_command(&command.program);
         cmd.args(&command.args)
             .current_dir(&repo_dir)
             .env(
@@ -183,71 +164,15 @@ export -f cargo
         Ok(TaskResult::completed(Some(0)))
     }
 
-    async fn run_test_request(
-        request_id: String,
-        repo_dir: PathBuf,
-        command: SelfDevBuildCommand,
-        reason: String,
-        output_path: PathBuf,
-    ) -> Result<TaskResult> {
-        let mut request = BuildRequest::load(&request_id)?
-            .ok_or_else(|| anyhow::anyhow!("Missing queued test request {}", request_id))?;
-        let mut queue_file = tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&output_path)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to open output file: {}", e))?;
-
-        let worktree_scope = request.worktree_scope.clone();
-        let _lock = Self::wait_for_turn(&request_id, &worktree_scope, &mut queue_file).await?;
-        request.state = BuildRequestState::Building;
-        request.started_at = Some(Utc::now().to_rfc3339());
-        request.last_progress = Some("testing".to_string());
-        request.save()?;
-        Self::append_output_line(&mut queue_file, format!("Test starting now: {}", reason)).await;
-        drop(queue_file);
-
-        let result = if Self::is_test_session() {
-            let mut file = tokio::fs::File::create(&output_path)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to create output file: {}", e))?;
-            Self::append_output_line(
-                &mut file,
-                format!("[test mode] Simulated selfdev test: {}", command.display),
-            )
-            .await;
-            Self::append_output_line(&mut file, "--- Command finished with exit code: 0 ---").await;
-            TaskResult::completed(Some(0))
-        } else {
-            Self::stream_build_command(repo_dir, command, output_path.clone()).await?
-        };
-
-        let mut request = BuildRequest::load(&request_id)?
-            .ok_or_else(|| anyhow::anyhow!("Missing queued test request {}", request_id))?;
-        request.completed_at = Some(Utc::now().to_rfc3339());
-        request.state = match result
-            .status
-            .as_ref()
-            .unwrap_or(&BackgroundTaskStatus::Failed)
-        {
-            BackgroundTaskStatus::Completed => BuildRequestState::Completed,
-            BackgroundTaskStatus::Superseded => BuildRequestState::Superseded,
-            BackgroundTaskStatus::Failed => BuildRequestState::Failed,
-            BackgroundTaskStatus::Running => BuildRequestState::Building,
-        };
-        request.error = result.error.clone();
-        request.last_progress = match request.state {
-            BuildRequestState::Completed => Some("test completed".to_string()),
-            BuildRequestState::Superseded => Some("test superseded".to_string()),
-            BuildRequestState::Failed => Some("test failed".to_string()),
-            BuildRequestState::Building => Some("testing".to_string()),
-            BuildRequestState::Queued => Some("queued".to_string()),
-            BuildRequestState::Attached => Some("attached".to_string()),
-            BuildRequestState::Cancelled => Some("cancelled".to_string()),
-        };
-        request.save()?;
-        Ok(result)
+    fn read_output_tail(path: Option<&str>, max_lines: usize) -> Option<String> {
+        let path = path?;
+        let text = std::fs::read_to_string(path).ok()?;
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        if lines.is_empty() {
+            return None;
+        }
+        let start = lines.len().saturating_sub(max_lines);
+        Some(lines[start..].join("\n"))
     }
 
     async fn follow_existing_build(
@@ -373,6 +298,7 @@ export -f cargo
         let result = if Self::is_test_session() {
             Self::run_test_build(output_path.clone(), &reason).await?
         } else {
+            let prerelease = build::linux_prerelease_candidate(&repo_dir, &actual_source);
             let result =
                 Self::stream_build_command(repo_dir.clone(), command.clone(), output_path.clone())
                     .await?;
@@ -396,6 +322,20 @@ export -f cargo
                         request.validated = true;
                         request.last_progress = Some("published and smoke-tested".to_string());
                         request.save()?;
+                        if prerelease && result.status == Some(BackgroundTaskStatus::Completed) {
+                            build::dispatch_linux_prerelease(
+                                &repo_dir,
+                                &source_after_build,
+                                request.public_build_notes().as_deref(),
+                            );
+                            if let Ok(mut file) = tokio::fs::OpenOptions::new()
+                                .append(true)
+                                .open(&output_path)
+                                .await
+                            {
+                                Self::append_output_line(&mut file, format!("Checking pushed master {} for a Linux + macOS snapshot (local edits excluded). See selfdev status for publication progress.", source_after_build.full_hash)).await;
+                            }
+                        }
                         result
                     }
                     Err(err) => {
@@ -450,6 +390,7 @@ export -f cargo
     pub(super) async fn do_build(
         &self,
         reason: Option<String>,
+        release_notes: Option<String>,
         target: Option<String>,
         notify: Option<bool>,
         wake: Option<bool>,
@@ -458,11 +399,10 @@ export -f cargo
         let reason = reason
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "`selfdev build` requires a non-empty `reason` so other queued agents can see why the build is needed."
-                )
-            })?;
+            .unwrap_or_else(|| "selfdev build".to_string());
+        let release_notes = release_notes
+            .map(|notes| notes.trim().to_owned())
+            .filter(|notes| !notes.is_empty());
         let repo_dir =
             SelfDevTool::resolve_repo_dir(ctx.working_dir.as_deref()).ok_or_else(|| {
                 anyhow::anyhow!("Could not find the jcode repository directory for selfdev build")
@@ -491,6 +431,7 @@ export -f cargo
                 repo_dir: repo_dir.display().to_string(),
                 repo_scope: requested_source.repo_scope.clone(),
                 worktree_scope: requested_source.worktree_scope.clone(),
+                release_notes: release_notes.clone(),
                 command: command.display.clone(),
                 requested_at: Utc::now().to_rfc3339(),
                 started_at: None,
@@ -588,6 +529,7 @@ export -f cargo
             repo_dir: repo_dir.display().to_string(),
             repo_scope: requested_source.repo_scope.clone(),
             worktree_scope: requested_source.worktree_scope.clone(),
+            release_notes,
             command: command.display.clone(),
             requested_at: Utc::now().to_rfc3339(),
             started_at: None,
@@ -702,6 +644,7 @@ export -f cargo
     pub(super) async fn do_build_reload(
         &self,
         reason: Option<String>,
+        release_notes: Option<String>,
         target: Option<String>,
         context: Option<String>,
         ctx: &ToolContext,
@@ -709,8 +652,18 @@ export -f cargo
         // Queue the build. Disable per-task notify/wake delivery: this action
         // waits inline for completion, so a separate completion notification
         // would be redundant noise.
+        let build_reason = reason
+            .or_else(|| context.clone())
+            .or_else(|| Some("selfdev build-reload".to_string()));
         let build_output = self
-            .do_build(reason, target, Some(false), Some(false), ctx)
+            .do_build(
+                build_reason,
+                release_notes,
+                target,
+                Some(false),
+                Some(false),
+                ctx,
+            )
             .await?;
 
         let metadata = build_output.metadata.clone().unwrap_or_else(|| json!({}));
@@ -764,7 +717,15 @@ export -f cargo
         // to the background task status otherwise.
         let build_request = request_id
             .as_deref()
-            .and_then(|id| BuildRequest::load(id).ok().flatten());
+            .and_then(|id| match BuildRequest::load(id) {
+                Ok(request) => request,
+                Err(error) => {
+                    crate::logging::warn(&format!(
+                        "Could not load selfdev build request {id}: {error}"
+                    ));
+                    None
+                }
+            });
         let task_status = wait_result
             .as_ref()
             .map(|result| result.task.status.clone());
@@ -797,10 +758,20 @@ export -f cargo
                     BuildRequestState::Completed => "completed",
                 })
                 .unwrap_or("unknown");
-            return Ok(ToolOutput::new(format!(
-                "Build did not complete successfully (state: {state_label}), so the automatic reload was skipped.\n\nReason: {detail}\n\nInspect the build with `selfdev status` or the build output, fix the issue, and retry."
-            ))
-            .with_metadata(json!({
+            let output_tail = Self::read_output_tail(
+                build_request
+                    .as_ref()
+                    .and_then(|request| request.output_file.as_deref())
+                    .or_else(|| metadata.get("output_file").and_then(|value| value.as_str())),
+                25,
+            );
+            let mut message = format!(
+                "Build did not complete successfully (state: {state_label}), so the automatic reload was skipped.\n\nReason: {detail}"
+            );
+            if let Some(tail) = output_tail {
+                message.push_str(&format!("\n\nLast build output:\n```text\n{tail}\n```"));
+            }
+            return Ok(ToolOutput::new(message).with_metadata(json!({
                 "phase": "build",
                 "build_finished": true,
                 "build_succeeded": false,
@@ -845,146 +816,6 @@ export -f cargo
         }
 
         Ok(ToolOutput::new(combined).with_metadata(reload_metadata))
-    }
-
-    pub(super) async fn do_test(
-        &self,
-        command: Option<String>,
-        reason: Option<String>,
-        notify: Option<bool>,
-        wake: Option<bool>,
-        ctx: &ToolContext,
-    ) -> Result<ToolOutput> {
-        let command = command
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                anyhow::anyhow!("`selfdev test` requires a non-empty shell `command`.")
-            })?;
-        let reason = reason
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| command.clone());
-        let repo_dir =
-            SelfDevTool::resolve_repo_dir(ctx.working_dir.as_deref()).ok_or_else(|| {
-                anyhow::anyhow!("Could not find the jcode repository directory for selfdev test")
-            })?;
-        let requested_source = SelfDevTool::requested_source_state(&repo_dir)?;
-        let shell_command = SelfDevBuildCommand {
-            program: "bash".to_string(),
-            args: vec![
-                "-lc".to_string(),
-                SelfDevTool::optimized_test_shell_command(&command),
-            ],
-            display: command.clone(),
-        };
-        let dedupe_key = format!(
-            "test:{}:{}:{}",
-            requested_source.worktree_scope, requested_source.fingerprint, shell_command.display
-        );
-        let blocker = SelfDevTool::newest_active_request(&requested_source.worktree_scope)?;
-        let (session_short_name, session_title) = SelfDevTool::load_session_labels(&ctx.session_id);
-        let request_id = SelfDevTool::next_request_id();
-        let wake = wake.unwrap_or(true);
-        let notify = notify.unwrap_or(true) || wake;
-
-        let mut request = BuildRequest {
-            request_id: request_id.clone(),
-            background_task_id: None,
-            session_id: ctx.session_id.clone(),
-            session_short_name,
-            session_title,
-            reason: reason.clone(),
-            repo_dir: repo_dir.display().to_string(),
-            repo_scope: requested_source.repo_scope.clone(),
-            worktree_scope: requested_source.worktree_scope.clone(),
-            command: shell_command.display.clone(),
-            requested_at: Utc::now().to_rfc3339(),
-            started_at: None,
-            completed_at: None,
-            state: BuildRequestState::Queued,
-            version: Some(requested_source.version_label.clone()),
-            dedupe_key: Some(dedupe_key),
-            requested_source: Some(requested_source.clone()),
-            built_source: None,
-            published_version: None,
-            last_progress: Some("queued".to_string()),
-            validated: false,
-            error: None,
-            output_file: None,
-            status_file: None,
-            attached_to_request_id: None,
-        };
-        request.save()?;
-        let queue_position =
-            SelfDevTool::current_queue_position(&request_id, &requested_source.worktree_scope)?
-                .unwrap_or(1);
-
-        let request_id_for_task = request_id.clone();
-        let repo_dir_for_task = repo_dir.clone();
-        let command_for_task = shell_command.clone();
-        let reason_for_task = reason.clone();
-        let info = background::global()
-            .spawn_with_notify(
-                "selfdev-test",
-                Some("selfdev test".to_string()),
-                &ctx.session_id,
-                notify,
-                wake,
-                move |output_path| async move {
-                    SelfDevTool::run_test_request(
-                        request_id_for_task,
-                        repo_dir_for_task,
-                        command_for_task,
-                        reason_for_task,
-                        output_path,
-                    )
-                    .await
-                },
-            )
-            .await;
-
-        request.background_task_id = Some(info.task_id.clone());
-        request.output_file = Some(info.output_file.display().to_string());
-        request.status_file = Some(info.status_file.display().to_string());
-        request.save()?;
-        let delivery = if wake {
-            "The requesting agent will be woken when the test completes."
-        } else if notify {
-            "You will be notified when the test completes."
-        } else {
-            "Completion delivery is disabled for this test request."
-        };
-        let mut output = format!(
-            "Self-dev test queued in background.\n\n- Request ID: `{}`\n- Task ID: `{}`\n- Reason: {}\n- Command: `{}`\n- Queue position: {}\n- Output file: `{}`\n- Status file: `{}`\n\n{}",
-            request_id,
-            info.task_id,
-            reason,
-            shell_command.display,
-            queue_position,
-            info.output_file.display(),
-            info.status_file.display(),
-            delivery
-        );
-        if let Some(ref blocker) = blocker {
-            output.push_str(&format!(
-                "\n\nCurrently blocked by: {}\nReason: {}",
-                blocker.display_owner(),
-                blocker.reason
-            ));
-        }
-        output.push_str("\n\n");
-        output.push_str(crate::tool::BACKGROUND_WAIT_GUIDANCE);
-
-        Ok(ToolOutput::new(output).with_metadata(json!({
-            "background": true,
-            "request_id": request_id,
-            "task_id": info.task_id,
-            "output_file": info.output_file.to_string_lossy(),
-            "status_file": info.status_file.to_string_lossy(),
-            "queue_position": queue_position,
-            "command": shell_command.display,
-        })))
     }
 
     pub(super) async fn do_cancel_build(

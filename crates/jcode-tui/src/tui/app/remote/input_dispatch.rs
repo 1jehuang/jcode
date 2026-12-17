@@ -16,21 +16,104 @@ pub(in crate::tui::app) async fn begin_remote_send(
     auto_retry: bool,
     retry_attempts: u8,
 ) -> Result<u64> {
-    app.prepare_cloud_environment(remote).await?;
+    begin_remote_send_with_origin(
+        app,
+        remote,
+        content,
+        images,
+        is_system,
+        system_reminder,
+        auto_retry,
+        retry_attempts,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::tui::app) async fn begin_remote_send_with_origin(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    content: String,
+    images: Vec<(String, String)>,
+    is_system: bool,
+    system_reminder: Option<String>,
+    auto_retry: bool,
+    retry_attempts: u8,
+    jarvis_voice: bool,
+) -> Result<u64> {
+    if let Err(error) = app.prepare_local_tools(remote).await {
+        crate::logging::info(&format!(
+            "RECOVERY_SEND_FAILED session_id={:?} previous_request_id={:?} request_id=unassigned phase=prepare content_bytes={} images={} retry_attempts={}",
+            app.remote_session_id,
+            app.current_message_id,
+            content.len(),
+            images.len(),
+            retry_attempts
+        ));
+        return Err(error);
+    }
+    // Reload delivery is idempotent on the server: an exact repeat of its
+    // hidden reminder is acknowledged with Done without running the agent.
+    // Delivery does not imply successful execution, though. A provider failure
+    // (including a fallback route switch) must resume that accepted turn rather
+    // than replay the original delivery token. Keep the instructions, but mark
+    // this as an execution retry. Do this at the shared send boundary so both
+    // fallback resends and same-route retries behave identically.
+    const EXECUTION_RETRY_PREFIX: &str = "<system-reminder>Retry the interrupted execution of the previous turn. Continue from the current conversation and completed tool results without repeating completed work.</system-reminder>\n\n";
     let recovery = app.cloud_recovery_reminder();
     let system_reminder = match (system_reminder, recovery.as_ref()) {
         (Some(reminder), Some(recovery)) => Some(format!("{reminder}\n\n{recovery}")),
         (None, Some(recovery)) => Some(recovery.clone()),
         (reminder, None) => reminder,
     };
+    // Classify the final wire reminder, including cloud recovery context. A
+    // cloud-only continuation otherwise bypasses the execution-retry marker.
+    let system_reminder = system_reminder.map(|reminder| {
+        if retry_attempts > 0
+            && is_system
+            && content.trim().is_empty()
+            && images.is_empty()
+            && !reminder.starts_with(EXECUTION_RETRY_PREFIX)
+        {
+            format!("{EXECUTION_RETRY_PREFIX}{reminder}")
+        } else {
+            reminder
+        }
+    });
     let msg_id = remote
-        .send_message_with_images_reminder_and_skill(
+        .send_message_with_origin(
             content.clone(),
             images.clone(),
             system_reminder.clone(),
             app.active_skill.clone(),
+            jarvis_voice,
         )
-        .await?;
+        .await;
+    let msg_id = match msg_id {
+        Ok(id) => id,
+        Err(error) => {
+            // Errors can contain wire data, so keep diagnostics metadata-only.
+            crate::logging::info(&format!(
+                "RECOVERY_SEND_FAILED session_id={:?} request_id=unassigned previous_request_id={:?} phase=write content_bytes={} images={} retry_attempts={}",
+                app.remote_session_id,
+                app.current_message_id,
+                content.len(),
+                images.len(),
+                retry_attempts
+            ));
+            return Err(error);
+        }
+    };
+    crate::logging::info(&format!(
+        "RECOVERY_SEND_SUBMITTED session_id={:?} request_id={} content_bytes={} images={} retry_attempts={} is_system={}",
+        app.remote_session_id,
+        msg_id,
+        content.len(),
+        images.len(),
+        retry_attempts,
+        is_system
+    ));
     if !is_system {
         app.publish_user_image_previews(&images);
     }
@@ -44,12 +127,10 @@ pub(in crate::tui::app) async fn begin_remote_send(
     app.status = ProcessingStatus::Sending;
     app.status_detail = None;
     app.processing_started = Some(Instant::now());
-    if !content.is_empty() {
-        if is_system {
-            app.visible_turn_started.get_or_insert_with(Instant::now);
-        } else {
-            app.visible_turn_started = Some(Instant::now());
-        }
+    if !is_system {
+        app.start_visible_turn();
+    } else if !content.is_empty() {
+        app.visible_turn_started.get_or_insert_with(Instant::now);
     }
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
@@ -62,6 +143,7 @@ pub(in crate::tui::app) async fn begin_remote_send(
     app.thinking_prefix_emitted = false;
     app.thinking_buffer.clear();
     app.rate_limit_pending_message = Some(PendingRemoteMessage {
+        jarvis_voice,
         content,
         images,
         is_system,
@@ -80,7 +162,14 @@ pub(in crate::tui::app) fn restore_prepared_remote_input(
     app: &mut App,
     prepared: input::PreparedInput,
 ) {
-    app.input = prepared.raw_input;
+    crate::logging::info(&format!(
+        "RECOVERY_DRAFT_RESTORED session_id={:?} request_id={:?} content_bytes={} images={}",
+        app.remote_session_id,
+        app.current_message_id,
+        prepared.raw_input.len(),
+        prepared.images.len()
+    ));
+    app.input = prepared.recovery_text().to_owned();
     app.cursor_pos = app.input.len();
     app.pending_images = prepared.images;
 }
@@ -122,6 +211,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     prepared: input::PreparedInput,
 ) -> Result<()> {
     if app.remote_model_switch_in_flight || app.auth_catalog_refresh_pending {
+        crate::logging::info(&format!(
+            "RECOVERY_SUBMISSION_DEFERRED session_id={:?} request_id={:?} reason=model_setup content_bytes={} images={} replacing_pending={}",
+            app.remote_session_id,
+            app.current_message_id,
+            prepared.expanded.len(),
+            prepared.images.len(),
+            app.pending_prompt_after_model_switch.is_some()
+        ));
         app.pending_prompt_after_model_switch = Some(prepared);
         app.set_status_notice(if app.auth_catalog_refresh_pending {
             "Prompt queued until model setup completes"
@@ -139,9 +236,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     // `process_remote_followups` dispatch it once history is loaded - the same
     // gating that startup auto-submit already relies on.
     if !remote.has_loaded_history() {
-        crate::logging::info(
-            "Deferring manually submitted prompt until remote history loads (avoids first-prompt clobber)",
-        );
+        crate::logging::info(&format!(
+            "RECOVERY_SUBMISSION_DEFERRED session_id={:?} request_id={:?} reason=history content_bytes={} images={} replacing_pending={}",
+            app.remote_session_id,
+            app.current_message_id,
+            prepared.expanded.len(),
+            prepared.images.len(),
+            app.pending_prompt_before_history.is_some()
+        ));
         app.pending_prompt_before_history = Some(prepared);
         app.set_status_notice("Loading session...");
         return Ok(());
@@ -153,23 +255,55 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     }
 
     app.commit_pending_streaming_assistant_message();
-    // A manually submitted prompt supersedes any armed post-error fallback
-    // offer (and its staged resend): the user chose to continue differently.
+    // This typed turn supersedes any voice reply that is still being prepared.
+    if crate::tui::jarvis::always_on() {
+        app.cancel_jarvis_speech();
+    }
+    // The user chose to continue differently, superseding any post-error fallback.
     app.clear_pending_fallback_offer();
     // Remember the typed prompt so we can restore it to the input box if this turn
     // fails (e.g. "token refresh needed"), instead of dropping it.
-    app.last_submitted_input = Some(prepared.raw_input.clone());
-    app.push_display_message(DisplayMessage {
-        role: "user".to_string(),
-        content: prepared.raw_input,
-        tool_calls: vec![],
-        duration_secs: None,
-        title: None,
-        tool_data: None,
-    });
-    let _ = app
-        .begin_remote_send(remote, prepared.expanded, prepared.images, false)
-        .await;
+    app.last_submitted_input = Some(prepared.recovery_text().to_owned());
+    app.automatic_failover_targets.clear();
+    app.automatic_failover_stopped = false;
+    let echo_index = app.display_messages().len();
+    app.push_display_message(DisplayMessage::user(prepared.raw_input.clone()));
+    // Keyboard dispatch propagates Err to the TUI event loop. A failed write
+    // is recoverable: keep the consumed composer (including attachments) and
+    // report it here rather than exiting the client or claiming delivery.
+    if let Err(error) = app
+        .begin_remote_send(
+            remote,
+            prepared.expanded.clone(),
+            prepared.images.clone(),
+            false,
+        )
+        .await
+    {
+        crate::logging::info(&format!(
+            "RECOVERY_SUBMISSION_RESTORED session_id={:?} request_id={:?} content_bytes={} images={} queued={}",
+            app.remote_session_id,
+            app.current_message_id,
+            prepared.expanded.len(),
+            prepared.images.len(),
+            app.queued_messages.len()
+        ));
+        app.remove_display_message(echo_index);
+        app.restore_failover_payload(super::super::FallbackResendPayload {
+            content: prepared.expanded,
+            images: prepared.images,
+            raw_input: app.last_submitted_input.clone(),
+            is_system: false,
+            system_reminder: None,
+            auto_retry: false,
+            retry_attempts: 0,
+        });
+        app.push_display_message(DisplayMessage::error(format!(
+            "Failed to send message: {error}"
+        )));
+        app.set_status_notice("Message not sent; draft restored");
+        return Ok(());
+    }
     Ok(())
 }
 
@@ -400,6 +534,10 @@ fn queue_transcript_input(app: &mut App) {
 }
 
 fn submit_transcript_input(app: &mut App) {
+    // An armed new-session prompt takes precedence over steering or queueing.
+    if input::route_prompt_to_new_session_local(app) {
+        return;
+    }
     match app.send_action(false) {
         SendAction::Submit => app.submit_input(),
         SendAction::Queue => queue_transcript_input(app),
@@ -415,6 +553,10 @@ async fn submit_remote_transcript_input(
     remote: &mut RemoteConnection,
 ) -> Result<()> {
     input::promote_dropped_images(app);
+    if let Some(reason) = remote.video_send_error(&app.pending_images) {
+        app.push_display_message(DisplayMessage::error(reason));
+        return Ok(());
+    }
     let trimmed = app.input.trim().to_string();
     if trimmed.is_empty() {
         app.set_status_notice("Transcript was empty");
@@ -435,9 +577,16 @@ async fn submit_remote_transcript_input(
         return Ok(());
     }
 
+    if app.route_next_prompt_to_new_session && app.pending_login.is_none() {
+        let prepared = input::take_prepared_input(app);
+        return route_prepared_input_to_new_remote_session(app, remote, prepared).await;
+    }
+
     match app.send_action(false) {
         SendAction::Submit => {
             let prepared = input::take_prepared_input(app);
+            app.automatic_failover_targets.clear();
+            app.automatic_failover_stopped = false;
             app.push_display_message(DisplayMessage {
                 role: "user".to_string(),
                 content: prepared.raw_input,
@@ -483,7 +632,7 @@ pub(super) async fn submit_remote_input_shell(
     app.status = ProcessingStatus::Sending;
     app.status_detail = None;
     app.processing_started = Some(Instant::now());
-    app.visible_turn_started = Some(Instant::now());
+    app.start_visible_turn();
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
     app.reset_streaming_tps();
@@ -536,38 +685,21 @@ pub(in crate::tui::app) fn apply_transcript_event(
 
 /// Composer state set aside while a voice transcript is sent as its own
 /// prompt, so text the user already typed is neither sent nor lost.
-struct StashedDraft {
-    input: String,
-    cursor_pos: usize,
-    pasted_contents: Vec<String>,
-    pending_images: Vec<(String, String)>,
-    undo: Vec<(String, usize)>,
-}
-
-fn stash_draft_for_voice(app: &mut App, transcript: &str) -> StashedDraft {
-    let stash = StashedDraft {
-        input: std::mem::take(&mut app.input),
-        cursor_pos: std::mem::take(&mut app.cursor_pos),
-        pasted_contents: std::mem::take(&mut app.pasted_contents),
-        pending_images: std::mem::take(&mut app.pending_images),
-        undo: std::mem::take(&mut app.input_undo_stack),
-    };
+fn stash_draft_for_voice(app: &mut App, transcript: &str) -> input::ComposerDraft {
+    let mut stash = input::ComposerDraft::default();
+    stash.swap(app);
     app.input = jcode_session_types::wrap_transcription(transcript);
     app.cursor_pos = app.input.len();
     stash
 }
 
-fn restore_draft_after_voice(app: &mut App, stash: StashedDraft) {
+fn restore_draft_after_voice(app: &mut App, mut stash: input::ComposerDraft) {
     // Submission consumes the composer. Anything left means it was kept (for
     // example an oversized prompt), which must not be silently replaced.
     if !app.input.is_empty() {
         return;
     }
-    app.input = stash.input;
-    app.cursor_pos = stash.cursor_pos.min(app.input.len());
-    app.pasted_contents = stash.pasted_contents;
-    app.pending_images = stash.pending_images;
-    app.input_undo_stack = stash.undo;
+    stash.swap(app);
     app.reset_tab_completion();
     app.sync_model_picker_preview_from_input();
 }
@@ -631,13 +763,12 @@ pub(in crate::tui::app) fn stage_turn_for_remote_tick_loop(app: &mut App, input:
     if !app.is_remote {
         return false;
     }
+    let images = app.take_pending_image_payloads();
     if app.is_processing && !app.queue_mode {
-        let images = app.take_pending_image_payloads();
         input::stage_local_interleave(app, input.to_string(), images);
         return true;
     }
-    app.queued_messages.push(input.to_string());
-    app.pending_images.clear();
+    input::stage_queued_payload(app, input.to_string(), images);
     true
 }
 

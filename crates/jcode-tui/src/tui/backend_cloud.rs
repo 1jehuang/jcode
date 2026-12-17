@@ -7,6 +7,7 @@ impl RemoteConnection {
     }
 
     pub(super) fn revoke_cloud_authority(&mut self) {
+        self.stop_screen_context();
         if let Some(live) = self.cloud_authority.take().and_then(|live| live.upgrade()) {
             live.store(false, std::sync::atomic::Ordering::SeqCst);
         }
@@ -22,10 +23,41 @@ impl RemoteConnection {
         &mut self,
         tools: crate::protocol::SessionToolConfig,
     ) -> Result<()> {
+        let jarvis = crate::tui::jarvis::enabled();
+        let tools = if jarvis {
+            crate::tui::jarvis::with_speech(tools)
+        } else {
+            tools
+        };
         let id = self.next_request_id;
         self.next_request_id += 1;
         self.send_request(Request::ConfigureTools { id, tools })
-            .await
+            .await?;
+        self.local_tools_request = Some((id, jarvis));
+        self.jarvis_tools_configured = false;
+        Ok(())
+    }
+
+    pub(super) async fn clear_local_tools(&mut self) -> Result<()> {
+        self.stop_screen_context();
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        self.send_request(Request::ConfigureTools {
+            id,
+            tools: Default::default(),
+        })
+        .await?;
+        self.local_tools_request = None;
+        self.jarvis_tools_configured = false;
+        Ok(())
+    }
+
+    pub(crate) fn finish_local_tools_request(&mut self, id: u64, accepted: bool) -> Option<bool> {
+        let (_, jarvis) = self
+            .local_tools_request
+            .take_if(|(pending, _)| *pending == id)?;
+        self.jarvis_tools_configured = accepted && jarvis;
+        Some(jarvis)
     }
 
     pub(crate) fn cloud_callback_sender(

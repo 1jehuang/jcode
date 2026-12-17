@@ -22,11 +22,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod build_queue;
 mod launch;
+mod logs;
 mod reload;
 mod setup;
 mod status;
 #[cfg(test)]
 mod tests;
+mod ui_diff;
 
 pub use launch::{enter_selfdev_session, schedule_selfdev_prompt_delivery};
 pub use reload::{ReloadRecoveryDirective, persisted_background_tasks_note};
@@ -47,12 +49,11 @@ struct SelfDevInput {
     /// Why this build is needed; shown to other queued/blocked agents.
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    release_notes: Option<String>,
     /// Build target for selfdev build: auto, tui, or all.
     #[serde(default)]
     target: Option<String>,
-    /// Shell command for selfdev test/check action.
-    #[serde(default)]
-    command: Option<String>,
     /// Whether to notify the requesting agent when the queued background build completes.
     #[serde(default)]
     notify: Option<bool>,
@@ -65,6 +66,54 @@ struct SelfDevInput {
     /// Background task id for actions like cancel-build.
     #[serde(default)]
     task_id: Option<String>,
+    /// Terminal cell size for action=screenshot/before-after (default "110x34").
+    #[serde(default)]
+    size: Option<String>,
+    /// Short name/slug for action=screenshot output file.
+    #[serde(default)]
+    label: Option<String>,
+    /// Optional 0-based start:end row crop for action=screenshot.
+    #[serde(default)]
+    crop_rows: Option<String>,
+    /// Path to before cells JSON or PNG for action=before-after.
+    #[serde(default)]
+    before: Option<String>,
+    /// Optional path to after cells JSON or PNG for action=before-after (defaults to live capture).
+    #[serde(default)]
+    after: Option<String>,
+    /// Optional 0-based start:end row crop for before cells in action=before-after.
+    #[serde(default)]
+    before_crop_rows: Option<String>,
+    /// Optional 0-based start:end row crop for after cells in action=before-after.
+    #[serde(default)]
+    after_crop_rows: Option<String>,
+    /// Badge label for before panel in action=before-after.
+    #[serde(default)]
+    before_label: Option<String>,
+    /// Badge label for after panel in action=before-after.
+    #[serde(default)]
+    after_label: Option<String>,
+    /// Title above both panels in action=before-after.
+    #[serde(default)]
+    title: Option<String>,
+    /// Output PNG path for action=screenshot or action=before-after.
+    #[serde(default)]
+    output: Option<String>,
+    /// Draw automatic red/green diff highlight boxes (default true; set false for layout/size changes).
+    #[serde(default)]
+    highlight_diff: Option<bool>,
+    /// Auto-crop around changed pixels in action=before-after.
+    #[serde(default)]
+    auto_crop: Option<bool>,
+    /// Redact emails, home paths, and API tokens in cell captures (default true).
+    #[serde(default)]
+    sanitize: Option<bool>,
+    /// Replace live session transcript with a synthetic demo transcript during capture (default true).
+    #[serde(default)]
+    synthetic: Option<bool>,
+    /// Save before-after PNG to `changelog/discord/selfdev-<slug>.png` so the next Discord prerelease auto-attaches it.
+    #[serde(default)]
+    attach_to_discord: Option<bool>,
 }
 
 /// Context saved before reload, restored after restart
@@ -120,6 +169,8 @@ struct BuildRequest {
     session_short_name: Option<String>,
     session_title: Option<String>,
     reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    release_notes: Option<String>,
     repo_dir: String,
     #[serde(default)]
     repo_scope: String,
@@ -186,7 +237,7 @@ impl BuildRequest {
     }
 
     fn terminal_history_limit() -> usize {
-        std::env::var("JCODE_SELFDEV_REQUEST_HISTORY_LIMIT")
+        jcode_env::var("JCODE_SELFDEV_REQUEST_HISTORY_LIMIT")
             .ok()
             .and_then(|value| value.trim().parse::<usize>().ok())
             .filter(|limit| *limit > 0)
@@ -304,6 +355,21 @@ impl BuildRequest {
                     && request.state == BuildRequestState::Attached
             })
             .collect())
+    }
+
+    fn public_build_notes(&self) -> Option<String> {
+        let mut highlights = Vec::new();
+        for notes in self.release_notes.iter().cloned().chain(
+            Self::attached_watchers(&self.request_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|w| w.release_notes),
+        ) {
+            if !highlights.contains(&notes) {
+                highlights.push(notes);
+            }
+        }
+        (!highlights.is_empty()).then(|| highlights.join("\n"))
     }
 
     fn find_duplicate_pending(worktree_scope: &str, dedupe_key: &str) -> Result<Option<Self>> {
@@ -470,7 +536,11 @@ impl Drop for BuildLockGuard {
         // Windows does not allow deleting an open lock file. Close the handle
         // before unlinking so self-dev builds do not leave a permanent lock.
         self.file.take();
-        let _ = std::fs::remove_file(&self.path);
+        if let Err(error) = std::fs::remove_file(&self.path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::logging::warn(&format!("Could not remove self-dev build lock: {error}"));
+        }
     }
 }
 
@@ -487,7 +557,7 @@ impl SelfDevTool {
     /// reload/find-config); inside self-dev it manages builds and reloads.
     pub fn description_for(is_selfdev: bool) -> &'static str {
         if is_selfdev {
-            "Manage self-dev builds, tests, and reloads while working on jcode itself."
+            "Manage self-dev builds, live reloads, and UI diffs while working on jcode itself."
         } else {
             "Enter self-dev mode to work on jcode itself: setup, reload, find config/paths."
         }
@@ -497,46 +567,97 @@ impl SelfDevTool {
     ///
     /// Outside self-dev mode only the on-ramp actions are exposed
     /// (`enter`, `setup`, `reload`, `find-config`, `status`). Inside a self-dev
-    /// session the full build/test/reload/socket surface is exposed.
+    /// session only active build/reload/UI-diff actions are exposed, with
+    /// maintainer-only release fields gated behind `[selfdev] maintainer = true`.
     pub fn schema_for(is_selfdev: bool) -> Value {
+        Self::schema_for_mode(is_selfdev, crate::config::config().selfdev.maintainer)
+    }
+
+    pub fn schema_for_mode(is_selfdev: bool, is_maintainer: bool) -> Value {
         if is_selfdev {
+            let mut actions = vec![
+                "build-reload",
+                "build",
+                "reload",
+                "cancel-build",
+                "reload-bridge",
+                "status",
+                "screenshot",
+                "before-after",
+            ];
+            if is_maintainer {
+                actions.push("logs");
+            }
+            let mut props = serde_json::Map::new();
+            props.insert("intent".into(), super::intent_schema_property());
+            props.insert(
+                "action".into(),
+                json!({
+                    "type": "string",
+                    "enum": actions,
+                    "description": "Action. `build-reload` builds and live-reloads onto the new binary in one call. `reload-bridge` restarts the harness API bridge (Desktop/SDK socket) as a daemon task; never restart it by hand from bash. `screenshot` captures the live TUI (default 64x34 synthetic) as cells JSON + HiDPI PNG; `before-after` composes a side-by-side diff PNG."
+                }),
+            );
+            props.insert("context".into(), json!({ "type": "string", "description": "Optional context restored after reload." }));
+            props.insert("reason".into(), json!({ "type": "string", "description": "Optional short note shown to concurrent queued agents." }));
+            if is_maintainer {
+                props.insert(
+                    "release_notes".into(),
+                    json!({
+                        "type": "string",
+                        "description": "Optional public highlights for async prerelease publishing on pushed master commits. If omitted, highlights are auto-generated from commit subjects."
+                    }),
+                );
+            }
+            props.insert(
+                "target".into(),
+                json!({
+                    "type": "string",
+                    "enum": ["auto", "tui", "all"],
+                    "description": "Build target for build/build-reload (default auto)."
+                }),
+            );
+            props.insert("request_id".into(), json!({ "type": "string" }));
+            props.insert("task_id".into(), json!({ "type": "string" }));
+            props.insert("size".into(), json!({ "type": "string", "description": "Terminal WxH cells for screenshot/before-after (default 110x34)." }));
+            props.insert(
+                "label".into(),
+                json!({ "type": "string", "description": "Slug for screenshot output filename." }),
+            );
+            props.insert("crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for screenshot." }));
+            props.insert("before".into(), json!({ "type": "string", "description": "Before cells JSON or PNG path for action=before-after." }));
+            props.insert("after".into(), json!({ "type": "string", "description": "After cells JSON or PNG path for action=before-after; omit to capture live TUI now." }));
+            props.insert("before_crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for before panel." }));
+            props.insert("after_crop_rows".into(), json!({ "type": "string", "description": "0-based start:end row crop for after panel." }));
+            props.insert(
+                "before_label".into(),
+                json!({ "type": "string", "description": "Before badge text." }),
+            );
+            props.insert(
+                "after_label".into(),
+                json!({ "type": "string", "description": "After badge text." }),
+            );
+            props.insert(
+                "title".into(),
+                json!({ "type": "string", "description": "Header title for action=before-after." }),
+            );
+            props.insert("output".into(), json!({ "type": "string", "description": "Output PNG path for screenshot/before-after." }));
+            props.insert("highlight_diff".into(), json!({ "type": "boolean", "description": "Draw red/green diff highlight boxes (default true; false for whole-widget size/layout changes)." }));
+            props.insert("auto_crop".into(), json!({ "type": "boolean", "description": "Auto-crop both panels around the diff bounding box." }));
+            props.insert("sanitize".into(), json!({ "type": "boolean", "description": "Redact emails, home paths, and API tokens in cell captures (default true)." }));
+            props.insert("synthetic".into(), json!({ "type": "boolean", "description": "Synthesize a clean demo transcript instead of capturing real session history (default true)." }));
+            if is_maintainer {
+                props.insert(
+                    "attach_to_discord".into(),
+                    json!({
+                        "type": "boolean",
+                        "description": "Save PNG to changelog/discord/selfdev-<slug>.png so the next self-dev Discord update auto-attaches it after commit & push."
+                    }),
+                );
+            }
             json!({
                 "type": "object",
-                "properties": {
-                    "intent": super::intent_schema_property(),
-                    "action": {
-                        "type": "string",
-                        "enum": [
-                            "enter",
-                            "setup",
-                            "build",
-                            "build-reload",
-                            "test",
-                            "cancel-build",
-                            "reload",
-                            "reload-bridge",
-                            "status",
-                            "find-config",
-                            "socket-info",
-                            "socket-help"
-                        ],
-                        "description": "Action. `build-reload` queues a build and, once it finishes successfully, reloads onto the new binary in one step. `reload-bridge` restarts the harness API bridge (Desktop/SDK socket) onto the latest build as a daemon task that survives this connection dropping; never restart the bridge by hand from bash."
-                    },
-                    "prompt": { "type": "string" },
-                    "context": { "type": "string" },
-                    "reason": { "type": "string" },
-                    "target": {
-                        "type": "string",
-                        "enum": ["auto", "tui", "all"],
-                        "description": "Build target for action=build. auto chooses based on changed paths; tui and all build jcode."
-                    },
-                    "command": {
-                        "type": "string",
-                        "description": "Shell command for action=test. Runs under the selfdev worktree compile lock."
-                    },
-                    "request_id": { "type": "string" },
-                    "task_id": { "type": "string" }
-                },
+                "properties": props,
                 "required": ["action"]
             })
         } else {
@@ -597,6 +718,12 @@ impl Tool for SelfDevTool {
             // Available in every session.
             "enter" => self.do_enter(params.prompt, &ctx).await,
             "setup" => self.do_setup(&ctx).await,
+            "logs" if is_selfdev => {
+                logs::output(SelfDevTool::resolve_repo_dir(ctx.working_dir.as_deref())).await
+            }
+            "logs" => Ok(ToolOutput::new(SelfDevTool::selfdev_only_action_message(
+                "logs",
+            ))),
             "status" => self.do_status().await,
             "find-config" => self.do_find_config(&ctx).await,
             "reload" => {
@@ -618,6 +745,7 @@ impl Tool for SelfDevTool {
             "build" => {
                 self.do_build(
                     params.reason,
+                    params.release_notes,
                     params.target,
                     params.notify,
                     params.wake,
@@ -627,23 +755,19 @@ impl Tool for SelfDevTool {
             }
             "build-reload" | "build_reload" => {
                 if is_selfdev {
-                    self.do_build_reload(params.reason, params.target, params.context, &ctx)
-                        .await
+                    self.do_build_reload(
+                        params.reason,
+                        params.release_notes,
+                        params.target,
+                        params.context,
+                        &ctx,
+                    )
+                    .await
                 } else {
                     Ok(ToolOutput::new(SelfDevTool::selfdev_only_action_message(
                         "build-reload",
                     )))
                 }
-            }
-            "test" => {
-                self.do_test(
-                    params.command,
-                    params.reason,
-                    params.notify,
-                    params.wake,
-                    &ctx,
-                )
-                .await
             }
             "cancel-build" => {
                 self.do_cancel_build(params.request_id, params.task_id, &ctx)
@@ -674,29 +798,61 @@ impl Tool for SelfDevTool {
                     }
                 }
             }
-            "socket-info" => {
+            "screenshot" => {
                 if is_selfdev {
-                    self.do_socket_info().await
+                    ui_diff::do_screenshot(
+                        ui_diff::ScreenshotArgs {
+                            size: params.size,
+                            label: params.label,
+                            crop_rows: params.crop_rows,
+                            output: params.output,
+                            sanitize: params.sanitize,
+                            synthetic: params.synthetic,
+                        },
+                        SelfDevTool::resolve_repo_dir(ctx.working_dir.as_deref()),
+                        &ctx,
+                    )
+                    .await
                 } else {
                     Ok(ToolOutput::new(SelfDevTool::selfdev_only_action_message(
-                        "socket-info",
+                        "screenshot",
                     )))
                 }
             }
-            "socket-help" => {
+            "before-after" | "before_after" => {
                 if is_selfdev {
-                    self.do_socket_help().await
+                    ui_diff::do_before_after(
+                        ui_diff::BeforeAfterArgs {
+                            before: params.before,
+                            after: params.after,
+                            size: params.size,
+                            label: params.label,
+                            before_crop_rows: params.before_crop_rows,
+                            after_crop_rows: params.after_crop_rows,
+                            before_label: params.before_label,
+                            after_label: params.after_label,
+                            title: params.title,
+                            output: params.output,
+                            highlight_diff: params.highlight_diff,
+                            auto_crop: params.auto_crop,
+                            sanitize: params.sanitize,
+                            synthetic: params.synthetic,
+                            attach_to_discord: params.attach_to_discord,
+                        },
+                        SelfDevTool::resolve_repo_dir(ctx.working_dir.as_deref()),
+                        &ctx,
+                    )
+                    .await
                 } else {
                     Ok(ToolOutput::new(SelfDevTool::selfdev_only_action_message(
-                        "socket-help",
+                        "before-after",
                     )))
                 }
             }
             _ => Ok(ToolOutput::new(format!(
-                "Unknown action: {}. In a self-dev session use 'enter', 'setup', 'build', \
-                 'build-reload', 'test', 'cancel-build', 'reload', 'reload-bridge', 'status', 'find-config', \
-                 'socket-info', or 'socket-help'. Outside self-dev mode use 'enter', 'setup', \
-                 'reload', 'status', or 'find-config'.",
+                "Unknown action: {}. In a self-dev session use 'build-reload', 'build', 'reload', \
+                 'cancel-build', 'reload-bridge', 'status', 'screenshot', 'before-after', or 'logs'. \
+                 Outside self-dev mode use 'enter', 'setup', 'reload', 'status', or 'find-config'.",
                 action
             ))),
         };
@@ -707,7 +863,7 @@ impl Tool for SelfDevTool {
 
 impl SelfDevTool {
     fn is_test_session() -> bool {
-        std::env::var("JCODE_TEST_SESSION")
+        jcode_env::var("JCODE_TEST_SESSION")
             .map(|value| {
                 let trimmed = value.trim();
                 !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
@@ -716,7 +872,7 @@ impl SelfDevTool {
     }
 
     fn reload_timeout_secs() -> u64 {
-        std::env::var("JCODE_SELFDEV_RELOAD_TIMEOUT_SECS")
+        jcode_env::var("JCODE_SELFDEV_RELOAD_TIMEOUT_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|secs| *secs > 0)
@@ -727,7 +883,7 @@ impl SelfDevTool {
     /// builds ahead of it in the queue) to finish before giving up and telling
     /// the agent to reload manually.
     fn build_reload_wait_secs() -> u64 {
-        std::env::var("JCODE_SELFDEV_BUILD_WAIT_SECS")
+        jcode_env::var("JCODE_SELFDEV_BUILD_WAIT_SECS")
             .ok()
             .and_then(|raw| raw.trim().parse::<u64>().ok())
             .filter(|secs| *secs > 0)
@@ -783,7 +939,6 @@ impl SelfDevTool {
     #[cfg(unix)]
     fn try_acquire_build_lock(worktree_scope: &str) -> Result<Option<BuildLockGuard>> {
         use std::fs::OpenOptions;
-        use std::os::fd::AsRawFd;
 
         let path = Self::build_lock_path(worktree_scope)?;
         let file = OpenOptions::new()
@@ -791,8 +946,7 @@ impl SelfDevTool {
             .write(true)
             .truncate(false)
             .open(&path)?;
-        let ret = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if ret == 0 {
+        if jcode_sys::flock(&file, libc::LOCK_EX | libc::LOCK_NB).is_ok() {
             Ok(Some(BuildLockGuard {
                 file: Some(file),
                 path,

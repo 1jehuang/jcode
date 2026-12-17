@@ -37,6 +37,9 @@ use crate::auth::router_transfer;
 use crate::auth::transfer::{self, CloudCredentialTransfer, TransferProvider};
 use crate::{session, storage};
 
+mod todo_state;
+use todo_state::{install_todo_state, stage_todo_state, todo_file};
+
 mod transport;
 pub(crate) use transport::Target;
 use transport::retry_ssh;
@@ -474,7 +477,7 @@ pub(crate) fn run_move(
             });
             if let Some(account) = &auth_account {
                 // Pin an implicit OAuth route to the exact account being transferred.
-                sess.route_api_method = Some(account.route());
+                sess.pin_route(account.route());
             }
             let auth_accounts = cloud_accounts()?;
             let epoch = storage::read_session_lease(&session_id)
@@ -505,7 +508,7 @@ pub(crate) fn run_move(
                 repo: repo.clone(),
                 env: ENV_ALLOWLIST
                     .iter()
-                    .filter_map(|key| std::env::var(key).ok().map(|v| (key.to_string(), v)))
+                    .filter_map(|key| jcode_env::var(key).ok().map(|v| (key.to_string(), v)))
                     .collect(),
                 toolchain_hints: toolchain_hints(repo.as_ref().map(|r| Path::new(&r.root))),
                 not_transferred,
@@ -525,7 +528,7 @@ pub(crate) fn run_move(
                 stage.join("manifest.json"),
                 serde_json::to_vec_pretty(&manifest)?,
             )?;
-            copy_if_exists(&todo_file(&session_id)?, &stage.join("todos.json"))?;
+            stage_todo_state(&session_id, stage)?;
             // Last known account limits, so the cloud UI shows them instantly
             // instead of waiting on fresh usage probes.
             std::fs::write(
@@ -591,6 +594,7 @@ pub(crate) fn run_move(
                 "manifest.json",
                 "session.json",
                 "todos.json",
+                "todo-state",
                 "project_memory.json",
                 "limits.json",
                 "repo.bundle",
@@ -1342,7 +1346,7 @@ fn export_return_archive(
             stage.join("manifest.json"),
             serde_json::to_vec_pretty(&manifest)?,
         )?;
-        copy_if_exists(&todo_file(session_id)?, &stage.join("todos.json"))?;
+        stage_todo_state(session_id, stage)?;
         if require_completion {
             std::fs::write(stage.join("return-completion-v1"), b"1")?;
         }
@@ -1354,6 +1358,7 @@ fn export_return_archive(
                 "manifest.json",
                 "session.json",
                 "todos.json",
+                "todo-state",
                 "repo.bundle",
                 "return-completion-v1",
             ],
@@ -1451,7 +1456,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &std::ffi::OsStr)]) -> Result<String> {
-    let mut command = Command::new("git");
+    let mut command = jcode_env::command("git");
     command.arg("-C").arg(dir).args(args);
     for (key, value) in env {
         command.env(key, value);
@@ -1511,7 +1516,7 @@ fn common_remote_commit(target: &Target, host: &str, repo: &RepoManifest) -> Opt
         if candidates.is_empty() {
             return Ok(None);
         }
-        let mut child = Command::new("git")
+        let mut child = jcode_env::command("git")
             .arg("-C")
             .arg(&repo.root)
             .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
@@ -1662,7 +1667,7 @@ fn prepare_repo_snapshot(
         }
     }
     if !ignored.is_empty() {
-        let mut command = Command::new("tar");
+        let mut command = jcode_env::command("tar");
         command
             .arg("-cf")
             .arg(stage.join("ignored.tar"))
@@ -1899,7 +1904,7 @@ fn restore_repo_contents(
         git(&root, &["config", "user.email", email])?;
     }
     if ignored_tar.is_file() {
-        let mut command = Command::new("tar");
+        let mut command = jcode_env::command("tar");
         command.arg("-xf").arg(ignored_tar).arg("-C").arg(&root);
         run_ok(command, "restore ignored files")?;
     }
@@ -1924,7 +1929,7 @@ fn merge_back(
     if let Some(branch) = &remote.branch {
         specs.push(format!("+refs/heads/{branch}:{cloud_head_ref}"));
     }
-    let mut fetch = Command::new("git");
+    let mut fetch = jcode_env::command("git");
     fetch
         .arg("-C")
         .arg(root)
@@ -1998,7 +2003,7 @@ fn merge_back(
         ),
         Err(_) => {
             // merge-tree exits 1 on conflicts but still prints the tree.
-            let output = Command::new("git")
+            let output = jcode_env::command("git")
                 .arg("-C")
                 .arg(root)
                 .args([
@@ -2115,7 +2120,7 @@ pub(crate) fn run_cli(command: super::args::CloudCommand) -> Result<()> {
         remote_binary: t.remote_binary,
         transport: t
             .transport
-            .or_else(|| std::env::var("JCODE_CLOUD_TRANSPORT").ok())
+            .or_else(|| jcode_env::var("JCODE_CLOUD_TRANSPORT").ok())
             .filter(|s| !s.trim().is_empty()),
     };
     match command {
@@ -2276,7 +2281,7 @@ pub(crate) fn run_cli(command: super::args::CloudCommand) -> Result<()> {
             }
             if attach {
                 let exe = std::env::current_exe()?;
-                let mut command = Command::new(exe);
+                let mut command = jcode_env::command(exe);
                 command.arg("--resume").arg(&report.session_id);
                 let error = crate::platform::replace_process(&mut command);
                 bail!("failed to resume locally: {error}");
@@ -2375,7 +2380,7 @@ fn exec_attach(
     target: &Target,
 ) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let mut command = Command::new(exe);
+    let mut command = jcode_env::command(exe);
     command.arg("--ssh").arg(host);
     command.arg("--ssh-binary").arg(target.remote_binary());
     if let Some(root) = repo_root {
@@ -2401,7 +2406,7 @@ fn resolve_session_id(session_ref: Option<&str>) -> Result<String> {
         }
         return session::find_session_by_name_or_id(reference);
     }
-    if let Ok(id) = std::env::var("JCODE_SESSION_ID")
+    if let Ok(id) = jcode_env::var("JCODE_SESSION_ID")
         && !id.trim().is_empty()
     {
         return Ok(id);
@@ -2421,14 +2426,7 @@ fn install_session(sess: &session::Session, stage: &Path) -> Result<()> {
     let journal = session::session_journal_path_from_snapshot(&path);
     let _ = std::fs::remove_file(&journal);
     storage::write_json(&path, sess)?;
-    let todos = stage.join("todos.json");
-    if todos.is_file() {
-        let dest = todo_file(&sess.id)?;
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&todos, dest)?;
-    }
+    install_todo_state(&sess.id, stage)?;
     if let Ok(limits) = std::fs::read(stage.join("limits.json")) {
         crate::usage::import_limits_snapshot(&limits);
     }
@@ -2447,149 +2445,9 @@ fn install_session(sess: &session::Session, stage: &Path) -> Result<()> {
     Ok(())
 }
 
-fn append_system_notice(sess: &mut session::Session, text: &str) {
-    append_arrival(sess, &[], "", text);
-}
-
-/// Tool calls in the final assistant message that have no result yet. When
-/// the agent itself runs `/cloud` mid-turn, its own bash call is one of these.
-fn dangling_tool_use_ids(sess: &session::Session) -> Vec<String> {
-    use crate::message::{ContentBlock, Role};
-    let Some(last_assistant) = sess
-        .messages
-        .iter()
-        .rposition(|m| m.role == Role::Assistant)
-    else {
-        return Vec::new();
-    };
-    let answered: std::collections::HashSet<&str> = sess.messages[last_assistant + 1..]
-        .iter()
-        .flat_map(|m| m.content.iter())
-        .filter_map(|b| match b {
-            ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.as_str()),
-            _ => None,
-        })
-        .collect();
-    sess.messages[last_assistant]
-        .content
-        .iter()
-        .filter_map(|b| match b {
-            ContentBlock::ToolUse { id, .. } if !answered.contains(id.as_str()) => Some(id.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn append_arrival(sess: &mut session::Session, dangling: &[String], host: &str, text: &str) {
-    let mut blocks: Vec<crate::message::ContentBlock> = dangling
-        .iter()
-        .map(|id| crate::message::ContentBlock::ToolResult {
-            tool_use_id: id.clone(),
-            content: format!(
-                "jcode cloud move completed. This session now runs on cloud host `{host}`. This tool call was interrupted by the move; rerun it here if its result still matters."
-            ),
-            is_error: None,
-        })
-        .collect();
-    blocks.push(crate::message::ContentBlock::Text {
-        text: format!("<system-reminder>\n{text}\n</system-reminder>"),
-        cache_control: None,
-    });
-    // Tool results must stay provider-visible and paired with their calls.
-    let role = dangling
-        .is_empty()
-        .then_some(session::StoredDisplayRole::System);
-    sess.add_message_with_display_role(crate::message::Role::User, blocks, role);
-}
-
-fn arrival_context(manifest: &MoveManifest) -> Vec<String> {
-    let mut lines = vec![format!(
-        "This session was moved from `{}` to cloud host `{}` at {} (migration epoch {}). You are now running on the cloud host. The conversation, todos and project memory came along.",
-        manifest.source_host, manifest.target_host, manifest.created_at, manifest.epoch
-    )];
-    if let Some(repo) = &manifest.repo {
-        lines.push(format!(
-            "The repository is restored at the same path `{}` on branch `{}` at {}{}. Paths in earlier messages are still valid.",
-            repo.root,
-            repo.branch.as_deref().unwrap_or("(detached)"),
-            &repo.head[..repo.head.len().min(12)],
-            if repo.dirty {
-                ", with the same uncommitted and untracked changes"
-            } else {
-                ""
-            }
-        ));
-        if !repo.ignored_files.is_empty() {
-            lines.push(format!(
-                "Ignored files copied: {}.",
-                repo.ignored_files.join(", ")
-            ));
-        }
-        lines.push("Build caches (target/, node_modules/, etc.) did not come along. The first build here will be cold. Install dependencies if a command fails for that reason.".to_string());
-    }
-    if !manifest.toolchain_hints.is_empty() {
-        lines.push(format!(
-            "Toolchain hints from the repo: {}. Check these tools exist on this host before relying on them.",
-            manifest.toolchain_hints.join(", ")
-        ));
-    }
-    if !manifest.not_transferred.is_empty() {
-        lines.push(format!(
-            "These were running locally and did NOT move: {}. Restart them here if you still need them.",
-            manifest.not_transferred.join("; ")
-        ));
-    }
-    if !manifest.mcp_servers.is_empty() {
-        lines.push(format!(
-            "Local MCP servers ({}) are not connected here unless this host configures them too.",
-            manifest.mcp_servers.join(", ")
-        ));
-    }
-    lines
-}
-
-fn arrival_notice(manifest: &MoveManifest) -> String {
-    let mut lines = arrival_context(manifest);
-    lines.push("There is no local display, desktop, browser or ssh-agent on this host. Keep working on the task exactly where you left off. The user can bring the session back with /local (`jcode cloud return`). Git will merge your work with any local edits.".to_string());
-    lines.push(crate::cloud_environment::migration_guidance(
-        &manifest.session_id,
-    ));
-    lines.join("\n")
-}
-
-fn describe_local_only_state(session_id: &str) -> Vec<String> {
-    let mut items = Vec::new();
-    let dir = std::env::temp_dir().join("jcode-bg-tasks");
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let Ok(raw) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_slice::<serde_json::Value>(&raw) else {
-                continue;
-            };
-            if value.get("session_id").and_then(|v| v.as_str()) != Some(session_id) {
-                continue;
-            }
-            if value.get("status").and_then(|v| v.as_str()) != Some("running") {
-                continue;
-            }
-            let name = value
-                .get("display_name")
-                .and_then(|v| v.as_str())
-                .or_else(|| value.get("tool_name").and_then(|v| v.as_str()))
-                .unwrap_or("task");
-            let id = value.get("task_id").and_then(|v| v.as_str()).unwrap_or("?");
-            items.push(format!("background task {id} ({name})"));
-        }
-    }
-    items
-}
-
+#[path = "cloud_move_arrival.rs"]
+mod arrival;
+use arrival::*;
 fn toolchain_hints(root: Option<&Path>) -> Vec<String> {
     let Some(root) = root else { return Vec::new() };
     [
@@ -2632,7 +2490,7 @@ fn configured_mcp_servers() -> Vec<String> {
 }
 
 fn local_host_label() -> String {
-    std::env::var("JCODE_CLOUD_HOST_LABEL")
+    jcode_env::var("JCODE_CLOUD_HOST_LABEL")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -2642,12 +2500,6 @@ fn local_host_label() -> String {
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "local".to_string())
-}
-
-fn todo_file(session_id: &str) -> Result<PathBuf> {
-    Ok(storage::jcode_dir()?
-        .join("todos")
-        .join(format!("{session_id}.json")))
 }
 
 fn inbox_dir() -> Result<PathBuf> {
@@ -2672,7 +2524,7 @@ fn tar_dir(dir: &Path, out: &Path, names: &[&str]) -> Result<()> {
         .copied()
         .filter(|n| dir.join(n).exists())
         .collect();
-    let mut command = Command::new("tar");
+    let mut command = jcode_env::command("tar");
     // Gzip: transcripts and memory JSON shrink ~50x, and upload bandwidth, not
     // latency, dominated the move. GNU tar on the receiver auto-detects it.
     command
@@ -2685,7 +2537,7 @@ fn tar_dir(dir: &Path, out: &Path, names: &[&str]) -> Result<()> {
 }
 
 fn untar(tarball: &Path, dir: &Path) -> Result<()> {
-    let mut command = Command::new("tar");
+    let mut command = jcode_env::command("tar");
     command
         .arg("--no-same-owner")
         .arg("-xf")
@@ -2713,7 +2565,7 @@ fn shell_quote(value: &str) -> String {
 }
 
 fn step(phase: &str, detail: &str) {
-    if std::env::var_os("JCODE_CLOUD_QUIET").is_none() {
+    if jcode_env::var_os("JCODE_CLOUD_QUIET").is_none() {
         eprintln!("[cloud {phase}] {detail}");
     }
 }
@@ -2747,7 +2599,7 @@ pub(crate) fn exec_handoff(handoff: crate::tui::CloudHandoff) -> Result<()> {
 
 fn handoff_command(handoff: crate::tui::CloudHandoff) -> Result<Command> {
     let exe = std::env::current_exe()?;
-    let mut command = Command::new(&exe);
+    let mut command = jcode_env::command(&exe);
     // Never inherit the previous SSH attach identity.
     for var in [
         "JCODE_SSH_REMOTE",
@@ -2778,7 +2630,7 @@ fn handoff_command(handoff: crate::tui::CloudHandoff) -> Result<Command> {
             working_dir,
         } => {
             command.arg("--ssh").arg(&host);
-            if let Ok(binary) = std::env::var("JCODE_CLOUD_REMOTE_BINARY") {
+            if let Ok(binary) = jcode_env::var("JCODE_CLOUD_REMOTE_BINARY") {
                 command.arg("--ssh-binary").arg(binary);
             }
             if let Some(dir) = working_dir {

@@ -175,8 +175,7 @@ fn create_coordinator_session(parent: &Session, mission: &Option<String>) -> Res
     let mut child = Session::create(Some(parent.id.clone()), title);
     child.replace_messages(parent.messages.clone());
     child.compaction = parent.compaction.clone();
-    child.provider_key = parent.provider_key.clone();
-    child.route_api_method = parent.route_api_method.clone();
+    child.inherit_provider_route(parent);
     child.reasoning_effort = parent.reasoning_effort.clone();
     child.subagent_model = parent.subagent_model.clone();
     child.improve_mode = parent.improve_mode;
@@ -650,13 +649,11 @@ fn disk_available_gb(path: &Path) -> Option<f64> {
     {
         use std::os::unix::ffi::OsStrExt;
         let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
-        if rc != 0 {
+        let Ok(bytes) = jcode_sys::statvfs_available_bytes(&c_path) else {
+            crate::logging::debug("Overnight disk-space probe unavailable");
             return None;
-        }
-        let bytes = stat.f_bavail as f64 * stat.f_frsize as f64;
-        Some(bytes / 1024.0 / 1024.0 / 1024.0)
+        };
+        Some(bytes as f64 / 1024.0_f64.powi(3))
     }
     #[cfg(not(unix))]
     {
@@ -703,7 +700,7 @@ pub fn gather_git_snapshot(working_dir: Option<&Path>) -> GitSnapshot {
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> std::result::Result<String, String> {
-    let output = std::process::Command::new("git")
+    let output = jcode_env::command("git")
         .args(args)
         .current_dir(dir)
         .output()

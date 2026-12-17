@@ -1,0 +1,360 @@
+//! Capture cumulative frames once per native provider request. Never infer usage
+//! from relay-supplied messages, transcript size, or the last context window.
+use super::native_transport::{Accepted, is_setup};
+use crate::{message::StreamEvent, provider::EventStream};
+use futures::StreamExt;
+use jcode_provider_core::VaultAccountRoute;
+use jcode_serverless::gateway::{TurnUsage, live_serving_reporter, valid_served_model};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
+
+tokio::task_local! {
+    static ATTEMPTS: Arc<Mutex<Vec<Attempt>>>;
+    static LIVE_PROVIDER: String;
+}
+
+#[derive(Default)]
+struct Attempt {
+    /// Keep display validation independent of per-attempt pricing.
+    model: String,
+    served_model: Option<String>,
+    served_account: Option<String>,
+    input: Option<u64>,
+    output: Option<u64>,
+    read: Option<u64>,
+    write: Option<u64>,
+    /// Streamed text/reasoning bytes, for a live output estimate before the
+    /// provider reports its final output count. Never used for billing.
+    streamed_bytes: u64,
+}
+
+pub(super) async fn capture<T>(
+    provider: &str,
+    model: &str,
+    f: impl Future<Output = T>,
+) -> (T, TurnUsage, Option<String>) {
+    let attempts = Arc::default();
+    let result = ATTEMPTS
+        .scope(
+            Arc::clone(&attempts),
+            LIVE_PROVIDER.scope(provider.to_owned(), f),
+        )
+        .await;
+    let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
+    let account = attempts
+        .last()
+        .filter(|a| a.served_model.is_some())
+        .and_then(|a| a.served_account.clone());
+    (result, summarize(provider, model, &attempts), account)
+}
+
+/// The gateway executor polls the native stream within `capture`. Keep one
+/// snapshot per attempt, merging incremental counters instead of summing frames.
+pub(super) fn observe(
+    requested: &str,
+    route: Option<&VaultAccountRoute>,
+    accepted: Accepted,
+) -> EventStream {
+    let Accepted { stream, model } = accepted;
+    let Ok(attempts) = ATTEMPTS.try_with(Arc::clone) else {
+        return stream;
+    };
+    let live_serving = live_serving_reporter(route, Some(&model));
+    let requested = requested.to_owned();
+    let account = route.map(|r| r.account_key.clone());
+    let open = move |served_model: Option<String>| Attempt {
+        model: requested.clone(),
+        served_model,
+        served_account: account.clone(),
+        ..Default::default()
+    };
+    let mut index = {
+        let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
+        a.push(open(Some(model)));
+        a.len() - 1
+    };
+    let mut retry_model = None::<String>;
+    let provider_for_live = LIVE_PROVIDER.try_with(Clone::clone).unwrap_or_default();
+    let live = jcode_serverless::gateway::live_usage_reporter();
+    let live_text = jcode_serverless::gateway::live_text_reporter();
+    let report_live = move |provider: &str, a: &Attempt| {
+        if let Some(live) = &live {
+            let (input, output) = live_counts(provider, a);
+            live(input, output);
+        }
+    };
+    Box::pin(stream.inspect(move |event| {
+        let Ok(event) = event else { return };
+        // A rollback starts another attempt on the same account. Do not
+        // publish its setup (or the previous response's model) until accepted.
+        if let Some(model) = retry_model.take_if(|_| {
+            !is_setup(event)
+                && !matches!(
+                    event,
+                    StreamEvent::RetryRollback { .. } | StreamEvent::Error { .. }
+                )
+        }) {
+            let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(report) = &live_serving {
+                report(&model);
+            }
+            a[index].served_model = Some(model);
+        }
+        if let (StreamEvent::TextDelta(text), Some(live_text)) = (event, &live_text) {
+            live_text(text);
+        }
+        if let StreamEvent::TextDelta(text) | StreamEvent::ThinkingDelta(text) = event {
+            let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
+            a[index].streamed_bytes += text.len() as u64;
+            report_live(&provider_for_live, &a[index]);
+            return;
+        }
+        if !matches!(
+            event,
+            StreamEvent::ResolvedModel { .. }
+                | StreamEvent::TokenUsage { .. }
+                | StreamEvent::RetryRollback { .. }
+        ) {
+            return;
+        }
+        {
+            let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
+            let attempt = &mut a[index];
+            match event {
+                StreamEvent::ResolvedModel { model }
+                    if !model.trim().is_empty()
+                        && model.len() <= 256
+                        && !model.chars().any(char::is_control) =>
+                {
+                    attempt.model.clone_from(model);
+                    if valid_served_model(model) {
+                        if let Some(pending) = &mut retry_model {
+                            pending.clone_from(model);
+                        } else {
+                            attempt.served_model = Some(model.clone());
+                            if let Some(report) = &live_serving {
+                                report(model);
+                            }
+                        }
+                    }
+                }
+                StreamEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                    cache_read_input_tokens,
+                    cache_creation_input_tokens,
+                } => {
+                    attempt.input = input_tokens.or(attempt.input);
+                    attempt.output = output_tokens.or(attempt.output);
+                    attempt.read = cache_read_input_tokens.or(attempt.read);
+                    attempt.write = cache_creation_input_tokens.or(attempt.write);
+                }
+                StreamEvent::RetryRollback { .. } => {
+                    let retry = open(None);
+                    retry_model = Some(retry.model.clone());
+                    a.push(retry);
+                    index = a.len() - 1;
+                }
+                _ => {}
+            }
+            report_live(&provider_for_live, &a[index]);
+        }
+    }))
+}
+
+/// The current request's live counters for the gateway progress poll.
+fn live_counts(provider: &str, a: &Attempt) -> (Option<u64>, Option<u64>) {
+    let input = a.input.map(|input| {
+        crate::compaction::effective_context_tokens_from_usage(provider, input, a.read, a.write)
+    });
+    let estimate = (a.streamed_bytes > 0).then(|| a.streamed_bytes.div_ceil(4));
+    let output = match (a.output, estimate) {
+        (Some(real), Some(est)) => Some(real.max(est)),
+        (real, est) => real.or(est),
+    };
+    (input, output)
+}
+
+fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
+    let mut input_tokens = (!attempts.is_empty()).then_some(0u64);
+    let mut output_tokens = input_tokens;
+    let mut cost = (!attempts.is_empty()).then_some(0.0);
+    for a in attempts {
+        let prompt = a.input.map(|input| {
+            crate::compaction::effective_context_tokens_from_usage(provider, input, a.read, a.write)
+        });
+        input_tokens = input_tokens.and_then(|n| n.checked_add(prompt?));
+        output_tokens = output_tokens.and_then(|n| n.checked_add(a.output?));
+        // API-equivalent list price, even for an OAuth/subscription account.
+        let source = match provider {
+            "anthropic" => Some("claude:api-key"),
+            "openai" => Some("openai:api-key"),
+            _ => None,
+        };
+        cost = cost.and_then(|total| {
+            Some(
+                total
+                    + crate::provider::pricing::metered_usage_cost_usd(
+                        source?,
+                        &a.model,
+                        a.input?,
+                        a.output?,
+                        a.read.unwrap_or(0),
+                        a.write.unwrap_or(0),
+                    )?,
+            )
+        });
+    }
+    TurnUsage {
+        execution_env: None,
+        execution_env_local: None,
+        // A successful non-inference turn is not evidence that the requested
+        // native model ran. Preserve the existing worker telemetry fallback.
+        model: attempts
+            .last()
+            .and_then(|a| a.served_model.as_deref())
+            .unwrap_or(if provider == "worker" { model } else { "" })
+            .to_owned(),
+        tokens: input_tokens.and_then(|n| n.checked_add(output_tokens?)),
+        input_tokens,
+        output_tokens,
+        api_cost_usd: cost,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn usage(i: Option<u64>, o: Option<u64>, read: Option<u64>) -> StreamEvent {
+        StreamEvent::TokenUsage {
+            input_tokens: i,
+            output_tokens: o,
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: None,
+        }
+    }
+    async fn request(model: &str, events: Vec<StreamEvent>) {
+        let stream = observe(
+            model,
+            None,
+            Accepted {
+                model: model.to_owned(),
+                stream: Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+            },
+        );
+        tokio::spawn(stream.collect::<Vec<_>>()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn serving_receipt_uses_only_the_coordinators_accepted_retry() {
+        for (resolved, payload, expected) in [
+            (None, true, "gpt-default"),
+            (Some("not a model"), true, "gpt-default"),
+            (Some("gpt-response"), true, "gpt-response"),
+            (Some("failed-setup"), false, ""),
+        ] {
+            let (_, totals, account) = capture("openai", "route-alias", async {
+                let route = VaultAccountRoute {
+                    account_key: "openai-api".into(),
+                    ..Default::default()
+                };
+                let mut events = vec![
+                    StreamEvent::TextDelta("rolled back".into()),
+                    StreamEvent::RetryRollback { attempt: 2, max: 2 },
+                ];
+                if let Some(model) = resolved {
+                    events.push(StreamEvent::ResolvedModel {
+                        model: model.into(),
+                    });
+                }
+                if payload {
+                    events.push(StreamEvent::TextDelta("answer".into()));
+                } else {
+                    events.push(StreamEvent::Error {
+                        message: "rejected".into(),
+                        retry_after_secs: None,
+                    });
+                }
+                let accepted = Accepted {
+                    model: "gpt-rolled-back".into(),
+                    stream: Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+                };
+                let stream = observe("gpt-default", Some(&route), accepted);
+                tokio::spawn(stream.collect::<Vec<_>>()).await.unwrap();
+                // A newly spawned request does not inherit capture, even if
+                // the provider fork shares its account health with the parent.
+                tokio::spawn(request("worker-model", vec![usage(Some(7), Some(1), None)]))
+                    .await
+                    .unwrap();
+            })
+            .await;
+            assert_eq!(totals.model, expected);
+            assert_eq!(account.as_deref(), payload.then_some("openai-api"));
+        }
+    }
+
+    #[tokio::test]
+    async fn no_native_attempt_has_no_receipt_and_worker_telemetry_is_unchanged() {
+        let (_, native, account) = capture("openai", "requested", async {}).await;
+        assert!(native.model.is_empty() && account.is_none());
+        let (_, worker, _) = capture("worker", "worker-model", async {}).await;
+        assert_eq!(worker.model, "worker-model");
+    }
+
+    #[tokio::test]
+    async fn prices_final_observations_per_request_and_reports_resolved_model() {
+        let (_, totals, _) = capture("anthropic", "requested", async {
+            request(
+                "requested",
+                vec![
+                    usage(Some(100), None, Some(20)),
+                    usage(None, Some(3), None),
+                    usage(None, Some(5), None),
+                    StreamEvent::ResolvedModel {
+                        model: "claude-sonnet-4-5".into(),
+                    },
+                ],
+            )
+            .await;
+            request("claude-sonnet-4-5", vec![usage(Some(7), Some(1), None)]).await;
+        })
+        .await;
+        assert_eq!(totals.model, "claude-sonnet-4-5");
+        assert_eq!(
+            (totals.input_tokens, totals.output_tokens),
+            (Some(127), Some(6))
+        );
+        assert_eq!(totals.tokens, Some(133));
+        assert!((totals.api_cost_usd.unwrap() - 0.000417).abs() < 1e-12);
+    }
+    #[tokio::test]
+    async fn missing_usage_is_not_free_and_openai_cache_is_not_double_counted() {
+        let (_, known, _) = capture(
+            "openai",
+            "gpt-4o-mini",
+            request("gpt-4o-mini", vec![usage(Some(20), Some(4), Some(16))]),
+        )
+        .await;
+        assert_eq!(known.tokens, Some(24));
+        let (_, partial, _) = capture(
+            "openai",
+            "gpt-4o-mini",
+            request(
+                "gpt-4o-mini",
+                vec![
+                    usage(Some(20), None, None),
+                    StreamEvent::RetryRollback { attempt: 1, max: 2 },
+                    usage(Some(7), Some(1), None),
+                ],
+            ),
+        )
+        .await;
+        assert_eq!(
+            (partial.input_tokens, partial.output_tokens),
+            (Some(27), None)
+        );
+        assert_eq!((partial.tokens, partial.api_cost_usd), (None, None));
+    }
+}

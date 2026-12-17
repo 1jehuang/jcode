@@ -1,0 +1,598 @@
+# Serverless Jcode
+
+Status: the shared gateway and worker protocol are implemented. The December 2026
+[elastic Linux sandbox canary](elastic-linux-sandbox.md) runs conventional Linux
+workers on demand on a single trusted Docker host. It is not a production pool or
+a migration of existing customers. The November measurements and AWS microVM
+design below give historical context and the direction for the managed service.
+
+## Goal
+
+Replace "one persistent VM per user" (`docs/JCODE_CLOUD_AWS.md`) with three
+parts that scale independently:
+
+```mermaid
+flowchart LR
+  C[Local client: TUI, desktop, mobile] -->|session protocol| R[Agent runtime]
+  R -->|model API| M[Model providers]
+  R -->|exec protocol| E[Execution environment]
+  E -->|source sync + build request| J[Hosted justrust fleet]
+  E --> W[(Workspace snapshot)]
+```
+
+| Part | Holds | Does not hold |
+| --- | --- | --- |
+| Client | UI, device credential | conversation state, workspace |
+| Agent runtime | model loop, session, hooks, policy, telemetry, todo, swarm, memory, MCP, web tools | the workspace, a shell |
+| Execution environment | the checkout, a shell, background tasks | model credentials, the conversation |
+| Hosted justrust | Rust toolchain, target directories, dependency cache | anything else |
+
+The persistent VM does all four jobs at once and is sized for the heaviest
+(Rust compiles: the tier table goes up to 8 vCPU and 32 GiB). Once compiles go
+to the build fleet, the execution environment only edits, greps and runs light
+commands, so it can be small, start on demand and stop when idle.
+
+## What exists today
+
+- `jcode serve` is one process that runs the model loop and executes every
+  tool in its own OS environment. Cloud moves that whole process to a VM.
+- `jcode cloud ephemeral` creates short-lived machines with a TTL, but each is
+  still a full Jcode server reached over SSH.
+- Tools dispatch through `Registry::execute` in
+  `crates/jcode-app-core/src/tool/mod.rs`, which wraps the call with hooks,
+  policy, telemetry and the context guard. That single call site is the seam.
+
+## The execution seam (prototype, measured)
+
+`crates/jcode-app-core/src/tool/remote_exec.rs`.
+
+- The runtime reads `JCODE_EXEC_WORKER`, a shell command whose stdin and
+  stdout carry newline-delimited JSON. `JCODE_EXEC_WORKDIR` names the
+  workspace path inside the environment.
+- `jcode server exec-worker` is the other end. It builds a tool registry with
+  a provider that refuses every model call, and serves `call` and `cancel`
+  frames, answering with `result` frames. Calls run concurrently.
+- Routed tools: `bash`, `read`, `write`, `edit`, `apply_patch`, `agentgrep`.
+  Everything else stays in the runtime, including `bg`: a slow remote call is
+  an ordinary pending future in the runtime, so its background manager adopts
+  it and completion notices and wakeups need no protocol support. `bash` with
+  `run_in_background` is adopted the same way. `batch` and `codemode` subcalls
+  are routed one by one because they go back through the registry.
+- Dropping the runtime's future (user interrupt) sends `cancel`, which aborts
+  the task in the worker. A dead worker fails its pending calls and the next
+  call starts a new one.
+
+Because the transport is just a command, the same runtime reaches a local
+process, `docker exec -i`, `ssh host`, or a relay to a serverless sandbox
+without code changes.
+
+### Measured on 2026-11-13
+
+1. Unit test `worker_runs_workspace_tools_and_refuses_runtime_tools`: the
+   worker writes a file and runs a shell command in its directory, and refuses
+   `todo`.
+2. End to end: `jcode run` on the host with
+   `JCODE_EXEC_WORKER='docker exec -i <box> jcode server exec-worker'` and an
+   `ubuntu:24.04` container holding only the source and the jcode binary. The
+   model's `bash` call returned the container's hostname, and its `write` call
+   created `marker.txt` in the container's workspace and not in the host
+   checkout. Model credentials never entered the container.
+3. Full chain: in the same kind of container, with no cargo or rustc, the
+   model edited `src/lib.rs` and ran `justrust remote test`. The call passed
+   the 3 second foreground budget, was moved to the background by the runtime,
+   and `bg wait` returned the result: 2 tests passed on the hosted fleet.
+
+The first full-chain attempt failed and shaped the design: with `bg` routed
+to the worker, the runtime adopted the slow call under a task id the worker
+had never heard of, so `bg` answered "Task not found".
+
+### Prototype limits
+
+- One worker per runtime process. Production needs one per session (or per
+  workspace) with its own lifecycle.
+- No interactive stdin forwarding (`stdin_request_tx` is not carried).
+- Tool output arrives whole, not streamed. Long `bash` calls show nothing
+  until they finish.
+- Tools that read files in the runtime process see the runtime's disk, not
+  the workspace: image attachments, `open`, `side_panel` file reads, LSP,
+  selfdev. Each needs routing or an explicit "not available" answer.
+- The system prompt still describes the runtime's machine (OS, cwd, git
+  status). It must describe the execution environment.
+- A command still running after ten minutes is promoted inside the worker,
+  where the runtime's `bg` cannot follow it.
+- Background output is not visible until the command ends, for the same
+  reason as the streaming limit above.
+- The worker binary is the full 346 MB selfdev `jcode`. A real image wants a
+  small worker-only binary.
+
+## Rust compiles from a source-only sandbox
+
+The claim that makes a small sandbox viable is that it never compiles. Tested
+in the same toolchain-free container with the static `justrust` client and the
+account's `jcode-subscription.env` mounted read-only:
+
+- Sign-in works: `justrust remote use hosted` reported the account and plan.
+- `justrust remote test` failed: `cargo metadata: No such file or directory`.
+  The client shells out to local cargo to learn which directories to mirror.
+- Fixed in justrust commit `d3cdab706` (`src/remote_build.rs`): when cargo is
+  absent, fall back to the manifest walk the build daemon already uses. Its
+  unit test passes. Not in a published release yet: the runs here used a
+  candidate binary built from that commit.
+- With the fix, a workspace at `/work` still failed: `cannot create /work on
+  the remote machine`. The fleet mirrors source at the same absolute path and
+  its `jcode-mkdir` wrapper only allows paths under `/home` or `/Users`.
+  **The sandbox image must keep the checkout under `/home`.**
+- With the checkout under `/home`, `justrust remote test` passed from the
+  container in 8.1 s, of which 6.3 s was connecting to an idle build machine.
+- The client also needs `ssh`, `rsync`, `curl`, `git` and `tar` in the image.
+- Every sandbox path becomes a mirror on the build machine. Sandboxes that
+  all use one fixed path would collide per account, so the path needs a
+  session or repository component.
+- Known gap in the fallback: a path dependency outside the repository that
+  only a workspace member names is not mirrored.
+
+Other languages have no build fleet. Node, Python and Go work run in the
+sandbox itself, so sandbox size is still a per-project setting.
+
+## Where the execution environment runs
+
+Decision (2026-12-04): everything runs on our own AWS infrastructure, not a
+third-party sandbox platform. Execution environments are microVMs on the same
+kind of pool hosts the hosted justrust fleet already runs
+(`~/justrust-cloud/docs/shared-build-pool.md`): large EC2 hosts running Cloud
+Hypervisor, one microVM per active environment.
+
+| Property | Plan on the AWS pool | Reused from the build pool |
+| --- | --- | --- |
+| Isolation | one Cloud Hypervisor microVM per environment, account-scoped | slot launcher, isolation tests |
+| Start | on demand when a session needs tools, stopped when idle | warm pool hosts, no per-user EC2 boot |
+| Size | small by default (edit, grep, light commands), per-project override | balloon with free page reporting |
+| Disk | per-account encrypted image, kept across sleeps | elastic pool storage, workspace snapshots |
+| Builds | Rust goes to the build fleet over the private network | same hosts or same VPC |
+| Exec | worker stdio carried by the pool agent to the runtime | pool agent and router |
+
+Because the disk image persists per account, workspace persistence becomes
+"reattach the image", not "restore a snapshot or re-clone". Snapshots to EBS
+or S3 are backups and the path for moving an account between hosts.
+
+Long-term target: the sandbox is [Frame Kernel](https://github.com/1jehuang/framekernel),
+a Rust kernel running directly on AWS
+`.metal` hosts with tenants isolated by the kernel instead of per-tenant VMs.
+It gives ~0-5 MB idle RAM per tenant, one shared page cache, and CoW
+snapshots for freeze/thaw. It is not production ready (P0 isolation not
+verified end to end, Jcode not yet run in the guest). The microVM pool above is
+the interim host. Keep the worker protocol unchanged so the swap only replaces
+what starts the worker.
+
+Alternative kept for comparison: the existing ephemeral machines API (full
+EC2 VMs, already built, slow to start). The seam does not care.
+
+The agent runtime is a long-lived Rust process holding a streaming model
+connection, a session and MCP children. It does not fit a Worker isolate. It
+needs a container or small VM per active session (or a shared pool), with
+session state written to durable storage so it can stop between turns.
+
+## Open problems, in order
+
+1. **Workspace persistence.** Per-account disk images on the pool keep
+   uncommitted and untracked files across sleeps. Open: image placement when
+   a pool host is full or lost, and backup cadence. Measure wake time with a
+   reattached image.
+2. **Runtime placement and state.** Sessions are files under `~/.jcode` and
+   in-memory state in one server. A stoppable runtime needs them in a store.
+3. **Credentials.** The sandbox needs git and build credentials but no model
+   keys. `docs/cloud-environment.md` already defines a typed, allowlisted
+   fetch protocol that fits.
+4. **Latency.** Every tool call gains a network round trip. Unmeasured.
+   `docker exec` locally says nothing about a real relay.
+5. **Cost.** End-to-end cost is unknown. The dashboard can estimate one
+   component of a shared EC2 runtime's running-hour price, not the cost of a
+   user's sandbox, builds, or model calls.
+
+### Last error in the Sessions dashboard
+
+**Last error** shows when the gateway last sent a turn error for that session,
+its HTTP status code, and a preview of the client-facing reason. Select the row
+for a wider preview, including on narrow terminals. A later successful turn does
+not clear it. A dash means no recorded error is available, not that the session
+has never failed. Older gateways do not report these errors. The gateway keeps
+only the latest error per tracked session and includes it only in authenticated
+admin status.
+
+### Interpreting the shared-runtime hardware estimate
+
+Authenticated admin status may include `tenant_hardware`. On Linux the gateway
+times each tenant executor future's polls with the thread CPU clock. For the
+last complete 10-second window, a tenant's share is its observed CPU seconds
+divided by `(10 seconds × host logical CPU count)`. A poll crossing the window
+boundary is omitted. Time asleep, other processes, separately scheduled tasks,
+and remote workers are not charged to that turn. With no usable window, report
+unknown. In a valid idle window, the observed component is zero.
+
+The dashboard multiplies that share by the existing Cost tab's bundled EC2
+running-hour rate only when its observed running instance ID matches the
+gateway's locally cached cloud-init instance ID. This is a CPU-based allocation
+of the host price, not a separate AWS CPU price, an additional charge on top of
+the host, or a tenant bill. There is no per-tenant RSS measurement or RAM charge.
+Missing rates and unmatched hosts remain unknown. This calculation adds no AWS
+requests to a status poll.
+
+`tenant_session_disk_bytes` counts logical bytes of regular session files, not
+allocated EBS capacity. The gateway samples directory metadata in the background
+at most once per five minutes, with a tenant and entry limit. Missing entries
+are unknown. Disk bytes are not converted to RAM or included in the USD/hour.
+
+## Next steps
+
+1. Release justrust with the no-cargo fallback so a sandbox image can
+   install it normally.
+2. Stream tool output over the protocol, and forward commands that outlive
+   the worker's foreground limit.
+3. Per-session workers and an environment-aware system prompt.
+4. Run the worker in one microVM on an AWS pool host behind the runtime, and measure
+   cold start, per-call latency and workspace restore time.
+5. Decide workspace persistence from those measurements.
+
+### Optional idle worker auto-close
+
+Set `JCODE_SERVERLESS_IDLE_CLOSE_SECS` in the gateway process environment and restart the gateway to close idle on-demand execution connections. For example, `900` allows 15 minutes of inactivity. Unset or `0` disables expiry (the default). The idle clock starts on attachment and restarts after the last live or recovered turn for the same tenant and session finishes. This closes the TCP connection, not the transcript: the application attaches again on its next turn. Older clients and persistent standalone workers are not expired because they can retry immediately on EOF. In a session with several environments, a persistent worker can therefore keep the session open.
+
+### Hosted swarm coordination
+
+The agent gateway binds the native `swarm` tool to the authenticated tenant and
+root session, not a workstation daemon. A worker requires a live attached device
+and stays pinned to that named environment across reconnects. It inherits the
+provider route, runs with a restricted tool set, and consumes the same tenant's
+session-hour allowance. At most eight workers per tenant per gateway run at once.
+Only the coordinator can spawn, stop and wait. List, status and direct messages
+are room-local. Cross-room targeting, model overrides and nested spawn are not
+supported. A hosted spawn also inherits the attached workspace. Omit `model`
+and `working_dir` and give the worker explicit paths in its instructions when
+working in a subdirectory or separate worktree. The gateway rejects overrides
+before creating a todo lane. Todo lanes use the normal worker link and mirror.
+
+If `Promise.all` rejects in `codemode`, already dispatched calls can still
+finish. The sandbox waits for their receipts within the original script
+deadline. Check their effects before retrying a failed group. A genuinely
+missing receipt still stops the turn rather than replaying the work.
+
+While a coordinator turn is attached, the gateway checks `owner: "worker"`
+lanes on attachment, todo updates (including `codemode` and worker mirrors)
+and worker exit. The local and hosted servers share the same dependency and
+ownership rules. Ready lanes queue at the tenant limit and are checked again
+when capacity becomes available. A manual `spawn` is not required. Assignment
+is saved at launch, not on the first worker edit. A finished agent is not a
+substitute for completing its tasks. Previously assigned lanes are not replayed.
+
+Live todo snapshots include the room's worker statuses even when no todo text
+changes. The client treats these as transient telemetry, not as durable task
+progress. Ownership alone is not evidence that a worker is running.
+
+While workers run, the gateway samples their current phase, elapsed time and
+reported token counts once per second. Tool changes also refresh the row.
+`worker_live` replaces the previous sample rather than appending to the turn's
+event history. It carries no worker text, reasoning or raw tool arguments.
+The daemon and TUI use the same status row as local workers. Older gateways,
+daemons or clients fall back to `Running` or the current tool intent. Reconnect
+with updated components to get the detailed row.
+
+Membership, results, pending waits and offline coordinator notices live under
+`<tenant>/swarms/`. A room lease prevents concurrent generations writing the
+same journal. During an upgrade, a new turn waits for workers on the previous
+gateway to finish and release the journal, then loads their results and queued
+notices. This wait is cancellable and does not consume coordinator session hours.
+A cold restart reports interrupted work rather than replaying
+workspace operations. Active agents receive queue notifications. An offline
+coordinator receives queued notices on its next turn, not an unsolicited billable
+model call. Stopping a worker cancels its agent future, not already dispatched
+external side effects.
+
+### Reconnecting before the first submission
+
+If a native client's worker attachment, health check, or read-only grant
+renewal hits a transient connection failure, the client keeps the original
+turn locally for up to five minutes. A link or route change (`ip monitor` on
+Linux, `route -n monitor` on macOS) wakes the client to check the configured
+gateway's `/health` and required capabilities immediately. An event is a
+hint, not proof of recovery. Bursts are coalesced, and the next fallback
+starts at two seconds in case DNS is still settling.
+
+The gateway can recover without a local network change. If no event arrives,
+or the monitor is unavailable, the client checks after 2, 4, 8, then 16 seconds,
+capping subsequent delays at 20 seconds. A successful probe permits worker attachment
+for the same session and workspace. Stop interrupts the wait. A rejected
+login or incompatible gateway does not trigger this reconnect loop.
+
+If the wait expires, the TUI restores the unsent draft and attachments without
+offering a model switch. This loop never retries a turn POST. After submission,
+the separate turn-result and handoff protocols below apply.
+
+### Live turn notifications
+
+Clients that see `turns.stream.v1` use the response event stream without
+opening a second `/progress` connection. Legacy gateways retain the snapshot
+fallback. The gateway wakes the stream writer when the turn sequence changes.
+It sends the first update immediately, batches bursts at 30 ms intervals and
+flushes once more before the terminal frame. An idle stream sends only its
+15-second heartbeat. A disconnected stream does not cancel the running turn.
+
+Mid-turn user input wakes the submitting session's forwarder and then the
+specific gateway turn's inbox. Each drains queued messages on wake, including
+input queued before it started waiting. Confirmation and restoration of unsent
+input are unchanged. Superseding a stale turn waits for its registration to
+close, not just for a Stop notification, with the existing 15-second limit.
+
+### Native inference retries
+
+For vault-backed OpenAI and Anthropic calls, the gateway retries transient
+transport and upstream service failures on the same account before exposing
+model output. It makes up to three attempts per inference request, using the
+local providers' backoff and bounded `Retry-After` hints. Stop cancels the wait.
+Authentication renewal and quota failover remain separate routing decisions.
+
+An automatically selected account stays eligible for same-provider failover
+when you resume or split a session, or spawn a worker. Choosing a specific
+account with `/model` pins that account, even if it was already selected.
+Changing only the model keeps the current account policy.
+
+Older sessions saved the account name without recording how it was chosen.
+They stay pinned until you run `/model auto-account` in that session. This
+keeps the current model and named OAuth login, and lets the gateway try other
+eligible accounts if quota runs out. It does not enroll accounts or override
+`provider.same_provider_account_failover = false`.
+
+Only the failed inference is retried. Earlier tool rounds are not rerun, and
+the gateway does not replay a stream after exposing text or tool calls. If the
+runtime reports `hosted inference retries exhausted`, the client pauses rather
+than resubmitting the whole turn. Check any completed tools before resending.
+
+### Vault grants and model switches
+
+The auth proxy binds credential reads and refreshes to the tenant and provider
+in the signed grant. An `anthropic` grant covers that tenant's primary account
+and numbered slots (`anthropic#2`, `anthropic#3`, etc.), not `openai`. A grant
+for `anthropic#2` covers only that slot. The proxy returns **403** for a
+provider mismatch and **404** for a missing slot within scope.
+
+When `/model` changes providers, the native client uses a cached grant for the
+new provider or requests one through a read-only exchange without uploading
+logins. If an older client reuses the previous provider's grant, update the
+client or reconnect with a fresh grant for the new provider.
+
+### Signing in while a native turn is running (`vault.live_routes.v1`)
+
+An upload replaces the account snapshot for the whole tenant. After checking
+the credential revision, the gateway reserves the provider and account key
+used by the turn, including the source that authorizes automatic failover.
+Workers share those reservations. A second sign-in that would remove or
+duplicate one of these identities gets **409 before import**. Sync the active
+logins or wait for their turns to finish, then retry **sign-in**, not the prompt.
+Read-only grant renewal and same-identity updates in place still work.
+For legacy credentials without stable identities, writes wait until the turn
+finishes. No credential is copied into a reservation or merged back after logout.
+
+Malformed routing or OAuth metadata returns **400 before import**, not a
+retryable upstream error. A sign-in that uploads logins needs confirmation
+from the proxy of the imported count and every submitted slot. A failed or
+unconfirmed write returns **502 without a grant**. The gateway never repeats
+the write. If confirmation was lost, check the saved login state first.
+
+The auth proxy tracks the original upload separately from a subsequently
+rotated OAuth login. On reorder, it carries the rotation to the new slot only
+when both snapshots uniquely identify the same provider and account for that
+tenant and both original token fingerprints match. A new login replaces the
+old one. Imports wait for that tenant's in-progress renewals to commit even
+if the requesting gateway disconnects. This requires the updated standalone
+auth proxy, not just a gateway roll.
+
+During a mixed rollout, `vault.live_oauth.v1` on the gateway means it checks
+the **private proxy's** `oauth_reorder_v1` flag before moving an in-use OAuth
+login. An older proxy can only preserve a renewal in the same slot. The gateway
+therefore returns **409 before import** for such a move, or **503 before
+import** if it cannot establish the previous mapping. This also covers pending
+handoffs. It never changes the requested primary account to make a swap work.
+
+If a client sends only the access credential for an active OAuth login, even
+an in-place upload could discard its renewal. The gateway returns **409 before
+import** unless the proxy's authenticated `oauth_slots_v1` list shows that the
+previous slot had no renewal data. Older proxies cannot confirm this. Sync the
+complete login or wait for the turn to finish. API keys and read-only grant
+renewals do not require OAuth metadata.
+
+Gateway generations must share the tenant volume and support advisory file
+locks. A one-use handoff carries the reservations until admission or expiry.
+Turns already running on pre-capability gateways do not acquire reservations
+retroactively. This guard does not override quota, policy or revocation, and
+does not make an unknown tool outcome safe to replay.
+
+### Worker-backed model inference
+
+The agent gateway supports `worker_inference.v1`. Anthropic and OpenAI keep
+native vault routing. For other explicit providers, or auto selection without
+an Anthropic/OpenAI credential, the CLI exchanges an empty grant request and
+uses the same provider factory as local mode. The agent runs on the gateway
+and streams inference through the submitting worker. Agent-native providers
+keep ownership of their own loop. Provider secrets and private endpoint
+configuration stay on that client, which must remain connected. Changing the
+active tool workspace does not move inference to that workspace.
+
+Upgrade the gateway before the client. Old clients cannot delegate inference.
+A Gemini-only upload from a legacy client is rejected at exchange rather than
+issuing an unusable Anthropic grant. Run `python scripts/serverless_inference_canary.py
+target/selfdev/jcode` to exercise the real CLI, gateway and reverse worker with
+fixture account, Gemini and OpenAI-compatible HTTP endpoints.
+
+## Mid-turn handoff (`handoff.v1`)
+
+Updated clients automatically negotiate handoff for worker-backed turns. At the
+end of a complete tool round, a draining gateway saves the typed session in its
+tenant directory and returns a one-use receipt instead of a partial answer.
+The client reconnects the same execution environment and posts the same turn
+ID, byte-identical request body and grant to `/v1/sessions/<id>/resume`. The
+gateway checks the receipt and original body digest under an exclusive
+per-session file lock. It runs the saved request, not a reinterpretation of
+the client's options by the new generation. Legacy receipts can omit the
+feedback and rate-limit retry opt-ins. Those options stay off if the original
+gateway did not record them. The gateway restores the tool results without
+adding another user message. The final leg commits the transcript and sums
+provider usage across legs. Each generation meters its own session hours.
+
+This requires shared storage supporting exclusive file locks and atomic rename.
+Older clients and servers drain naturally. A model stream or tool in progress
+is not interrupted. Only turns admitted before the drain can yield. If a
+fallback route sends a new turn or resume to an already draining gateway,
+that leg finishes there instead of handing itself back after each tool round.
+A switched workspace, active swarm, pending wait, live
+background task or queued interrupt defers migration. A turn also stays on its
+current generation if the client grant no longer covers the two-minute
+reconnection window, even if the gateway can still run inference. If the client
+disconnects or a continuation fails, do not retry the original prompt
+automatically. Receipts expire after two minutes. An accepted continuation is
+not crash-replayed from the original prompt. This is planned migration, not
+exactly-once crash recovery.
+
+## Recovering a disconnected turn stream
+
+`X-Jcode-Turn-Result: v1` on a streaming response permits read-only recovery
+on transport failure, early EOF, or 60 seconds without a complete line (the
+gateway normally sends a heartbeat every 15 seconds). The client uses the
+original grant to GET `/v1/sessions/<session>/turns/<turn>/result`. While
+offline it waits for connectivity without spending the online retry budget.
+It also rechecks the gateway every 20 seconds in case public probes are
+blocked. Stop interrupts the wait.
+
+A 202 carries cumulative live progress. If the original execution connection
+closed, the client can reconnect the same device for subsequent tools, but
+only with the original session, workspace generation, gateway and grant. It
+never redispatches a tool whose outcome is unknown.
+A 200 returns the latest committed answer and served account only
+when the session and turn IDs match. A missing or superseded result, an
+expired grant, or an unsupported gateway leaves the outcome unknown. This
+lookup never resubmits the prompt or authorizes handoff.
+
+When the executing gateway sees a failed stream write or a matching result
+lookup before the tool boundary, it finishes that leg in place. Otherwise the
+one-use receipt would have to travel over the lost stream. Ordinary progress
+polls and lookups for other turns do not suppress handoff. A disconnect after
+the gateway has already yielded can still leave an unclaimed receipt until
+expiry.
+
+## Rolling a production gateway
+
+Use `scripts/serverless/jcode-serverless-roll`, not a restart or an in-place
+binary replacement. This is for **existing generation hosts**: Caddy connects
+to `127.0.0.1:8788` via a generation-tagged TCP nat OUTPUT REDIRECT, which can be scoped to the Caddy uid. Root probes resolve the redirect target first. The top redirect must point to one `jcode-serverless-gen<ID>.service`
+with `--bind 127.0.0.1:<port>`, a matching `-switch.service` and a matching
+`/usr/local/libexec/...-switch` script. The existing switch must insert only
+its own rule on start and remove only that rule on stop. The operator must
+review these root-owned templates before first use. The tool clones them with
+a new generation ID, port and versioned release path. Keep credentials in the
+shared environment file, not inline. Only a revision `version.conf` drop-in
+is supported. Upgrade the auth proxy first if required by the release.
+
+Generated switch units require `/usr/bin/curl` with `--retry-connrefused`.
+On automatic restarts, systemd can start the switch before the gateway binds.
+The switch waits for its own private health endpoint with bounded retries,
+then runs the original generation checks before changing the route.
+
+Install once as root on the gateway, from the repository root. Replace
+`GATEWAY_GROUP` with a dedicated group of the gateway service. The gateway
+needs write access to the request file only, including under systemd sandboxing.
+The path unit observes a timestamp change, never reads the file contents and
+requires no sudoers permissions. Use Python 3.9+, iptables, ss and flock.
+
+```sh
+install -m 0755 scripts/serverless/jcode-serverless-{roll,retire} /usr/local/sbin/
+install -m 0644 scripts/serverless/jcode-serverless-roll.{service,path} /etc/systemd/system/
+mkdir -p -m 0700 /etc/jcode-serverless
+cat >/etc/tmpfiles.d/jcode-serverless-roll.conf <<'CONF'
+d /run/jcode-serverless-roll 0755 root root -
+f /run/jcode-serverless-roll/request 0620 root GATEWAY_GROUP -
+CONF
+systemd-tmpfiles --create /etc/tmpfiles.d/jcode-serverless-roll.conf
+systemctl daemon-reload
+systemctl enable --now jcode-serverless-roll.path
+```
+
+For each release, verify the artifact against a trusted checksum or signature
+**before** unpacking it into a fresh root-owned, non-writable-to-others
+`/opt/jcode-serverless/releases/gen-<next>/` directory. The tool executes its
+`jcode --no-selfdev --no-update --version` as root. Use the exact Git revisions
+reported by authenticated status and the new build (7 to 40 lowercase hex
+digits). Approve that one transition atomically. Example with shell variables
+`current` and `next` set to the reviewed revisions:
+
+```sh
+printf '%s %s\n' "$current" "$next" >/etc/jcode-serverless/roll-next.tmp
+mv /etc/jcode-serverless/roll-next{.tmp,}
+systemctl start jcode-serverless-roll.service
+journalctl -u jcode-serverless-roll.service -n 10
+```
+
+Bootstrap with the service directly. Each new generation defaults
+`JCODE_RELOAD_CMD` to touch the request file, so subsequent authenticated
+`POST /v1/admin/reload` calls can replace the `systemctl start` step. A 202
+only acknowledges dispatch. Verify the service result separately. Request
+URLs and tags never select executable code. A stale approval fails the current
+revision check. Remove `roll-next` to withdraw approval. No token on the
+command line is needed: the tool takes `JCODE_ADMIN_TOKEN` from the old
+process environment and never logs headers or tenant status bodies.
+
+The candidate starts with `JCODE_SERVERLESS_RECOVER_INFLIGHT=off` to prevent
+duplicate turns. Checks cover the loopback listener and PID, recovery setting,
+zero resumed turns, retained capabilities plus `handoff.v1`, `handoff.guarded.v1`
+and `handoff.delivery.v1`, anonymous admin denial and authenticated revision.
+Only **new TCP connections** switch. Install the updated roll tool before the
+first guarded upgrade. After verifying the active redirect, the tool sends an
+authenticated empty `POST /v1/admin/drain` only if the old gateway also
+advertises all three capabilities. Older gateways finish their existing turns in
+place. The tool rechecks the route and never restarts the old gateway. Install the
+updated retirement script alongside it so the retirement timer shares the
+cutover lock and skips a rollout in progress.
+
+Failed checks before exposure remove the candidate. After exposure, rollback
+first undrains the old port if necessary, verifies health, disables only the
+new switch and verifies the original route. Both processes stay up for their
+connections. If rollback itself fails, inspect the top 8788 rule and both
+services immediately. For manual reversal while the old gateway still exists,
+authenticate an empty `POST /v1/admin/undrain` on its private port (unless
+legacy), verify status, then `systemctl disable --now <new-unit>-switch`
+and recheck authenticated status via the public gateway. Do not remove or reuse a generation
+until its connections and turns have finished.
+
+Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
+units and simulated processes, HTTP responses, systemd and firewall rules.
+
+### Small gateway host headroom
+
+For a 2 GiB Ubuntu gateway with modular zram, zstd support and **no other
+zram manager**, `scripts/serverless/jcode-serverless-zram.service` enables
+1 GiB of compressed swap at boot without a swap file. This is a burst buffer,
+not extra physical RAM. Check `free -m`, `zramctl`, `/proc/pressure/memory`
+and `df -h /` before a roll. Defer the roll if the host is already thrashing.
+Never reset an existing device or force `swapoff` under pressure.
+
+```sh
+cd scripts/serverless
+install -m 0644 jcode-serverless-zram.service /etc/systemd/system/
+systemctl enable --now jcode-serverless-zram.service
+systemctl is-enabled jcode-serverless-zram.service
+swapon --show
+```
+
+For daily log compression, check the user and log path in the cron file first.
+The log owner must be able to see gateway file descriptors with `fuser`.
+Requires Bash, psmisc, util-linux, zstd and GNU coreutils. No gateway restart
+is needed. Never compress tenant sessions or the durable telemetry outbox.
+
+```sh
+install -m 0755 jcode-serverless-compact-logs /usr/local/libexec/
+install -m 0644 jcode-serverless-compact-logs.cron /etc/cron.d/jcode-serverless-compact-logs
+```
+
+The job skips today's file, open or recently written files and files up to
+1 MiB. It compares decompressed bytes before replacing a closed log and keeps
+its modification time. `jcode-YYYY-MM-DD.zst.log` keeps the normal `jcode-*.log`
+seven-day expiry rule. Use `zstd -dc` for these archives, not a plain text reader.
+Remove the cron file to suspend compaction. To disable zram for the **next**
+boot, run `systemctl disable jcode-serverless-zram.service` without `--now`.

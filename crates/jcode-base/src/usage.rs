@@ -6,12 +6,13 @@ use crate::auth;
 mod accessors;
 mod account_fetch;
 pub use account_fetch::fetch_oauth_account_usage;
-mod anthropic_reset;
 mod anthropic_fable_reset;
+mod anthropic_reset;
 pub(crate) use anthropic_fable_reset::auto_reset_fable_usage;
 mod anthropic_response;
 pub(crate) use anthropic_response::invalidate_auth_failure as invalidate_anthropic_usage_auth_failure;
 pub use anthropic_response::record_anthropic_response_limits;
+mod antigravity;
 mod api_keys;
 mod banked;
 pub use banked::{AccountBankedResets, cached_account_banked_resets};
@@ -38,10 +39,13 @@ use cache::*;
 pub use cache::{
     account_known_exhausted, cached_account_usage_snapshot, cached_account_usage_status_snapshot,
 };
+pub(crate) use cache::{hydrate_persisted_account_usage, request_account_exhausted};
 pub use disk_cache::{
     export_last_good as export_limits_snapshot, import_last_good as import_limits_snapshot,
 };
-pub use jcode_usage_types::{OpenAiResetCredits, ProviderUsage, ProviderUsageProgress, UsageLimit};
+pub use jcode_usage_types::{
+    OpenAiCredits, OpenAiResetCredits, ProviderUsage, ProviderUsageProgress, UsageLimit,
+};
 pub use model::*;
 pub use openai_reset::{
     OpenAiUsageResetOutcome, PendingOpenAiUsageReset, consume_openai_usage_reset,
@@ -376,7 +380,7 @@ where
         map.clear();
         let now = Instant::now();
         for r in &results {
-            map.insert(r.provider_name.clone(), (now, r.clone()));
+            map.insert(report_key(r).to_owned(), (now, r.clone()));
         }
     }
 
@@ -391,10 +395,17 @@ where
     results
 }
 
+fn report_key(report: &ProviderUsage) -> &str {
+    report
+        .oauth_source_key
+        .as_deref()
+        .unwrap_or(&report.provider_name)
+}
+
 fn upsert_provider_usage(results: &mut Vec<ProviderUsage>, report: ProviderUsage) {
     if let Some(existing) = results
         .iter_mut()
-        .find(|existing| existing.provider_name == report.provider_name)
+        .find(|existing| report_key(existing) == report_key(&report))
     {
         *existing = report;
     } else {
@@ -420,22 +431,14 @@ fn sort_reports_most_recent_first(results: &mut [ProviderUsage]) {
 fn attach_activity(report: &mut ProviderUsage, source_key: &str) {
     let oauth_details = source_key
         .strip_prefix("openai:oauth:")
-        .map(|label| {
-            (
-                label,
-                crate::provider_activity::openai_oauth_usage_summary(label),
-            )
-        })
+        .map(crate::provider_activity::openai_oauth_usage_summary)
         .or_else(|| {
-            source_key.strip_prefix("claude:oauth:").map(|label| {
-                (
-                    label,
-                    crate::provider_activity::anthropic_oauth_usage_summary(label),
-                )
-            })
+            source_key
+                .strip_prefix("claude:oauth:")
+                .map(crate::provider_activity::anthropic_oauth_usage_summary)
         });
-    if let Some((label, mut details)) = oauth_details {
-        details.push(("Account label".to_string(), label.to_string()));
+    if let Some(details) = oauth_details {
+        report.oauth_source_key = Some(source_key.to_owned());
         // Replace rather than duplicate local values if a caller reattaches.
         report
             .extra_info
@@ -479,15 +482,7 @@ fn enqueue_provider_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provider
         total += 1;
     }
 
-    if auth::antigravity::has_cached_auth() {
-        tasks.spawn(async {
-            fetch_antigravity_usage_report().await.map(|mut report| {
-                attach_activity(&mut report, "antigravity");
-                report
-            })
-        });
-        total += 1;
-    }
+    total += antigravity::enqueue(tasks);
 
     if auth::gemini::has_api_key() {
         tasks.spawn(async {
@@ -536,7 +531,7 @@ fn activity_source_has_dedicated_report(source_key: &str) -> bool {
     match source_key {
         "openrouter" => openrouter_api_key().is_some(),
         "copilot" => auth::copilot::has_copilot_credentials(),
-        "antigravity" => auth::antigravity::has_cached_auth(),
+        "antigravity" => auth::antigravity::official_cli_available(),
         "gemini" => auth::gemini::has_api_key(),
         "cursor" => auth::cursor::has_cursor_native_auth(),
         "jcode" => crate::subscription_catalog::configured_api_key().is_some(),
@@ -639,16 +634,8 @@ fn enqueue_anthropic_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<Provide
             } else {
                 ""
             };
-            let email_suffix = account
-                .email
-                .as_deref()
-                .map(mask_email)
-                .map(|m| format!(" ({})", m))
-                .unwrap_or_default();
-            format!(
-                "Anthropic - {}{}{}",
-                account.label, email_suffix, active_marker
-            )
+            let name = auth::account_store::masked_account_name(account.email.as_deref());
+            format!("Anthropic - {name}{active_marker}")
         } else {
             let email_suffix = account
                 .email
@@ -684,7 +671,6 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
         let account_count = accounts.len();
         for account in accounts {
             let display_name = openai_provider_display_name(
-                &account.label,
                 account.email.as_deref(),
                 account_count,
                 active_label.as_deref() == Some(&account.label),
@@ -719,7 +705,7 @@ fn enqueue_openai_usage_tasks(tasks: &mut tokio::task::JoinSet<Option<ProviderUs
 
     tasks.spawn(async move {
         let mut report = fetch_openai_usage_for_account(
-            openai_provider_display_name("default", None, 1, true),
+            openai_provider_display_name(None, 1, true),
             creds,
             None,
         )
@@ -826,12 +812,7 @@ fn active_openai_usage_report(results: &[ProviderUsage]) -> Option<&ProviderUsag
     });
 
     let expected_name = active_account.map(|account| {
-        openai_provider_display_name(
-            &account.label,
-            account.email.as_deref(),
-            accounts.len(),
-            accounts.len() > 1,
-        )
+        openai_provider_display_name(account.email.as_deref(), accounts.len(), accounts.len() > 1)
     });
 
     expected_name

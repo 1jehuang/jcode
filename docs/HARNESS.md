@@ -1,5 +1,21 @@
 # Harness details
 
+## Turn outcome and stdio cleanup
+
+A bridge advertising `turn_outcome` includes `success` in `turn_done`. Natural
+completion emits `true`. An abnormal stop emits `false` and `stop_reason` (the
+same enum as `turn_stopped.reason`). Older bridges can omit both fields: use
+their earlier `turn_stopped` and `error` events rather than assuming success.
+Losing the transport is not a successful completion.
+
+For jobs that own a temporary session, launch `jcode api-bridge --stdio
+--cleanup-on-eof`, create a session on the fresh connection, and wait for
+`attached` before submitting work. Closing stdin then requests cancellation
+if work is pending and archives the session. Archiving is reversible, not
+deletion. Plain `--stdio` does not request this cleanup. Explicit attachment,
+detach, fork, transfer, or a switch of session relinquishes cleanup ownership.
+This option does not reclaim an already lost daemon connection or kill a daemon.
+
 ## Session subprocess environment
 
 Clients can replace the current session's subprocess environment overrides using
@@ -122,6 +138,21 @@ Both return the effective budget. Live `token_usage` events also carry an option
 `effective_budget` from the daemon, allowing clients to render a context meter
 without treating the model's full window as the active compaction budget.
 
+### Reading bridge usage events
+
+`token_usage` is a snapshot of the latest **provider request**, not a delta or a
+running turn total. One turn can make several requests as it uses tools. Replace
+live counters rather than summing events: providers may revise their counts while
+streaming. Older daemons may also repeat the last snapshot at completion.
+
+By default v1 uses numeric `input` and `output` on `token_usage`, whereas
+`tool_done.output` is text. Dispatch on `ev` before decoding event-specific
+fields. Raw JSON clients that need distinct field names can send
+`"named_token_usage":true` in `hello`. If `hello_ok.capabilities` includes
+`named_token_usage`, usage frames use `input_tokens` and `output_tokens`
+**instead of** `input` and `output`. Tool events remain unchanged. With an
+older bridge, fall back to decoding by `ev`.
+
 ## Token optimization
 
 `agentgrep` is jcode's grep tool, built for agents. Matches include file structure, such as functions and their locations, so an agent can understand the surrounding code without reading an entire file. Results are adaptively trimmed based on what the agent has already seen to reduce repeated context.
@@ -188,30 +219,85 @@ progress and does not dim a prerequisite-ready lane merely because its phase is
 later. This note describes the prerequisite gate, not the lane's lifecycle or
 other blockers.
 
-## Completely blocked
+## Reviewing future directions
 
-No way forward.
-
-`completely_blocked` is a condition on an unfinished todo, not another lifecycle status. Its object contains only a nonempty `reason` string explaining the blocker.
+When a write completes the last open todo, include `future_work` in **that same call**. This also applies to creating an already finished list. Compare the result to the original user request, not just the last subtask. Use `[]` when there is nothing left to suggest. Do not invent work. A missing review rejects the write before any item is marked complete.
 
 ```json
 {
-  "update": [
-    {
-      "name": "Recover source data",
-      "completely_blocked": {
-        "reason": "Required source data no longer exists"
-      }
-    }
+  "update": [{"name": "Implement the change", "status": "completed"}],
+  "future_work": [
+    {"name": "Verify readback on the requested target", "relevance": "necessary"},
+    {"name": "Check the target logs for readback errors", "relevance": "related"},
+    {"name": "Compare other platforms", "relevance": "optional"}
   ]
 }
 ```
 
-The TUI labels this condition **✋ Completely blocked** and shows the reason. Keep the todo pending or in progress. Automatic continuation skips that item without scheduling timed review reminders; independent work remains actionable. Clear the condition with `"completely_blocked": null` when a way forward exists, then reassess rather than assuming the task is complete.
+The completed transcript shows **Future directions** below the lane rows. The default theme uses a plain cyan heading, blue item text and relevance labels colored by urgency:
+
+| Relevance | Default color | Follow-through |
+| --- | --- | --- |
+| `requested` | Red | The user explicitly asked for it. Jcode automatically adds a pending todo in a new phase. |
+| `necessary` | Orange | The work is essential to deliver the request. Jcode automatically adds it as a pending todo. |
+| `related` | Yellow | Authorized work that directly advances the request. Jcode automatically adds it as a pending todo. |
+| `optional` | Green | A nice-to-have stays a note, even after the other directions are completed. |
+
+Jcode adds all three actionable kinds to the same next phase during the completion write. Do not send a separate `add` call. In the example, both readback checks are already pending when the tool returns. The platform comparison stays a note. Changing auto-poke settings affects whether an unfinished checklist triggers another turn, not whether the todos are created.
+
+Complete and verify the new todos. Split independent work between the coordinator and swarm workers in lanes of comparable effort, not necessarily equal item counts. Keep dependent steps in order.
+
+Each direction's dot shows status separately: `●` for work added to the checklist, `○` for optional notes and `◌` for unqueued work, such as a direction held by an impossible goal or the five-round automatic expansion limit. Repeated names do not reopen completed work. Later reviews preserve the directions for this plan, including when the final review is empty. Clearing the plan or replacing all its tasks resets the history.
+
+## Cancelling a todo
+
+The active plan uses three statuses: `pending`, `in_progress`, and `completed`.
+Cancel work you no longer intend to do with an action rather than another status:
+
+```json
+{"cancel":[{"name":"compiler-promotion","reason":"Superseded by publish-built-014"}]}
+```
+
+Cancellation removes the item from the plan and records why it was withdrawn.
+It does not count as successful completion. If another lane explicitly depends
+on that item, redirect its prerequisite to a replacement or explicitly clear
+that dependency before cancelling (or in the same edit).
+
+The cancellation history for a session lives at `todos/cancellations/<session-id>.json` under `JCODE_HOME`. It contains the item as it was before cancellation, the reason, and the timestamp.
+
+When space is tight, the collapsed pinned todo view prioritizes rows with live workers before showing `+N more`. This is a display choice only. Expanding the list restores plan order, and scheduling and dependencies are unchanged.
+
+## Pausing a todo
+
+A todo has no "blocked" state. An unfinished todo keeps receiving automatic continuation unless one of these applies:
+
+| Field | Level | Pauses until | Use for |
+| --- | --- | --- | --- |
+| `waiting_on: {ids, reason}` | todo | the listed background tasks or `await_members` waits finish | work that is already running somewhere else |
+| `requires_user_auth: {reason}` | todo | the user authenticates and the field is cleared with `null` | a login, 2FA prompt, or credential the agent has no access to |
+| `cannot_complete: "<reason>"` | goal | the reason is cleared with `""` | a goal that is genuinely impossible |
+
+```json
+{
+  "update": [
+    {"name": "Compare benchmark", "waiting_on": {"ids": ["bench-task"], "reason": "Rerun in progress"}},
+    {"name": "Deploy to production", "requires_user_auth": {"reason": "Log in to the deploy dashboard"}}
+  ],
+  "goals": [
+    {"group": "migration", "delivery_state": "undelivered", "verification_state": "unchecked", "cannot_complete": "Source data was deleted upstream", "closed_feedback_loop": "absent", "feedback_loop": "None possible", "feedback_loop_relevance": "indirect", "feedback_loop_coverage": "narrow", "feedback_loop_traceability": "unmapped"}
+  ]
+}
+```
+
+These are conditions on unfinished work, not lifecycle statuses: keep the todo pending or in progress. A failed command, a retry, an approval, or a decision is not a reason to pause: `requires_user_auth` is only for authentication the agent cannot perform itself. `waiting_on` also accepts a bare list of IDs. Both todo pauses clear automatically when the todo is completed or cancelled.
+
+The TUI shows the waiting reason on the todo row, marks a required login with **✋ Needs your login**, and lists a goal that cannot complete in the footer above the composer. Independent work stays actionable in every case.
+
+The former `external_blocker` and `completely_blocked` item fields were removed. Saved todos that still carry them load as ordinary actionable todos, and a tool call that sends them is rejected with a pointer to the fields above.
 
 ## Live worker status in todo lanes
 
-An assigned worker's todo lane shares the opened session's live status renderer: activity spinner, observed input/output tokens, streaming throughput, connection, elapsed time, and current tool intent. Missing telemetry is not guessed from context size or lifetime totals. Waiting and stopped workers show their available reason instead of a live spinner. A completely blocked condition pauses its item without hiding independent work in the same lane.
+An assigned worker's todo lane shares the opened session's live status renderer: activity spinner, observed input/output tokens, streaming throughput, connection, elapsed time, and current tool intent. Missing telemetry is not guessed from context size or lifetime totals. Waiting and stopped workers show their available reason instead of a live spinner. A todo that needs the user to log in pauses only itself, without hiding independent work in the same lane.
 
 Passive worker status is displayed with the todo lanes rather than in a second list beside the pinned todo band. Focused worker navigation and transcript controls remain available.
 
@@ -222,3 +308,29 @@ A hill-climbable task has a concrete objective and a repeatable way to measure p
 Jcode's todo assessments record the feedback loop, its coverage, how directly it tests the requested outcome, and the evidence for stopping. This distinguishes an implementation change from a validated user workflow.
 
 See the [todo tool implementation](../crates/jcode-app-core/src/tool/todo.rs).
+
+Portable downstream decoder fixtures for both wire formats are in [fixtures/bridge-v1](fixtures/bridge-v1/README.md).
+
+## Inline HTML previews (mobile and desktop)
+
+On mobile, send `"supports_inline_html":true` in the initial `hello` alongside
+`"client":"jcode-ios/2"` (or your own client name). Repeat on reconnect.
+Rust clients set `ConnectOptions.supports_inline_html` or
+`SshConnectOptions.supports_inline_html`. Omitted means off, even if the
+client name contains `inline_html_v1`. Only opt in with a sandboxed renderer.
+
+The bridge adds the private slash-delimited `inline_html_v1` marker to daemon
+`client_name`. The eager `inline_html` tool is available for the issuing
+connection's turn, not for other clients attached to the session. No separate
+capability frame or tool callback is needed.
+
+Match the top-level tool call to its successful result by call ID. Render the
+persisted input, e.g. `{"title":"Plot","html":"<canvas></canvas>"}`, on both
+live completion and history replay. Both fields are required nonblank strings.
+`html` is limited to 262144 UTF-8 bytes. The output is just `Interactive preview
+ready.` Never render partial, failed or unmatched calls. Unsupported clients
+can show a normal tool row.
+
+Treat HTML as untrusted even on replay. Isolate it from app data and native
+bridges in a sandbox with no network access, file access or external navigation.
+Display the title as plain text.

@@ -1,4 +1,4 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 use super::provider_init::ProviderChoice;
 
@@ -14,29 +14,32 @@ pub(crate) use cloud_runtime::CloudRuntimeCommand;
 pub(crate) use google::{GoogleAccessTierArg, GoogleLoginArgs};
 pub(crate) use mcp::McpCommand;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum TranscriptModeArg {
-    Insert,
-    Append,
-    Replace,
-    Send,
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq, ValueEnum)]
-pub(crate) enum ProviderAuthArg {
-    /// Send the API key as Authorization: Bearer <key> (OpenAI-compatible default)
-    Bearer,
-    /// Send the API key in an API-key header (defaults to api-key)
-    ApiKey,
-    /// Do not send authentication, useful for localhost model servers
-    None,
-}
+mod telemetry_mobile;
+pub(crate) use telemetry_mobile::{MobileCommand, MobileMessagesState, TelemetryCommand};
+mod value_enums;
+pub(crate) use value_enums::{ProviderAuthArg, TranscriptModeArg};
 
 #[derive(Parser, Debug)]
 #[command(name = "jcode")]
 #[command(version = jcode_build_meta::version())]
 #[command(about = "J-Code: A coding agent using Claude Max or ChatGPT Pro subscriptions")]
 pub(crate) struct Args {
+    /// Experimental voice conversation mode with local spoken replies
+    #[arg(long, global = true)]
+    pub(crate) jarvis: bool,
+
+    /// Preserve /jarvis scope when the terminal re-execs to resume a session.
+    #[arg(long, global = true, hide = true, requires = "jarvis")]
+    pub(crate) jarvis_session_only: bool,
+
+    /// Experimental continuous microphone capture with actionable-speech gating
+    #[arg(long, global = true)]
+    pub(crate) jarvis_always_on: bool,
+
+    /// Opt in to passive local window metadata in Jarvis mode (no screenshots)
+    #[arg(long, global = true)]
+    pub(crate) jarvis_screen: bool,
+
     /// Initial provider to use (jcode, claude, openai, openai-api, openrouter, azure, opencode, opencode-go, zai, 302ai, baseten, conifer, cortecs, comtegra, deepseek, fpt, firmware, huggingface, moonshotai, nebius, scaleway, stackit, groq, mistral, perplexity, togetherai, deepinfra, xai, grok-build, nvidia-nim, lmstudio, ollama, chutes, cerebras, alibaba-coding-plan, openai-compatible, cursor, copilot, gemini, antigravity, google, or auto-detect). Interactive sessions can switch providers with /model.
     #[arg(short, long, default_value = "auto", global = true)]
     pub(crate) provider: ProviderChoice,
@@ -113,6 +116,23 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) socket: Option<String>,
 
+    /// Connect to the shared multi-tenant serverless runtime over HTTPS using your Jcode account (no SSH key required)
+    #[arg(long, global = true)]
+    pub(crate) serverless: bool,
+
+    /// Run plain interactive sessions against the local daemon instead of the
+    /// serverless runtime (default; JCODE_SERVERLESS=1 opts in)
+    #[arg(long, global = true, conflicts_with = "serverless")]
+    pub(crate) no_serverless: bool,
+
+    /// Override the serverless gateway URL (default: JCODE_SERVERLESS_URL or https://runtime.jcode.sh)
+    #[arg(long, global = true)]
+    pub(crate) serverless_url: Option<String>,
+
+    /// Operator/dev mode: tunnel to a serverless runtime over SSH instead of HTTPS auth exchange
+    #[arg(long, global = true)]
+    pub(crate) serverless_host: Option<String>,
+
     /// Enable debug socket (broadcasts all TUI state changes)
     #[arg(long, global = true)]
     pub(crate) debug_socket: bool,
@@ -142,8 +162,8 @@ pub(crate) struct Args {
     #[arg(long, global = true)]
     pub(crate) disable_base_tools: bool,
 
-    /// MCP tool exposure mode: auto, eager, or deferred.
-    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred"])]
+    /// MCP tool exposure mode: auto, eager, deferred, or on-demand.
+    #[arg(long, global = true, value_parser = ["auto", "eager", "deferred", "on-demand"])]
     pub(crate) mcp_tools: Option<String>,
 
     /// Token estimate at which --mcp-tools=auto switches to deferred exposure.
@@ -198,6 +218,10 @@ pub(crate) enum Command {
 
     /// Run a single message and exit
     Run {
+        /// Set the reasoning effort for this run (overrides a resumed session)
+        #[arg(long, visible_alias = "reasoning-effort", value_name = "LEVEL")]
+        effort: Option<String>,
+
         /// Emit a machine-readable JSON result instead of streaming text
         #[arg(long, conflicts_with = "ndjson")]
         json: bool,
@@ -205,6 +229,10 @@ pub(crate) enum Command {
         /// Emit newline-delimited JSON events while the response streams
         #[arg(long, conflicts_with = "json")]
         ndjson: bool,
+
+        /// Attach a local video for a video-capable model (repeatable, 16 MiB per file)
+        #[arg(long, value_name = "PATH")]
+        video: Vec<std::path::PathBuf>,
 
         /// The message to send
         message: String,
@@ -261,20 +289,31 @@ pub(crate) enum Command {
         #[arg(long)]
         no_validate: bool,
 
+        /// OpenAI only: sign in by entering a short code at auth.openai.com/codex/device
+        /// instead of a localhost callback. Suited to remote and cloud machines.
+        #[arg(long, conflicts_with_all = ["callback_url", "auth_code"])]
+        device_code: bool,
+
         #[command(flatten)]
         google: GoogleLoginArgs,
 
-        /// OpenAI-compatible API base URL. Used with --provider openai-compatible/custom profiles.
+        /// API base / endpoint URL (OpenAI-compatible profiles, Azure endpoint).
         #[arg(long)]
         api_base: Option<String>,
 
-        /// OpenAI-compatible API key. If omitted, jcode prompts securely when needed.
+        /// API key for any API-key provider. Use `-` to read it from stdin.
+        /// If omitted, jcode prompts securely when needed.
         #[arg(long)]
         api_key: Option<String>,
 
-        /// Environment variable name to store/use for an OpenAI-compatible API key.
+        /// Read the API key from this environment variable (keeps secrets out of argv).
+        /// For openai-compatible, also records which variable to use at runtime.
         #[arg(long)]
         api_key_env: Option<String>,
+
+        /// AWS region for Bedrock (default us-east-2).
+        #[arg(long)]
+        region: Option<String>,
     },
 
     /// Log in to and manage your Jcode account
@@ -294,9 +333,21 @@ pub(crate) enum Command {
 
     /// Update jcode to the latest version
     Update {
-        /// Persist an update channel (stable permits returning from preview).
-        #[arg(long, value_parser = ["preview", "stable"])]
+        /// Persist an update channel (stable permits returning from prerelease/preview).
+        #[arg(long, value_parser = ["preview", "prerelease", "stable"])]
         channel: Option<String>,
+
+        /// Switch to prerelease builds, install the latest prerelease, and live-reload running sessions.
+        #[arg(long, alias = "preview", conflicts_with_all = ["channel", "stable"])]
+        prerelease: bool,
+
+        /// Switch back to stable releases, install the latest stable release, and live-reload running sessions.
+        #[arg(long, conflicts_with_all = ["channel", "prerelease"])]
+        stable: bool,
+
+        /// Only persist the selected update channel without checking, downloading, or reloading.
+        #[arg(long, hide = true)]
+        set_channel_only: bool,
     },
 
     /// Show build/version information in human or JSON form
@@ -418,6 +469,14 @@ pub(crate) enum Command {
         /// Do not show desktop notifications for push-to-talk
         #[arg(long)]
         no_voice_notifications: bool,
+
+        /// Do not use the Fn key as push-to-talk for always-on Jarvis
+        #[arg(long)]
+        no_jarvis_fn_key: bool,
+
+        /// Do not open an always-on Jarvis when Fn is held and none is running
+        #[arg(long)]
+        no_jarvis_fn_launch: bool,
 
         /// Do not handle open/reveal requests (clients open locally)
         #[arg(long)]
@@ -655,39 +714,15 @@ pub(crate) enum Command {
         /// Starts the shared daemon if needed; does not create an API socket.
         #[arg(long, conflicts_with = "api_socket")]
         stdio: bool,
-    },
-}
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum TelemetryCommand {
-    /// Show the current telemetry state without creating an installation ID
-    Status {
-        /// Emit JSON instead of human-readable text
-        #[arg(long)]
-        json: bool,
-    },
-    /// Enable usage telemetry, including provider OAuth account emails
-    Enable,
-    /// Disable all telemetry persistently
-    Disable,
-}
+        /// On stdin EOF cancel and archive the current session if this bridge created it.
+        #[arg(long, requires = "stdio")]
+        cleanup_on_eof: bool,
 
-#[derive(Subcommand, Debug)]
-pub(crate) enum MobileCommand {
-    /// Turn on transcript sync to your Jcode account (requires a subscription)
-    Enable,
-    /// Turn off sync and delete transcripts stored for mobile
-    Disable,
-    /// Show whether mobile sync is on
-    Status,
-    /// Run one sync pass now
-    Sync,
-    /// Run sessions started or continued from the phone on this machine
-    /// (Jcode Cloud machines do this automatically)
-    Runner {
-        /// Handle queued commands, then exit instead of polling forever
+        /// Require a serverless relay with native history and explicit Stop support.
+        /// Older companions reject this flag before opening an unsafe relay.
         #[arg(long)]
-        once: bool,
+        require_serverless_context: bool,
     },
 }
 
@@ -717,6 +752,44 @@ pub(crate) enum ServerCommand {
     #[cfg(unix)]
     #[command(hide = true)]
     Stdio,
+
+    /// Serve workspace tool calls for a remote runtime (`JCODE_EXEC_WORKER` over stdio,
+    /// or outbound reverse connection via `--connect`). Holds no model credentials.
+    ExecWorker {
+        /// Connect outbound to a remote serverless gateway (e.g. `18.234.83.103:8788`)
+        #[arg(long)]
+        connect: Option<String>,
+        /// Session ID to attach to when using `--connect`
+        #[arg(long)]
+        session: Option<String>,
+        /// Signed `X-Jcode-Tenant-Grant` token when using `--connect`
+        #[arg(long)]
+        grant: Option<String>,
+        /// Local workspace directory to expose to the remote runtime
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+        /// Execution environment name shown to the agent's `env` tool
+        /// (default: JCODE_EXEC_ENV_NAME or the hostname), e.g. `jcode-cloud`
+        #[arg(long)]
+        env_name: Option<String>,
+        /// Reconnect after disconnects instead of exiting
+        #[arg(long)]
+        persist: bool,
+    },
+
+    /// Run the multi-tenant serverless agent gateway (`start_agent_gateway`)
+    /// wired to the real Agent loop and reverse-connected exec-workers.
+    ServerlessGateway {
+        /// Listen address (default: JCODE_GATEWAY_BIND or 0.0.0.0:8788)
+        #[arg(long)]
+        bind: Option<String>,
+        /// Per-tenant isolated storage root (default: JCODE_GATEWAY_STORAGE_ROOT or /var/lib/jcode-serverless)
+        #[arg(long)]
+        storage_root: Option<std::path::PathBuf>,
+        /// Out-of-process Auth Proxy URL (default: JCODE_AUTH_PROXY_URL or http://127.0.0.1:8787)
+        #[arg(long)]
+        auth_proxy: Option<String>,
+    },
 
     /// Start the background server if it is not already running.
     Start {
@@ -1100,226 +1173,13 @@ pub(crate) use cloud_sessions::*;
 #[path = "args/restart.rs"]
 mod restart;
 pub(crate) use restart::RestartCommand;
-#[derive(Subcommand, Debug)]
-pub(crate) enum ModelCommand {
-    /// List model names you can pass to -m/--model
-    List {
-        /// Emit JSON instead of plain text
-        #[arg(long)]
-        json: bool,
-
-        /// Show provider/selection summary before the list
-        #[arg(long)]
-        verbose: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum SessionCommand {
-    /// Rename a saved session's human-readable name/title
-    Rename {
-        /// Session ID or memorable short name, e.g. fox
-        session: String,
-
-        /// New session name/title
-        #[arg(required_unless_present = "clear")]
-        name: Option<String>,
-
-        /// Clear the custom session name/title
-        #[arg(long, conflicts_with = "name")]
-        clear: bool,
-
-        /// Emit JSON instead of human-readable output
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum ProviderCommand {
-    /// List provider IDs you can pass to -p/--provider
-    List {
-        /// Emit JSON instead of plain text
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// Show the currently requested and resolved provider selection
-    Current {
-        /// Emit JSON instead of plain text
-        #[arg(long)]
-        json: bool,
-    },
-
-    /// Add a named OpenAI-compatible API provider profile
-    Add {
-        /// Profile name used with --provider-profile and config defaults, e.g. my-gateway
-        name: String,
-
-        /// OpenAI-compatible API base URL, e.g. https://llm.example.com/v1
-        #[arg(long, alias = "api-base")]
-        base_url: String,
-
-        /// Default model id for this provider profile
-        #[arg(short, long)]
-        model: String,
-
-        /// Optional model context window in tokens
-        #[arg(long)]
-        context_window: Option<usize>,
-
-        /// Environment variable name that contains the API key
-        #[arg(long, conflicts_with = "no_api_key")]
-        api_key_env: Option<String>,
-
-        /// API key value to store in jcode's private provider env file. Prefer --api-key-stdin for shell history safety.
-        #[arg(long, conflicts_with_all = ["api_key_stdin", "no_api_key"])]
-        api_key: Option<String>,
-
-        /// Read the API key from stdin and store it in jcode's private provider env file
-        #[arg(long, conflicts_with = "no_api_key")]
-        api_key_stdin: bool,
-
-        /// Configure the provider with no API key/authentication
-        #[arg(long, conflicts_with_all = ["api_key", "api_key_stdin", "api_key_env"])]
-        no_api_key: bool,
-
-        /// Authentication style for the API key
-        #[arg(long, value_enum)]
-        auth: Option<ProviderAuthArg>,
-
-        /// Header name when --auth api-key is used (default: api-key)
-        #[arg(long)]
-        auth_header: Option<String>,
-
-        /// Private env file name under jcode's app config directory for stored API keys
-        #[arg(long)]
-        env_file: Option<String>,
-
-        /// Make this profile the startup default provider/model
-        #[arg(long, alias = "default")]
-        set_default: bool,
-
-        /// Replace an existing profile with the same name
-        #[arg(long)]
-        overwrite: bool,
-
-        /// Allow provider-routing features for OpenRouter-style gateways
-        #[arg(long)]
-        provider_routing: bool,
-
-        /// Fetch/list models from the provider's /models endpoint
-        #[arg(long)]
-        model_catalog: bool,
-
-        /// Emit JSON instead of human-readable setup output
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum AuthCommand {
-    /// Import one selected OAuth login from a trusted client (never overwrites a store)
-    Import {
-        /// Read the private credential envelope from stdin, never from command arguments
-        #[arg(long, required = true)]
-        stdin: bool,
-
-        /// Emit a secret-free JSON acknowledgement
-        #[arg(long)]
-        json: bool,
-    },
-    /// Show configured authentication status for model/tool providers
-    Status {
-        /// Emit JSON instead of plain text
-        #[arg(long)]
-        json: bool,
-    },
-    /// Diagnose provider auth issues and suggest next steps
-    Doctor {
-        /// Optional provider id or alias to focus diagnosis on one provider
-        #[arg(id = "auth_provider", value_name = "PROVIDER")]
-        provider: Option<String>,
-
-        /// Run live post-login validation for configured providers during diagnosis
-        #[arg(long)]
-        validate: bool,
-
-        /// Emit JSON instead of plain text
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum AmbientCommand {
-    /// Show ambient mode status
-    Status,
-    /// Show recent ambient activity log
-    Log,
-    /// Manually trigger an ambient cycle
-    Trigger,
-    /// Stop ambient mode
-    Stop,
-    /// Run an ambient cycle in a visible TUI (internal, spawned by the ambient runner)
-    #[command(hide = true)]
-    RunVisible,
-}
-
-#[derive(Subcommand, Debug)]
-pub(crate) enum MemoryCommand {
-    /// List all stored memories
-    List {
-        /// Filter by scope (project, global, all)
-        #[arg(short, long, default_value = "all")]
-        scope: String,
-
-        /// Filter by tag
-        #[arg(short, long)]
-        tag: Option<String>,
-    },
-
-    /// Search memories by query
-    Search {
-        /// Search query
-        query: String,
-
-        /// Use Jev relevance decisions instead of local keyword search (requires Jev access)
-        #[arg(short, long)]
-        semantic: bool,
-    },
-
-    /// Export memories to a JSON file
-    Export {
-        /// Output file path
-        output: String,
-
-        /// Export scope (project, global, all)
-        #[arg(short, long, default_value = "all")]
-        scope: String,
-    },
-
-    /// Import memories from a JSON file
-    Import {
-        /// Input file path
-        input: String,
-
-        /// Import scope (project, global)
-        #[arg(short, long, default_value = "project")]
-        scope: String,
-
-        /// Overwrite existing memories with same ID
-        #[arg(long)]
-        overwrite: bool,
-    },
-
-    /// Show memory statistics
-    Stats,
-
-    /// Clear test memory storage (used by debug sessions)
-    ClearTest,
-}
-
+#[path = "args_management.rs"]
+mod management;
+pub(crate) use management::AmbientCommand;
+pub(crate) use management::AuthCommand;
+pub(crate) use management::MemoryCommand;
+pub(crate) use management::ModelCommand;
+pub(crate) use management::ProviderCommand;
+pub(crate) use management::SessionCommand;
 #[cfg(test)]
 mod tests;

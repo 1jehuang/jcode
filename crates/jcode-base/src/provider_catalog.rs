@@ -196,119 +196,11 @@ fn newest_released_model_for_resolved_openai_compatible_profile(
     ranked
 }
 
-fn rank_newest_released_model(
-    profile_id: &str,
-    resolved: &ResolvedOpenAiCompatibleProfile,
-    cache: jcode_provider_openrouter::DiskCache,
-) -> Option<String> {
-    let source_matches = cache
-        .source_api_base
-        .as_deref()
-        .and_then(normalize_api_base)
-        == normalize_api_base(&resolved.api_base);
-    if !source_matches {
-        return None;
-    }
-
-    // Proxies with a curated flagship order (OpenRouter carries Claude/GPT
-    // under vendor prefixes) rank by quality first. Plain recency picks
-    // whatever shipped last; live, that put OpenRouter on
-    // `mistralai/mistral-large-4-0` over `anthropic/claude-opus-5.5`.
-    let chat_ids: Vec<&str> = cache
-        .models
-        .iter()
-        .map(|model| model.id.trim())
-        .filter(|id| !id.is_empty() && crate::provider::is_listable_model_name(id))
-        .collect();
-    if let Some(flagship) =
-        crate::auth::lifecycle::ranked_flagship_for_provider(profile_id, &chat_ids)
-    {
-        return Some(flagship);
-    }
-
-    cache
-        .models
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, model)| {
-            let id = model.id.trim().to_string();
-            let created = model.created?;
-            // Never auto-select an obviously non-chat model (TTS/speech/embeddings/
-            // rerankers/image/etc.) as a profile's default. Catalogs like Groq,
-            // NVIDIA NIM, and Chutes expose their entire model list, and the
-            // newest-released entry is frequently a non-chat model (e.g. Groq's
-            // `canopylabs/orpheus-*` TTS), which must not become the chat default.
-            if id.is_empty() || !crate::provider::is_listable_model_name(&id) {
-                return None;
-            }
-            let tier = openai_compatible_model_quality_tier(&id);
-            Some((tier, created, std::cmp::Reverse(index), id))
-        })
-        // Pick the strongest tier first, then the newest within that tier, then
-        // catalog order. Ranking by quality *before* recency stops a brand-new
-        // cheap/small model (e.g. a freshly released `*-flash`/`*-mini`) from
-        // becoming the default of a heterogeneous proxy catalog (OpenCode Zen,
-        // Groq, ...) when a stronger sibling is available.
-        .max_by_key(|(tier, created, reverse_index, _)| (*tier, *created, *reverse_index))
-        .map(|(_, _, _, id)| id)
-}
-
-/// Cheap/small/fast tier markers. A model id whose tokens include one of these
-/// is a cheaper or smaller variant that must not become a profile's default
-/// while a stronger sibling exists. Matched on whole tokens (split on
-/// non-alphanumeric) so brand names like `minimax` are not mistaken for
-/// `mini`/`max`.
-const OPENAI_COMPAT_CHEAP_TIER_MARKERS: &[&str] = &[
-    "mini",
-    "nano",
-    "lite",
-    "small",
-    "tiny",
-    "flash",
-    "instant",
-    "air",
-    "micro",
-    "lightning",
-    "haiku",
-    "scout",
-    "edge",
-    "lowcost",
-];
-
-/// Flagship/strong tier markers. A model id whose tokens include one of these
-/// advertises itself as a provider's top-tier or specialized-strong model.
-const OPENAI_COMPAT_FLAGSHIP_TIER_MARKERS: &[&str] = &[
-    "opus", "max", "ultra", "pro", "plus", "large", "coder", "code", "reasoner", "405b", "480b",
-    "235b", "671b", "256b",
-];
-
-/// Coarse cross-vendor quality tier for an openai-compatible catalog model id
-/// (higher is stronger): `2` = flagship-marked, `0` = cheap/small-marked, `1`
-/// otherwise (a bare frontier id like `gpt-5.5` or `minimax-m2.7`).
-///
-/// This relies on the near-universal naming convention that cheaper variants
-/// carry a size/speed marker (`mini`, `flash`, `air`, ...) and flagship variants
-/// carry a top-tier marker (`max`, `pro`, `opus`, `coder`, ...). It is a coarse
-/// heuristic only used to break the "newest model" tie sensibly; the user can
-/// always override the selected model.
-fn openai_compatible_model_quality_tier(model_id: &str) -> u8 {
-    let lower = model_id.to_ascii_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .collect();
-    let has = |markers: &[&str]| markers.iter().any(|marker| tokens.contains(marker));
-    // Flagship markers win when both are present (e.g. `qwen3-coder-30b`): a
-    // strong-specialization signal outweighs a size token.
-    if has(OPENAI_COMPAT_FLAGSHIP_TIER_MARKERS) {
-        return 2;
-    }
-    if has(OPENAI_COMPAT_CHEAP_TIER_MARKERS) {
-        return 0;
-    }
-    1
-}
-
+#[path = "provider_catalog/model_ranking.rs"]
+mod model_ranking;
+#[cfg(test)]
+use model_ranking::openai_compatible_model_quality_tier;
+use model_ranking::rank_newest_released_model;
 fn apply_profile_key_based_endpoint_overrides(
     profile: OpenAiCompatibleProfile,
     resolved: &mut ResolvedOpenAiCompatibleProfile,
@@ -343,14 +235,14 @@ pub fn resolve_openai_compatible_profile_selection(input: &str) -> Option<OpenAi
 }
 
 pub fn active_openai_compatible_display_name() -> Option<String> {
-    if let Ok(profile_name) = std::env::var("JCODE_NAMED_PROVIDER_PROFILE") {
+    if let Ok(profile_name) = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE") {
         let trimmed = profile_name.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
 
-    if let Ok(namespace) = std::env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
+    if let Ok(namespace) = jcode_env::var("JCODE_OPENROUTER_CACHE_NAMESPACE") {
         let trimmed = namespace.trim();
         if let Some(profile) = openai_compatible_profiles()
             .iter()
@@ -361,7 +253,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
         }
     }
 
-    let api_base = std::env::var("JCODE_OPENROUTER_API_BASE")
+    let api_base = jcode_env::var("JCODE_OPENROUTER_API_BASE")
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
@@ -384,7 +276,7 @@ pub fn active_openai_compatible_display_name() -> Option<String> {
 
 pub fn runtime_provider_display_name(provider_name: &str) -> String {
     if provider_name.eq_ignore_ascii_case("openrouter") {
-        if let Ok(runtime_provider) = std::env::var("JCODE_RUNTIME_PROVIDER")
+        if let Ok(runtime_provider) = jcode_env::var("JCODE_RUNTIME_PROVIDER")
             && runtime_provider.trim().eq_ignore_ascii_case("azure-openai")
         {
             return "Azure OpenAI".to_string();
@@ -847,7 +739,7 @@ fn apply_openai_compatible_profile_env_impl(
     profile: Option<OpenAiCompatibleProfile>,
     respect_named_profile_lock: bool,
 ) {
-    if respect_named_profile_lock && std::env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
+    if respect_named_profile_lock && jcode_env::var_os("JCODE_PROVIDER_PROFILE_ACTIVE").is_some() {
         return;
     }
 
@@ -1240,17 +1132,17 @@ fn parse_bool_like(value: &str) -> bool {
 pub fn active_named_provider_profile_credential_source() -> Option<(String, String)> {
     // Presence of this var marks an active named profile (set by
     // `apply_named_provider_profile_env`).
-    let _profile_name = std::env::var("JCODE_NAMED_PROVIDER_PROFILE")
+    let _profile_name = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
 
-    let key_env = std::env::var("JCODE_OPENROUTER_API_KEY_NAME")
+    let key_env = jcode_env::var("JCODE_OPENROUTER_API_KEY_NAME")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "OPENROUTER_API_KEY".to_string());
-    let env_file = std::env::var("JCODE_OPENROUTER_ENV_FILE")
+    let env_file = jcode_env::var("JCODE_OPENROUTER_ENV_FILE")
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1267,7 +1159,7 @@ fn active_named_provider_profile_is_configured() -> Option<bool> {
     let (key_env, env_file) = active_named_provider_profile_credential_source()?;
 
     // A no-auth profile (localhost or explicit allow-no-auth) is configured.
-    if std::env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
+    if jcode_env::var("JCODE_OPENROUTER_ALLOW_NO_AUTH")
         .map(|v| parse_bool_like(&v))
         .unwrap_or(false)
     {
@@ -1283,16 +1175,16 @@ pub fn configured_api_key_source(
     default_key: &str,
     default_file: &str,
 ) -> Option<(String, String)> {
-    if std::env::var_os(key_var).is_none() && std::env::var_os(file_var).is_none() {
+    if jcode_env::var_os(key_var).is_none() && jcode_env::var_os(file_var).is_none() {
         return None;
     }
 
-    let env_key = std::env::var(key_var)
+    let env_key = jcode_env::var(key_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| default_key.to_string());
-    let file_name = std::env::var(file_var)
+    let file_name = jcode_env::var(file_var)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
@@ -1317,7 +1209,7 @@ pub fn configured_api_key_source(
 }
 
 fn env_override(name: &str) -> Option<String> {
-    std::env::var(name)
+    jcode_env::var(name)
         .ok()
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

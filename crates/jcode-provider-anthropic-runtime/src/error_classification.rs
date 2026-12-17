@@ -28,30 +28,44 @@ pub(super) fn should_retry_recoverable_rate_limit(
     retry_after: Option<std::time::Duration>,
     enabled: bool,
 ) -> bool {
-    enabled
-        && !jcode_provider_core::failover::is_definitive_usage_exhaustion(error)
-        && (error.contains("429 too many requests")
-            || error.contains("rate limit")
-            || error.contains("rate_limit"))
-        && retry_after.is_none_or(|delay| delay <= std::time::Duration::from_secs(5))
+    jcode_provider_core::retry_after::should_retry_recoverable_rate_limit(
+        error,
+        retry_after,
+        enabled,
+    )
 }
 
 /// Check if an error is transient and should be retried
 pub(super) fn is_retryable_error(error_str: &str) -> bool {
-    jcode_provider_core::is_transient_transport_error(error_str)
-        // Server errors (5xx)
-        || error_str.contains("500 internal server error")
-        || error_str.contains("502 bad gateway")
-        || error_str.contains("503 service unavailable")
-        || error_str.contains("504 gateway timeout")
-        || error_str.contains("overloaded")
+    if jcode_provider_core::recovery::turn_stop(error_str).is_some() {
+        return false;
+    }
+    jcode_provider_core::transport::is_transient_provider_error(error_str)
         // Rate limiting (429)
         || error_str.contains("429 too many requests")
         || error_str.contains("rate limit")
         || error_str.contains("rate_limit")
-        // API-level server errors (SSE error events)
-        || error_str.contains("api_error")
-        || error_str.contains("internal server error")
+}
+
+/// Whether the retry loop should run another attempt after `attempt` (0-based)
+/// failed with `error_str` (lowercased).
+///
+/// Every transient error gets [`MAX_RETRIES`] attempts. Pure transport faults
+/// get up to [`TRANSPORT_MAX_RETRIES`], provided the first failure was less
+/// than [`TRANSPORT_RETRY_WINDOW`] ago, so a brief network blip (Wi-Fi roam,
+/// DHCP renewal) is outlasted without letting slow timeouts stall the turn.
+pub(super) fn should_retry_transient(
+    error_str: &str,
+    attempt: u32,
+    since_first_failure: std::time::Duration,
+) -> bool {
+    if !is_retryable_error(error_str) {
+        return false;
+    }
+    attempt + 1 < MAX_RETRIES
+        || (jcode_provider_core::is_transient_transport_error(error_str)
+            && attempt + 1 < TRANSPORT_MAX_RETRIES
+            && since_first_failure < TRANSPORT_RETRY_WINDOW)
 }
 
 pub(super) fn is_fable_scoped_limit_error(model: &str, error: &str) -> bool {
@@ -157,6 +171,13 @@ pub(super) fn anthropic_model_quality_rank(model: &str) -> usize {
 /// `claude-opus-4-8`. Returns the best matching known catalog id, if any.
 /// `error_str` is expected to already be lowercased.
 pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<String> {
+    recommended_model_from_catalog(error_str, jcode_base::provider::known_anthropic_model_ids)
+}
+
+fn recommended_model_from_catalog(
+    error_str: &str,
+    candidates: impl FnOnce() -> Vec<String>,
+) -> Option<String> {
     // Look for the phrase after "please use" / "use " and try to match it against
     // the known catalog by collapsing it to a comparable token form. The server
     // phrases the recommendation in prose ("Opus 4.8"), so compare on the digits
@@ -190,7 +211,7 @@ pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<
         return None;
     }
     // Score each known catalog model by how many hint tokens it contains.
-    jcode_base::provider::known_anthropic_model_ids()
+    candidates()
         .into_iter()
         .filter(|candidate| !anthropic_model_is_retired(candidate))
         .map(|candidate| {
@@ -219,6 +240,49 @@ pub(super) fn anthropic_recommended_model_from_error(error_str: &str) -> Option<
         .filter(|(_, score)| *score >= 2)
         .max_by_key(|(_, score)| *score)
         .map(|(candidate, _)| candidate)
+}
+
+/// An implicit tenant default may use one known replacement. The local catalog
+/// accessor can resolve saved credentials, so use only the offline quality order.
+pub(super) fn tenant_model_replacement(
+    model: &str,
+    status: u16,
+    error: &str,
+    is_oauth: bool,
+) -> Option<String> {
+    let untried = |candidate: &str| {
+        !strip_1m_suffix(model).eq_ignore_ascii_case(strip_1m_suffix(candidate))
+            && !anthropic_model_is_retired(candidate)
+    };
+    let mut candidates = jcode_provider_core::ALL_CLAUDE_MODELS
+        .iter()
+        .copied()
+        .filter(|candidate| untried(candidate));
+    if status == 404
+        && is_model_not_found_error(error)
+        && (error.contains("model") || error.contains("claude"))
+        && !jcode_base::provider::is_transient_model_access_message(error)
+    {
+        return recommended_model_from_catalog(error, || {
+            candidates.clone().map(str::to_owned).collect()
+        })
+        .or_else(|| candidates.next().map(str::to_owned));
+    }
+    // Do not escape account-wide quota or a generic weekly throttle. Those
+    // belong to the gateway, just like auth, refresh and transport retries.
+    if status == 429
+        && is_oauth
+        && error.contains("fable")
+        && ["weekly", "week limit", "7-day", "7 day"]
+            .iter()
+            .any(|marker| error.contains(marker))
+        && is_fable_scoped_limit_error(model, error)
+    {
+        return candidates
+            .find(|candidate| candidate.starts_with("claude-opus-"))
+            .map(str::to_owned);
+    }
+    None
 }
 
 /// Pick the next Anthropic model to try after a "model not found" failure.
@@ -271,4 +335,87 @@ pub(super) fn is_oauth_catalog_auth_error(error_str: &str) -> bool {
     lower.contains("401 unauthorized")
         || lower.contains("403 forbidden")
         || is_oauth_auth_error(&lower)
+}
+
+#[cfg(test)]
+mod transport_retry_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The exact failure a Wi-Fi roam produced in the wild (lowercased chain).
+    const ROAM_ERROR: &str = "failed to send request to anthropic api: error sending request for url \
+        (https://api.anthropic.com/v1/messages?beta=true): client error (sendrequest): http2 error: \
+        stream error received: unspecific protocol error detected";
+
+    #[test]
+    fn terminal_receipt_wins_over_rate_limit_words() {
+        assert!(!should_retry_transient(
+            "inference already performed work: rate limit",
+            0,
+            Duration::ZERO
+        ));
+    }
+
+    #[test]
+    fn transport_faults_outlast_the_default_budget() {
+        for attempt in 0..TRANSPORT_MAX_RETRIES - 1 {
+            assert!(
+                should_retry_transient(ROAM_ERROR, attempt, Duration::from_secs(10)),
+                "attempt {attempt} should retry"
+            );
+        }
+        assert!(!should_retry_transient(
+            ROAM_ERROR,
+            TRANSPORT_MAX_RETRIES - 1,
+            Duration::from_secs(10)
+        ));
+    }
+
+    #[test]
+    fn backoff_covers_a_network_blip() {
+        // Lower jitter bound (0.8x) of 1s, 2s, 4s, 8s, 16s.
+        let minimum_wait_ms: u64 = (1..TRANSPORT_MAX_RETRIES)
+            .map(|attempt| RETRY_BASE_DELAY_MS * (1 << (attempt - 1)) * 8 / 10)
+            .sum();
+        assert!(minimum_wait_ms >= 20_000, "only waits {minimum_wait_ms}ms");
+    }
+
+    #[test]
+    fn extended_transport_retries_stop_after_the_window() {
+        assert!(!should_retry_transient(
+            ROAM_ERROR,
+            MAX_RETRIES - 1,
+            TRANSPORT_RETRY_WINDOW
+        ));
+        // The default budget is never shortened by the window.
+        assert!(should_retry_transient(
+            ROAM_ERROR,
+            0,
+            TRANSPORT_RETRY_WINDOW
+        ));
+    }
+
+    #[test]
+    fn server_errors_keep_the_default_budget() {
+        let overloaded = "529 overloaded";
+        assert!(should_retry_transient(
+            overloaded,
+            MAX_RETRIES - 2,
+            Duration::ZERO
+        ));
+        assert!(!should_retry_transient(
+            overloaded,
+            MAX_RETRIES - 1,
+            Duration::ZERO
+        ));
+    }
+
+    #[test]
+    fn deterministic_errors_never_retry() {
+        assert!(!should_retry_transient(
+            "401 unauthorized",
+            0,
+            Duration::ZERO
+        ));
+    }
 }

@@ -41,7 +41,7 @@ async fn cancelling_supervision_removes_marker_and_leaves_no_child() {
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             // SAFETY: signal zero observes only the isolated fixture process.
-            if unsafe { libc::kill(pid, 0) } == -1 {
+            if jcode_sys::kill(pid, 0).is_err() {
                 assert_eq!(
                     std::io::Error::last_os_error().raw_os_error(),
                     Some(libc::ESRCH)
@@ -58,10 +58,10 @@ async fn cancelling_supervision_removes_marker_and_leaves_no_child() {
 #[test]
 #[ignore = "subprocess fixture, invoked only by process regression tests"]
 fn fake_child() {
-    let Ok(mode) = std::env::var("JCODE_MOBILE_PROCESS_FIXTURE") else {
+    let Ok(mode) = jcode_env::var("JCODE_MOBILE_PROCESS_FIXTURE") else {
         return;
     };
-    if let Some(path) = std::env::var_os("JCODE_MOBILE_FIXTURE_PID_FILE") {
+    if let Some(path) = jcode_env::var_os("JCODE_MOBILE_FIXTURE_PID_FILE") {
         std::fs::write(path, std::process::id().to_string()).unwrap();
     }
     if mode == "hang" || mode == "eof" {
@@ -69,6 +69,8 @@ fn fake_child() {
             // This fixture is its own process, so closing its pipe descriptors cannot
             // affect the parent test harness. Keep running after both pipe EOFs.
             #[cfg(unix)]
+            // SAFETY: closing fds 1 and 2 has no memory-safety preconditions. Nothing in
+            // this fixture process writes to stdout/stderr again before it exits.
             unsafe {
                 libc::close(1);
                 libc::close(2);
@@ -92,7 +94,7 @@ fn fake_child() {
 }
 
 fn fixture(mode: &str) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+    let mut command = jcode_env::tokio_command(std::env::current_exe().unwrap());
     command
         .args([
             "--exact",

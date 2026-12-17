@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(unsafe_code))]
+pub mod account_routing;
 pub mod anthropic;
 pub mod attempt_tracker;
 pub mod auth_mode;
@@ -11,6 +13,7 @@ pub mod models;
 pub mod openai_schema;
 pub mod pricing;
 pub mod reasoning;
+pub mod recovery;
 pub mod request_compression;
 pub mod retry_after;
 pub mod selection;
@@ -18,6 +21,12 @@ pub mod service_tier;
 pub mod transport;
 pub mod ws_deflate;
 
+pub use account_routing::{
+    VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
+    oauth_account_label, order_account_candidates, rotate_account_candidates,
+};
+
+pub use jcode_message_types::ServingAuth;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -33,13 +42,13 @@ pub use auth_mode::{
 };
 pub use catalog_refresh::{ModelCatalogRefreshSummary, summarize_model_catalog_refresh};
 pub use failover::{
-    FailoverDecision, ProviderFailoverPrompt, classify_failover_error_message,
-    is_definitive_usage_exhaustion, parse_failover_prompt_message,
+    AutomaticFailoverEligibility, FailoverDecision, ProviderFailoverPrompt,
+    classify_failover_error_message, is_definitive_usage_exhaustion, parse_failover_prompt_message,
 };
 pub use fallback_pick::{
     FallbackPickOptions, error_looks_like_credential_failure, model_generation_rank,
     pick_next_fallback_route, pick_next_fallback_route_with_options, rank_fallback_routes,
-    route_pool_key,
+    route_pool_key, route_pool_key_for_provider,
 };
 pub use fingerprint::{log_provider_canonical_input, stable_hash_json, stable_hash_str};
 pub use models::{
@@ -47,13 +56,14 @@ pub use models::{
     DEFAULT_CONTEXT_LIMIT, DEFAULT_OPENAI_MODEL, ModelCapabilities, OPENAI_API_ONLY_PRO_MODELS,
     context_limit_for_model, context_limit_for_model_with_provider,
     context_limit_for_model_with_provider_and_cache, is_listable_model_name,
-    is_openai_api_only_pro_model, normalize_copilot_model_name,
+    is_model_picker_placeholder, is_openai_api_only_pro_model, normalize_copilot_model_name,
     provider_for_model as core_provider_for_model,
     provider_for_model_with_hint as core_provider_for_model_with_hint, provider_key_from_hint,
 };
 pub use reasoning::{
-    DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS, OPENROUTER_SELECTABLE_EFFORTS,
-    canonical_reasoning_effort, inferred_reasoning_efforts,
+    ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
+    OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, antigravity_efforts_from_catalog,
+    canonical_reasoning_effort, inferred_reasoning_efforts, split_antigravity_model_effort,
 };
 pub use selection::{
     ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
@@ -83,6 +93,29 @@ pub trait Provider: Send + Sync {
     /// This is distinct from a provider response id used to resume a stream.
     /// Backends without session-affinity support can retain the default no-op.
     fn set_session_id(&self, _session_id: &str) {}
+
+    /// Set the workspace for a provider-owned agent runtime (for example ACP).
+    /// Inference-only providers may ignore this hint.
+    fn set_working_dir(&self, _dir: &std::path::Path) {}
+
+    /// Whether the official provider runtime owns task planning and tool execution.
+    /// Such backends receive user conversation input, not Jcode's inference
+    /// prompt, tools, memory injections, or synthetic continuation requests.
+    fn owns_agent_loop(&self) -> bool {
+        false
+    }
+
+    /// Whether streamed reasoning and tool events only mirror a remote agent
+    /// loop for display. The remote side keeps the authoritative transcript,
+    /// so Jcode must render them but persist only the final assistant text.
+    fn relays_remote_agent_activity(&self) -> bool {
+        false
+    }
+
+    /// Hand the agent's soft interrupt queue to a provider that owns the
+    /// agent loop, so messages the user sends mid-turn can be forwarded into
+    /// the remote loop instead of waiting for the whole turn to finish.
+    fn set_soft_interrupt_queue(&self, _queue: jcode_agent_runtime::SoftInterruptQueue) {}
 
     /// Prepare provider-specific request state before the foreground completion.
     ///
@@ -150,6 +183,31 @@ pub trait Provider: Send + Sync {
         "unknown".to_string()
     }
 
+    /// Model confirmed by the latest inference, when a relay knows it. This
+    /// is display metadata, never the model to persist, pin or send next.
+    fn serving_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Actual upstream family behind a runtime wrapper, not the transport's
+    /// name and not an inference from the model's spelling.
+    fn serving_provider(&self) -> Option<String> {
+        None
+    }
+
+    /// Non-billing method observed by the executing transport. No credential
+    /// probes here: this can be read on the display path. Dual-auth providers
+    /// already report their authoritative credential via ModelChanged.
+    fn serving_auth_method(&self) -> Option<ServingAuth> {
+        None
+    }
+
+    /// Display name of the workspace executor selected by a relay, when
+    /// confirmed by this session's active worker. Never a routing authority.
+    fn execution_machine(&self) -> Option<String> {
+        None
+    }
+
     /// Human-readable description of the auth method the active provider will
     /// actually use for the next request (e.g. "OAuth" or "API key"), or `None`
     /// when there is no meaningful OAuth-vs-API-key distinction. UI surfaces use
@@ -198,6 +256,20 @@ pub trait Provider: Send + Sync {
         Ok(())
     }
 
+    /// Authoritative API method for relay or dual-auth runtimes whose display
+    /// name does not identify the selected upstream. Never infer a billing
+    /// identity from a generic relay name or another account's global login.
+    fn active_route_api_method(&self) -> Option<String> {
+        None
+    }
+
+    /// Stable account-pool key of the credential that served the most recent
+    /// request (e.g. `claude:work`, `anthropic-api`), when the runtime rotates
+    /// across several accounts. Display and usage attribution only.
+    fn serving_account_key(&self) -> Option<String> {
+        None
+    }
+
     /// The explicitly bound OAuth account, independent of the global active login.
     fn oauth_account_label(&self) -> Option<String> {
         None
@@ -219,6 +291,11 @@ pub trait Provider: Send + Sync {
 
     /// Whether this provider path can safely receive `ContentBlock::Image` inputs.
     fn supports_image_input(&self) -> bool {
+        false
+    }
+
+    /// Whether this specific model and transport understand native video input.
+    fn supports_video_input(&self) -> bool {
         false
     }
 
@@ -245,6 +322,32 @@ pub trait Provider: Send + Sync {
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
         self.set_model(&selection.routed_model_spec())
     }
+
+    /// A quality-first onboarding route is not a manual model choice.
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        self.set_route_selection(selection)?;
+        self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        Ok(())
+    }
+
+    /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
+    fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Some(true) identifies an automatic default. None means a legacy client
+    /// whose choice is unknown, never permission to change models silently.
+    fn set_automatic_model_fallback(&self, _enabled: Option<bool>) {}
+    fn automatic_model_fallback(&self) -> bool {
+        false
+    }
+    fn set_automatic_model_fallback_for(&self, _model: &str, _method: Option<&str>) {}
+    /// Selection intent, independent of the account's current availability.
+    fn automatic_account_failover(&self) -> bool {
+        false
+    }
+    /// Change relay policy only if this model and credential are still active.
+    fn set_account_failover_for(&self, _model: &str, _method: &str, _enabled: bool) -> bool {
+        false
+    }
+    fn set_retry_recoverable_rate_limits(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -286,6 +389,17 @@ pub trait Provider: Send + Sync {
     /// Get all model routes for the unified picker.
     fn model_routes(&self) -> Vec<ModelRoute> {
         Vec::new()
+    }
+
+    /// Capture the owned catalog at a single provider boundary. Providers with
+    /// shared catalog storage can override this to reuse one memo lookup.
+    fn model_catalog_snapshot(&self) -> ModelCatalogSnapshot {
+        ModelCatalogSnapshot::new(
+            Some(self.display_name()),
+            Some(self.model()),
+            self.available_models_display(),
+            self.model_routes(),
+        )
     }
 
     /// Prefetch any dynamic model lists (default: no-op).
@@ -564,16 +678,22 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
         content: vec![ContentBlock::Text {
             text: prompt.to_string(),
             cache_control: None,
-        }],
+        }]
+        .into(),
         timestamp: None,
         tool_duration_ms: None,
     }];
 
-    let mut provider_name = provider.name().to_string();
-    let mut model = provider.model();
+    // Cache counter semantics belong to the API transport, not the reseller
+    // or compute backend named by an UpstreamProvider event.
+    let provider_name = provider.name().to_string();
+    let model = provider.model();
     let response = provider.complete(&messages, &[], system, None).await?;
     let mut result = String::new();
-    let mut usage = SimpleCompletionUsage::default();
+    let mut usage = SimpleCompletionUsage {
+        requested_model: Some(model.clone()),
+        ..Default::default()
+    };
     tokio::pin!(response);
 
     while let Some(event) = response.next().await {
@@ -588,7 +708,6 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
                 cache_read_input_tokens,
                 cache_creation_input_tokens,
             }) => {
-                model = provider.model();
                 usage.observe(
                     input_tokens,
                     output_tokens,
@@ -596,7 +715,19 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
                     cache_creation_input_tokens,
                 );
             }
-            Ok(StreamEvent::UpstreamProvider { provider }) => provider_name = provider,
+            Ok(StreamEvent::ResolvedModel { model }) => {
+                if let Some(model) = nonempty_response_model(Some(&model)) {
+                    usage.resolved_model = Some(model.to_owned());
+                }
+            }
+            Ok(StreamEvent::RetryRollback { .. }) => {
+                result.clear();
+                usage = SimpleCompletionUsage {
+                    requested_model: Some(model.clone()),
+                    ..Default::default()
+                };
+            }
+            Ok(StreamEvent::UpstreamProvider { .. }) => {}
             Ok(StreamEvent::MessageEnd { stop_reason })
                 if is_guardrail_stop_reason(stop_reason.as_deref()) =>
             {
@@ -657,6 +788,8 @@ pub fn is_guardrail_stop_reason(stop_reason: Option<&str>) -> bool {
 #[derive(Debug)]
 pub struct SimpleCompletionError {
     pub usage: SimpleCompletionUsage,
+    /// Request API transport, retained for correct usage/cache normalization.
+    /// This is not the upstream compute vendor returned by a gateway.
     pub provider: String,
     pub model: String,
     source: anyhow::Error,
@@ -690,49 +823,10 @@ impl std::error::Error for SimpleCompletionError {
     }
 }
 
-/// Provider-reported usage for a non-agent completion.
-///
-/// Streams may report usage more than once (for example a start event with
-/// input tokens and a final event with output tokens). Each field keeps the
-/// latest value reported, matching how the agent turn loop treats repeated
-/// `TokenUsage` events (they are cumulative snapshots, not deltas).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SimpleCompletionUsage {
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_input_tokens: Option<u64>,
-    pub cache_creation_input_tokens: Option<u64>,
-}
-
-impl SimpleCompletionUsage {
-    pub fn observe(
-        &mut self,
-        input: Option<u64>,
-        output: Option<u64>,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
-    ) {
-        if input.is_some() {
-            self.input_tokens = input;
-        }
-        if output.is_some() {
-            self.output_tokens = output;
-        }
-        if cache_read.is_some() {
-            self.cache_read_input_tokens = cache_read;
-        }
-        if cache_creation.is_some() {
-            self.cache_creation_input_tokens = cache_creation;
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cache_read_input_tokens.is_none()
-            && self.cache_creation_input_tokens.is_none()
-    }
-}
+mod completion_usage;
+pub use completion_usage::{
+    SimpleCompletionUsage, display_response_model, nonempty_response_model,
+};
 
 /// Premium request conservation mode for Copilot-compatible providers.
 /// 0 = normal (every user message is premium)
@@ -785,133 +879,16 @@ impl CredentialMode {
     }
 }
 
-/// Channel for sending provider-native tool results back to a provider bridge.
-pub type NativeToolResultSender = tokio::sync::mpsc::Sender<NativeToolResult>;
-
-/// Native tool result to send back to provider bridges that delegate tool execution to jcode.
-#[derive(Debug, Clone, Serialize)]
-pub struct NativeToolResult {
-    #[serde(rename = "type")]
-    pub msg_type: &'static str,
-    pub request_id: String,
-    pub result: NativeToolResultPayload,
-    pub is_error: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct NativeToolResultPayload {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl NativeToolResult {
-    pub fn success(request_id: String, output: String) -> Self {
-        Self {
-            msg_type: "native_tool_result",
-            request_id,
-            result: NativeToolResultPayload {
-                output: Some(output),
-                error: None,
-            },
-            is_error: false,
-        }
-    }
-
-    pub fn error(request_id: String, error: String) -> Self {
-        Self {
-            msg_type: "native_tool_result",
-            request_id,
-            result: NativeToolResultPayload {
-                output: None,
-                error: Some(error),
-            },
-            is_error: true,
-        }
-    }
-}
+mod native_tool_result;
+pub use native_tool_result::{NativeToolResult, NativeToolResultPayload, NativeToolResultSender};
 
 /// Canonical User-Agent for generic outbound Jcode HTTP requests.
 pub const JCODE_USER_AGENT: &str = concat!("jcode/", env!("CARGO_PKG_VERSION"));
-
-/// Read an HTTP error body without hiding failures behind an empty string.
-///
-/// This is useful after a non-success status when the response is about to be
-/// converted into an error. If reading the body itself fails, the returned text
-/// preserves that failure so callers can include it in their error message.
-pub async fn http_error_body(response: reqwest::Response, context: &str) -> String {
-    match response.text().await {
-        Ok(body) => body,
-        Err(err) => format!("<failed to read {context} response body: {err}>"),
-    }
-}
-
-/// Shared HTTP client for all generic provider requests. Creating a `reqwest::Client` is expensive
-/// (~10ms due to TLS init, connection pool setup), so we reuse a single instance. Provider-specific
-/// transports may override the User-Agent on individual requests when they intentionally need to
-/// match an official client.
-pub fn shared_http_client() -> reqwest::Client {
-    use std::sync::OnceLock;
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            reqwest::Client::builder()
-                .user_agent(JCODE_USER_AGENT)
-                .connect_timeout(Duration::from_secs(15))
-                .tcp_keepalive(Some(Duration::from_secs(30)))
-                // Proactively detect half-dead pooled HTTP/2 connections before we
-                // reuse them. Without keepalive pings, a stale multiplexed connection
-                // (common behind NAT/VPN/proxy or flaky Wi-Fi) surfaces as
-                // "http2 error: stream error received: unspecific protocol error".
-                // Pinging while idle lets reqwest drop the connection instead.
-                .http2_keep_alive_interval(Some(Duration::from_secs(30)))
-                .http2_keep_alive_timeout(Duration::from_secs(15))
-                .http2_keep_alive_while_idle(true)
-                .pool_idle_timeout(Duration::from_secs(90))
-                .pool_max_idle_per_host(8)
-                .build()
-                .unwrap_or_else(|err| {
-                    eprintln!("jcode: failed to build shared provider HTTP client: {err}");
-                    match reqwest::Client::builder()
-                        .user_agent(JCODE_USER_AGENT)
-                        .build()
-                    {
-                        Ok(client) => client,
-                        Err(fallback_err) => {
-                            eprintln!(
-                                "jcode: failed to build fallback provider HTTP client: {fallback_err}"
-                            );
-                            reqwest::Client::new()
-                        }
-                    }
-                })
-        })
-        .clone()
-}
-
-/// Fresh HTTP client for transport-fault retries.
-///
-/// Retrying on the shared pooled client can reuse *other* idle connections
-/// established through the same broken network path (corrupting middlebox,
-/// flaky NAT/VPN) that produced a TLS fault like `BadRecordMac` - so the
-/// retry fails the same way. This client disables connection pooling, which
-/// guarantees the retry opens a brand-new TCP+TLS connection (the property
-/// that makes transport-fault retries actually succeed). Building a client
-/// costs ~10ms, which is fine on a retry path that already backs off >=1s.
-pub fn fresh_transport_client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .user_agent(JCODE_USER_AGENT)
-        .connect_timeout(Duration::from_secs(15))
-        .tcp_keepalive(Some(Duration::from_secs(30)))
-        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
-        .http2_keep_alive_timeout(Duration::from_secs(15))
-        .http2_keep_alive_while_idle(true)
-        // No pooled reuse: every request gets a fresh connection.
-        .pool_max_idle_per_host(0)
-        .build()
-        .unwrap_or_else(|_| shared_http_client())
-}
+#[path = "lib_http_client.rs"]
+mod http_client;
+pub use http_client::http_error_body;
+pub use http_client::shared_http_client;
+pub use http_client::{fresh_http1_transport_client, fresh_transport_client};
 
 #[derive(Debug, Clone)]
 pub struct NativeCompactionResult {
@@ -977,7 +954,7 @@ pub enum RuntimeKey {
 }
 
 impl RuntimeKey {
-    pub fn from_api_method(api_method: &ModelRouteApiMethod, _provider_label: &str) -> Self {
+    pub fn from_api_method(api_method: &ModelRouteApiMethod, provider_label: &str) -> Self {
         match api_method {
             ModelRouteApiMethod::JcodeSubscription => Self::JcodeSubscription,
             ModelRouteApiMethod::ClaudeOAuth => Self::ClaudeOAuth,
@@ -992,13 +969,18 @@ impl RuntimeKey {
             ModelRouteApiMethod::Cursor => Self::Cursor,
             ModelRouteApiMethod::Bedrock => Self::Bedrock,
             ModelRouteApiMethod::CodeAssistOAuth => Self::CodeAssistOAuth,
-            ModelRouteApiMethod::AntigravityHttps => Self::Antigravity,
+            ModelRouteApiMethod::Antigravity => Self::Antigravity,
             ModelRouteApiMethod::RemoteCatalog => Self::RemoteCatalog,
             ModelRouteApiMethod::Current => Self::Current,
             ModelRouteApiMethod::GrokBuild => Self::GrokBuild,
-            ModelRouteApiMethod::Other(method) => Self::Other {
-                method: method.clone(),
-            },
+            ModelRouteApiMethod::Other(method) => {
+                match ModelRouteApiMethod::parse_for_provider(method, provider_label) {
+                    ModelRouteApiMethod::Antigravity => Self::Antigravity,
+                    _ => Self::Other {
+                        method: method.clone(),
+                    },
+                }
+            }
         }
     }
 
@@ -1151,29 +1133,22 @@ pub enum ModelRouteApiMethod {
     OpenAIOAuth,
     OpenAIApiKey,
     OpenRouter,
-    OpenAiCompatible { profile_id: Option<String> },
+    OpenAiCompatible {
+        profile_id: Option<String>,
+    },
     Copilot,
     Cursor,
     Bedrock,
     CodeAssistOAuth,
-    AntigravityHttps,
+    /// Antigravity's own transport. Legacy catalogs spell it `https`; the
+    /// official agy runtime reports `acp` (and older builds `cli`). The latter
+    /// two are generic words, so they only resolve here through
+    /// [`ModelRouteApiMethod::parse_for_provider`] with an Antigravity label.
+    Antigravity,
     RemoteCatalog,
     Current,
     GrokBuild,
     Other(String),
-}
-
-/// Account-qualified OAuth method, preserving the case-sensitive saved label.
-pub fn oauth_account_label(method: &str) -> Option<&str> {
-    let (base, label) = method.trim().split_once('@')?;
-    if !matches!(base, "claude-oauth" | "openai-oauth")
-        || label.is_empty()
-        || label.contains([':', '@'])
-        || label.chars().any(char::is_control)
-    {
-        return None;
-    }
-    Some(label)
 }
 
 impl ModelRouteApiMethod {
@@ -1210,7 +1185,7 @@ impl ModelRouteApiMethod {
             "cursor" => Self::Cursor,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
-            "https" => Self::AntigravityHttps,
+            "https" => Self::Antigravity,
             "remote-catalog" => Self::RemoteCatalog,
             "current" => Self::Current,
             _ => {
@@ -1223,6 +1198,24 @@ impl ModelRouteApiMethod {
                     Self::Other(trimmed.to_string())
                 }
             }
+        }
+    }
+
+    /// Parse a route's api_method in the context of the provider that emitted
+    /// it. Antigravity's official ACP transport reports the generic `acp`
+    /// (older agy builds: `cli`), which must keep Antigravity's runtime, pool
+    /// and catalog identity instead of degrading to [`Self::Other`]. Without
+    /// the provider label those words stay generic so another ACP agent is
+    /// never mistaken for Antigravity.
+    pub fn parse_for_provider(value: &str, provider_label: &str) -> Self {
+        match Self::parse(value) {
+            Self::Other(method)
+                if matches!(method.to_ascii_lowercase().as_str(), "acp" | "cli")
+                    && parse_provider_hint(provider_label) == Some(ActiveProvider::Antigravity) =>
+            {
+                Self::Antigravity
+            }
+            parsed => parsed,
         }
     }
 
@@ -1279,7 +1272,7 @@ impl ModelRouteApiMethod {
             Self::Copilot => "copilot".to_string(),
             Self::Cursor => "cursor".to_string(),
             Self::Bedrock => "bedrock".to_string(),
-            Self::AntigravityHttps => "https".to_string(),
+            Self::Antigravity => "https".to_string(),
             Self::RemoteCatalog => "remote-catalog".to_string(),
             Self::Current => "current".to_string(),
             Self::GrokBuild => "grok-build-acp".to_string(),
@@ -1411,7 +1404,7 @@ pub fn model_route_metadata_is_recommended(
 
 impl ModelRoute {
     pub fn api_method_kind(&self) -> ModelRouteApiMethod {
-        ModelRouteApiMethod::parse(&self.api_method)
+        ModelRouteApiMethod::parse_for_provider(&self.api_method, &self.provider)
     }
 
     pub fn estimated_reference_cost_micros(&self) -> Option<u64> {
@@ -1455,15 +1448,7 @@ impl ModelCatalogSnapshot {
     }
 
     pub fn from_provider(provider: &dyn Provider) -> Self {
-        // Note: on multi-providers both calls below build the same route
-        // catalog; MultiProvider memoizes it (short TTL) so this stays one
-        // build instead of two.
-        Self::new(
-            Some(provider.display_name()),
-            Some(provider.model()),
-            provider.available_models_display(),
-            provider.model_routes(),
-        )
+        provider.model_catalog_snapshot()
     }
 
     pub fn has_routes(&self) -> bool {
@@ -1504,150 +1489,17 @@ impl ResolvedCredential {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteBillingKind {
-    Metered,
-    Subscription,
-    IncludedQuota,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteCostSource {
-    PublicApiPricing,
-    PublicPlanPricing,
-    RuntimePlan,
-    OpenRouterEndpoint,
-    OpenRouterCatalog,
-    /// Live models.dev pricing catalog (https://models.dev/api.json).
-    ModelsDevCatalog,
-    Heuristic,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteCostConfidence {
-    Exact,
-    High,
-    Medium,
-    Low,
-    Unknown,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RouteCheapnessEstimate {
-    pub billing_kind: RouteBillingKind,
-    pub source: RouteCostSource,
-    pub confidence: RouteCostConfidence,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monthly_price_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_price_per_mtok_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub included_requests_per_month: Option<u64>,
-    pub reference_input_tokens: u64,
-    pub reference_output_tokens: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub estimated_reference_cost_micros: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-impl RouteCheapnessEstimate {
-    pub fn metered(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        input_price_per_mtok_micros: u64,
-        output_price_per_mtok_micros: u64,
-        cache_read_price_per_mtok_micros: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::Metered,
-            source,
-            confidence,
-            monthly_price_micros: None,
-            input_price_per_mtok_micros: Some(input_price_per_mtok_micros),
-            output_price_per_mtok_micros: Some(output_price_per_mtok_micros),
-            cache_read_price_per_mtok_micros,
-            included_requests_per_month: None,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros: Some(reference_request_cost_micros(
-                input_price_per_mtok_micros,
-                output_price_per_mtok_micros,
-            )),
-            note: note.into(),
-        }
-    }
-
-    pub fn subscription(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        monthly_price_micros: u64,
-        included_requests_per_month: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::Subscription,
-            source,
-            confidence,
-            monthly_price_micros: Some(monthly_price_micros),
-            input_price_per_mtok_micros: None,
-            output_price_per_mtok_micros: None,
-            cache_read_price_per_mtok_micros: None,
-            included_requests_per_month,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros: included_requests_per_month
-                .map(|count| monthly_price_micros / count.max(1)),
-            note: note.into(),
-        }
-    }
-
-    pub fn included_quota(
-        source: RouteCostSource,
-        confidence: RouteCostConfidence,
-        monthly_price_micros: u64,
-        included_requests_per_month: Option<u64>,
-        estimated_reference_cost_micros: Option<u64>,
-        note: impl Into<Option<String>>,
-    ) -> Self {
-        Self {
-            billing_kind: RouteBillingKind::IncludedQuota,
-            source,
-            confidence,
-            monthly_price_micros: Some(monthly_price_micros),
-            input_price_per_mtok_micros: None,
-            output_price_per_mtok_micros: None,
-            cache_read_price_per_mtok_micros: None,
-            included_requests_per_month,
-            reference_input_tokens: CHEAPNESS_REFERENCE_INPUT_TOKENS,
-            reference_output_tokens: CHEAPNESS_REFERENCE_OUTPUT_TOKENS,
-            estimated_reference_cost_micros,
-            note: note.into(),
-        }
-    }
-}
-
-fn reference_request_cost_micros(
-    input_price_per_mtok_micros: u64,
-    output_price_per_mtok_micros: u64,
-) -> u64 {
-    input_price_per_mtok_micros.saturating_mul(CHEAPNESS_REFERENCE_INPUT_TOKENS) / 1_000_000
-        + output_price_per_mtok_micros.saturating_mul(CHEAPNESS_REFERENCE_OUTPUT_TOKENS) / 1_000_000
-}
+mod route_pricing;
+pub use route_pricing::{
+    RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
+};
 
 #[cfg(test)]
-#[path = "saved_account_route_tests.rs"]
 mod saved_account_route_tests;
 
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod catalog_snapshot_tests;

@@ -111,7 +111,7 @@ fn start_visible_overnight_turn(app: &mut App, content: String) {
     app.streaming.streaming_tps_observed_output_tokens = 0;
     app.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
     app.processing_started = Some(Instant::now());
-    app.visible_turn_started = Some(Instant::now());
+    app.start_visible_turn();
     app.pending_turn = true;
 }
 
@@ -244,6 +244,7 @@ fn cancel_overnight(app: &mut App) {
 
 impl App {
     pub(super) fn cancel_overnight_for_interrupt(&mut self) -> bool {
+        self.stop_timed_loop();
         if self.overnight_auto_poke.is_none()
             && !self
                 .queued_messages
@@ -414,7 +415,7 @@ impl App {
     }
 }
 
-fn is_overnight_auto_poke_message(message: &str) -> bool {
+pub(super) fn is_overnight_auto_poke_message(message: &str) -> bool {
     message.starts_with("Overnight auto-poke for run `")
 }
 

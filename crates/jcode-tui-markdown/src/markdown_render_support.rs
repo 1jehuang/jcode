@@ -544,3 +544,21 @@ pub(super) fn placeholder_code_block(code: &str, lang: Option<&str>) -> Vec<Line
 pub(super) fn ranges_overlap(a: std::ops::Range<usize>, b: std::ops::Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
+
+#[cfg(test)]
+mod lean_highlighting_tests {
+    use super::*;
+
+    #[test]
+    fn lean_fences_and_file_lines_have_token_colors() {
+        let code = "theorem identity (n : Nat) : n = n := by rfl";
+        let block = highlight_code(code, Some("lean"));
+        for spans in [&block[0].spans, &highlight_line(code, Some("lean"))] {
+            assert_eq!(
+                spans.iter().map(|s| s.content.as_ref()).collect::<String>(),
+                code
+            );
+            assert!(spans.windows(2).any(|w| w[0].style.fg != w[1].style.fg));
+        }
+    }
+}

@@ -4,9 +4,7 @@ use std::collections::BTreeSet;
 
 pub fn is_listable_model_name(model: &str) -> bool {
     let trimmed = model.trim();
-    !trimmed.is_empty()
-        && !matches!(trimmed, "copilot models" | "openrouter models")
-        && !model_name_is_likely_non_chat(trimmed)
+    jcode_provider_core::is_listable_model_name(trimmed) && !model_name_is_likely_non_chat(trimmed)
 }
 
 /// Heuristic to keep obviously non-chat models (embeddings, speech, image,
@@ -85,8 +83,10 @@ pub fn model_name_is_likely_non_chat(model: &str) -> bool {
     ];
     // Vision-language chat is legitimate, but a vision/chat marker must not
     // rescue an independently disqualifying media token (such as Sora).
-    let vision_chat =
-        tokens.contains(&"instruct") || tokens.contains(&"chat") || tokens.contains(&"vl");
+    let vision_chat = tokens.contains(&"instruct")
+        || tokens.contains(&"chat")
+        || tokens.contains(&"vl")
+        || tokens.contains(&"deepseek");
     tokens
         .iter()
         .any(|t| TOKEN_MARKERS.contains(t) && !(*t == "vision" && vision_chat))
@@ -273,6 +273,9 @@ mod listable_tests {
             "01-ai/yi-large",
             "anthropic/claude-opus-4.8",
             "deepseek-chat",
+            "deepseek-v4-flash-vision-exp",
+            "deepseek/deepseek-v4-flash-vision-exp",
+            "a6api:deepseek-future-vision-preview",
             "kimi-k2",
         ] {
             assert!(
@@ -326,6 +329,7 @@ mod listable_tests {
             "gpt-4o-realtime-preview",
             "gpt-realtime",
             "sora-2-vision-chat",
+            "deepseek-image-vision",
         ] {
             assert!(
                 model_name_is_likely_non_chat(model),

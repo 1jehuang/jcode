@@ -1,6 +1,15 @@
+#[path = "inline_interactive_catalog_validation.rs"]
+mod catalog_validation;
+#[cfg(test)]
+use catalog_validation::remote_catalog_api_method_is_safe;
+use catalog_validation::remote_model_catalog_snapshot_is_safe;
+
 #[path = "inline_interactive/cache_signature.rs"]
 mod cache_signature;
 use super::*;
+#[path = "inline_interactive_model_picker.rs"]
+mod model_picker;
+
 use crate::tui::session_picker::{self, OverlayAction, PickerResult, ResumeTarget, SessionPicker};
 use crate::tui::{
     AccountPickerAction, InlineInteractiveState, PickerAction, PickerEntry, PickerKind,
@@ -323,11 +332,12 @@ fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<
 }
 
 fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
-    picker.kind == PickerKind::Model
-        && picker
-            .entries
-            .iter()
-            .any(|entry| matches!(entry.action, PickerAction::Model))
+    picker.is_loading_model_picker()
+        || (picker.kind == PickerKind::Model
+            && picker
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.action, PickerAction::Model)))
 }
 
 /// Which `/agents` view is open, if any.
@@ -371,69 +381,6 @@ fn remote_model_catalog_cache_path() -> Option<std::path::PathBuf> {
 
 fn remote_model_catalog_cache_origin() -> String {
     crate::server::socket_path().to_string_lossy().into_owned()
-}
-
-fn remote_catalog_text_is_safe(value: &str, max_bytes: usize, allow_empty: bool) -> bool {
-    value.len() <= max_bytes
-        && (allow_empty || !value.trim().is_empty())
-        && !value.chars().any(char::is_control)
-}
-
-fn remote_catalog_api_method_is_safe(api_method: &str) -> bool {
-    use crate::provider::ModelRouteApiMethod as Method;
-    match Method::parse(api_method) {
-        Method::Other(_) | Method::Current => false,
-        Method::OpenAiCompatible {
-            profile_id: Some(profile_id),
-        } => {
-            profile_id.len() <= 128
-                && profile_id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-        }
-        _ => true,
-    }
-}
-
-fn remote_model_catalog_snapshot_is_safe(
-    snapshot: &jcode_provider_core::ModelCatalogSnapshot,
-) -> bool {
-    if snapshot.available_models.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-        || snapshot.model_routes.len() > REMOTE_MODEL_CATALOG_MAX_ROUTES
-    {
-        return false;
-    }
-    if snapshot.provider_name.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES, false)
-    }) || snapshot.provider_model.as_deref().is_some_and(|value| {
-        !remote_catalog_text_is_safe(value, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    if snapshot.available_models.iter().any(|model| {
-        !remote_catalog_text_is_safe(model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-    }) {
-        return false;
-    }
-    snapshot.model_routes.iter().all(|route| {
-        remote_catalog_text_is_safe(&route.model, REMOTE_MODEL_CATALOG_MAX_MODEL_BYTES, false)
-            && remote_catalog_text_is_safe(
-                &route.provider,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.api_method,
-                REMOTE_MODEL_CATALOG_MAX_PROVIDER_BYTES,
-                false,
-            )
-            && remote_catalog_text_is_safe(
-                &route.detail,
-                REMOTE_MODEL_CATALOG_MAX_DETAIL_BYTES,
-                true,
-            )
-            && remote_catalog_api_method_is_safe(&route.api_method)
-    })
 }
 
 fn remote_model_catalog_cache_is_fresh(cache: &RemoteModelCatalogCache, now: u64) -> bool {
@@ -526,18 +473,6 @@ fn model_picker_provider_hint_from_model_spec(model_spec: &str) -> Option<(&str,
     }
 }
 
-fn model_picker_route_provider_matches_key(
-    route_provider_key: Option<&str>,
-    route_provider_label: &str,
-    desired_provider: &str,
-) -> bool {
-    jcode_provider_core::model_route_provider_matches_key(
-        route_provider_key,
-        route_provider_label,
-        desired_provider,
-    )
-}
-
 /// Whether an effort-qualified picker entry matches the persisted reasoning
 /// effort for its route's provider family. Entries without an effort always
 /// match. When no effort is persisted for the family, every variant matches
@@ -588,7 +523,7 @@ fn model_picker_route_is_default(
         return default_model == selection.model_spec;
     }
     let provider_matches = |provider: &str| {
-        model_picker_route_provider_matches_key(
+        jcode_provider_core::model_route_provider_matches_key(
             selection.provider_key.as_deref(),
             &route.provider,
             provider,
@@ -727,6 +662,10 @@ impl App {
         // must not wipe the catalog this client already knows.
         let catalog_absent =
             snapshot.model_routes.is_empty() && snapshot.available_models.is_empty();
+        if provider_meta_changed {
+            self.remote_serverless_account_confirmed = false;
+            self.serving_route = None;
+        }
         if catalog_absent && !provider_name_changed {
             if provider_meta_changed {
                 self.invalidate_model_picker_cache();
@@ -1085,7 +1024,7 @@ impl App {
             self.cursor_pos = 0;
         }
 
-        if std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: cache_hit=true, remote={}, simplified={}, routes={}, models={}, entries={}, total={}ms",
                 self.is_remote,
@@ -1156,285 +1095,6 @@ impl App {
         if was_pending && picker_open {
             self.open_model_picker_preserving_input();
         }
-    }
-
-    fn open_model_picker_inner(&mut self, preserve_input: bool) {
-        let picker_started = std::time::Instant::now();
-        const RECENT_AUTH_BOOST_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-        if self
-            .recent_authenticated_provider
-            .as_ref()
-            .map(|(_, at)| at.elapsed() > RECENT_AUTH_BOOST_TTL)
-            .unwrap_or(false)
-        {
-            self.recent_authenticated_provider = None;
-            self.invalidate_model_picker_cache();
-        }
-
-        // During remote startup the authoritative session catalog has not
-        // arrived yet. Do not make an old persisted catalog look current just
-        // because the user opened `/model` quickly after spawning the client.
-        let awaiting_initial_remote_catalog = self.is_remote
-            && self.remote_startup_phase.is_some()
-            && self.remote_model_options.is_empty()
-            && self.remote_available_entries.is_empty();
-
-        if self.is_remote
-            && !awaiting_initial_remote_catalog
-            && self.remote_model_options.is_empty()
-        {
-            self.hydrate_remote_model_catalog_cache();
-        }
-
-        let current_model = if self.is_remote {
-            self.remote_provider_model
-                .clone()
-                .unwrap_or_else(|| "unknown".to_string())
-        } else {
-            self.provider.model().to_string()
-        };
-
-        if awaiting_initial_remote_catalog {
-            self.open_loading_model_picker(&current_model);
-            return;
-        }
-
-        // Never present the old catalog as authoritative immediately after a
-        // login/import. Local mode clears this when the provider's synchronous
-        // auth activation finishes; remote mode clears it when the server sends
-        // the final catalog activity after all provider work completes.
-        if self.auth_catalog_refresh_pending {
-            self.open_loading_model_picker(&current_model);
-            return;
-        }
-
-        // UI preferences may be local, but provider defaults must not be.
-        let remote_defaults = crate::config::Config::default();
-        let config = if crate::tui::is_ssh_remote() {
-            &remote_defaults
-        } else {
-            crate::config::config()
-        };
-        let config_default_model = config.provider.default_model.clone();
-        let config_default_provider = config.provider.default_provider.clone();
-
-        let current_effort = if self.is_remote {
-            self.remote_reasoning_effort.clone()
-        } else {
-            self.provider.reasoning_effort()
-        };
-        let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
-        } else {
-            self.provider.available_efforts()
-        };
-
-        let cache_signature = self.model_picker_cache_signature(
-            &current_model,
-            config_default_model.clone(),
-            config_default_provider.clone(),
-            current_effort.clone(),
-            &available_efforts,
-        );
-        if self.open_cached_model_picker_if_fresh(&cache_signature, picker_started, preserve_input)
-        {
-            return;
-        }
-
-        if !self.is_remote && !crate::perf::tui_policy().simplified_model_picker {
-            let routes_started = std::time::Instant::now();
-            let routes = self.simplified_model_routes_for_picker(&current_model);
-            let routes_ms = routes_started.elapsed().as_millis();
-            self.open_model_picker_with_routes(
-                cache_signature.clone(),
-                picker_started,
-                routes,
-                routes_ms,
-                preserve_input,
-                false,
-            );
-            if self.inline_interactive_state.is_some() {
-                self.set_status_notice("Updating model routes…");
-            } else {
-                self.open_loading_model_picker(&current_model);
-            }
-            self.start_model_picker_route_load(cache_signature, picker_started);
-            return;
-        }
-
-        let routes_started = std::time::Instant::now();
-        let routes: Vec<crate::provider::ModelRoute> = if self.is_remote {
-            // Small catalogs build in well under a frame, so keep them
-            // synchronous: the first paint already has the real rows.
-            const SYNC_REMOTE_ROUTES_MAX: usize = 256;
-            if !self.remote_model_options.is_empty()
-                && self.remote_model_options.len() <= SYNC_REMOTE_ROUTES_MAX
-            {
-                let mut routes = std::mem::take(&mut self.remote_model_options);
-                self.extend_remote_routes_for_uncovered_models(&mut routes);
-                let routes_ms = routes_started.elapsed().as_millis();
-                self.remote_model_options = self.open_model_picker_with_routes(
-                    cache_signature,
-                    picker_started,
-                    routes,
-                    routes_ms,
-                    preserve_input,
-                    true,
-                );
-                let fresh_signature = self.model_picker_cache_signature(
-                    &current_model,
-                    config_default_model,
-                    config_default_provider,
-                    current_effort,
-                    &available_efforts,
-                );
-                if let Some(cache) = self.model_picker_cache.as_mut() {
-                    cache.signature = fresh_signature;
-                }
-                return;
-            }
-            if !self.remote_model_options.is_empty() {
-                // Normalizing ~2k routes and expanding them into ~10k effort
-                // rows takes hundreds of ms. Never do that on the UI thread:
-                // show the picker immediately and build in the background.
-                // `poll_model_picker_load` stores the normalized routes back
-                // and re-signs the cache so the next open is instant.
-                let refreshing_open_picker = self
-                    .inline_interactive_state
-                    .as_ref()
-                    .is_some_and(picker_is_runtime_model_picker);
-                if refreshing_open_picker {
-                    self.set_status_notice("Updating model list…");
-                } else {
-                    self.open_loading_model_picker(&current_model);
-                    if !preserve_input {
-                        self.input.clear();
-                        self.cursor_pos = 0;
-                    }
-                }
-                let routes = self.remote_model_options.clone();
-                let remote_provider_name = self.remote_provider_name.clone();
-                let remote_available_entries = self.remote_available_entries.clone();
-                self.start_model_picker_route_load_inner(
-                    cache_signature,
-                    picker_started,
-                    true,
-                    move || {
-                        let mut routes = routes;
-                        Self::extend_remote_routes_for_uncovered_models_static(
-                            remote_provider_name.as_deref(),
-                            &remote_available_entries,
-                            &mut routes,
-                        );
-                        routes
-                    },
-                );
-                return;
-            }
-            // Names-only remote catalog: synthesize properly classified
-            // provider routes (Comtegra/Copilot/Bedrock/Gemini/OpenRouter/…)
-            // rather than a generic "remote-catalog" placeholder. The full
-            // fallback reads per-model disk caches and auth state, which can
-            // take seconds on a large catalog, so for big catalogs open
-            // instantly with lightweight names-only routes and upgrade in the
-            // background. Small catalogs stay synchronous so the first paint
-            // already has effort-expanded, provider-classified rows.
-            const SYNC_REMOTE_FALLBACK_MAX_MODELS: usize = 64;
-            if crate::tui::is_ssh_remote() {
-                self.build_remote_model_routes_lightweight_fallback(&current_model)
-            } else if self.remote_available_entries.len() <= SYNC_REMOTE_FALLBACK_MAX_MODELS {
-                self.build_remote_model_routes_fallback()
-            } else {
-                let routes = self.build_remote_model_routes_lightweight_fallback(&current_model);
-                let routes_ms = routes_started.elapsed().as_millis();
-                self.open_model_picker_with_routes(
-                    cache_signature.clone(),
-                    picker_started,
-                    routes,
-                    routes_ms,
-                    preserve_input,
-                    false,
-                );
-                if self.inline_interactive_state.is_some() {
-                    self.set_status_notice("Updating model routes…");
-                } else {
-                    self.open_loading_model_picker(&current_model);
-                }
-                let remote_provider_name = self.remote_provider_name.clone();
-                let remote_available_entries = self.remote_available_entries.clone();
-                self.start_model_picker_route_load_with(
-                    cache_signature,
-                    picker_started,
-                    move || {
-                        let mut routes = crate::provider::remote_model_routes_fallback(
-                            remote_provider_name.as_deref(),
-                            &remote_available_entries,
-                        );
-                        Self::extend_remote_routes_for_uncovered_models_static(
-                            remote_provider_name.as_deref(),
-                            &remote_available_entries,
-                            &mut routes,
-                        );
-                        routes
-                    },
-                );
-                return;
-            }
-        } else {
-            self.simplified_model_routes_for_picker(&current_model)
-        };
-        let routes_ms = routes_started.elapsed().as_millis();
-
-        let _ = self.open_model_picker_with_routes(
-            cache_signature,
-            picker_started,
-            routes,
-            routes_ms,
-            preserve_input,
-            true,
-        );
-    }
-
-    fn open_loading_model_picker(&mut self, current_model: &str) {
-        let model_label = if current_model.trim().is_empty() || current_model == "unknown" {
-            "Loading models…".to_string()
-        } else {
-            current_model.to_string()
-        };
-        self.inline_view_state = None;
-        self.inline_interactive_state = Some(InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: vec![0],
-            entries: vec![PickerEntry {
-                name: model_label,
-                options: vec![PickerOption {
-                    provider: self.provider.name().to_string(),
-                    api_method: "current".to_string(),
-                    available: true,
-                    detail: "updating model list…".to_string(),
-                    estimated_reference_cost_micros: None,
-                }],
-                action: PickerAction::Model,
-                selected_option: 0,
-                is_current: true,
-                is_default: false,
-                is_favorite: false,
-                recommended: false,
-                recommendation_rank: usize::MAX,
-                usage_score: 0,
-                old: false,
-                created_date: None,
-                effort: None,
-            }],
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        });
-        self.set_status_notice("Updating model list…");
     }
 
     fn start_model_picker_route_load(
@@ -1539,10 +1199,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -1712,7 +1369,11 @@ impl App {
                 selection.provider_key.as_deref(),
                 effort,
                 config_anthropic_effort.as_deref(),
-                config_openai_effort.as_deref(),
+                config_openai_effort.as_deref().or_else(|| {
+                    jcode_provider_core::reasoning::preferred_openai_effort(
+                        &jcode_provider_core::reasoning::openai_model_efforts(name, None),
+                    )
+                }),
             )
         };
 
@@ -1732,6 +1393,8 @@ impl App {
             routes
         };
         let mut routes = crate::provider::dedupe_model_routes(routes);
+        // Older clients may have saved a loading label as the current model.
+        routes.retain(|route| jcode_provider_core::is_listable_model_name(&route.model));
         if !is_remote {
             crate::model_usage::enrich_routes(&mut routes);
         }
@@ -1837,6 +1500,9 @@ impl App {
         let usage_store = load_model_picker_usage_store();
         let favorites_store = load_model_picker_favorites_store();
         let mut entries: Vec<PickerEntry> = Vec::new();
+        let oauth_efforts = (!crate::tui::is_ssh_remote())
+            .then(crate::provider::cached_openai_reasoning_efforts)
+            .flatten();
         for name in &model_order {
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
@@ -1871,7 +1537,14 @@ impl App {
             let mut plain_routes = Vec::new();
             let mut model_efforts = Vec::new();
             for route in entry_routes {
-                let efforts = if route_supports_reasoning_effort(&route.api_method) {
+                let efforts = if matches!(
+                    crate::provider::ModelRouteApiMethod::parse(&route.api_method),
+                    crate::provider::ModelRouteApiMethod::OpenAIOAuth
+                ) && let Some(levels) =
+                    oauth_efforts.as_ref().and_then(|m| m.get(name))
+                {
+                    jcode_provider_core::reasoning::openai_model_efforts(name, Some(levels))
+                } else if route_supports_reasoning_effort(&route.api_method) {
                     inferred_reasoning_efforts(Some(&route.api_method), Some(name))
                 } else {
                     Vec::new()
@@ -2062,7 +1735,7 @@ impl App {
         let entries_ms = entries_started.elapsed().as_millis();
         let total_ms = picker_started.elapsed().as_millis();
 
-        if total_ms >= 250 || std::env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
+        if total_ms >= 250 || jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
                 "[TIMING] model_picker_open: remote={}, simplified={}, routes={}, models={}, entries={}, routes={}ms, grouping={}ms, timestamps={}ms, entries_sort={}ms, total={}ms",
                 is_remote,
@@ -2270,10 +1943,7 @@ impl App {
             self.provider.reasoning_effort()
         };
         let available_efforts = if self.is_remote {
-            inferred_reasoning_efforts(
-                self.remote_provider_name.as_deref(),
-                self.remote_provider_model.as_deref(),
-            )
+            self.remote_available_efforts()
         } else {
             self.provider.available_efforts()
         };
@@ -2498,7 +2168,12 @@ impl App {
             KeyCode::Enter => {
                 if let Some(ref mut picker) = self.inline_interactive_state {
                     if picker.filtered.is_empty() {
-                        self.inline_interactive_state = None;
+                        if picker.is_loading_model_picker() {
+                            // Focus the picker so the catalog can replace it in place.
+                            picker.preview = false;
+                        } else {
+                            self.inline_interactive_state = None;
+                        }
                         self.input.clear();
                         self.cursor_pos = 0;
                         return Ok(true);
@@ -2613,6 +2288,7 @@ impl App {
         picker.set_current_dir(current_dir);
         picker.set_current_session_id(Some(super::commands::active_session_id(self)));
         picker.apply_resume_project_scope_default();
+        picker.activate_search();
         self.session_picker_overlay = Some(RefCell::new(picker));
         self.session_picker_mode = SessionPickerMode::Resume;
         self.set_status_notice("Loading sessions...");
@@ -2728,6 +2404,7 @@ impl App {
                 picker.set_current_dir(self.session.working_dir.clone());
                 picker.set_current_session_id(Some(super::commands::active_session_id(self)));
                 picker.apply_resume_project_scope_default();
+                picker.activate_search();
                 self.session_picker_overlay = Some(RefCell::new(picker));
                 self.set_status_notice("Sessions loaded");
                 true
@@ -2897,7 +2574,7 @@ impl App {
         }
 
         let default_cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
         let mut names = Vec::with_capacity(targets.len());
@@ -3213,7 +2890,7 @@ impl App {
 
         let exe = launch_client_executable();
         let cwd = std::env::current_dir().unwrap_or_default();
-        let socket = std::env::var("JCODE_SOCKET").ok();
+        let socket = jcode_env::var("JCODE_SOCKET").ok();
         let mut spawned = 0usize;
         let mut failed = Vec::new();
 
@@ -3846,6 +3523,24 @@ impl App {
                         self.inline_interactive_state = None;
                         self.start_login_provider(provider);
                     }
+                    PickerAction::AutoApiKey => {
+                        self.inline_interactive_state = None;
+                        self.start_auto_api_key_login();
+                    }
+                    PickerAction::ExpandLoginProviders => {
+                        if let Some(picker) = self.inline_interactive_state.as_mut() {
+                            let target_row = picker.selected;
+                            picker.entries.retain(|entry| {
+                                !matches!(entry.action, PickerAction::ExpandLoginProviders)
+                            });
+                            picker.preview = false;
+                            picker.column = 0;
+                            Self::apply_inline_interactive_filter(picker);
+                            if !picker.filtered.is_empty() {
+                                picker.selected = target_row.min(picker.filtered.len() - 1);
+                            }
+                        }
+                    }
                     PickerAction::RemoteLogin { provider, import } => {
                         self.inline_interactive_state = None;
                         self.select_ssh_login_action(provider, import);
@@ -3961,6 +3656,31 @@ impl App {
                     }
                     PickerAction::Model => {
                         if !route.available {
+                            // Close the picker so the explanation is visible;
+                            // leaving it open made the selection look like a no-op.
+                            self.inline_interactive_state = None;
+                            let login_descriptor =
+                                if crate::tui::app::model_context::route_detail_needs_login(
+                                    &route.detail,
+                                ) {
+                                    crate::provider_catalog::resolve_login_provider_loose(
+                                        &route.provider,
+                                    )
+                                } else {
+                                    None
+                                };
+                            if let Some(descriptor) = login_descriptor {
+                                self.push_display_message(DisplayMessage::system(format!(
+                                    "{} is not logged in, so {} can't be used yet. Starting {} login…",
+                                    route.provider, entry.name, descriptor.display_name
+                                )));
+                                self.set_status_notice(format!(
+                                    "{} not logged in · starting login",
+                                    route.provider
+                                ));
+                                self.start_login_provider(descriptor);
+                                return Ok(());
+                            }
                             self.push_display_message(DisplayMessage::error(
                                 crate::tui::app::model_context::unavailable_model_route_message(
                                     &entry.name,
@@ -4042,8 +3762,7 @@ impl App {
                             // fallback picks know which credential path the
                             // active route uses (remote sessions have no other
                             // route bookkeeping).
-                            self.session.route_api_method =
-                                Some(route_selection.api_method.clone());
+                            self.session.pin_route(route_selection.api_method.clone());
                             self.pending_route_selection = Some(route_selection);
                             self.pending_model_switch = Some(spec);
                             // In remote mode `self.provider` is a local
@@ -4071,8 +3790,7 @@ impl App {
                                         self.session.provider_key.as_deref(),
                                     );
                                     self.session.model = Some(active_model.clone());
-                                    self.session.route_api_method =
-                                        Some(route_selection.api_method.clone());
+                                    self.session.pin_route(route_selection.api_method.clone());
                                     let _ = self.session.save();
                                     crate::logging::event_info(
                                         "model_picker_select_applied",
@@ -4108,7 +3826,7 @@ impl App {
                         if let Some(effort) = effort {
                             let _ = self.provider.set_reasoning_effort(&effort);
                         }
-                        if !route_detail.is_empty() {
+                        if !self.is_remote && !route_detail.is_empty() {
                             self.push_display_message(DisplayMessage::system(format!(
                                 "{}\n{}",
                                 notice, route_detail
@@ -4147,92 +3865,6 @@ impl App {
             _ => {}
         }
         Ok(())
-    }
-
-    pub(super) fn picker_fuzzy_score(pattern: &str, text: &str) -> Option<i32> {
-        jcode_fuzzy::fuzzy_score_tokens(pattern, text)
-    }
-
-    pub(super) fn apply_inline_interactive_filter(picker: &mut InlineInteractiveState) {
-        if picker.filter.is_empty() {
-            picker.filtered = (0..picker.entries.len()).collect();
-        } else {
-            let query = picker.filter.trim();
-            // Prepare the query once per keystroke instead of re-parsing and
-            // re-lowercasing it for every entry.
-            let prepared = jcode_fuzzy::PreparedTokenQuery::new(&picker.filter);
-            let mut scored: Vec<(usize, bool, i32)> = picker
-                .entries
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| {
-                    let filter_text = picker.filter_text(m);
-                    prepared.score(&filter_text).map(|s| {
-                        let usage_bonus = m.usage_score.min(i32::MAX as u32) as i32;
-                        let bonus = usage_bonus + if m.recommended { 5 } else { 0 };
-                        (
-                            i,
-                            m.name.eq_ignore_ascii_case(query),
-                            s.saturating_add(bonus),
-                        )
-                    })
-                })
-                .collect();
-            scored.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then(b.2.cmp(&a.2))
-                    .then(
-                        picker.entries[a.0]
-                            .recommendation_rank
-                            .cmp(&picker.entries[b.0].recommendation_rank),
-                    )
-                    .then(picker.entries[a.0].name.cmp(&picker.entries[b.0].name))
-            });
-            picker.filtered = scored.into_iter().map(|(i, _, _)| i).collect();
-        }
-        if picker.filtered.is_empty() {
-            picker.selected = 0;
-        } else {
-            picker.selected = picker.selected.min(picker.filtered.len() - 1);
-        }
-    }
-
-    pub(super) fn tab_complete_inline_interactive_filter(picker: &mut InlineInteractiveState) {
-        if picker.filtered.is_empty() {
-            return;
-        }
-        if picker.filtered.len() == 1 {
-            let name = picker.entries[picker.filtered[0]].name.clone();
-            picker.filter = name;
-            Self::apply_inline_interactive_filter(picker);
-            return;
-        }
-        let names: Vec<&str> = picker
-            .filtered
-            .iter()
-            .map(|&i| picker.entries[i].name.as_str())
-            .collect();
-        let first = names[0].to_lowercase();
-        let first_chars: Vec<char> = first.chars().collect();
-        let mut prefix_len = first_chars.len();
-        for name in names.iter().skip(1) {
-            let lower = (*name).to_lowercase();
-            let chars: Vec<char> = lower.chars().collect();
-            let mut common = 0;
-            for (a, b) in first_chars.iter().zip(chars.iter()) {
-                if a == b {
-                    common += 1;
-                } else {
-                    break;
-                }
-            }
-            prefix_len = prefix_len.min(common);
-        }
-        if prefix_len > picker.filter.len() {
-            let first_original = &picker.entries[picker.filtered[0]].name;
-            picker.filter = first_original[..prefix_len].to_string();
-            Self::apply_inline_interactive_filter(picker);
-        }
     }
 }
 

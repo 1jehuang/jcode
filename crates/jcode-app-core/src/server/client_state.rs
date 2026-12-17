@@ -1,9 +1,7 @@
-use super::ClientConnectionInfo;
-use super::SessionAgents;
-use super::server_has_newer_binary;
+use super::{ClientConnectionInfo, SessionAgents, server_has_newer_binary};
 use crate::agent::Agent;
 use crate::bus::Bus;
-use crate::message::{ContentBlock, Role};
+use crate::message::ContentBlock;
 use crate::protocol::{
     HistoryMessage, ServerEvent, SessionActivitySnapshot, TokenUsageTotals, encode_event,
 };
@@ -24,6 +22,12 @@ use tokio::sync::{Mutex, RwLock};
 
 const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
+
+// An update hint makes the TUI defer applying History and request a forced
+// reload before attach. A new window must be able to join a busy daemon.
+fn advertise_reload() -> bool {
+    !super::reload::hosted_turn_running() && server_has_newer_binary()
+}
 
 #[path = "history_timing.rs"]
 mod history_timing;
@@ -84,61 +88,12 @@ fn should_debounce_attach_model_prefetch(provider_name: &str) -> bool {
     false
 }
 
-fn history_provider_name_from_session(session: &crate::session::Session) -> Option<String> {
-    let key = session.provider_key.as_deref()?.trim();
-    if key.is_empty() {
-        return None;
-    }
-
-    let label = match key.to_ascii_lowercase().as_str() {
-        "openai" => "OpenAI".to_string(),
-        "claude" | "anthropic" => "Anthropic".to_string(),
-        "openrouter" => "OpenRouter".to_string(),
-        "copilot" => "GitHub Copilot".to_string(),
-        "cursor" => "Cursor".to_string(),
-        "gemini" => "Gemini".to_string(),
-        "bedrock" => "Bedrock".to_string(),
-        "antigravity" => "Antigravity".to_string(),
-        "jcode" => "Jcode".to_string(),
-        // A direct OpenAI-compatible profile is persisted either bare
-        // (`deepseek`, the session vocabulary) or as its source key
-        // (`openai-compatible:deepseek`). Both name the same profile, so report
-        // its display name like every other arm here; a raw key would otherwise
-        // reach the header, and `source_key_for_provider_label` maps the
-        // prefixed shape away from `openai:api-key` only by accident (#1286).
-        other => {
-            // Import-source codes are stored in the same field but are not
-            // profile routes; `opencode` in particular collides with the
-            // `OpenCode Zen` profile id, so it must stay verbatim.
-            const IMPORT_SOURCE_CODES: &[&str] = &["opencode", "claude-code", "openai-codex"];
-            if IMPORT_SOURCE_CODES.contains(&other) {
-                other.to_string()
-            } else {
-                let profile_id = other.strip_prefix("openai-compatible:").unwrap_or(other);
-                crate::provider_catalog::openai_compatible_profile_by_id(profile_id)
-                    .map(|profile| profile.display_name.to_string())
-                    .unwrap_or_else(|| other.to_string())
-            }
-        }
-    };
-
-    Some(label)
-}
-
-/// The provider name a `History` payload reports.
-///
-/// The persisted session key wins when there is one. Otherwise ask for the
-/// profile-aware label: `Provider::name()` is the stable machine id for the
-/// provider *class* (`OpenRouter` for the multiplexing slot, `openrouter` for
-/// a concrete runtime instance), and that slot also serves every direct
-/// OpenAI-compatible profile, so it must not be shown as this session's
-/// provider (issue #1286).
-fn history_provider_name(
-    session: &crate::session::Session,
-    provider: &dyn Provider,
-) -> Option<String> {
-    history_provider_name_from_session(session).or_else(|| Some(provider.display_name()))
-}
+#[path = "history_provider_label.rs"]
+mod history_provider_label;
+use history_provider_label::*;
+#[path = "history_serving.rs"]
+mod history_serving;
+use history_serving::{busy_provider, snapshot_model, write_history_snapshot};
 
 pub(super) async fn handle_get_state(
     id: u64,
@@ -325,7 +280,7 @@ async fn build_model_catalog(
                     session_id
                 ));
                 let session_id = session_id.to_string();
-                let provider = Arc::clone(provider);
+                let provider = busy_provider(&session_id, provider);
                 tokio::task::spawn_blocking(move || {
                     let persisted = Session::load_for_remote_startup(&session_id)
                         .or_else(|_| Session::load_startup_stub(&session_id))
@@ -341,7 +296,7 @@ async fn build_model_catalog(
                         // correct, so `provider.name()` here reached the header and
                         // the spend ledger as `OpenRouter`.
                         Some(provider.display_name()),
-                        persisted_model.or_else(|| Some(provider.model())),
+                        Some(snapshot_model(provider.as_ref(), persisted_model)),
                         provider.available_models_display(),
                         model_routes,
                         provider.active_resolved_credential(),
@@ -503,7 +458,8 @@ pub(super) fn recent_history_window(
         })
         .sum::<usize>();
     let is_prompt = |message: &&HistoryMessage| {
-        message.role == "user" && !crate::session::is_attached_image_label_text(&message.content)
+        matches!(message.role.as_str(), "user" | "jarvis_user")
+            && !crate::session::is_attached_image_label_text(&message.content)
     };
     let excluded_prompts = messages[..start].iter().filter(is_prompt).count();
     let hidden_user_prompts = archived_prompts + excluded_prompts;
@@ -756,22 +712,19 @@ fn infer_persisted_session_interrupted_by_reload(session_id: &str) -> bool {
 
 fn session_interrupted_by_reload(session: &Session) -> bool {
     let session_id = session.id.as_str();
-    let last_is_user = session
-        .messages
-        .last()
-        .map(|message| message.role == Role::User)
-        .unwrap_or(false);
     let marker_active = crate::server::reload_marker_active(RELOAD_RESTORE_MARKER_MAX_AGE);
+    let pending_turn =
+        super::client_session::pending_at_reload(session_id, session.messages.last());
     let interrupted = matches!(session.status, SessionStatus::Crashed { .. })
-        || (matches!(session.status, SessionStatus::Active) && last_is_user && marker_active)
-        || (matches!(session.status, SessionStatus::Closed) && last_is_user && marker_active)
+        || (matches!(session.status, SessionStatus::Active) && pending_turn && marker_active)
+        || (matches!(session.status, SessionStatus::Closed) && pending_turn && marker_active)
         || persisted_session_has_reload_interruption_marker(session);
 
     crate::logging::info(&format!(
-        "history_reload_recovery_snapshot: fallback inspect session={} status={} last_is_user={} marker_active={} interrupted={}",
+        "history_reload_recovery_snapshot: fallback inspect session={} status={} pending_turn={} marker_active={} interrupted={}",
         session_id,
         session.status.display(),
-        last_is_user,
+        pending_turn,
         marker_active,
         interrupted
     ));
@@ -831,8 +784,9 @@ async fn send_history_from_persisted_session(
     // (including its message transcript) before building and serializing the
     // large History event, so we do not hold Session + rendered payload +
     // serialized wire bytes simultaneously.
+    let provider = busy_provider(session_id, provider);
     let provider_name = history_provider_name(&session, provider.as_ref());
-    let provider_model = session.model.clone().or_else(|| Some(provider.model()));
+    let provider_model = Some(snapshot_model(provider.as_ref(), session.model.clone()));
     let subagent_model = session.subagent_model.clone();
     let autoreview_enabled = session.autoreview_enabled;
     let autojudge_enabled = session.autojudge_enabled;
@@ -903,7 +857,7 @@ async fn send_history_from_persisted_session(
         server_version: Some(jcode_build_meta::version().to_string()),
         server_name: Some(server_name.to_string()),
         server_icon: Some(server_icon.to_string()),
-        server_has_update: Some(server_has_newer_binary()),
+        server_has_update: Some(advertise_reload()),
         was_interrupted,
         reload_recovery: history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
             inferred_interrupted.unwrap_or(false)
@@ -929,16 +883,14 @@ async fn send_history_from_persisted_session(
     timing.stage("writer_lock");
     let mut writer_guard = writer.lock().await;
     timing.stage("write");
-    if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
-        let sent = writer_guard
-            .write_all(encode_event(&state).as_bytes())
-            .await;
-        if sent.is_err() {
-            timing.result(&sent);
-        }
-        sent?;
-    }
-    let result = writer_guard.write_all(json.as_bytes()).await;
+    let result = write_history_snapshot(
+        &mut writer_guard,
+        &json,
+        sessions,
+        session_id,
+        supports_turn_identity,
+    )
+    .await;
     timing.result(&result);
     result.map_err(Into::into)
 }
@@ -1174,7 +1126,7 @@ async fn send_history_with_guard(
             let overrides = crate::session::Session::read_agent_model_overrides(session_id);
             let overrides_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let has_update = server_has_newer_binary();
+            let has_update = advertise_reload();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let recovery =
@@ -1259,16 +1211,14 @@ async fn send_history_with_guard(
     let writer_lock_ms = writer_lock_start.elapsed().as_millis();
     timing.stage("write");
     let write_start = Instant::now();
-    if supports_turn_identity && let Some(state) = history_turn_state(sessions, session_id) {
-        let sent = writer_guard
-            .write_all(encode_event(&state).as_bytes())
-            .await;
-        if sent.is_err() {
-            timing.result(&sent);
-        }
-        sent?;
-    }
-    let result = writer_guard.write_all(json.as_bytes()).await;
+    let result = write_history_snapshot(
+        &mut writer_guard,
+        &json,
+        sessions,
+        session_id,
+        supports_turn_identity,
+    )
+    .await;
     timing.result(&result);
     drop(writer_guard);
     // Release the serialized payload before any further work (logging below
@@ -1331,17 +1281,6 @@ pub(super) async fn session_activity_snapshot(
                 current_tool_name: None,
             },
         )
-    })
-}
-
-fn history_turn_state(sessions: &SessionAgents, session_id: &str) -> Option<ServerEvent> {
-    let observer = sessions.turn_observer(session_id)?;
-    let (latest_turn_id, active) = observer.snapshot();
-    Some(ServerEvent::TurnState {
-        session_id: session_id.to_string(),
-        runtime_generation: observer.runtime_generation().to_string(),
-        turn_id: active.map(|identity| identity.turn_id),
-        latest_turn_id,
     })
 }
 

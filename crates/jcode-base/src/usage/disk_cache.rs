@@ -255,6 +255,23 @@ pub(super) fn fresh(key: &str) -> Option<UsageData> {
     (deadline(&entry)? > now_ms()).then(|| entry_usage(&entry))
 }
 
+/// Cold-start routing can reuse a dated last-good quota even after the polling
+/// deadline expired. Never import token scopes or error-only zero placeholders.
+/// The caller runs outside rendering and only fills missing in-memory entries.
+pub(super) fn saved_account_last_good() -> HashMap<String, UsageData> {
+    load()
+        .into_iter()
+        .filter_map(|(key, entry)| {
+            let label = key.strip_prefix("label:")?;
+            if label.trim().is_empty() || label == "default" {
+                return None;
+            }
+            let good = entry.last_good.as_ref()?;
+            (age(good.fetched_unix_ms) < LAST_GOOD_MAX_AGE).then(|| (key, entry_usage(&entry)))
+        })
+        .collect()
+}
+
 /// Last good limits for a failed request, if any are recent enough to show.
 #[cfg(test)]
 pub(super) fn last_good(key: &str) -> Option<UsageData> {
@@ -487,7 +504,7 @@ mod tests {
     // reads a user's credentials or contacts a provider.
     #[test]
     fn subprocess_worker() {
-        let Ok(mode) = std::env::var(WORKER_ENV) else {
+        let Ok(mode) = jcode_env::var(WORKER_ENV) else {
             return;
         };
         let root = crate::storage::jcode_dir().unwrap();
@@ -497,7 +514,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         if mode == "writes" {
-            let index = std::env::var("JCODE_USAGE_CACHE_TEST_INDEX").unwrap();
+            let index = jcode_env::var("JCODE_USAGE_CACHE_TEST_INDEX").unwrap();
             for entry in 0..20 {
                 store_success(&format!("label:worker-{index}-{entry}"), &sample());
             }
@@ -535,7 +552,7 @@ mod tests {
         let mut workers = Vec::new();
         for index in 0..count {
             workers.push(
-                std::process::Command::new(std::env::current_exe().unwrap())
+                jcode_env::command(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
                         "usage::disk_cache::tests::subprocess_worker",
@@ -633,7 +650,7 @@ mod tests {
     fn with_home<T>(f: impl FnOnce() -> T) -> T {
         let _guard = crate::storage::lock_test_env();
         let dir = tempfile::tempdir().unwrap();
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = jcode_env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", dir.path());
         let result = f();
         match previous {
@@ -650,6 +667,42 @@ mod tests {
             five_hour_resets_at: Some("2999-01-01T00:00:00Z".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn routing_hydration_only_imports_recent_saved_last_good_samples() {
+        with_home(|| {
+            let mut good = sample();
+            good.seven_day = 1.0;
+            good.seven_day_resets_at = Some("2999-01-01T00:00:00Z".into());
+            for key in [
+                "label:routing-dated",
+                "label:routing-old",
+                "label:default",
+                "label:",
+                "token:external",
+            ] {
+                store_success(key, &good);
+            }
+            update("label:routing-dated", |entry| {
+                entry.last_good.as_mut().unwrap().fetched_unix_ms -= 3_600_000;
+            });
+            update("label:routing-old", |entry| {
+                entry.last_good.as_mut().unwrap().fetched_unix_ms -= 86_401_000;
+            });
+            store_error_with_hint("label:routing-dated", "Usage API error (429)", Some("7200"));
+            store_error("label:routing-error-only", "Usage API error (401)");
+            let imported = saved_account_last_good();
+            assert_eq!(imported.len(), 1);
+            let usage = &imported["label:routing-dated"];
+            assert_eq!(usage.seven_day, 1.0);
+            assert!(usage.last_success_at.unwrap().elapsed() >= Duration::from_secs(3600));
+            assert!(usage.last_error.as_deref().unwrap().contains("429"));
+            assert!(
+                usage.refresh_after.unwrap().duration_since(Instant::now())
+                    > Duration::from_secs(7198)
+            );
+        });
     }
 
     #[test]

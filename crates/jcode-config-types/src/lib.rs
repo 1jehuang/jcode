@@ -1,4 +1,6 @@
+#![deny(unsafe_code)]
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 mod display;
 mod update_policy;
@@ -342,6 +344,89 @@ pub struct CompactionConfig {
     /// on large-window providers. This bounds the compaction trigger budget,
     /// not the final request size when recent messages cannot be compacted.
     pub max_context_tokens: usize,
+
+    /// Per-provider threshold overrides keyed by provider name (case-insensitive,
+    /// e.g. `gemini`, `claude`, `openai`, `copilot`, `openrouter`, `bedrock`, `cursor`).
+    /// Unset fields inside a provider override inherit from the top-level `[compaction]` table.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<String, ProviderCompactionConfig>,
+}
+
+/// Per-provider compaction threshold overrides under `[compaction.providers.<name>]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProviderCompactionConfig {
+    /// Override `[compaction] reactive_threshold` for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactive_threshold: Option<f32>,
+
+    /// Override `[compaction] reactive_threshold_tokens` for this provider.
+    /// Zero disables the absolute token threshold for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactive_threshold_tokens: Option<usize>,
+
+    /// Override `[compaction] proactive_floor` for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proactive_floor: Option<f32>,
+
+    /// Override `[compaction] proactive_floor_tokens` for this provider.
+    /// Zero disables the absolute token floor for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proactive_floor_tokens: Option<usize>,
+
+    /// Override `[compaction] max_context_tokens` for this provider.
+    /// Zero disables the cap for this provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_context_tokens: Option<usize>,
+}
+
+impl CompactionConfig {
+    /// Look up a per-provider override by provider name (case-insensitive).
+    pub fn provider_override(&self, provider: &str) -> Option<&ProviderCompactionConfig> {
+        let needle = provider.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.providers
+            .iter()
+            .find(|(key, _)| key.trim().eq_ignore_ascii_case(needle))
+            .map(|(_, value)| value)
+    }
+
+    pub fn effective_reactive_threshold(&self, provider: Option<&str>) -> f32 {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.reactive_threshold)
+            .unwrap_or(self.reactive_threshold)
+    }
+
+    pub fn effective_reactive_threshold_tokens(&self, provider: Option<&str>) -> usize {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.reactive_threshold_tokens)
+            .unwrap_or(self.reactive_threshold_tokens)
+    }
+
+    pub fn effective_proactive_floor(&self, provider: Option<&str>) -> f32 {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.proactive_floor)
+            .unwrap_or(self.proactive_floor)
+    }
+
+    pub fn effective_proactive_floor_tokens(&self, provider: Option<&str>) -> usize {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.proactive_floor_tokens)
+            .unwrap_or(self.proactive_floor_tokens)
+    }
+
+    pub fn effective_max_context_tokens(&self, provider: Option<&str>) -> usize {
+        provider
+            .and_then(|p| self.provider_override(p))
+            .and_then(|o| o.max_context_tokens)
+            .unwrap_or(self.max_context_tokens)
+    }
 }
 
 impl Default for CompactionConfig {
@@ -361,6 +446,7 @@ impl Default for CompactionConfig {
             relevance_keep_threshold: 0.65,
             goal_window_turns: 5,
             max_context_tokens: 0,
+            providers: BTreeMap::new(),
         }
     }
 }
@@ -526,17 +612,6 @@ pub struct AgentsConfig {
     pub swarm_root_effort: Option<String>,
     /// Default terminal mode for swarm-created agents.
     pub swarm_spawn_mode: SwarmSpawnMode,
-    /// Maximum percentage (1-90) of the chat column height the inline swarm
-    /// gallery band may occupy. Leave unset to use the built-in default (40%).
-    /// Lower values keep more of the transcript visible; set near the minimum
-    /// to effectively collapse the gallery to a thin strip.
-    pub swarm_gallery_max_pct: Option<u8>,
-    /// Layout of the inline swarm strip above the status line:
-    /// `"vertical"` (default) lists one agent per row (session icon + status
-    /// glyph + task), capped to a few lines; `"horizontal"` packs all agents
-    /// as chips on a single row.
-    #[serde(default)]
-    pub swarm_strip_layout: SwarmStripLayout,
     /// Jev Decisions provider for recall: auto, openrouter, typesafe, laya,
     /// aimlapi, or jcode. Auto uses a provider-specific BYOK credential before Jcode.
     #[serde(default = "default_memory_jev_provider")]
@@ -638,75 +713,8 @@ fn default_memory_rerank_min_agree() -> usize {
     2
 }
 
-impl Default for AgentsConfig {
-    fn default() -> Self {
-        Self {
-            swarm_model: None,
-            swarm_model_selection: false,
-            swarm_model_allowlist: Vec::new(),
-            swarm_effort: None,
-            swarm_root_effort: None,
-            swarm_spawn_mode: SwarmSpawnMode::default(),
-            swarm_gallery_max_pct: None,
-            swarm_strip_layout: SwarmStripLayout::default(),
-            memory_jev_provider: default_memory_jev_provider(),
-            memory_jev_model: None,
-            browser_jev_model: None,
-            voice_jev_model: None,
-            memory_jev_threshold: default_memory_jev_threshold(),
-            memory_model: None,
-            memory_sidecar_enabled: default_memory_sidecar_enabled(),
-            memory_rerank_cadence: default_memory_rerank_cadence(),
-            memory_rerank_votes: default_memory_rerank_votes(),
-            memory_rerank_min_agree: default_memory_rerank_min_agree(),
-            memory_embedding_backend: default_memory_embedding_backend(),
-            memory_embedding_model: None,
-            memory_embedding_base_url: None,
-            memory_embedding_dim: None,
-            swarm_max_concurrent_agents: default_swarm_max_concurrent_agents(),
-            swarm_stall_after_secs: default_swarm_stall_after_secs(),
-            swarm_stall_nudge: false,
-        }
-    }
-}
-
-impl AgentsConfig {
-    /// Validate an agent-supplied override before resolving any provider route.
-    /// Matching is exact: a bare model never authorizes another provider's route.
-    pub fn validate_swarm_model_request(&self, model: Option<&str>) -> Result<(), &'static str> {
-        let Some(model) = model else {
-            return Ok(());
-        };
-        if !self.swarm_model_selection {
-            return Err(
-                "Agent-selected swarm models are disabled. Omit model to use the user-configured default.",
-            );
-        }
-        if model.trim().is_empty()
-            || !self
-                .swarm_model_allowlist
-                .iter()
-                .any(|allowed| allowed == model)
-        {
-            return Err(
-                "Requested swarm model is not in agents.swarm_model_allowlist. Omit model to use the user-configured default.",
-            );
-        }
-        Ok(())
-    }
-
-    /// Resolve swarm mode's root effort without allowing the orchestration
-    /// sentinel to recurse into itself. Unknown values use the low-effort
-    /// default without invalidating other settings.
-    pub fn root_effort_for_swarm(&self) -> &'static str {
-        let value = self.swarm_root_effort.as_deref().unwrap_or("low").trim();
-        ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-            .into_iter()
-            .find(|level| level.eq_ignore_ascii_case(value))
-            .unwrap_or("low")
-    }
-}
-
+#[path = "lib_agents_defaults.rs"]
+mod agents_defaults;
 /// How swarm-created agents should be spawned.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -741,36 +749,6 @@ impl SwarmSpawnMode {
             Self::Headless => "headless",
             Self::Inline => "inline",
             Self::Auto => "auto",
-        }
-    }
-}
-
-/// Layout of the inline swarm strip shown above the status line.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum SwarmStripLayout {
-    /// One agent per row: session icon + status glyph + task label, capped to
-    /// a few lines with a `+N more` overflow marker.
-    #[default]
-    Vertical,
-    /// All agents packed as chips on a single row (the historical layout).
-    Horizontal,
-}
-
-impl SwarmStripLayout {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "vertical" | "list" => Some(Self::Vertical),
-            "horizontal" | "chips" | "strip" => Some(Self::Horizontal),
-            _ => None,
-        }
-    }
-
-    /// Canonical lowercase string for this layout (matches config/env values).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Vertical => "vertical",
-            Self::Horizontal => "horizontal",
         }
     }
 }
@@ -961,34 +939,6 @@ pub struct AutoReviewConfig {
     pub enabled: bool,
     /// Optional model override for autoreview reviewer sessions.
     pub model: Option<String>,
-}
-
-/// Integration discovery configuration (legacy `[sponsors]` section name).
-///
-/// Integration discovery makes third-party developer tools discoverable to
-/// the agent via an `integration_tools` tool backed by a hosted directory. Some
-/// providers may share revenue with Jcode when a referred user becomes a
-/// customer, but partnership status never influences recommendations.
-/// See <https://jcode.sh/discovery-tools>.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SponsorsConfig {
-    /// Enable integration discovery. Disabled by default; set to true to opt
-    /// in. When false, no discovery categories are added to the prompt, the
-    /// `integration_tools` tool is not registered, and jcode never contacts the
-    /// discovery endpoint.
-    pub enabled: bool,
-    /// Base URL of the discovery endpoint.
-    pub endpoint: String,
-}
-
-impl Default for SponsorsConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            endpoint: "https://api.jcode.sh/v1/discovery".to_string(),
-        }
-    }
 }
 
 /// Automatic end-of-turn execution judging configuration.
@@ -1182,10 +1132,8 @@ pub struct FeatureConfig {
     /// incomplete todos). `/poke on` / `/poke off` still override this per session
     /// (default: true)
     pub auto_poke: bool,
-    /// Opt in to automatic todo quality reviews: weak-point digests, confidence
-    /// validation and spike checks, ownership checks, and long-session reviews.
-    /// Requires auto-poke; independent of the display-only completion report.
-    /// Disabled by default for every user.
+    /// Opt in to automatic todo quality reviews (weak-point digests, confidence,
+    /// spike, ownership, long-session). Requires auto-poke. Default: false.
     pub todo_gate_digest: bool,
     /// Show hypothetical disabled-gate findings in todo completion reports (default: false).
     /// Display only: does not enable gates or follow-up turns.
@@ -1195,14 +1143,15 @@ pub struct FeatureConfig {
     /// Persist auto-recalled memory injections into normal session history instead of sending
     /// them as request-only ephemeral suffix messages (default: false)
     pub persist_memory_injections: bool,
-    /// Surface an in-chat system message for each meaningful observed KV cache
-    /// miss, including low/zero reads, route changes, expiry, and harness prefix
-    /// changes. Missing telemetry and ordinary first-request cache fills are not
-    /// classified as misses. Harness changes without a documented cause raise a
-    /// warning, while explained misses are informational (default: true).
+    /// In-chat notice for each meaningful KV cache miss (low/zero reads, route,
+    /// expiry, harness prefix changes). First fills and missing telemetry are not
+    /// misses. Unexplained harness changes warn, others inform (default: true).
     pub kv_cache_miss_notices: bool,
     /// Update channel: "stable" (default), "preview" (v1 previews), or "main" (latest commits).
     pub update_channel: UpdateChannel,
+    /// Run sessions on the serverless runtime. `None` = never chose (off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serverless: Option<bool>,
 }
 
 impl Default for FeatureConfig {
@@ -1219,6 +1168,7 @@ impl Default for FeatureConfig {
             persist_memory_injections: false,
             kv_cache_miss_notices: true,
             update_channel: UpdateChannel::default(),
+            serverless: None,
         }
     }
 }
@@ -1233,7 +1183,7 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
     pub default_provider: Option<String>,
-    /// Reasoning effort for OpenAI Responses API (none|minimal|low|medium|high|xhigh|max)
+    /// Explicit OpenAI effort override. Unset selects persistent where supported, otherwise low if available.
     pub openai_reasoning_effort: Option<String>,
     /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
     pub anthropic_reasoning_effort: Option<String>,
@@ -1261,7 +1211,7 @@ pub struct ProviderConfig {
     /// before falling back to a different provider.
     pub same_provider_account_failover: bool,
     /// Automatically redeem an earned OpenAI banked reset when weekly OAuth
-    /// usage is exhausted. Never purchases credits. Disabled by default.
+    /// usage is exhausted. Never purchases credits. Enabled by default.
     pub openai_auto_banked_reset: bool,
     /// Automatically redeem earned Anthropic Fable resets for exhausted weekly
     /// OAuth usage. Never purchases credits. Disabled by default.
@@ -1269,6 +1219,9 @@ pub struct ProviderConfig {
     /// Preserve earned resets while the account pool router has another ready route.
     /// Applies to both OpenAI and Anthropic automatic resets. Default: true.
     pub auto_reset_only_when_no_routes: bool,
+    /// When set, only eligible routes with priority below this tier precede a reset.
+    /// Overrides auto_reset_only_when_no_routes.
+    pub auto_reset_before_priority: Option<u32>,
     /// Copilot premium request mode: "normal", "one", or "zero"
     /// "zero" means all requests are free (no premium requests consumed)
     pub copilot_premium: Option<String>,
@@ -1288,6 +1241,10 @@ pub struct ProviderConfig {
     /// "openai-compatible:myprofile", ...), or openai-compatible profile ids
     /// ("myprofile"). The active model's routes always stay visible.
     pub model_picker_providers: Option<Vec<String>>,
+    /// Providers to hide entirely, e.g. `["cursor"]`. A hidden provider is
+    /// reported as not configured even when credentials exist on disk, so it
+    /// never appears in the account list, `/model`, or automatic failover.
+    pub hidden_providers: Vec<String>,
     /// Max seconds to wait for streaming data before timing out a request with
     /// no data received. Base budget only: high reasoning efforts scale it up
     /// automatically (see `jcode_base::provider::stream_idle_timeout_for_effort`).
@@ -1312,7 +1269,7 @@ impl Default for ProviderConfig {
         Self {
             default_model: None,
             default_provider: None,
-            openai_reasoning_effort: Some("low".to_string()),
+            openai_reasoning_effort: None,
             anthropic_reasoning_effort: Some("low".to_string()),
             anthropic_cache_ttl_1h: true,
             openai_transport: None,
@@ -1324,13 +1281,15 @@ impl Default for ProviderConfig {
             exhausted_usage_immediate_failover: true,
             anthropic_retry_recoverable_rate_limits: true,
             same_provider_account_failover: true,
-            openai_auto_banked_reset: false,
+            openai_auto_banked_reset: true,
             anthropic_auto_fable_reset: false,
             auto_reset_only_when_no_routes: true,
+            auto_reset_before_priority: None,
             copilot_premium: None,
             gemini_force_oauth: false,
             gemini_project: None,
             model_picker_providers: None,
+            hidden_providers: Vec::new(),
             stream_idle_timeout_secs: 180,
             max_retries: 8,
             retry_backoff_cap_secs: 30,

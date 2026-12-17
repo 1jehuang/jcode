@@ -194,6 +194,34 @@ pub fn downgrade_web_search_calls(input: &mut [Value]) {
 
 pub fn build_responses_input_with_logger(
     messages: &[ChatMessage],
+    logger: impl FnMut(OpenAiRequestLogLevel, &str),
+) -> Vec<Value> {
+    build_responses_input_for_route(messages, false, logger)
+}
+
+/// Keep captured timing only on a native Persistent route. Never pass arbitrary
+/// native items (in particular configuration changes) through from history.
+pub fn build_responses_input_for_route(
+    messages: &[ChatMessage],
+    persistent: bool,
+    logger: impl FnMut(OpenAiRequestLogLevel, &str),
+) -> Vec<Value> {
+    build_responses_input_with_media(messages, persistent, false, logger)
+}
+
+/// Keep cache keys stable across replay but distinct when a clip is replaced.
+/// No path, MIME or file content belongs in a client video reference.
+pub fn video_id(data: &str) -> String {
+    format!(
+        "clip_{:016x}",
+        jcode_provider_core::fingerprint::stable_hash_str(data)
+    )
+}
+
+pub fn build_responses_input_with_media(
+    messages: &[ChatMessage],
+    persistent: bool,
+    video: bool,
     mut logger: impl FnMut(OpenAiRequestLogLevel, &str),
 ) -> Vec<Value> {
     let missing_output = format!("[Error] {}", TOOL_OUTPUT_MISSING_TEXT);
@@ -223,6 +251,16 @@ pub fn build_responses_input_with_logger(
                 let mut content_parts: Vec<serde_json::Value> = Vec::new();
                 for block in &msg.content {
                     match block {
+                        ContentBlock::Video { data, .. } => {
+                            content_parts.push(if video {
+                                serde_json::json!({
+                                    "type": "input_video_reference", "execution": "client",
+                                    "video_id": video_id(data)
+                                })
+                            } else {
+                                serde_json::json!({"type": "input_text", "text": "[Video attachment omitted]"})
+                            });
+                        }
                         ContentBlock::Image { media_type, data } => {
                             content_parts.push(serde_json::json!({
                                 "type": "input_image",
@@ -315,16 +353,33 @@ pub fn build_responses_input_with_logger(
                 }
             }
             Role::Assistant => {
+                let start = items.len();
                 for block in &msg.content {
                     match block {
                         ContentBlock::ProviderNative { provider, item } => {
                             use jcode_message_types::provider_native;
-                            let is_web_search_call = provider
-                                == provider_native::PROVIDER_NATIVE_OPENAI
-                                && item.get("type").and_then(Value::as_str)
-                                    == Some("web_search_call");
-                            if is_web_search_call {
+                            let openai = provider == provider_native::PROVIDER_NATIVE_OPENAI;
+                            if openai
+                                && (item["type"] == "web_search_call"
+                                    || (persistent && provider_native::is_openai_timing_item(item)))
+                            {
                                 items.push(item.clone());
+                            } else if openai
+                                && persistent
+                                && item["type"] == provider_native::OPENAI_MESSAGE_PHASE
+                            {
+                                // The marker follows the text at output_item.done. Do
+                                // not let an empty message change an earlier answer.
+                                if let Some(last) = items[start..].last_mut()
+                                    && last["role"] == "assistant"
+                                    && last.get("phase").is_none()
+                                    && matches!(
+                                        item["phase"].as_str(),
+                                        Some("commentary" | "final_answer")
+                                    )
+                                {
+                                    last["phase"] = item["phase"].clone();
+                                }
                             } else if let Some(text) =
                                 provider_native::provider_native_text_fallback(provider, item, None)
                             {
@@ -398,7 +453,7 @@ pub fn build_responses_input_with_logger(
                                     items.push(serde_json::json!({
                                         "type": "function_call_output",
                                         "call_id": sanitize_tool_id(id),
-                                        "output": missing_output.clone()
+                                        "output": missing_output
                                     }));
                                     used_outputs.insert(id.clone());
                                 }
@@ -426,7 +481,7 @@ pub fn build_responses_input_with_logger(
             items.push(serde_json::json!({
                 "type": "function_call_output",
                 "call_id": sanitize_tool_id(&call_id),
-                "output": missing_output.clone()
+                "output": missing_output
             }));
         }
     }
@@ -526,7 +581,7 @@ pub fn build_responses_input_with_logger(
             normalized.push(serde_json::json!({
                 "type": "function_call_output",
                 "call_id": call_id,
-                "output": missing_output.clone()
+                "output": missing_output
             }));
         }
     }
@@ -541,8 +596,16 @@ pub fn build_responses_input_with_logger(
         );
     }
 
-    let mut output_map: HashMap<String, Value> = HashMap::new();
-    for item in &normalized {
+    reorder_outputs(normalized, &missing_output, logger)
+}
+
+fn reorder_outputs<F: FnMut(OpenAiRequestLogLevel, &str)>(
+    normalized: Vec<Value>,
+    missing_output: &str,
+    mut logger: F,
+) -> Vec<Value> {
+    let mut output_map: HashMap<String, usize> = HashMap::new();
+    for (index, item) in normalized.iter().enumerate() {
         if item.get("type").and_then(|v| v.as_str()) == Some("function_call_output")
             && let Some(call_id) = item.get("call_id").and_then(|v| v.as_str())
         {
@@ -553,23 +616,23 @@ pub fn build_responses_input_with_logger(
                 .unwrap_or(false);
             match output_map.get(call_id) {
                 Some(existing) => {
-                    let existing_missing = existing
+                    let existing_missing = normalized[*existing]
                         .get("output")
                         .and_then(|v| v.as_str())
                         .map(|v| v == missing_output)
                         .unwrap_or(false);
                     if existing_missing && !is_missing {
-                        output_map.insert(call_id.to_string(), item.clone());
+                        output_map.insert(call_id.to_string(), index);
                     }
                 }
                 None => {
-                    output_map.insert(call_id.to_string(), item.clone());
+                    output_map.insert(call_id.to_string(), index);
                 }
             }
         }
     }
 
-    let mut ordered: Vec<Value> = Vec::with_capacity(normalized.len());
+    let mut ordered: Vec<Result<usize, Value>> = Vec::with_capacity(normalized.len());
     let mut used_outputs: HashSet<String> = HashSet::new();
     let mut relocated_outputs: HashSet<String> = HashSet::new();
     let mut injected_ordered = 0usize;
@@ -577,7 +640,7 @@ pub fn build_responses_input_with_logger(
     let mut rewritten_orphans = 0usize;
     let mut skipped_empty_orphans = 0usize;
 
-    for item in normalized {
+    for (index, item) in normalized.iter().enumerate() {
         let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
         let is_call = matches!(kind, "function_call" | "custom_tool_call");
         if is_call {
@@ -585,20 +648,20 @@ pub fn build_responses_input_with_logger(
                 .get("call_id")
                 .and_then(|v| v.as_str())
                 .map(|v| v.to_string());
-            ordered.push(item);
+            ordered.push(Ok(index));
             if let Some(call_id) = call_id {
                 if let Some(output_item) = output_map.get(&call_id) {
-                    ordered.push(output_item.clone());
+                    ordered.push(Ok(*output_item));
                     if used_outputs.insert(call_id.clone()) {
                         relocated_outputs.insert(call_id);
                     }
                 } else {
                     injected_ordered += 1;
-                    ordered.push(serde_json::json!({
+                    ordered.push(Err(serde_json::json!({
                         "type": "function_call_output",
                         "call_id": call_id,
-                        "output": missing_output.clone()
-                    }));
+                        "output": missing_output
+                    })));
                     used_outputs.insert(call_id);
                 }
             }
@@ -616,8 +679,8 @@ pub fn build_responses_input_with_logger(
                 }
                 continue;
             }
-            if let Some(message_item) = orphan_tool_output_to_user_message(&item, &missing_output) {
-                ordered.push(message_item);
+            if let Some(message_item) = orphan_tool_output_to_user_message(item, missing_output) {
+                ordered.push(Err(message_item));
                 rewritten_orphans += 1;
             } else {
                 skipped_empty_orphans += 1;
@@ -625,7 +688,7 @@ pub fn build_responses_input_with_logger(
             continue;
         }
 
-        ordered.push(item);
+        ordered.push(Ok(index));
     }
 
     if injected_ordered > 0 {
@@ -668,7 +731,27 @@ pub fn build_responses_input_with_logger(
         );
     }
 
+    // Count actual wire emissions first. Only repeated calls sharing a selected
+    // output require a clone. The final emission moves its entire Value subtree.
+    let mut remaining = vec![0usize; normalized.len()];
+    for index in ordered.iter().flatten() {
+        remaining[*index] += 1;
+    }
+    let mut normalized = normalized;
     ordered
+        .into_iter()
+        .map(|entry| match entry {
+            Err(item) => item,
+            Ok(index) => {
+                remaining[index] -= 1;
+                if remaining[index] == 0 {
+                    normalized[index].take()
+                } else {
+                    normalized[index].clone()
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -685,7 +768,8 @@ mod tests {
                 name: "read".into(),
                 input: json!({}),
                 thought_signature: None,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }
@@ -801,7 +885,8 @@ mod tests {
             role: Role::User,
             content: vec![ContentBlock::OpenAICompaction {
                 encrypted_content: oversized,
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }];
@@ -830,7 +915,8 @@ mod tests {
                 summary: vec!["Checked constraints.".to_string()],
                 encrypted_content: Some("enc_reasoning".to_string()),
                 status: Some("completed".to_string()),
-            }],
+            }]
+            .into(),
             timestamp: None,
             tool_duration_ms: None,
         }];
@@ -867,7 +953,7 @@ mod tests {
                         {"type": "web_search_result", "url": "https://a.example", "title": "A", "encrypted_content": "ENC"}
                     ]}),
                 },
-            ],
+            ].into(),
             timestamp: None,
             tool_duration_ms: None,
         }];
@@ -945,7 +1031,7 @@ mod tests {
     fn msg(role: Role, content: Vec<ContentBlock>) -> ChatMessage {
         ChatMessage {
             role,
-            content,
+            content: content.into(),
             timestamp: None,
             tool_duration_ms: None,
         }
@@ -1038,3 +1124,7 @@ mod tests {
         assert_eq!(input, before);
     }
 }
+
+#[cfg(test)]
+#[path = "request_normalization_tests.rs"]
+mod normalization_tests;

@@ -800,11 +800,11 @@ pub(super) async fn maybe_handle_swarm_read_command(
             return Err(anyhow::anyhow!("swarm:id requires a path"));
         }
         let path = PathBuf::from(path_str);
-        let env_override = std::env::var("JCODE_SWARM_ID")
+        let env_override = jcode_env::var("JCODE_SWARM_ID")
             .ok()
             .filter(|s| !s.trim().is_empty());
         let git_common = git_common_dir_for(&path);
-        let swarm_id = swarm_id_for_dir(Some(path.clone()));
+        let swarm_id = swarm_id_for_dir(Some(path));
         let is_git_repo = git_common.is_some();
         return Ok(Some(
             serde_json::json!({
@@ -814,7 +814,7 @@ pub(super) async fn maybe_handle_swarm_read_command(
                           else if is_git_repo { "git_common_dir" }
                           else { "none" },
                 "env_override": env_override,
-                "git_common_dir": git_common.clone(),
+                "git_common_dir": git_common,
                 "git_root": git_common,
                 "is_git_repo": is_git_repo,
             })

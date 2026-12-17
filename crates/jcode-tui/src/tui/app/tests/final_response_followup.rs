@@ -42,6 +42,7 @@ fn finish_response_test_turn(app: &mut App, remote: &mut crate::tui::backend::Re
 }
 
 #[test]
+#[ignore = "obsolete since ec15b58d9: daemon sessions own remote continuation (see daemon_poke tests)"]
 fn final_response_followup_does_not_repeat_answer_across_compaction() {
     use crate::protocol::ServerEvent;
     with_temp_jcode_home(|| {
@@ -99,6 +100,7 @@ fn final_response_followup_does_not_repeat_answer_across_compaction() {
 }
 
 #[test]
+#[ignore = "obsolete since ec15b58d9: daemon sessions own remote continuation (see daemon_poke tests)"]
 fn final_response_followup_still_requests_missing_or_incomplete_answer() {
     use crate::protocol::ServerEvent;
     with_temp_jcode_home(|| {
@@ -172,6 +174,7 @@ fn final_response_followup_still_requests_missing_or_incomplete_answer() {
 }
 
 #[test]
+#[ignore = "obsolete since ec15b58d9: daemon sessions own remote continuation (see daemon_poke tests)"]
 fn final_response_followup_tracks_the_last_request_not_earlier_commentary() {
     use crate::protocol::ServerEvent;
     with_temp_jcode_home(|| {
@@ -221,6 +224,7 @@ fn final_response_followup_tracks_the_last_request_not_earlier_commentary() {
 }
 
 #[test]
+#[ignore = "obsolete since ec15b58d9: daemon sessions own remote continuation (see daemon_poke tests)"]
 fn final_response_followup_preserves_incomplete_and_validation_gates() {
     use crate::protocol::ServerEvent;
     with_temp_jcode_home(|| {
@@ -284,5 +288,60 @@ fn final_response_followup_does_not_reuse_an_interrupted_answer() {
             app.queued_messages,
             [crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE]
         );
+    });
+}
+
+#[test]
+fn feedback_invite_is_display_only_after_third_prompt() {
+    use crate::protocol::ServerEvent;
+    with_temp_jcode_home(|| {
+        let _env = EnvRestoreGuard::capture(["JCODE_SERVERLESS_RUNTIME"]);
+        crate::env::set_var("JCODE_SERVERLESS_RUNTIME", "serverless");
+        let path = crate::storage::jcode_dir()
+            .unwrap()
+            .join("feedback-preview");
+        std::fs::write(&path, "").unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for prompt in [2, 4, 3] {
+            let mut app = completed_response_test_app();
+            app.auto_poke_incomplete_todos = false;
+            app.remote_session_id = Some("preview-session".into());
+            app.display_user_message_count = prompt;
+            let _guard = rt.enter();
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            app.handle_server_event(
+                ServerEvent::TextDelta {
+                    text: "Done.".into(),
+                },
+                &mut remote,
+            );
+            app.handle_server_event(
+                ServerEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                },
+                &mut remote,
+            );
+            finish_response_test_turn(&mut app, &mut remote);
+            if prompt == 3 && crate::telemetry::is_enabled() {
+                rt.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                        while !app.poll_experience_feedback() {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                });
+                assert!(
+                    app.display_messages()
+                        .iter()
+                        .any(|message| message.role == "system"
+                            && message.content.contains("How are you liking Jcode?"))
+                );
+                assert!(app.queued_messages.is_empty());
+            } else {
+                assert!(std::fs::read_to_string(&path).unwrap().is_empty());
+            }
+        }
     });
 }

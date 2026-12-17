@@ -1,8 +1,254 @@
 use super::STREAM_KEEPALIVE_PONG_ID;
+use super::{Agent, Role, StreamError, StreamEvent, ToolCall};
+use crate::network_retry::INFERENCE_NO_REPLAY;
 use crate::protocol::ServerEvent;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{self, MissedTickBehavior};
+
+#[derive(Default)]
+pub(super) struct ToolReceipts {
+    native: crate::network_retry::NativeToolRequests,
+    claimed: std::collections::HashSet<String>,
+}
+
+impl ToolReceipts {
+    /// SDK errors are receipts too. They are never permission to run the same
+    /// action locally, even if the provider supplies another start frame.
+    pub(super) fn observe(&mut self, event: &StreamEvent, ended: bool) -> anyhow::Result<()> {
+        match event {
+            StreamEvent::ToolInputDelta(_)
+            | StreamEvent::ToolInputDeltaFor { .. }
+            | StreamEvent::ToolUseEnd
+            | StreamEvent::ToolUseEndFor { .. }
+            | StreamEvent::RetryRollback { .. }
+                if ended =>
+            {
+                anyhow::bail!("{INFERENCE_NO_REPLAY}: draft continued after message completion")
+            }
+            StreamEvent::ToolUseStart { id, .. } => anyhow::ensure!(
+                !ended && !id.trim().is_empty() && !self.claimed.contains(id),
+                "{INFERENCE_NO_REPLAY}: late, empty or previously executed tool ID"
+            ),
+            StreamEvent::NativeToolCall { request_id: id, .. } => anyhow::ensure!(
+                !ended && !id.trim().is_empty() && self.claimed.insert(id.clone()),
+                "{INFERENCE_NO_REPLAY}: late, empty or duplicate native tool call"
+            ),
+            // SessionId and MessageEnd may precede an SDK tool receipt.
+            StreamEvent::ToolResult {
+                tool_use_id: id, ..
+            } => anyhow::ensure!(
+                !id.trim().is_empty() && self.claimed.insert(id.clone()),
+                "{INFERENCE_NO_REPLAY}: empty or duplicate tool receipt"
+            ),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_attempt(
+        &mut self,
+        provider: &dyn crate::provider::Provider,
+        calls: &mut Vec<ToolCall>,
+        ended: bool,
+        incomplete: bool,
+        stop_reason: Option<&str>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            ended,
+            "{INFERENCE_NO_REPLAY}: stream ended before message completion"
+        );
+        crate::network_retry::validate_tool_call_ids(calls)?;
+        // An agent may relay unmatched display-only tool rows. They are never
+        // instructions for the outer loop or part of its next prompt.
+        if provider.owns_agent_loop() || provider.relays_remote_agent_activity() {
+            calls.clear();
+            return Ok(());
+        }
+        if provider.handles_tools_internally() {
+            calls.retain(|tc| super::JCODE_NATIVE_TOOLS.contains(&tc.name.as_str()));
+        }
+        if stop_reason.is_some_and(Agent::should_continue_after_stop_reason) {
+            // A truncated batch is a draft, even when some siblings parsed.
+            // The normal bounded continuation resumes without executing it.
+            calls.clear();
+            return Ok(());
+        }
+        anyhow::ensure!(
+            !incomplete,
+            "{INFERENCE_NO_REPLAY}: unfinished tool call at message completion"
+        );
+        if !calls.is_empty() {
+            anyhow::ensure!(
+                !Agent::is_guardrail_stop_reason(stop_reason)
+                    && !stop_reason.is_some_and(|reason| {
+                        let reason = reason.to_ascii_lowercase();
+                        reason.contains("cancel") || reason.contains("error")
+                    }),
+                "{INFERENCE_NO_REPLAY}: tool calls in a stopped response"
+            );
+        }
+        // A malformed call is never executed and may legitimately be repaired.
+        for tc in calls.iter().filter(|tc| tc.validation_error().is_none()) {
+            anyhow::ensure!(
+                self.claimed.insert(tc.id.clone()),
+                "{INFERENCE_NO_REPLAY}: tool call already has a receipt"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Agent {
+    pub(super) async fn run_native_callback(
+        &mut self,
+        receipts: &mut ToolReceipts,
+        request_id: String,
+        tool_name: String,
+        input: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        use super::{NativeToolResult, ToolContext, ToolExecutionMode};
+        use anyhow::Context;
+        anyhow::ensure!(
+            !self.provider.owns_agent_loop(),
+            "{INFERENCE_NO_REPLAY}: unexpected native tool request from an agent"
+        );
+        let sender = receipts
+            .native
+            .claim(&request_id, self.provider.native_result_sender())?;
+        // Do not execute if the provider cannot receive even one more result.
+        let permit = sender.try_reserve().context(INFERENCE_NO_REPLAY)?;
+        let result = if !input.is_object() || tool_name.trim().is_empty() {
+            NativeToolResult::error(request_id, "Invalid native tool request".into())
+        } else if let Err(error) = self.validate_tool_allowed(&tool_name) {
+            NativeToolResult::error(request_id, error.to_string())
+        } else {
+            let ctx = ToolContext {
+                session_id: self.session.id.clone(),
+                message_id: self.session.id.clone(),
+                tool_call_id: request_id.clone(),
+                working_dir: self.working_dir().map(std::path::PathBuf::from),
+                stdin_request_tx: self.stdin_request_tx.clone(),
+                graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
+                execution_mode: ToolExecutionMode::AgentTurn,
+            };
+            crate::telemetry::record_tool_call();
+            let output = tokio::select! {
+                biased;
+                _ = self.graceful_shutdown.notified() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool cancelled"),
+                _ = sender.closed() => anyhow::bail!("{INFERENCE_NO_REPLAY}: native tool receiver closed"),
+                output = super::turn_streaming_mpsc::execute_with_background(
+                    self.registry.clone(), tool_name.clone(), input.clone(), ctx, self.soft_interrupt_queue(),
+                ) => output,
+            };
+            match output {
+                Ok(output) => NativeToolResult::success(request_id, output.output),
+                Err(mut error) => {
+                    crate::telemetry::record_tool_failure();
+                    if error.is::<crate::tool::remote_exec::UnknownToolOutcome>() {
+                        let (_, blocks) = super::tool_error_result(&request_id, &mut error);
+                        self.add_message(
+                            Role::Assistant,
+                            vec![super::ContentBlock::ToolUse {
+                                id: request_id,
+                                name: tool_name,
+                                input,
+                                thought_signature: None,
+                            }],
+                        );
+                        self.add_message(Role::User, blocks);
+                        self.checkpoint_stopped_tools()?;
+                        return Err(error);
+                    }
+                    NativeToolResult::error(request_id, error.to_string())
+                }
+            }
+        };
+        anyhow::ensure!(
+            !sender.is_closed(),
+            "{INFERENCE_NO_REPLAY}: native result receiver closed"
+        );
+        permit.send(result);
+        Ok(())
+    }
+
+    /// Once a remote effect is uncertain, preserve the error for the user,
+    /// close unstarted sibling calls and stop instead of asking the model to
+    /// solve a transport problem by potentially repeating the command.
+    pub(super) fn checkpoint_stopped_tools(&mut self) -> anyhow::Result<()> {
+        self.repair_missing_tool_outputs();
+        self.session
+            .save()
+            .map_err(|e| e.context(INFERENCE_NO_REPLAY))
+    }
+
+    pub(super) fn checkpoint_receipts(
+        &mut self,
+        text: &mut String,
+        calls: &mut Vec<ToolCall>,
+        results: &mut std::collections::HashMap<String, (String, bool)>,
+    ) -> anyhow::Result<()> {
+        if results.is_empty() {
+            return Ok(());
+        }
+        crate::network_retry::validate_tool_call_ids(calls)?;
+        if let Some((assistant, user)) = super::take_relayed_round(text, calls, results) {
+            self.add_message(Role::Assistant, assistant);
+            self.add_message(Role::User, user);
+            self.session
+                .save()
+                .map_err(|e| e.context(INFERENCE_NO_REPLAY))?;
+        }
+        Ok(())
+    }
+
+    /// A provider can fail via either the stream's Result or an Error event.
+    /// Both must pass the same ownership, retry, and compaction checks.
+    pub(super) fn prepare_stream_item(
+        &mut self,
+        item: anyhow::Result<StreamEvent>,
+        committed: bool,
+        text: &mut String,
+        calls: &mut Vec<ToolCall>,
+        results: &mut std::collections::HashMap<String, (String, bool)>,
+    ) -> anyhow::Result<StreamEvent> {
+        let item = match item {
+            Ok(StreamEvent::Error {
+                message,
+                retry_after_secs,
+            }) => Err(StreamError::new(message, retry_after_secs).into()),
+            other => other,
+        };
+        // A relay stream spans many individual inferences. A rollback only
+        // replaces the latest, never any earlier completed tool work.
+        if !results.is_empty() {
+            self.checkpoint_receipts(text, calls, results)?;
+        }
+        if (committed || self.provider.handles_tools_internally())
+            && !self.provider.relays_remote_agent_activity()
+        {
+            match item {
+                Err(error) => return Err(error.context(crate::network_retry::INFERENCE_NO_REPLAY)),
+                Ok(StreamEvent::RetryRollback { .. }) => anyhow::bail!(
+                    "{}: rejected rollback after execution",
+                    crate::network_retry::INFERENCE_NO_REPLAY
+                ),
+                _ => {}
+            }
+        }
+        item
+    }
+}
+
+pub(super) fn stream_interruption(error: &anyhow::Error) -> Option<String> {
+    if error
+        .downcast_ref::<StreamError>()
+        .is_some_and(|e| e.retry_after_secs.is_some())
+    {
+        return None;
+    }
+    crate::network_retry::classify_network_interruption(error.as_ref())
+}
 
 fn stream_keepalive_interval() -> Duration {
     if cfg!(test) {
@@ -25,10 +271,11 @@ pub(super) fn send_stream_keepalive_mpsc(event_tx: &mpsc::UnboundedSender<Server
         native_ssh_protocol: None,
         capabilities: Vec::new(),
         user_connected_session_ids: None,
+        user_connected_session_dirs: None,
     });
 }
 
-type StreamUsageSink = fn(&str, &str, &str, [Option<u64>; 4]);
+type StreamUsageSink = fn(&str, &str, &str, Option<&str>, [Option<u64>; 4]);
 
 struct ObservedStreamUsage {
     provider: String,
@@ -42,10 +289,11 @@ struct ObservedStreamUsage {
 /// Capture routing identity when usage arrives, rather than using the requested
 /// model or consulting mutable routing state after compaction/tool execution.
 pub(super) struct StreamUsageRecorder<
-    F: FnMut(&str, &str, &str, [Option<u64>; 4]) = StreamUsageSink,
+    F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4]) = StreamUsageSink,
 > {
     session_id: String,
     observed: Option<ObservedStreamUsage>,
+    resolved_model: Option<String>,
     emit: F,
 }
 
@@ -54,12 +302,13 @@ impl StreamUsageRecorder {
         Self {
             session_id: session_id.to_string(),
             observed: None,
+            resolved_model: None,
             emit: record_partial_stream_usage,
         }
     }
 }
 
-impl<F: FnMut(&str, &str, &str, [Option<u64>; 4])> StreamUsageRecorder<F> {
+impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageRecorder<F> {
     pub(super) fn observe(&mut self, provider: &str, model: &str, counters: [Option<u64>; 4]) {
         if counters.iter().any(Option::is_some) {
             self.observed = Some(ObservedStreamUsage {
@@ -70,19 +319,30 @@ impl<F: FnMut(&str, &str, &str, [Option<u64>; 4])> StreamUsageRecorder<F> {
         }
     }
 
+    /// Metadata can arrive before or after the usage frame. Keep it until the
+    /// attempt is emitted, without changing the user's selected route.
+    pub(super) fn resolve_model(&mut self, model: String) {
+        let model = model.trim();
+        if !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control) {
+            self.resolved_model = Some(model.to_string());
+        }
+    }
+
     pub(super) fn finish(&mut self) {
+        let resolved_model = self.resolved_model.take();
         if let Some(usage) = self.observed.take() {
             (self.emit)(
                 &self.session_id,
                 &usage.provider,
                 &usage.model,
+                resolved_model.as_deref(),
                 usage.counters,
             );
         }
     }
 }
 
-impl<F: FnMut(&str, &str, &str, [Option<u64>; 4])> Drop for StreamUsageRecorder<F> {
+impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> Drop for StreamUsageRecorder<F> {
     fn drop(&mut self) {
         self.finish();
     }
@@ -98,15 +358,17 @@ pub(super) fn record_partial_stream_usage(
     session_id: &str,
     provider: &str,
     model: &str,
+    resolved_model: Option<&str>,
     [input, output, cache_read, cache_creation]: [Option<u64>; 4],
 ) {
     if input.is_none() && output.is_none() && cache_read.is_none() && cache_creation.is_none() {
         return;
     }
-    crate::telemetry::record_provider_usage(
+    crate::telemetry::record_provider_usage_with_model_attribution(
         Some(session_id),
         provider,
         model,
+        resolved_model,
         crate::telemetry::UsageSource::Agent,
         crate::telemetry::ProviderUsage {
             input_tokens: input.unwrap_or(0),
@@ -122,13 +384,61 @@ mod usage_capture_tests {
     use super::*;
 
     #[test]
+    fn response_model_metadata_is_late_bound_and_cleared_between_attempts() {
+        let mut reports = Vec::new();
+        {
+            let mut recorder = StreamUsageRecorder {
+                session_id: "session".into(),
+                observed: None,
+                resolved_model: None,
+                emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
+                    reports.push((requested.to_string(), resolved.map(str::to_string), counts));
+                },
+            };
+            recorder.observe("openrouter", "high", [Some(20), Some(2), None, None]);
+            recorder.resolve_model("anthropic/claude-future-99".into());
+            recorder.finish();
+            // No metadata on the fallback attempt must not reuse the old ID.
+            recorder.observe("openrouter", "high", [Some(30), Some(3), None, None]);
+            recorder.finish();
+            // Nor can a metadata-only attempt leak into the next response.
+            recorder.resolve_model("failed-metadata-only".into());
+            recorder.finish();
+            recorder.observe("openrouter", "coder", [Some(40), Some(4), None, None]);
+            recorder.resolve_model("actual-coder".into());
+            recorder.resolve_model("\n\0".into());
+            recorder.resolve_model("x".repeat(257));
+            // Drop persists the last response with its valid metadata.
+        }
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[0].0, "high");
+        assert_eq!(reports[0].1.as_deref(), Some("anthropic/claude-future-99"));
+        assert_eq!(reports[1].1, None);
+        assert_eq!(reports[2].0, "coder");
+        assert_eq!(reports[2].1.as_deref(), Some("actual-coder"));
+        assert_eq!(reports[2].2, [Some(40), Some(4), None, None]);
+    }
+
+    #[test]
+    fn metadata_without_usage_does_not_invent_a_report() {
+        let mut recorder = StreamUsageRecorder {
+            session_id: "session".into(),
+            observed: None,
+            resolved_model: None,
+            emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
+        };
+        recorder.resolve_model("actual-model".into());
+    }
+
+    #[test]
     fn cumulative_usage_is_emitted_once_with_observed_fallback_identity() {
         let mut reports = Vec::new();
         {
             let mut recorder = StreamUsageRecorder {
                 session_id: "worker-session".to_string(),
                 observed: None,
-                emit: |session: &str, provider: &str, model: &str, counts| {
+                resolved_model: None,
+                emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
                     reports.push((
                         session.to_string(),
                         provider.to_string(),
@@ -159,7 +469,8 @@ mod usage_capture_tests {
             let mut recorder = StreamUsageRecorder {
                 session_id: "worker-session".to_string(),
                 observed: None,
-                emit: |_: &str, _: &str, _: &str, counts| reports.push(counts),
+                resolved_model: None,
+                emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
             };
             recorder.observe("anthropic", "model", [None, None, None, Some(20)]);
             Err(())
@@ -170,7 +481,10 @@ mod usage_capture_tests {
             let _unobserved = StreamUsageRecorder {
                 session_id: "worker-session".to_string(),
                 observed: None,
-                emit: |_: &str, _: &str, _: &str, _| panic!("invented unreported usage"),
+                resolved_model: None,
+                emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
+                    panic!("invented unreported usage")
+                },
             };
         }
     }
@@ -184,7 +498,8 @@ mod usage_capture_tests {
             let mut recorder = StreamUsageRecorder {
                 session_id: "worker-session".to_string(),
                 observed: None,
-                emit: move |_: &str, _: &str, _: &str, counts| {
+                resolved_model: None,
+                emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
                     captured.lock().unwrap().push(counts)
                 },
             };

@@ -17,12 +17,14 @@ impl Agent {
         new_session.mark_active_unregistered();
         new_session.model = Some(self.provider_model());
         new_session.provider_key = self.provider_key_for_new_session();
+        new_session.capture_route(self.provider.as_ref());
         new_session.is_canary = preserve_canary;
         new_session.testing_build = preserve_testing_build;
         new_session.is_debug = preserve_debug;
         new_session.working_dir = preserve_working_dir;
         new_session.ensure_initial_session_context_message();
 
+        new_session.tool_allowlist = self.session.tool_allowlist.clone();
         self.session = new_session;
         self.provider.set_session_id(&self.session.id);
         self.begin_concurrency_tracking();
@@ -30,6 +32,10 @@ impl Agent {
             &self.session.id,
             self.allowed_tools.clone(),
             self.disabled_tools.clone(),
+        );
+        crate::tool::install_creation_ceiling(
+            &self.session.id,
+            self.session.tool_allowlist.as_deref(),
         );
         self.refresh_agents_md_snapshot();
         self.reconcile_explicit_provider_pin_route();

@@ -160,63 +160,9 @@ fn send_model_changed_result(
     }
 }
 
-fn apply_cycle_model(
-    id: u64,
-    direction: i8,
-    agent: &mut Agent,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    let models = agent.available_models_for_switching();
-    if models.is_empty() {
-        let _ = client_event_tx.send(ServerEvent::ModelChanged {
-            id,
-            model: agent.provider_model(),
-            provider_name: None,
-            context_window: Some(agent.provider_context_window() as u64),
-            error: Some("Model switching is not available for this provider.".to_string()),
-            resolved_credential: None,
-            provider_oauth_email: None,
-            provider_oauth_account_label: None,
-            reasoning_effort: None,
-        });
-        return;
-    }
-
-    let current = agent.provider_model();
-    let current_index = models.iter().position(|m| *m == current).unwrap_or(0);
-    let len = models.len();
-    let next_index = if direction >= 0 {
-        (current_index + 1) % len
-    } else {
-        (current_index + len - 1) % len
-    };
-    let next_model = models[next_index].clone();
-    crate::logging::event_info(
-        "server_cycle_model_request",
-        vec![
-            ("id", id.to_string()),
-            ("direction", (direction as i64).to_string()),
-            ("current_model", current.clone()),
-            ("next_model", next_model.clone()),
-            ("available_models", len.to_string()),
-        ],
-    );
-    let result = {
-        let result = agent.set_model(&next_model);
-        if result.is_ok() {
-            agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
-        })
-    };
-    send_model_changed_result(id, result, current, agent, client_event_tx);
-}
+#[path = "cycle_model.rs"]
+mod cycle_model;
+use cycle_model::apply_cycle_model;
 
 pub(super) async fn handle_cycle_model(
     id: u64,
@@ -239,62 +185,9 @@ pub(super) async fn handle_cycle_model(
     }
 }
 
-fn premium_mode_label(mode: crate::provider::copilot::PremiumMode) -> &'static str {
-    use crate::provider::copilot::PremiumMode;
-    match mode {
-        PremiumMode::Zero => "zero premium requests",
-        PremiumMode::OnePerSession => "one premium per session",
-        PremiumMode::Normal => "normal",
-    }
-}
-
-fn apply_set_premium_mode(
-    id: u64,
-    mode: u8,
-    premium_mode: crate::provider::copilot::PremiumMode,
-    agent: &Agent,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    agent.set_premium_mode(premium_mode);
-    crate::logging::info(&format!(
-        "Server: premium mode set to {} ({})",
-        mode,
-        premium_mode_label(premium_mode)
-    ));
-    if let Err(error) = client_event_tx.send(ServerEvent::Ack { id }) {
-        crate::logging::debug(&format!(
-            "Model change acknowledgement client disconnected: {error}"
-        ));
-    }
-}
-
-pub(super) async fn handle_set_premium_mode(
-    id: u64,
-    mode: u8,
-    agent: &Arc<Mutex<Agent>>,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    use crate::provider::copilot::PremiumMode;
-
-    let premium_mode = match mode {
-        2 => PremiumMode::Zero,
-        1 => PremiumMode::OnePerSession,
-        _ => PremiumMode::Normal,
-    };
-    if let Ok(agent_guard) = agent.try_lock() {
-        apply_set_premium_mode(id, mode, premium_mode, &agent_guard, client_event_tx);
-    } else {
-        spawn_deferred_agent_mutation(
-            "set_premium_mode",
-            id,
-            Arc::clone(agent),
-            client_event_tx.clone(),
-            move |agent_guard, client_event_tx| {
-                apply_set_premium_mode(id, mode, premium_mode, agent_guard, client_event_tx);
-            },
-        );
-    }
-}
+#[path = "premium_mode_control.rs"]
+mod premium_mode_control;
+pub(super) use premium_mode_control::handle_set_premium_mode;
 
 fn apply_set_model(
     id: u64,
@@ -313,30 +206,67 @@ fn apply_set_model(
     );
 
     let current = agent.provider_model();
-    let result = {
-        let result = agent.set_model(&model);
-        if result.is_ok() {
+    let result = if model.trim() == "auto-account" {
+        agent.enable_account_failover().map(|_| {
+            send_catalog_activity(
+                client_event_tx,
+                "Automatic account failover enabled for this session.",
+            );
+        })
+    } else {
+        agent.set_model(&model).map(|_| {
             agent.reset_provider_session();
-        }
-        result.map(|_| {
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
         })
     };
+    let result = result.map(|_| {
+        (
+            agent.provider_model(),
+            agent.provider_name(),
+            agent.active_resolved_credential(),
+            agent.provider_reasoning_effort(),
+        )
+    });
     send_model_changed_result(id, result, current, agent, client_event_tx);
 }
 
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
     let name = provider.name().to_ascii_lowercase();
+    let is_gateway = name == "serverless";
+    // A relay's display name is not an account identity. Only an explicit
+    // session route can authorize leaving an account through this path.
+    let gateway_method = is_gateway
+        .then(|| agent.session_route_api_method())
+        .flatten();
+    if is_gateway {
+        use jcode_provider_core::{ModelRouteApiMethod, ResolvedCredential};
+        let expected = match gateway_method.as_deref().map(ModelRouteApiMethod::parse) {
+            Some(ModelRouteApiMethod::ClaudeOAuth | ModelRouteApiMethod::OpenAIOAuth) => {
+                Some(ResolvedCredential::Oauth)
+            }
+            Some(ModelRouteApiMethod::AnthropicApiKey | ModelRouteApiMethod::OpenAIApiKey) => {
+                Some(ResolvedCredential::ApiKey)
+            }
+            _ => return false,
+        };
+        if provider.active_resolved_credential() != expected {
+            return false;
+        }
+    }
     let name = match name.as_str() {
         "anthropic" | "claude" => "claude",
         "openai" => "openai",
         "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
+        "serverless" => match gateway_method
+            .as_deref()
+            .map(jcode_provider_core::ModelRouteApiMethod::parse)
+        {
+            Some(jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::AnthropicApiKey) => "claude",
+            Some(jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth)
+            | Some(jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey) => "openai",
+            _ => return false,
+        },
         _ => return false,
     };
     let key = match (name, provider.active_resolved_credential()) {
@@ -344,7 +274,14 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
             // Unpinned sessions run on the global active login, which is
             // exactly the account the router just proposed leaving.
             let Some(label) = provider.oauth_account_label().or_else(|| {
-                if name == "openai" {
+                if is_gateway {
+                    // Never substitute this machine's global login for an
+                    // unidentified account selected by a remote default.
+                    gateway_method
+                        .as_deref()
+                        .and_then(jcode_provider_core::oauth_account_label)
+                        .map(str::to_string)
+                } else if name == "openai" {
                     crate::auth::codex::active_account_label()
                 } else {
                     crate::auth::claude::active_account_label()
@@ -425,24 +362,10 @@ fn apply_set_route(
 
     let current = agent.provider_model();
     let result = {
-        let ineligible = if !automatic_failover {
-            None
-        } else if crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            != crate::config::CrossProviderFailoverMode::Countdown
+        let result = if automatic_failover
+            && let Some(why) =
+                super::turn_failover::automatic_switch_denial(agent, &selection.routed_model_spec())
         {
-            Some("countdown auto-switch is disabled")
-        } else if !automatic_failover_source_is_pool_member(agent) {
-            Some("source account is not in the auto-switch group")
-        } else if !crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &selection.routed_model_spec(),
-        ) {
-            Some("target account is not eligible in the auto-switch group")
-        } else {
-            None
-        };
-        let result = if let Some(why) = ineligible {
             Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
         } else {
             agent.set_route_selection(&selection)
@@ -660,8 +583,14 @@ pub(super) async fn handle_set_reasoning_effort(
     agent: &Arc<Mutex<Agent>>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
-    let result = if let Ok(mut agent_guard) = agent.try_lock() {
-        agent_guard.set_reasoning_effort(&effort)
+    let (result, updated_model) = if let Ok(mut agent_guard) = agent.try_lock() {
+        let prev_model = agent_guard.provider_model();
+        let result = agent_guard.set_reasoning_effort(&effort);
+        let updated_model = result
+            .is_ok()
+            .then(|| agent_guard.provider_model())
+            .filter(|new_model| new_model != &prev_model);
+        (result, updated_model)
     } else {
         spawn_deferred_reasoning_effort_change(
             id,
@@ -672,12 +601,13 @@ pub(super) async fn handle_set_reasoning_effort(
         return;
     };
 
-    send_reasoning_effort_result(id, result, client_event_tx);
+    send_reasoning_effort_result(id, result, updated_model, client_event_tx);
 }
 
 fn send_reasoning_effort_result(
     id: u64,
     result: anyhow::Result<Option<String>>,
+    model: Option<String>,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
     match result {
@@ -685,6 +615,7 @@ fn send_reasoning_effort_result(
             let _ = client_event_tx.send(ServerEvent::ReasoningEffortChanged {
                 id,
                 effort,
+                model,
                 error: None,
             });
         }
@@ -692,6 +623,7 @@ fn send_reasoning_effort_result(
             let _ = client_event_tx.send(ServerEvent::ReasoningEffortChanged {
                 id,
                 effort: None,
+                model: None,
                 error: Some(e.to_string()),
             });
         }
@@ -708,14 +640,19 @@ fn spawn_deferred_reasoning_effort_change(
     crate::runtime_activity::spawn(async move {
         let mut agent_guard = agent.lock().await;
         log_provider_control_lock_acquired("set_reasoning_effort", id, queued_at);
+        let prev_model = agent_guard.provider_model();
         let result = agent_guard.set_reasoning_effort(&effort);
+        let updated_model = result
+            .is_ok()
+            .then(|| agent_guard.provider_model())
+            .filter(|new_model| new_model != &prev_model);
         crate::logging::info(&format!(
             "Deferred reasoning effort change completed request_id={} requested={} success={}",
             id,
             effort,
             result.is_ok()
         ));
-        send_reasoning_effort_result(id, result, &client_event_tx);
+        send_reasoning_effort_result(id, result, updated_model, &client_event_tx);
         log_provider_control_completed("set_reasoning_effort", id, queued_at);
     });
 }
@@ -930,6 +867,7 @@ pub(super) async fn handle_notify_auth_changed(
             return;
         }
         let activation = crate::auth::lifecycle::activate_auth_change(&activation_request);
+        super::account_usage::request_after_auth_change(id, client_event_tx_clone.clone());
         if let Some(provider_id) = activation.provider_id.as_deref() {
             // A renewed login must get a real request instead of inheriting the
             // previous credential's cached runtime failure.
@@ -1009,12 +947,18 @@ pub(super) async fn handle_notify_auth_changed(
         let settle_started = Instant::now();
         let max_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut model_update_events = 0_u64;
-        while refresh_providers
-            .iter()
-            .any(|provider| provider.auth_model_refresh_pending())
-            && tokio::time::Instant::now() < max_deadline
-        {
+        loop {
+            let settled = crate::provider::catalog_scheduler::auth_refresh_settled();
+            if !refresh_providers
+                .iter()
+                .any(|p| p.auth_model_refresh_pending())
+            {
+                break;
+            }
             tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(max_deadline) => break,
+                _ = settled => continue,
                 event = bus_rx.recv() => {
                     if matches!(event, Ok(crate::bus::BusEvent::ModelsUpdated)) {
                         model_update_events = model_update_events.saturating_add(1);
@@ -1022,7 +966,6 @@ pub(super) async fn handle_notify_auth_changed(
                         let _ = client_event_tx_clone.send(available_models_snapshot_into_event(latest_snapshot.clone()));
                     }
                 }
-                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
             }
         }
         let refresh_timed_out = refresh_providers
@@ -1162,6 +1105,7 @@ pub(super) async fn handle_unbound_notify_auth_changed(
         provider_hint,
         auth,
     ));
+    super::account_usage::request_after_auth_change(id, client_event_tx.clone());
     if let Some(provider_id) = activation.provider_id.as_deref() {
         crate::provider::clear_provider_unavailable_for_account(provider_id);
     }
@@ -1258,6 +1202,9 @@ pub(super) async fn handle_invalidate_openai_usage(
     // prompt cannot be rejected by the pre-reset quota cooldown.
     crate::usage::invalidate_openai_usage_reset_state(account_label.as_deref()).await;
     let _ = client_event_tx.send(ServerEvent::Done { id });
+    // Push a fresh AccountUsage snapshot (and update the startup snapshot) so
+    // the Account router UI reflects the redeemed banked reset immediately.
+    super::account_usage::request_after_auth_change(0, client_event_tx.clone());
 }
 
 pub(super) async fn handle_invalidate_anthropic_usage(
@@ -1268,180 +1215,19 @@ pub(super) async fn handle_invalidate_anthropic_usage(
     // Local cache and cooldown state only, so retries cannot spend a reset.
     crate::usage::invalidate_anthropic_usage_reset_state(account_label.as_deref());
     let _ = client_event_tx.send(ServerEvent::Done { id });
+    super::account_usage::request_after_auth_change(0, client_event_tx.clone());
 }
 
-fn account_switch_selection(
-    agent: &Agent,
-    provider_kind: &str,
-    account_label: &str,
-) -> anyhow::Result<RouteSelection> {
-    use jcode_provider_core::{ActiveProvider, RuntimeKey};
-    let (target, runtime_key, method, provider_label, provider_id) = match provider_kind {
-        "anthropic" => (
-            ActiveProvider::Claude,
-            RuntimeKey::ClaudeOAuth,
-            "claude-oauth",
-            "Claude",
-            "claude",
-        ),
-        "openai" => (
-            ActiveProvider::OpenAI,
-            RuntimeKey::OpenAIOAuth,
-            "openai-oauth",
-            "OpenAI",
-            "openai",
-        ),
-        _ => anyhow::bail!("Unsupported account provider: {provider_kind}"),
-    };
-    let provider = agent.provider_handle();
-    let model = if jcode_provider_core::parse_provider_hint(provider.name()) == Some(target) {
-        // A same-provider account switch must not silently select another model.
-        provider.model()
-    } else {
-        let routes = provider.model_routes();
-        let models: Vec<_> = routes
-            .iter()
-            .filter(|route| {
-                route.available
-                    && RouteSelection::from_model_route(route).runtime_key == runtime_key
-            })
-            .map(|route| route.model.as_str())
-            .collect();
-        crate::auth::lifecycle::preferred_model_for_provider(provider_id, &models)
-            .or_else(|| models.first().map(|model| (*model).to_string()))
-            .or_else(|| {
-                crate::auth::lifecycle::default_model_for_provider(provider_id).map(str::to_owned)
-            })
-            .ok_or_else(|| anyhow::anyhow!("No OAuth model is available for {provider_label}"))?
-    };
-    Ok(RouteSelection {
-        model,
-        runtime_key,
-        api_method: format!("{method}@{account_label}"),
-        provider_label: provider_label.to_string(),
-        detail: String::new(),
-    })
-}
-
-fn apply_account_switch(
-    id: u64,
-    provider_kind: &str,
-    account_label: &str,
-    agent: &mut Agent,
-    client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
-) {
-    let current = agent.provider_model();
-    let result = account_switch_selection(agent, provider_kind, account_label)
-        .and_then(|selection| agent.set_route_selection(&selection))
-        .map(|_| {
-            agent.reset_provider_session();
-            (
-                agent.provider_model(),
-                agent.provider_name(),
-                agent.active_resolved_credential(),
-                agent.provider_reasoning_effort(),
-            )
-        });
-    // A global login preference is not this session's credential. The explicit
-    // route binds a replacement runtime to the requested account and persists
-    // that pin. Acknowledge it even when the model itself did not change.
-    send_model_changed_result(id, result, current, agent, client_event_tx);
-}
-
-fn spawn_account_switch_refresh(
-    id: u64,
-    provider_kind: &'static str,
-    account_label: String,
-    agent: Arc<Mutex<Agent>>,
-    client_event_tx: mpsc::UnboundedSender<ServerEvent>,
-) {
-    // Clear the selected login's failure before waiting for a busy agent. The
-    // global active account can change while the asynchronous refresh waits.
-    match provider_kind {
-        "anthropic" => {
-            crate::provider::clear_claude_provider_unavailability_for_account_label(Some(
-                &account_label,
-            ));
-        }
-        "openai" => {
-            crate::provider::clear_openai_provider_unavailability_for_account_label(Some(
-                &account_label,
-            ));
-            crate::provider::clear_all_model_unavailability_for_account();
-        }
-        _ => {}
-    }
-    crate::runtime_activity::spawn(async move {
-        let started = Instant::now();
-        crate::logging::event_info(
-            "SERVER_PROVIDER_CONTROL_ACCOUNT_SWITCH",
-            vec![
-                ("phase", "refresh_start".to_string()),
-                ("provider", provider_kind.to_string()),
-                ("request_id", id.to_string()),
-            ],
-        );
-        if let Ok(mut agent_guard) = agent.try_lock() {
-            apply_account_switch(
-                id,
-                provider_kind,
-                &account_label,
-                &mut agent_guard,
-                &client_event_tx,
-            );
-        } else {
-            let queued_at = log_provider_control_deferred("account_switch_refresh", id);
-            let mut agent_guard = agent.lock().await;
-            log_provider_control_lock_acquired("account_switch_refresh", id, queued_at);
-            apply_account_switch(
-                id,
-                provider_kind,
-                &account_label,
-                &mut agent_guard,
-                &client_event_tx,
-            );
-            log_provider_control_completed("account_switch_refresh", id, queued_at);
-        }
-
-        match provider_kind {
-            "anthropic" => {
-                tokio::spawn(async {
-                    let _ = crate::usage::get().await;
-                });
-            }
-            "openai" => {
-                tokio::spawn(async {
-                    let _ = crate::usage::get_openai_usage().await;
-                });
-            }
-            _ => {}
-        }
-
-        crate::bus::Bus::global().publish_models_updated();
-        let event = available_models_updated_event(&agent).await;
-        // Account activation remains valid if its requesting client disconnected.
-        if let Err(error) = client_event_tx.send(event) {
-            crate::logging::debug(&format!(
-                "Account switch catalog notification was not delivered: {error}"
-            ));
-        }
-        if let Err(error) = client_event_tx.send(ServerEvent::Done { id }) {
-            crate::logging::debug(&format!(
-                "Account switch completion was not delivered: {error}"
-            ));
-        }
-        crate::logging::event_info(
-            "SERVER_PROVIDER_CONTROL_ACCOUNT_SWITCH",
-            vec![
-                ("phase", "refresh_done".to_string()),
-                ("provider", provider_kind.to_string()),
-                ("request_id", id.to_string()),
-                ("elapsed_ms", started.elapsed().as_millis().to_string()),
-            ],
-        );
-    });
-}
+#[path = "account_switch.rs"]
+mod account_switch;
+use account_switch::spawn_account_switch_refresh;
+#[cfg(test)]
+use account_switch::{account_switch_selection, apply_account_switch};
 
 #[cfg(test)]
 #[path = "provider_control_busy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gateway_consent_tests.rs"]
+mod gateway_consent_tests;
