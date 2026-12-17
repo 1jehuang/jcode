@@ -110,9 +110,12 @@ pub(super) fn build_spawn_command(
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         "ghostty" => {
-            cmd.arg(format!("--working-directory={}", cwd.to_string_lossy()))
-                .arg("-e")
-                .args(command_parts(command));
+            cmd.arg(format!("--working-directory={}", cwd.to_string_lossy()));
+            if command.small_window {
+                // Claude Code's btw side window: a fixed small geometry.
+                cmd.arg("--window-width=72").arg("--window-height=22");
+            }
+            cmd.arg("-e").args(command_parts(command));
         }
         "kitty" => {
             cmd.args(["--title", title, "-e"]);

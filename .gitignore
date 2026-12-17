@@ -20,3 +20,6 @@ captures/
 /*.avif
 /*.mp4
 /*.png
+
+# Local build output directory (stray copies of the jcode binary).
+/bin/
