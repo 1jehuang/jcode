@@ -181,6 +181,46 @@ fn null_argument_reason(name: &str, input: &serde_json::Value, reason: &str) -> 
     }
 }
 
+/// Remote clients add `[tool] ` to the original receipt. Remove only a label
+/// matching this call, not an errno, task status, or arbitrary bracketed data.
+pub fn tool_receipt<'a>(name: &str, content: &'a str) -> &'a str {
+    use jcode_tool_types::{failure::without_timing, resolve_tool_name};
+    let content = without_timing(content);
+    if let Some((label, body)) = content.strip_prefix('[').and_then(|s| s.split_once(']'))
+        && !name.is_empty()
+        && resolve_tool_name(label) == resolve_tool_name(name)
+    {
+        return without_timing(body);
+    }
+    content
+}
+
+// A transport error can have no message, or put it below a stack of wrappers.
+// Only fall back to a plain line if the header itself proves an error.
+fn wrapper_only_error(name: &str, text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    let mut header = lines.next()?.trim();
+    loop {
+        let rest = header
+            .strip_prefix("Error:")
+            .or_else(|| header.strip_prefix("Failed:"))
+            .or_else(|| header.strip_prefix("[Error]"))?;
+        if header.starts_with("[Error]") && !rest.trim().is_empty() {
+            return Some(rest.trim().to_string());
+        }
+        header = tool_receipt(name, rest);
+        if header.is_empty() {
+            return Some(
+                lines
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or("No diagnostic captured")
+                    .to_string(),
+            );
+        }
+    }
+}
+
 /// The runner reports tool errors explicitly and appends a nonzero exit to
 /// failed commands. Without either, inspection tools can quote diagnostics
 /// verbatim without failing themselves. Keep input values out of the reason.
@@ -189,7 +229,10 @@ pub fn failure_reason_for_call(
     input: &serde_json::Value,
     content: &str,
 ) -> Option<String> {
-    let failure = parse_tool_failure(content)?;
+    let content = tool_receipt(name, content);
+    let Some(failure) = parse_tool_failure(content) else {
+        return wrapper_only_error(name, content);
+    };
     let name = jcode_tool_types::resolve_tool_name(name);
     if let Some(reason) = null_argument_reason(name, input, &failure.reason) {
         return Some(reason);
@@ -203,7 +246,6 @@ pub fn failure_reason_for_call(
         return Some(format!("{hint} · exit {code}"));
     }
     if failure.exit_code.is_none() {
-        let text = jcode_tool_types::failure::without_timing(content);
         let explicit = [
             "Error:",
             "[Error]",
@@ -215,7 +257,7 @@ pub fn failure_reason_for_call(
             "✗",
         ]
         .iter()
-        .any(|prefix| text.starts_with(prefix));
+        .any(|prefix| content.starts_with(prefix));
         if !explicit
             && (matches!(
                 name,

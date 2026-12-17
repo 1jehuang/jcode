@@ -2,6 +2,86 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn remote_tool_labels_do_not_change_the_receipt_outcome() {
+    let input = json!({"command":"cat build.log"});
+    for (name, receipt, expected) in [
+        (
+            "bg",
+            "Background task finished.\n\nTask: x\nStatus: completed\nExit code: 0\nOutput preview:\n```text\nerror: printed by a test\n```",
+            None,
+        ),
+        (
+            "bg",
+            "[task x · status: completed · exit: 0]\n[stderr] fatal: from log",
+            None,
+        ),
+        (
+            "swarm",
+            "Await satisfied.\n  ✗ previous worker (stopped)",
+            None,
+        ),
+        (
+            "session_search",
+            "## Found 2 results for 'x'\nExit code: 1\nmore matches",
+            None,
+        ),
+        (
+            "webfetch",
+            "Fetched https://example.test\nError: shown in documentation",
+            None,
+        ),
+        (
+            "bash",
+            "Error: permission denied",
+            Some("permission denied"),
+        ),
+        (
+            "bg",
+            "[task x · status: failed · exit: 2 · error: bad path]",
+            Some("bad path"),
+        ),
+        (
+            "bg",
+            "Background task finished.\n\nTask: x\nStatus: completed\nExit code: 0\nOutput preview:\n```text\nls: missing: No such file or directory\nExit code: 2\n```",
+            Some("ls: missing: No such file or directory"),
+        ),
+    ] {
+        for prefix in [
+            String::new(),
+            format!("[{name}] "),
+            format!("[{name}] [tool timing: duration=1ms] "),
+            format!("[tool timing: duration=1ms] [{name}] "),
+        ] {
+            let raw = format!("{prefix}{receipt}");
+            assert_eq!(
+                failure_reason_for_call(name, &input, &raw).as_deref(),
+                expected,
+                "{raw}"
+            );
+        }
+    }
+}
+
+#[test]
+fn empty_and_multiline_error_wrappers_never_render_as_success() {
+    for (raw, expected) in [
+        ("Error: [read] Error:", "No diagnostic captured"),
+        ("Error:\n\nPermission denied", "Permission denied"),
+        (
+            "Error: [read] Error:\nmissing required field",
+            "missing required field",
+        ),
+        ("[Error] permission denied", "permission denied"),
+    ] {
+        assert_eq!(
+            failure_reason_for_call("read", &json!(null), raw).as_deref(),
+            Some(expected),
+            "{raw}"
+        );
+    }
+}
+
+#[test]
 fn invalid_null_hints_require_a_matching_tool_field_and_error() {
     let error = "Error: invalid type: null, expected a boolean";
     let nested = json!({"edits": [
