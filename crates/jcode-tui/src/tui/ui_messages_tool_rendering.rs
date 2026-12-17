@@ -321,7 +321,12 @@ pub(crate) fn render_tool_message_with_status(
         }
     }
     if is_error && (tc.name != "batch" || batch_counts.is_none()) {
-        lines.push(render_tool_failure_reason(&msg.content, row_width, 2));
+        lines.push(render_tool_failure_reason(
+            &msg.content,
+            Some(tc),
+            row_width,
+            2,
+        ));
         if centered {
             super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
@@ -442,7 +447,8 @@ pub(crate) fn render_tool_message_with_status(
                 lines.push(render_tool_failure_reason(
                     sub_result
                         .map(|result| result.content.as_str())
-                        .unwrap_or("Error: Tool call failed"),
+                        .unwrap_or("Error: Batch did not return this call's output"),
+                    Some(&sub_tc),
                     row_width,
                     4,
                 ));

@@ -3432,6 +3432,74 @@ fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason()
 }
 
 #[test]
+fn compact_batch_distinguishes_source_from_real_shell_errors() {
+    let mut msg = DisplayMessage::tool(
+        "--- [1] bash ---\nstruct Request {\n    error: Option<String>,\n}\n\n--- [2] bash ---\nok\n\nCompleted: 2 succeeded, 0 failed",
+        crate::message::ToolCall {
+            id: "example-batch".into(),
+            name: "batch".into(),
+            input: serde_json::json!({"tool_calls": [
+                {"tool": "bash", "command": "cat example.rs", "intent": "Check fields"},
+                {"tool": "bash", "parameters": {"command": "rg clue", "intent": "Find clue"}}
+            ]}),
+            intent: Some("Check source".into()),
+            thought_signature: None,
+        },
+    );
+    let render = |msg: &DisplayMessage| {
+        render_tool_message(msg, 94, crate::config::DiffDisplayMode::Off)
+            .iter()
+            .map(extract_line_text)
+            .collect::<Vec<_>>()
+    };
+    let rows = render(&msg);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.iter().all(|s| s.trim_start().starts_with('✓')));
+    // The footer counts successful tool invocations, not shell exit codes.
+    msg.content = msg.content.replace("\nok\n", "\nExit code: 1\n");
+    let rows = render(&msg);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows[1].contains("✓ bash"));
+    assert!(rows[2].contains("✗ bash"));
+    assert_eq!(rows[3].trim(), "╰─no matches · exit 1");
+    msg.content = msg.content.replace(
+        "Exit code: 1",
+        "rg: missing.rs: No such file or directory\nExit code: 2",
+    );
+    assert_eq!(
+        render(&msg)[3].trim(),
+        "╰─rg: missing.rs: No such file or directory"
+    );
+}
+
+#[test]
+fn compact_shell_reason_keeps_the_cause_after_a_long_path() {
+    let output = format!(
+        "cat: {}file.rs: Permission denied\nExit code: 1",
+        "文件/".repeat(28)
+    );
+    let msg = DisplayMessage::tool(
+        output.clone(),
+        crate::message::ToolCall {
+            id: "long-path".into(),
+            name: "bash".into(),
+            input: serde_json::json!({"command":"cat file.rs"}),
+            intent: Some("Read source".into()),
+            thought_signature: None,
+        },
+    );
+    let rows = render_tool_message(&msg, 60, crate::config::DiffDisplayMode::Off);
+    assert_eq!(rows.len(), 2);
+    let detail = extract_line_text(&rows[1]);
+    assert!(
+        detail.contains('…') && detail.ends_with("Permission denied"),
+        "{detail}"
+    );
+    assert!(rows[1].width() < 60);
+    assert_eq!(msg.content, output);
+}
+
+#[test]
 fn render_tool_message_batch_level_failure_does_not_invent_successful_children() {
     let msg = DisplayMessage {
         role: "tool".to_string(),
@@ -3476,7 +3544,7 @@ fn compact_error_rows_normalize_logged_wrappers_and_align_under_status() {
         !reason.contains("Error:") && !reason.contains("error:") && !reason.contains("[selfdev]"),
         "{reason}"
     );
-    let wide_reason = extract_line_text(&render_tool_failure_reason(raw, 180, 2));
+    let wide_reason = extract_line_text(&render_tool_failure_reason(raw, None, 180, 2));
     assert!(
         !wide_reason.contains('…'),
         "wide reasons must not be pre-truncated: {wide_reason}"
@@ -3542,12 +3610,12 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
             "permission denied",
         ),
     ] {
-        let reason = render_tool_failure_reason(content, 120, 4);
+        let reason = render_tool_failure_reason(content, None, 120, 4);
         let text = extract_line_text(&reason);
         assert!(text.contains(expected), "{text}");
         assert!(!text.contains('\u{1b}'));
         for width in [0, 1, 4, 8, 16, 32] {
-            let line = render_tool_failure_reason(content, width, 4);
+            let line = render_tool_failure_reason(content, None, width, 4);
             assert!(UnicodeWidthStr::width(extract_line_text(&line).as_str()) <= width);
         }
     }
@@ -3569,3 +3637,52 @@ mod tool_output_visibility;
 
 #[path = "system_notice_tests.rs"]
 mod system_notices;
+
+#[test]
+fn background_failure_recovers_shell_diagnostic_after_blank_lines() {
+    let raw = "**Background task** `bg-shell` · `bash` · ✗ failed · 0.1s · exit n/a\n\n```text\n[stderr] warning: unused variable\n\n[stderr] \x1b[31mbash: line 1: missing-tool: command not found\x1b[0m\n\n--- Command finished with exit code: 127 ---\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"bg-shell\"`";
+    for raw in [raw.to_owned(), raw.replace('\n', "\r\n")] {
+        let msg = DisplayMessage::background_task(raw.clone());
+        let lines = render_background_task_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+        assert_eq!(lines.len(), 2);
+        let reason = extract_line_text(&lines[1]);
+        assert!(reason.contains("╰─exit 127 · "), "{reason}");
+        assert!(reason.contains("missing-tool"), "{reason}");
+        assert!(reason.contains("command not found"), "{reason}");
+        assert!(!reason.contains('\x1b') && !reason.contains("warning"));
+        assert_eq!(msg.content, raw);
+    }
+}
+
+#[test]
+fn background_failure_prefers_concrete_diagnostics_and_reconciles_exits() {
+    for (label, body, expected) in [
+        (
+            "exit 101",
+            "_Failure:_ error: could not compile `demo`\n\n```text\n[stderr] error[E0308]: mismatched types\n\n[stderr] error: could not compile `demo`\n```",
+            "exit 101 · [E0308]: mismatched types",
+        ),
+        (
+            "exit n/a",
+            "```text\n\n--- Command finished with exit code: 3 ---\n```",
+            "exit 3",
+        ),
+        (
+            "exit 2",
+            "```text\n--- Command finished with exit code: 3 ---\n```",
+            "exit 2",
+        ),
+        (
+            "exit 101",
+            "```text\n[stderr] warning: unused variable\n[stderr] Compiling demo...\n```",
+            "exit 101 · no diagnostic in preview · see full output",
+        ),
+    ] {
+        let msg = DisplayMessage::background_task(format!(
+            "**Background task** `bg-test` · `bash` · ✗ failed · 0.1s · {label}\n\n{body}\n\n_Full output:_ `bg action=\"output\" task_id=\"bg-test\"`"
+        ));
+        let lines = render_background_task_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+        let reason = extract_line_text(&lines[1]);
+        assert_eq!(reason.trim(), format!("╰─{expected}"));
+    }
+}

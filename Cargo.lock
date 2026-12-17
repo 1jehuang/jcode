@@ -5089,6 +5089,7 @@ dependencies = [
 name = "jcode-tui-tool-display"
 version = "0.1.0"
 dependencies = [
+ "jcode-command-risk",
  "jcode-logging",
  "serde_json",
  "unicode-width 0.2.0",

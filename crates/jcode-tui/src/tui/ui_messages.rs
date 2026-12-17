@@ -2906,29 +2906,51 @@ pub(crate) fn render_background_task_message(
                 })
             })
             .unwrap_or_else(|| format!("took {}", parsed.duration));
-        // The notification's explicit failure field is already known to be an
-        // error even when its text has no severity prefix. Feed that evidence
-        // into the same parser; a stronger diagnostic in the preview can win.
-        let output = format!(
-            "Error: {}\n{}",
-            parsed.failure_summary.as_deref().unwrap_or(""),
-            parsed.preview.as_deref().unwrap_or("")
-        );
+        // The notification parser splits on blank lines, including ones inside
+        // the preview. Recover only the fenced output, not the card's markdown.
+        let preview = parsed
+            .preview
+            .as_deref()
+            .or_else(|| {
+                let (_, body) = msg.content.split_once("\n```text")?;
+                let (preview, _) = body.split_once("\n```")?;
+                Some(preview.trim_matches(['\r', '\n']))
+            })
+            .unwrap_or_default();
+        // Keep unprefixed explicit failures, but let a stronger preview diagnostic win.
+        let output = match parsed.failure_summary.as_deref() {
+            Some(summary) => Cow::Owned(format!("Error: {summary}\n{preview}")),
+            None => Cow::Borrowed(preview),
+        };
         let clean = strip_ansi_escape_sequences(&output);
-        let detail = tools_ui::parse_tool_failure(&clean)
+        let detail = jcode_tui_tool_display::parse_known_tool_failure(&clean)
             .map(|failure| {
                 let reason = failure
                     .reason
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ");
-                if reason == parsed.exit_label {
-                    reason
+                let reported = failure.exit_code.map(|code| format!("exit {code}"));
+                let exit_label = match (parsed.exit_label.as_str(), reported.as_deref()) {
+                    ("exit n/a", Some(code)) => code,
+                    (label, _) => label,
+                };
+                if reason == exit_label || reported.as_deref() == Some(reason.as_str()) {
+                    exit_label.to_string()
                 } else {
-                    format!("{} · {}", parsed.exit_label, reason)
+                    format!("{exit_label} · {reason}")
                 }
             })
-            .unwrap_or_else(|| format!("{} · no diagnostic captured", parsed.exit_label));
+            .unwrap_or_else(|| {
+                if preview.trim().is_empty() {
+                    format!("{} · no diagnostic captured", parsed.exit_label)
+                } else {
+                    format!(
+                        "{} · no diagnostic in preview · see full output",
+                        parsed.exit_label
+                    )
+                }
+            });
         let mut header = Line::from(vec![
             Span::styled("  ✗ ", failure),
             Span::styled(
@@ -4375,12 +4397,31 @@ fn expanded_diff_row(
     rows
 }
 
-fn render_tool_failure_reason(content: &str, width: usize, indent: usize) -> Line<'static> {
+fn render_tool_failure_reason(
+    content: &str,
+    tool: Option<&crate::message::ToolCall>,
+    width: usize,
+    indent: usize,
+) -> Line<'static> {
     let clean = strip_ansi_escape_sequences(content);
     let summary = tools_ui::parse_tool_failure(&clean)
-        .map(|failure| failure.reason)
+        .map(|failure| {
+            if let Some(code) = failure.exit_code
+                && failure.reason == format!("exit {code}")
+                && let Some(tool) = tool
+                && tools_ui::resolve_display_tool_name(&tool.name) == "bash"
+                && let Some(command) = tool.input.get("command").and_then(|s| s.as_str())
+                && let Some(hint) = jcode_tui_tool_display::shell_exit_hint(command, code)
+            {
+                return format!("{hint} · exit {code}");
+            }
+            failure.reason
+        })
         .unwrap_or_else(|| "Tool call failed".to_string());
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Preserve the cause after long paths, not just the directory prefix.
+    let summary =
+        jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(indent + 2));
     super::truncate_line_with_ellipsis_to_width(
         &Line::from(Span::styled(
             format!("{}╰─{}", " ".repeat(indent), summary),
