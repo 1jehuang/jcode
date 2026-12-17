@@ -353,7 +353,7 @@ impl ServerlessGatewayProvider {
     /// Return the uploaded provider keys for this session from the environment.
     /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
     /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
-    fn vault_provider_keys() -> Vec<String> {
+    pub(crate) fn vault_provider_keys() -> Vec<String> {
         optional_serverless_env(SERVERLESS_VAULT_KEYS_ENV)
             .as_deref()
             .unwrap_or("")
@@ -658,7 +658,14 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if let Some(local) = &self.inference {
             local.set_session_id(session_id);
         }
-        self.execution.set_session_id(session_id);
+        // /clear and restore can reuse the provider. Preserve the user's
+        // selected route but never carry a different session's receipt.
+        if self.execution.set_session_id(session_id) {
+            *self
+                .served_account
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 
     fn set_soft_interrupt_queue(&self, queue: jcode_agent_runtime::SoftInterruptQueue) {

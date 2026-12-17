@@ -120,13 +120,15 @@ impl ExecutionWorker {
         )
     }
 
-    pub(super) fn set_session_id(&self, session_id: &str) {
+    pub(super) fn set_session_id(&self, session_id: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.session_id != session_id {
-            state.abort_workers();
-            state.generation = state.generation.wrapping_add(1);
-            state.session_id = session_id.to_string();
+        if state.session_id == session_id {
+            return false;
         }
+        state.abort_workers();
+        state.generation = state.generation.wrapping_add(1);
+        state.session_id = session_id.to_string();
+        true
     }
 
     pub(super) fn set_working_dir(&self, dir: &Path) {
@@ -744,7 +746,7 @@ mod tests {
             let mut current = pending_callback(&execution, &mut active, 1).await;
             assert!(!prior.is_closed());
             match change {
-                "session" => execution.set_session_id("different"),
+                "session" => assert!(execution.set_session_id("different")),
                 "workspace" => execution.set_working_dir(&dir.path().join("different")),
                 "grant" => drop(turn_socket(&execution, &listener, "renewed").await),
                 "endpoint" => {

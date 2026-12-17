@@ -71,6 +71,7 @@ async fn api(
 #[derive(Default)]
 struct FakeHost {
     live: Vec<LiveSession>,
+    contexts: HashMap<String, LiveSessionContext>,
     fail: Option<&'static str>,
     delivered: Mutex<Vec<(String, String)>>,
 }
@@ -78,6 +79,14 @@ struct FakeHost {
 impl LocalSessionHost for FakeHost {
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(async { self.live.clone() })
+    }
+    fn live_contexts<'a>(
+        &'a self,
+        sessions: &'a [LiveSession],
+        _machine: &'a str,
+    ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
+        assert!(!sessions.is_empty() && sessions.len() <= MAX_REPORTED_SESSIONS);
+        Box::pin(async { self.contexts.clone() })
     }
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -116,10 +125,17 @@ async fn assert_legacy_claim_bytes(machine: &str, sessions: &[LiveSession]) {
     .unwrap();
     let (base, server) = api(vec![(200, serde_json::json!({"command": null}))]).await;
     assert!(
-        claim_local(&reqwest::Client::new(), &base, "k", machine, sessions)
-            .await
-            .unwrap()
-            .is_none()
+        claim_local(
+            &reqwest::Client::new(),
+            &base,
+            "k",
+            machine,
+            sessions,
+            &HashMap::new()
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     let requests = server.await.unwrap();
     assert_eq!(requests.len(), 1);
@@ -132,7 +148,10 @@ async fn claim_bytes_match_legacy_empty_sessions() {
     assert_eq!(
         serde_json::to_vec(&ClaimLocalRequest {
             machine: "laptop",
-            sessions: ClaimLocalSessions(&[]),
+            sessions: ClaimLocalSessions {
+                sessions: &[],
+                contexts: &HashMap::new()
+            },
             supports_images: true,
         })
         .unwrap(),
@@ -156,6 +175,123 @@ async fn claim_bytes_match_legacy_ninety_sessions() {
         .collect();
     assert_eq!(sessions.len(), MAX_REPORTED_SESSIONS);
     assert_legacy_claim_bytes("laptop", &sessions).await;
+}
+
+#[tokio::test]
+async fn context_stays_with_each_reported_session_without_affecting_claims() {
+    use crate::mobile_runner::MobileRuntime::{Local, Serverless};
+    use jcode_provider_core::ResolvedCredential::{ApiKey, Oauth};
+    use serde_json::json;
+    let (base, server) = api(vec![
+        (200, message("session_api", "still deliver")),
+        (200, json!({})),
+    ])
+    .await;
+    let oauth = LiveSessionContext::new(
+        Some(Serverless),
+        Some("Jcode Cloud".into()),
+        Some("demo".into()),
+        Some("vendor/model".into()),
+        Some(Oauth),
+        Some("s***e@example.test".into()),
+    )
+    .unwrap();
+    let api_context = LiveSessionContext::new(
+        Some(Local),
+        Some("desk".into()),
+        None,
+        None,
+        Some(ApiKey),
+        Some("u*@example.test".into()),
+    )
+    .unwrap();
+    let host = FakeHost {
+        live: vec![
+            live("session_api", false),
+            live("session_empty", false),
+            live("session_oauth", false),
+            live("session_oauth", true),
+        ],
+        contexts: HashMap::from([
+            ("session_api".into(), api_context),
+            ("session_oauth".into(), oauth.clone()),
+            ("not_reported".into(), oauth),
+        ]),
+        ..Default::default()
+    };
+    assert!(
+        run_local_once(&reqwest::Client::new(), &base, "k", "desk", &host)
+            .await
+            .unwrap()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(
+        requests[0].body,
+        json!({"machine":"desk", "supports_images":true, "sessions":[
+            {"session_id":"session_oauth","busy":true,"context":{"runtime":"serverless",
+             "execution_machine":"Jcode Cloud","repo":"demo","model":"vendor/model",
+             "auth_method":"oauth","account_masked_email":"s***e@example.test"}},
+            {"session_id":"session_api","busy":false,"context":{"runtime":"local",
+             "execution_machine":"desk","auth_method":"api_key"}},
+            {"session_id":"session_empty","busy":false}
+        ]})
+    );
+    assert_eq!(
+        requests[1].body,
+        json!({"status":"done","session_id":"session_api"})
+    );
+    assert_eq!(host.delivered.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn context_drops_raw_or_malformed_identity_routes_and_paths() {
+    use jcode_provider_core::ResolvedCredential::Oauth;
+    let masked = |email: &str| {
+        serde_json::to_value(LiveSessionContext::new(
+            None,
+            None,
+            None,
+            None,
+            Some(Oauth),
+            Some(email.into()),
+        ))
+        .unwrap()
+    };
+    for bad in [
+        "nickname",
+        "raw@example.test",
+        "a*@invalid@example.test",
+        "t***z@/tmp/path",
+        "a**@example.test",
+        "a*@example.test\n",
+        &format!("a*@{}", "a".repeat(252)),
+    ] {
+        assert_eq!(masked(bad), serde_json::json!({"auth_method":"oauth"}));
+    }
+    for good in ["a*@test.example", "é***界@example.test"] {
+        assert_eq!(masked(good)["account_masked_email"], good);
+    }
+    for model in [
+        "unknown",
+        "openai (runtime.jcode.sh)",
+        "openai-oauth@private:model",
+        "https://private/model",
+        "sk-private",
+        "model\r",
+        &"m".repeat(201),
+    ] {
+        assert!(
+            LiveSessionContext::new(
+                None,
+                Some("C:\\dir".into()),
+                Some("/private/repo".into()),
+                Some(model.into()),
+                None,
+                Some("a*@example.test".into())
+            )
+            .is_none()
+        );
+    }
 }
 
 #[tokio::test]

@@ -16,6 +16,18 @@ it to Jcode Cloud. The daemon reports live sessions every five seconds. The API
 marks a session offline when its presence report is more than 45 seconds old.
 A saved synced transcript alone is not evidence that a computer is online.
 
+Each live session's `claim-local` heartbeat can include display-only `context`:
+the runtime (`local` or `serverless`), tool execution machine, Git worktree
+basename, model, authentication method, and a masked OAuth email. A serverless
+session normally runs workspace tools on the submitting computer. A compatible
+gateway reports the selected worker when tools switch to another machine, such
+as Jcode Cloud. This does not transfer the conversation or change delivery.
+
+The daemon only masks the effective local OAuth identity or an exact uploaded
+account matching the gateway's serving receipt or named route. It never infers
+an identity from the default login. The context contains no raw email, account
+label, key, token or workspace path. Missing context does not prevent delivery.
+
 A message starts a normal user turn when the session is idle. During an active
 turn it enters the session's user soft-interrupt queue. The existing computer's
 provider, working directory, files, credentials, and tools remain in use. The

@@ -29,6 +29,8 @@ pub(super) fn serving_stream(
     use tokio_stream::StreamExt;
     let family = family.to_owned();
     let slot = provider.served_account.clone();
+    let execution = provider.execution.clone();
+    let generation = execution.generation();
     let byok = provider.inference.is_none();
     let mut confirmed = false;
     Box::pin(
@@ -43,7 +45,9 @@ pub(super) fn serving_stream(
                         return None;
                     }
                     let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if confirmed && current.as_ref() == Some(account_key) {
+                    if execution.generation() != generation
+                        || (confirmed && current.as_ref() == Some(account_key))
+                    {
                         return None;
                     }
                     *current = Some(account_key.clone());
@@ -51,7 +55,10 @@ pub(super) fn serving_stream(
                 }
                 Ok(StreamEvent::MessageEnd { .. }) if byok && !confirmed => {
                     // A legacy gateway may return no identity at all.
-                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if execution.generation() == generation {
+                        *current = None;
+                    }
                 }
                 _ => {}
             }

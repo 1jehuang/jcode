@@ -16,10 +16,13 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+#[path = "mobile_runner_context.rs"]
+mod context;
 #[path = "mobile_runner_events.rs"]
 mod events;
 #[path = "mobile_runner_local.rs"]
 mod local;
+pub use context::{LiveSessionContext, MobileRuntime};
 #[cfg(test)]
 #[path = "mobile_runner_poll_tests.rs"]
 mod poll_tests;

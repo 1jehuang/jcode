@@ -11,11 +11,12 @@
 //! Nothing here runs unless the user enabled mobile sync on this computer,
 //! and `jcode mobile messages off` turns delivery off again.
 
-use super::{ClaimResponse, MobileCommand, POLL_INTERVAL, events};
+use super::{ClaimResponse, LiveSessionContext, MobileCommand, POLL_INTERVAL, events};
 use crate::mobile_sync;
 use anyhow::Result;
 use serde::ser::SerializeSeq;
 use serde::{Serialize, Serializer};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -37,6 +38,14 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait LocalSessionHost: Send + Sync + 'static {
     /// Sessions that can take a message right now.
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>>;
+    /// Optional display context, only for the sessions that made the report.
+    fn live_contexts<'a>(
+        &'a self,
+        _sessions: &'a [LiveSession],
+        _machine: &'a str,
+    ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
+        Box::pin(async { HashMap::new() })
+    }
     /// Hand `text` to a live session as a user message. Returns once the
     /// message was accepted (turn started or queued), not when the turn ends.
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>>;
@@ -99,20 +108,26 @@ struct ClaimLocalRequest<'a> {
     supports_images: bool,
 }
 
-struct ClaimLocalSessions<'a>(&'a [LiveSession]);
+struct ClaimLocalSessions<'a> {
+    sessions: &'a [LiveSession],
+    contexts: &'a HashMap<String, LiveSessionContext>,
+}
 
 #[derive(Serialize)]
 struct ClaimLocalSession<'a> {
     busy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<&'a LiveSessionContext>,
     session_id: &'a str,
 }
 
 impl Serialize for ClaimLocalSessions<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for session in self.0 {
+        let mut sequence = serializer.serialize_seq(Some(self.sessions.len()))?;
+        for session in self.sessions {
             sequence.serialize_element(&ClaimLocalSession {
                 busy: session.busy,
+                context: self.contexts.get(&session.session_id),
                 session_id: &session.session_id,
             })?;
         }
@@ -126,11 +141,12 @@ async fn claim_local(
     key: &str,
     machine: &str,
     sessions: &[LiveSession],
+    contexts: &HashMap<String, LiveSessionContext>,
 ) -> Result<Option<MobileCommand>> {
     let request = {
         let body = ClaimLocalRequest {
             machine,
-            sessions: ClaimLocalSessions(sessions),
+            sessions: ClaimLocalSessions { sessions, contexts },
             supports_images: true,
         };
         client
@@ -160,7 +176,8 @@ pub async fn run_local_once(
         // Nothing can be live, so there is nothing to report or claim.
         return Ok(false);
     }
-    let Some(command) = claim_local(client, base, key, machine, &sessions).await? else {
+    let contexts = host.live_contexts(&sessions, machine).await;
+    let Some(command) = claim_local(client, base, key, machine, &sessions, &contexts).await? else {
         return Ok(false);
     };
     let outcome: Result<String> = async {

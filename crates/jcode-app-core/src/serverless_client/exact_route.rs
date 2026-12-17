@@ -452,6 +452,49 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn serverless_receipt_is_reset_when_the_provider_is_rebound_to_a_new_session() {
+        use crate::message::StreamEvent;
+        use futures::StreamExt;
+        let provider = gateway();
+        provider.set_session_id("first");
+        provider
+            .set_model("openai-oauth@configured:gpt-future")
+            .unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let mut old = super::super::live_relay::serving_stream(&provider, "openai", rx);
+        *provider.served_account.lock().unwrap() = Some("openai:rotated".into());
+        provider.set_session_id("first");
+        assert_eq!(
+            provider.serving_oauth_account_label().as_deref(),
+            Some("rotated")
+        );
+        provider.set_session_id("next");
+        assert!(provider.serving_account_key().is_none());
+        assert_eq!(
+            provider.serving_oauth_account_label().as_deref(),
+            Some("configured")
+        );
+        *provider.served_account.lock().unwrap() = Some("openai-api".into());
+        tx.send(Ok(StreamEvent::ServingAccount {
+            account_key: "openai:old".into(),
+        }))
+        .await
+        .unwrap();
+        tx.send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+            .await
+            .unwrap();
+        drop(tx);
+        assert!(matches!(
+            old.next().await,
+            Some(Ok(StreamEvent::MessageEnd { .. }))
+        ));
+        assert_eq!(
+            provider.serving_account_key().as_deref(),
+            Some("openai-api")
+        );
+    }
+
     #[test]
     fn saved_account_identity_and_exact_model_survive_restore() {
         let selected = Selection::new("anthropic".into())
