@@ -12,12 +12,6 @@ use super::*;
 const GUARDRAIL_REROUTE_MODEL: &str = "claude-opus-4-8";
 
 impl App {
-    /// Keep the actionable cause visible without dumping nested transport errors;
-    /// HTTP 429 responses stay verbatim so rate-limit details remain visible.
-    pub(super) fn compact_provider_failure(reason: &str) -> String {
-        super::helpers::rate_limit_parse::compact_provider_failure(reason)
-    }
-
     /// Shared post-switch bookkeeping for every local model/provider switch
     /// path (/model, model cycling, failover, post-login activation).
     ///

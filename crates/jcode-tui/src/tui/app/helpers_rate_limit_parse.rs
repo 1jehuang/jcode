@@ -124,32 +124,6 @@ pub(crate) fn is_http_429_failure(reason: &str) -> bool {
     })
 }
 
-/// Compact non-429 provider failures while preserving HTTP 429 responses
-/// verbatim so rate-limit reasons, metadata, and headers remain visible.
-pub(crate) fn compact_provider_failure(reason: &str) -> String {
-    if is_http_429_failure(reason) {
-        return reason.trim().to_string();
-    }
-    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    let compact = reason.find('{').and_then(|start| {
-        let mut values =
-            serde_json::Deserializer::from_str(&reason[start..]).into_iter::<serde_json::Value>();
-        let value = match values.next()? {
-            Ok(value) => value,
-            Err(error) => {
-                crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
-                return None;
-            }
-        };
-        let message = value
-            .pointer("/error/message")
-            .or_else(|| value.get("message"))
-            .and_then(serde_json::Value::as_str)?;
-        Some(format!("{}{}", &reason[..start], message))
-    });
-    crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
-}
-
 /// Parse rate limit reset time from error message
 /// Returns the Duration until rate limit resets, if this is a rate limit error
 pub(crate) fn parse_rate_limit_error(error: &str) -> Option<Duration> {
