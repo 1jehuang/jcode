@@ -773,13 +773,7 @@ pub(super) fn provider_report_from_usage_data(
         provider_name: display_name,
         limits,
         extra_info,
-        hard_limit_reached: false,
-        openai_credits: None,
-        openai_reset_credits: None,
-        anthropic_limit_reset: None,
-        error: None,
-        oauth_source_key: None,
-        last_used_unix_secs: None,
+        ..ProviderUsage::default()
     }
 }
 
@@ -898,7 +892,6 @@ pub(super) fn provider_report_from_openai_usage_data(
     ProviderUsage {
         provider_name: display_name,
         limits,
-        extra_info: Vec::new(),
         hard_limit_reached: data.hard_limit_reached,
         // Transport failures can reuse old window data. Never present an expired
         // balance as a fresh reading, or refresh the observation time on cache hits.
@@ -908,10 +901,7 @@ pub(super) fn provider_report_from_openai_usage_data(
             data.openai_credits.clone()
         },
         openai_reset_credits: data.openai_reset_credits.clone(),
-        anthropic_limit_reset: None,
-        error: None,
-        oauth_source_key: None,
-        last_used_unix_secs: None,
+        ..ProviderUsage::default()
     }
 }
 

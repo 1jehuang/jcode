@@ -152,11 +152,14 @@ pub(super) fn classify_openai_limits(limits: &[UsageLimit]) -> OpenAIUsageData {
     }
 }
 
+fn parse_number(value: &serde_json::Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str()?.trim().parse().ok())
+}
+
 fn parse_f32_value(value: &serde_json::Value) -> Option<f32> {
-    if let Some(n) = value.as_f64() {
-        return Some(n as f32);
-    }
-    value.as_str().and_then(|s| s.trim().parse::<f32>().ok())
+    parse_number(value).map(|number| number as f32)
 }
 
 pub(super) fn parse_usage_percent_from_obj(
@@ -341,11 +344,7 @@ fn parse_credits(json: &serde_json::Value, plan: Option<&str>) -> Option<OpenAiC
     let credits = json.get("credits")?.as_object()?;
     let balance = credits
         .get("balance")
-        .and_then(|value| {
-            value
-                .as_f64()
-                .or_else(|| value.as_str()?.trim().parse().ok())
-        })
+        .and_then(parse_number)
         .filter(|n| n.is_finite() && *n >= 0.0);
     let flag = |key| credits.get(key).and_then(serde_json::Value::as_bool);
     let has_credits = flag("has_credits");
