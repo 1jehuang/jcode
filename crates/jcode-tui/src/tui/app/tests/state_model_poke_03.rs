@@ -470,9 +470,14 @@ impl Provider for CountingModelRoutesProvider {
 
 #[test]
 fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
+    // Enter confirms a SubagentModelChoice, which persists the session under
+    // JCODE_HOME; keep that write inside a private home.
     with_temp_jcode_home(|| {
+        // The helper clears env + persisted UI state but not the render-state
+        // layout snapshots this test reads through the picker rendering path;
+        // reset them so a sibling's leaked scroll/layout globals cannot skew
+        // the cached-picker assertions below.
         crate::tui::ui::clear_test_render_state_for_tests();
-
         let calls = StdArc::new(AtomicUsize::new(0));
         let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
             calls: StdArc::clone(&calls),
@@ -528,7 +533,7 @@ fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
             .unwrap();
         assert!(app.session.subagent_model.is_some());
         assert_eq!(app.provider.model(), "counting-a");
-    });
+    })
 }
 
 #[test]
@@ -1122,9 +1127,13 @@ fn test_tui_openai_compatible_empty_catalog_does_not_switch_to_profile_default()
 
 #[test]
 fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    // Same ambient-profile hazard as the other post-login activation tests:
+    // the activation path reads config and profile env while the async
+    // refresh runs, and a sibling test flipping that state mid-flight used
+    // to leak into this one through the process-global bus. Pin a private
+    // home under the env lock.
+    with_temp_jcode_home(|| {
+        crate::tui::ui::clear_test_render_state_for_tests();
 
     let refreshes = StdArc::new(AtomicUsize::new(0));
     let set_model_attempts = StdArc::new(AtomicUsize::new(0));
@@ -1185,13 +1194,16 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
     assert!(!activity.message.contains("Login: failed"));
     assert!(!activity.message.contains("Unable to sign in"));
     assert!(!activity.message.contains("did not switch models"));
+    });
 }
 
 #[test]
 fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
-    ensure_test_jcode_home_if_unset();
-    clear_persisted_test_ui_state();
-    crate::tui::ui::clear_test_render_state_for_tests();
+    // Same ambient-profile hazard as the other counting-provider picker
+    // tests; hold the env lock so the async rebuild is never dropped for a
+    // mid-load signature change.
+    with_temp_jcode_home(|| {
+        crate::tui::ui::clear_test_render_state_for_tests();
 
     let calls = StdArc::new(AtomicUsize::new(0));
     let provider: Arc<dyn Provider> = Arc::new(CountingModelRoutesProvider {
@@ -1227,6 +1239,7 @@ fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
         .expect("hydrated picker should still be open");
     assert!(picker.entries.len() >= 2);
     assert_eq!(app.status_notice(), Some("Model list updated".to_string()));
+    });
 }
 
 #[test]
@@ -1792,36 +1805,40 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
 
 #[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
-    let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
+    // Enter confirms an AgentModelChoice in session scope, which persists the
+    // session under JCODE_HOME; keep that write inside a private home.
+    with_temp_jcode_home(|| {
+        let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 
-    app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
 
-    let picker = app
-        .inline_interactive_state
-        .as_ref()
-        .expect("agent model picker should be open");
-    let model_idx = picker
-        .entries
-        .iter()
-        .position(|entry| entry.name == "gpt-5.4 (high)")
-        .expect("openrouter-backed OpenAI effort entry should be in picker");
-    let filtered_pos = picker
-        .filtered
-        .iter()
-        .position(|&i| i == model_idx)
-        .expect("entry should be in filtered list");
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("agent model picker should be open");
+        let model_idx = picker
+            .entries
+            .iter()
+            .position(|entry| entry.name == "gpt-5.4 (high)")
+            .expect("openrouter-backed OpenAI effort entry should be in picker");
+        let filtered_pos = picker
+            .filtered
+            .iter()
+            .position(|&i| i == model_idx)
+            .expect("entry should be in filtered list");
 
-    app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
-    app.handle_key(KeyCode::Enter, KeyModifiers::empty())
-        .expect("agent model picker selection should succeed");
+        app.inline_interactive_state.as_mut().unwrap().selected = filtered_pos;
+        app.handle_key(KeyCode::Enter, KeyModifiers::empty())
+            .expect("agent model picker selection should succeed");
 
-    let last = app.display_messages.last().expect("display message");
-    assert_eq!(last.role, "system");
-    assert!(
-        last.content.contains("openai/gpt-5.4@OpenAI"),
-        "message should show normalized saved spec, got: {}",
-        last.content
-    );
+        let last = app.display_messages.last().expect("display message");
+        assert_eq!(last.role, "system");
+        assert!(
+            last.content.contains("openai/gpt-5.4@OpenAI"),
+            "message should show normalized saved spec, got: {}",
+            last.content
+        );
+    })
 }
 
 #[test]

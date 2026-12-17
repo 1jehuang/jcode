@@ -498,7 +498,8 @@ fn overscroll_model_is_pink() {
 
 /// End to end: with widgets on and the status line pinned, the frame
 /// shows each status-line fact once (on the line) while the widgets carry
-/// only the detail behind it.
+/// only the detail behind it. Throughput is the one moved fact: it rides
+/// the Runtime dock footer instead of the status line.
 #[test]
 fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     let _lock = viewport_snapshot_test_lock();
@@ -538,14 +539,20 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     let rows = buffer_rows(&terminal);
     let frame = rows.join("\n");
     // Text inside rounded widget boxes only: every column from a box's left
-    // edge `╭`/`│`/`╰` to its right edge on the same row.
+    // edge `╭`/`│`/`╰` to its right edge on the same row. A border row with no
+    // right-side neighbour box (a lone `╰` footer or `╭` top with header or
+    // transcript text to its left) still belongs to a box, so the run from the
+    // edge to the row's end counts; rows with two edges keep capturing only
+    // the columns between them.
     let widgets: String = rows
         .iter()
         .filter_map(|row| {
             let start = row.rfind(['╭', '│', '╰'])?;
             let head = &row[..start];
-            let left = head.rfind(['╭', '│', '╰'])?;
-            Some(row[left..].to_string())
+            match head.rfind(['╭', '│', '╰']) {
+                Some(left) => Some(row[left..].to_string()),
+                None => Some(row[start..].to_string()),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -555,9 +562,12 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         widgets.contains("turn_execution.rs"),
         "Changes detail:\n{frame}"
     );
-    assert!(
-        !widgets.contains("tok/s"),
-        "Unexpected throughput:\n{frame}"
+    // Throughput moved from the status line to the Runtime dock footer; it
+    // must appear exactly once overall and stay off the status line.
+    assert_eq!(
+        frame.matches("tok/s").count(),
+        1,
+        "throughput appears once, in the Runtime footer:\n{frame}"
     );
     for owned in [
         "GPT-5.6", "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
@@ -575,4 +585,8 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
     for owned in ["GPT-5.6 Sol", "74k/256k", "29%", "OAuth", "main"] {
         assert!(line.contains(owned), "line owns {owned:?}: {line}");
     }
+    assert!(
+        !line.contains("tok/s"),
+        "throughput rides the Runtime footer, not the status line: {line}"
+    );
 }

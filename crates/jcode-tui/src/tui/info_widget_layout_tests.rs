@@ -14,7 +14,7 @@
 use super::*;
 use crate::tui::info_widget::{
     BackgroundInfo, CacheHitInfo, CompactionInfo, DirtyFile, GitInfo, InfoWidgetData, MemoryInfo,
-    SwarmInfo, UsageInfo, UsageProvider,
+    SwarmInfo, TodosSummary, UsageInfo, UsageProvider,
 };
 
 /// Kitchen-sink data: all represented widgets compete for margin space.
@@ -217,7 +217,10 @@ fn degenerate_sizes_with_full_contention_never_panic_or_escape() {
 }
 
 /// (b) When Overview is shown, its mergeable widgets (background,
-/// swarm, ...) must not also place standalone.
+/// swarm, commits, ...) must not also place standalone. The detail docks
+/// (ModelInfo, GitStatus) are exempt: they always place alongside the
+/// Overview and carry the per-file rows and live runtime rows the
+/// counts-only summary rows do not repeat.
 #[test]
 fn overview_suppresses_mergeable_widgets_under_contention() {
     let data = contended_data();
@@ -233,11 +236,27 @@ fn overview_suppresses_mergeable_widgets_under_contention() {
     for kind in &kinds {
         if *kind != WidgetKind::Overview {
             assert!(
-                !is_overview_mergeable(*kind),
+                !is_overview_mergeable(*kind)
+                    || matches!(
+                        *kind,
+                        WidgetKind::ModelInfo
+                            | WidgetKind::GitStatus
+                            | WidgetKind::KvCache
+                            | WidgetKind::BackgroundTasks
+                    ),
                 "mergeable widget {kind:?} placed alongside overview: {kinds:?}"
             );
         }
     }
+    // The locked design keeps both detail docks alongside the Overview.
+    assert!(
+        kinds.contains(&WidgetKind::ModelInfo),
+        "runtime dock must place alongside the overview: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&WidgetKind::GitStatus),
+        "changes dock must place alongside the overview: {kinds:?}"
+    );
 }
 
 #[test]
@@ -533,4 +552,520 @@ fn covered_resident_rehomes_immediately_when_content_is_settled() {
             .any(|a| a.placement.kind == anchored.kind),
         "and keeps its anchor to return to"
     );
+}
+
+/// `display.single_overview = false` restores the classic layout: the
+/// consolidated Overview never places and each mergeable section
+/// (background, ...) docks as its own widget. The default (true) keeps the
+/// single consolidated panel.
+#[test]
+fn single_overview_false_places_separate_widgets_instead_of_overview() {
+    let area = Rect::new(0, 0, 80, 30);
+    let data = InfoWidgetData {
+        model: Some("gpt-test".to_string()),
+        background_info: Some(BackgroundInfo {
+            running_count: 1,
+            running_tasks: vec!["bash".to_string()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let margins = margins_for(40, 30, false);
+
+    // Default: the Overview consolidates the background section.
+    let consolidated = calculate_placements_anchored(area, &margins, &data, true, &[]);
+    assert_placements_sane("consolidated", area, &consolidated.visible);
+    assert!(
+        consolidated
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::Overview),
+        "default layout should place the consolidated Overview"
+    );
+    assert!(
+        consolidated
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::BackgroundTasks),
+        "the background dock stays eligible alongside the Overview: its summary omits task names, progress, and failure states"
+    );
+
+    // Opt out: classic separate widgets, no Overview anywhere.
+    let separate_data = InfoWidgetData {
+        overview_disabled: true,
+        ..data.clone()
+    };
+    let separate = calculate_placements_anchored(area, &margins, &separate_data, true, &[]);
+    assert_placements_sane("separate", area, &separate.visible);
+    assert!(
+        !separate
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::Overview),
+        "single_overview=false must not place the consolidated Overview"
+    );
+    assert!(
+        separate
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::BackgroundTasks),
+        "single_overview=false must let the standalone Background widget place"
+    );
+
+    // An anchor recorded under the consolidated layout must not resurrect the
+    // Overview after the flip: the stale anchor dies because the Overview is
+    // no longer in `available`.
+    let flip =
+        calculate_placements_anchored(area, &margins, &separate_data, true, &consolidated.anchors);
+    assert_placements_sane("flip", area, &flip.visible);
+    assert!(
+        !flip.visible.iter().any(|p| p.kind == WidgetKind::Overview),
+        "a stale Overview anchor must not survive the single_overview flip"
+    );
+}
+
+/// Folded sections must not suppress their standalone widgets.
+///
+/// The Overview folds sections that do not fit its rect, but the placement
+/// pass used to suppress every mergeable widget whenever an Overview was
+/// placed, regardless of whether the rect actually showed that section. The
+/// result: a short Overview slot (borderline height after its content grew,
+/// or a covered resident that came back at a smaller height) folded the
+/// details AND kept their standalone widgets suppressed - the content was
+/// visible nowhere. `overview_shows_section` now consults the same fits
+/// flags the renderer folds by, so a folded section's standalone widget
+/// places again.
+#[test]
+fn overview_folded_sections_do_not_suppress_standalone_widgets() {
+    // Front sections: model (1) + session spend (1) + session identity (1)
+    // + todos summary (1) + compaction (1) + usage (label + primary +
+    // secondary = 3) = 8 inner rows, so a 10-row slot (inner 8) fills its
+    // body exactly and the changes counts row folds away. No background or
+    // KV section: those docks are always-eligible now (their summaries are
+    // counts-only) and would compete with GitStatus for the single
+    // left-pocket slot; compaction stays covered, so it does not compete.
+    let data = InfoWidgetData {
+        model: Some("claude-test-model".to_string()),
+        provider_name: Some("anthropic".to_string()),
+        session_name: Some("hare".to_string()),
+        session_input_tokens: Some(1_200),
+        session_output_tokens: Some(340),
+        todos_summary: Some(TodosSummary {
+            total: 7,
+            completed: 3,
+            in_progress: 2,
+            pending: 2,
+            blocked: 0,
+        }),
+        compaction_info: Some(CompactionInfo {
+            is_compacting: false,
+            compacted_messages: 12,
+            active_messages: 6,
+            summary_chars: 500,
+            mode: "auto".to_string(),
+        }),
+        usage_info: Some(UsageInfo {
+            provider: UsageProvider::Anthropic,
+            primary_limit_label: Some("5-hour".to_string()),
+            secondary_limit_label: Some("Weekly".to_string()),
+            available: true,
+            ..Default::default()
+        }),
+        git_info: Some(GitInfo {
+            branch: "master".to_string(),
+            modified: 5,
+            dirty_files: vec![
+                DirtyFile::new('M', "src/a.rs"),
+                DirtyFile::new('M', "src/b.rs"),
+                DirtyFile::new('M', "src/c.rs"),
+                DirtyFile::new('M', "src/d.rs"),
+                DirtyFile::new('M', "src/e.rs"),
+            ],
+            dirty_total: 5,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // The right pocket is 10 rows (inner height 8): the Overview places on
+    // the right, capped at the pocket, so its 9-row content folds the tail
+    // (changes counts) away. Centered mode opens the left pocket for the
+    // standalone widgets (left margins only exist when centered).
+    let area = Rect::new(0, 0, 80, 10);
+    let margins = margins_for(36, 10, true);
+    let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+    assert_placements_sane("folded overview", area, &outcome.visible);
+    let overview = outcome
+        .visible
+        .iter()
+        .find(|p| p.kind == WidgetKind::Overview)
+        .expect("overview places with model + usage + changes");
+    let vis = super::super::info_widget_overview::section_visibility(&data, overview.rect);
+    assert!(
+        vis.model_info && vis.usage,
+        "front sections must still fit: {:?} vis={vis:?}",
+        overview.rect
+    );
+    assert!(
+        !vis.changes,
+        "changes section must fold in a 10-row slot: {:?} vis={vis:?}",
+        overview.rect
+    );
+
+    // Folded-out section: its standalone widget must place (left pocket)
+    // instead of staying suppressed and hiding the dirty-file list.
+    assert!(
+        outcome
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::GitStatus),
+        "folded-out changes section must keep its standalone GitStatus widget: {:?}",
+        outcome.visible.iter().map(|p| p.kind).collect::<Vec<_>>()
+    );
+    // Sections the Overview does show stay suppressed exactly as before,
+    // except the counts-only summaries (background, KV) whose docks keep
+    // carrying the details the Overview never renders.
+    assert!(
+        !outcome
+            .visible
+            .iter()
+            .any(|p| p.kind == WidgetKind::UsageLimits),
+        "a section the Overview shows must keep its standalone widget suppressed"
+    );
+}
+
+/// Pinned Overview HUD (`display.overview_pinned`, default true): the Overview
+/// takes a fixed right-flush top rect, independent of the transcript margins,
+/// while every other right-side widget docks left of the reserved column.
+mod pinned_overview {
+    use super::*;
+
+    fn pinned_data() -> InfoWidgetData {
+        let mut data = contended_data();
+        data.overview_pinned = true;
+        data
+    }
+
+    /// The pin rect: right-flush at the viewport top, width from the
+    /// `pinned_overview_width` helper, height from the widget's content.
+    #[test]
+    fn pinned_overview_places_top_right_flush() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 100, 60);
+        let margins = margins_for(40, 60, false);
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("pinned fresh", area, &outcome.visible);
+        let overview = outcome
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("pinned Overview must place even in full-width margins");
+        let expected_width = pinned_overview_width(area).unwrap();
+        assert_eq!(
+            overview.rect.x + overview.rect.width,
+            area.x + area.width,
+            "pin must be right-flush"
+        );
+        assert_eq!(overview.rect.y, area.y, "pin must sit at the viewport top");
+        assert_eq!(
+            overview.rect.width, expected_width,
+            "pin width must come from the reserve helper so wrap and placement agree"
+        );
+        assert_eq!(
+            overview.rect.height,
+            crate::tui::info_widget::calculate_widget_height(
+                WidgetKind::Overview,
+                &data,
+                expected_width,
+                area.height
+            ),
+            "pin height must follow the widget content"
+        );
+    }
+
+    /// The pin ignores margins and scrolling: identical rect even when the
+    /// margin profile and scroll top churn frame-to-frame.
+    #[test]
+    fn pinned_overview_rect_is_constant_across_margin_and_scroll_churn() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 100, 40);
+        let first =
+            calculate_placements_anchored(area, &margins_for(0, 40, false), &data, true, &[]);
+        let first_pin = first
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("pin must place against empty margins")
+            .rect;
+        let mut churned = margins_for(10, 40, false);
+        churned.scroll_top = 999;
+        churned.content_churning = true;
+        let second = calculate_placements_anchored(area, &churned, &data, true, &first.anchors);
+        let second_pin = second
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("pin must place against churned margins")
+            .rect;
+        assert_eq!(
+            first_pin, second_pin,
+            "pin rect must not move when margins or scroll churn"
+        );
+    }
+
+    /// A floating Overview anchor from the unpinned era (or a stale one) must be
+    /// superseded by the pin, never duplicated.
+    #[test]
+    fn pinned_overview_supersedes_floating_anchor_without_duplicates() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 100, 60);
+        let margins = margins_for(40, 60, false);
+        let floating = WidgetAnchor {
+            placement: WidgetPlacement {
+                kind: WidgetKind::Overview,
+                rect: Rect::new(60, 30, 40, 20),
+                side: Side::Right,
+            },
+            hidden_frames: 0,
+            content_top: margins.scroll_top + 30,
+        };
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[floating]);
+        assert_placements_sane("pinned supersede", area, &outcome.visible);
+        let overviews: Vec<_> = outcome
+            .visible
+            .iter()
+            .filter(|p| p.kind == WidgetKind::Overview)
+            .collect();
+        assert_eq!(overviews.len(), 1, "exactly one Overview may exist");
+        assert_eq!(
+            overviews[0].rect.y, area.y,
+            "the surviving Overview must be the pin, not the floating anchor"
+        );
+    }
+
+    /// Other right-side widgets beside the pin rows must dock left of the pin
+    /// column, never under it. Widgets fully below the pin's bounded height see
+    /// the transcript back at full width and may dock right-flush there, as
+    /// long as they never overlap the pin itself.
+    #[test]
+    fn pinned_overview_keeps_other_right_widgets_left_of_the_reserve() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 120, 60);
+        // Wide-free margins everywhere would classically dock a big widget
+        // right-flush; beside the pin rows everything must stay left of the
+        // pin column.
+        let margins = margins_for(60, 60, false);
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("pinned with peers", area, &outcome.visible);
+        let pin = outcome
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("pin must place");
+        for peer in outcome
+            .visible
+            .iter()
+            .filter(|p| p.kind != WidgetKind::Overview)
+        {
+            if peer.side == Side::Right {
+                assert!(
+                    !rects_overlap(&peer.rect, &pin.rect),
+                    "right-side peer must never overlap the pin: {:?} vs pin {:?}",
+                    peer,
+                    pin.rect
+                );
+                let beside_pin_rows = peer.rect.y < pin.rect.y + pin.rect.height
+                    && peer.rect.y + peer.rect.height > pin.rect.y;
+                if beside_pin_rows {
+                    assert!(
+                        peer.rect.x + peer.rect.width <= pin.rect.x,
+                        "right-side peer beside the pin must stay left of its column: {:?} vs pin {:?}",
+                        peer,
+                        pin.rect
+                    );
+                }
+            }
+        }
+    }
+
+    /// `pinned_overview_reserve` must agree with the engine's pin width so the
+    /// transcript wrap width and the rendered HUD never disagree. Narrow
+    /// viewports that would starve the transcript decline the pin instead of
+    /// clamping it over the whole column.
+    #[test]
+    fn pinned_reserve_matches_placement_and_clamps_to_viewport() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 100, 60);
+        assert_eq!(
+            pinned_overview_reserve(area, &data),
+            pinned_overview_width(area),
+            "reserve and placement width must agree"
+        );
+        // The smallest viewport that still hosts a pin: 80 columns keeps a
+        // 40-column transcript beside the 40-wide HUD.
+        let minimal = Rect::new(0, 0, 80, 40);
+        assert_eq!(pinned_overview_reserve(minimal, &data), Some(40));
+        // Narrower than that starves the transcript: no reserve, no pin.
+        let starved = Rect::new(0, 0, 79, 40);
+        assert_eq!(pinned_overview_reserve(starved, &data), None);
+        // Too narrow to host a widget at all: no reserve, no pin.
+        let tiny = Rect::new(0, 0, 20, 40);
+        assert_eq!(pinned_overview_reserve(tiny, &data), None);
+        // Same for too-short viewports.
+        let short = Rect::new(0, 0, 100, 4);
+        assert_eq!(pinned_overview_reserve(short, &data), None);
+        // No Overview data (single_overview=false): no reserve, no pin.
+        let mut unpinned = pinned_data();
+        unpinned.overview_pinned = false;
+        assert_eq!(pinned_overview_reserve(area, &unpinned), None);
+        unpinned.overview_pinned = true;
+        unpinned.overview_disabled = true;
+        assert_eq!(pinned_overview_reserve(area, &unpinned), None);
+    }
+
+    /// Rows below the pin's bounded height see the transcript at full width:
+    /// free space there must yield a full-width dock (raw widths, right edge
+    /// at the messages area), not reserve-starved widths. Before the split the
+    /// loop subtracted the pin rail from every row, so detail widgets could
+    /// never dock under a short Overview even with plenty of free space.
+    /// The below-pin dock must also stay in the rows it owns: its rects sit
+    /// at or below the pin's bottom edge with their right edge at the
+    /// messages-area edge, never reindexed onto the pin's rows nor reaching
+    /// across the pin column onto full-width transcript text.
+    #[test]
+    fn pinned_overview_frees_full_width_below_the_band() {
+        let data = pinned_data();
+        let area = Rect::new(0, 0, 100, 60);
+        let pin_height = crate::tui::info_widget::calculate_widget_height(
+            WidgetKind::Overview,
+            &data,
+            pinned_overview_width(area).unwrap(),
+            area.height,
+        ) as usize;
+        assert!(
+            pin_height < 60,
+            "test needs a pin that ends above the viewport bottom"
+        );
+        let below_rows = 60 - pin_height;
+        assert!(below_rows >= 5, "test needs free rows below the pin");
+        // Free right margin everywhere, but the rows beside the pin only offer
+        // a narrow strip after the rail subtraction while the rows below it
+        // keep their raw width.
+        let mut right_widths = vec![30u16; pin_height];
+        right_widths.extend(vec![70u16; below_rows]);
+        let margins = Margins {
+            right_widths,
+            left_widths: Vec::new(),
+            centered: false,
+            scroll_top: 10,
+            ..Default::default()
+        };
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("pinned below band", area, &outcome.visible);
+        let pin = outcome
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("pin must place");
+        let pin_bottom = pin.rect.y + pin.rect.height;
+        let right_edge = area.x + area.width;
+        let peers: Vec<_> = outcome
+            .visible
+            .iter()
+            .filter(|p| p.kind != WidgetKind::Overview && p.side == Side::Right)
+            .collect();
+        assert!(
+            peers.iter().any(|p| p.rect.y >= pin_bottom),
+            "a right-side peer must dock below the pin using the full-width free rows"
+        );
+        for peer in peers {
+            if peer.rect.y >= pin_bottom {
+                // Below-pin dock: raw widths measured from the messages-area
+                // right edge, in rows the below profile owns.
+                assert_eq!(
+                    peer.rect.x + peer.rect.width,
+                    right_edge,
+                    "below-pin dock must be right-flush at the messages area edge: {:?}",
+                    peer
+                );
+            } else {
+                assert!(
+                    peer.rect.x + peer.rect.width <= pin.rect.x,
+                    "beside-pin dock must stay left of the pin column: {:?}",
+                    peer
+                );
+            }
+            assert!(
+                !rects_overlap(&peer.rect, &pin.rect),
+                "peer must never overlap the pin: {:?}",
+                peer
+            );
+        }
+
+        // A below-pin row whose free width is smaller than the reserve must
+        // not let the below dock reach left of the pin's left edge onto
+        // full-width transcript text: the beside profile (zeroed below the
+        // pin) cannot claim those rows, and the below profile keeps its right
+        // edge at the messages-area edge, so any rect there stays within the
+        // free strip the margin profile reported.
+        let narrow = 20u16;
+        let mut right_widths = vec![60u16; pin_height];
+        right_widths.extend(vec![narrow; below_rows]);
+        let margins = Margins {
+            right_widths,
+            left_widths: Vec::new(),
+            centered: false,
+            scroll_top: 10,
+            ..Default::default()
+        };
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("pinned narrow below band", area, &outcome.visible);
+        for peer in outcome
+            .visible
+            .iter()
+            .filter(|p| p.kind != WidgetKind::Overview && p.side == Side::Right)
+        {
+            assert!(
+                !rects_overlap(&peer.rect, &pin.rect),
+                "peer must never overlap the pin: {:?}",
+                peer
+            );
+            if peer.rect.y >= pin_bottom {
+                assert_eq!(
+                    peer.rect.x + peer.rect.width,
+                    right_edge,
+                    "below-pin dock must be right-flush at the messages area edge: {:?}",
+                    peer
+                );
+            } else {
+                assert!(
+                    peer.rect.x + peer.rect.width <= pin.rect.x,
+                    "beside-pin dock must stay left of the pin column: {:?}",
+                    peer
+                );
+            }
+        }
+    }
+
+    /// Unpinned (legacy) mode must keep floating behavior: the Overview places
+    /// somewhere in the margins, and nothing reserves a column.
+    #[test]
+    fn unpinned_overview_keeps_legacy_floating_behavior() {
+        let mut data = contended_data();
+        data.overview_pinned = false;
+        let area = Rect::new(0, 0, 100, 60);
+        let margins = margins_for(40, 60, false);
+        assert_eq!(pinned_overview_reserve(area, &data), None);
+        let outcome = calculate_placements_anchored(area, &margins, &data, true, &[]);
+        assert_placements_sane("legacy floating", area, &outcome.visible);
+        let overview = outcome
+            .visible
+            .iter()
+            .find(|p| p.kind == WidgetKind::Overview)
+            .expect("legacy Overview must still place in the margins");
+        assert_ne!(
+            overview.rect.y, area.y,
+            "legacy Overview must float (margin-driven), not pin to the top"
+        );
+    }
 }

@@ -118,10 +118,6 @@ pub(super) fn render_background_widget(data: &InfoWidgetData, inner: Rect) -> Fr
     framed
 }
 
-pub(super) fn render_background_compact(info: &BackgroundInfo, width: usize) -> Vec<Line<'static>> {
-    render_background_lines(info, width)
-}
-
 fn swarm_member_label(member: &SwarmMemberStatus) -> String {
     member
         .friendly_name
@@ -192,33 +188,8 @@ fn render_swarm_name_line(name: &str, max_name_len: usize) -> Line<'static> {
     ])
 }
 
-fn render_background_lines(info: &BackgroundInfo, width: usize) -> Vec<Line<'static>> {
-    let Some(summary) = background_summary(info) else {
-        return Vec::new();
-    };
-    let mut lines = vec![Line::from(vec![
-        Span::styled("⏳ ", Style::default().fg(rgb(180, 140, 255))),
-        Span::styled(summary, Style::default().fg(rgb(160, 160, 170))),
-    ])];
-    let (rows, hidden) = background_task_rows(info, width, "  ", COMPACT_MAX_TASK_ROWS);
-    lines.extend(rows);
-    if hidden > 0 {
-        lines.push(Line::from(vec![
-            Span::styled("   ", Style::default().fg(rgb(100, 100, 110))),
-            Span::styled(
-                format!("+{} more", hidden),
-                Style::default().fg(rgb(140, 140, 150)),
-            ),
-        ]));
-    }
-    lines
-}
-
 /// Most task rows the standalone widget lists before `+N more`.
 const WIDGET_MAX_TASK_ROWS: usize = 6;
-
-/// Most task rows the compact (Overview) form lists before `+N more`.
-const COMPACT_MAX_TASK_ROWS: usize = 3;
 
 /// Task rows plus how many were left out. Prefers the session-scoped
 /// `rows` (which carry status and percent). Falls back to plain running task
@@ -252,6 +223,9 @@ fn background_task_rows(
 
     let mut lines = Vec::new();
     let shown = info.running_tasks.len().min(max_rows);
+    // "◌ " renders as 3 cells (wide glyph + space): budget the text so the
+    // row never overflows the widget's inner width.
+    let text_budget = row_width.saturating_sub(3);
     for (index, task) in info.running_tasks.iter().take(shown).enumerate() {
         let detail = if index == 0 {
             info.progress_detail.as_deref()
@@ -259,12 +233,9 @@ fn background_task_rows(
             None
         };
         let row_text = if let Some(detail) = detail {
-            clip(
-                &format!("{} · {}", task, detail),
-                row_width.saturating_sub(2),
-            )
+            clip(&format!("{} · {}", task, detail), text_budget)
         } else {
-            clip(task, row_width.saturating_sub(2))
+            clip(task, text_budget)
         };
         lines.push(Line::from(vec![
             Span::raw(indent),

@@ -72,7 +72,11 @@ fn fake_child() {
             // SAFETY: closing fds 1 and 2 has no memory-safety preconditions. Nothing in
             // this fixture process writes to stdout/stderr again before it exits.
             unsafe {
+                // SAFETY: fd 1, standard output of this fixture process.
                 libc::close(1);
+            }
+            // SAFETY: fd 2, standard error of this fixture process.
+            unsafe {
                 libc::close(2);
             }
         }

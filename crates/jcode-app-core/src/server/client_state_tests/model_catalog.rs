@@ -14,7 +14,7 @@ async fn handle_get_model_catalog_preserves_live_service_tier() {
     }
 }
 
-#[expect(
+#[allow(
     clippy::await_holding_lock,
     reason = "test intentionally keeps the agent busy lock held to exercise model-catalog fallback"
 )]
