@@ -3544,7 +3544,11 @@ fn compact_error_rows_normalize_logged_wrappers_and_align_under_status() {
         !reason.contains("Error:") && !reason.contains("error:") && !reason.contains("[selfdev]"),
         "{reason}"
     );
-    let wide_reason = extract_line_text(&render_tool_failure_reason(raw, None, 180, 2));
+    let wide_reason = extract_line_text(&compact_failure_line(
+        &tools_ui::tool_failure_reason(None, raw).unwrap(),
+        180,
+        2,
+    ));
     assert!(
         !wide_reason.contains('…'),
         "wide reasons must not be pre-truncated: {wide_reason}"
@@ -3600,7 +3604,6 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
             "\u{1b}[31mError: 文件 e\u{301} missing\u{1b}[0m\nmore detail",
             "文件 e\u{301} missing",
         ),
-        ("", "Tool call failed"),
         (
             "[tool timing: start=2026-10-23T00:00:00Z]\n[stderr] warning: unused variable\n[stderr] error[E0308]: mismatched types\n--- Command finished with exit code: 101 ---",
             "[E0308]: mismatched types",
@@ -3610,12 +3613,13 @@ fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
             "permission denied",
         ),
     ] {
-        let reason = render_tool_failure_reason(content, None, 120, 4);
+        let summary = tools_ui::tool_failure_reason(None, content).unwrap();
+        let reason = compact_failure_line(&summary, 120, 4);
         let text = extract_line_text(&reason);
         assert!(text.contains(expected), "{text}");
         assert!(!text.contains('\u{1b}'));
         for width in [0, 1, 4, 8, 16, 32] {
-            let line = render_tool_failure_reason(content, None, width, 4);
+            let line = compact_failure_line(&summary, width, 4);
             assert!(UnicodeWidthStr::width(extract_line_text(&line).as_str()) <= width);
         }
     }

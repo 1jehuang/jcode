@@ -1,18 +1,3 @@
-use super::tool_output_looks_failed;
-
-/// Parse batch result content to determine per-sub-call success/error.
-/// Returns a Vec<bool> where `true` means that sub-call errored.
-/// The batch output format is:
-///   --- [1] tool_name ---
-///   <output or Error: ...>
-///   --- [2] tool_name ---
-///   ...
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct BatchSubResult {
-    pub errored: bool,
-    pub content: String,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BatchCompletionCounts {
     pub succeeded: usize,
@@ -81,31 +66,32 @@ pub(crate) fn parse_batch_completion_counts(content: &str) -> Option<BatchComple
     None
 }
 
-pub(crate) fn finalize_batch_section(raw: &str) -> BatchSubResult {
-    let mut content = raw.trim_end_matches(['\n', '\r']).to_string();
-    if let Some((body, footer)) = content.rsplit_once("\n\n") {
-        if is_batch_footer_line(footer.trim()) {
-            content = body.trim_end_matches(['\n', '\r']).to_string();
-        }
-    } else if is_batch_footer_line(content.trim()) {
-        content.clear();
+fn finalize_batch_section(raw: &str) -> &str {
+    let content = raw.trim_end_matches(['\n', '\r']);
+    if let Some((body, footer)) = content.rsplit_once("\n\n")
+        && is_batch_footer_line(footer.trim())
+    {
+        return body.trim_end_matches(['\n', '\r']);
     }
-
-    let errored = tool_output_looks_failed(&content);
-
-    BatchSubResult { errored, content }
+    if is_batch_footer_line(content.trim()) {
+        ""
+    } else {
+        content
+    }
 }
 
 #[cfg(test)]
-pub(crate) fn parse_batch_sub_outputs(content: &str) -> Vec<BatchSubResult> {
+pub(crate) fn parse_batch_sub_outputs(content: &str) -> Vec<&str> {
     parse_batch_sub_outputs_by_index(content)
         .into_values()
         .collect()
 }
 
+/// Split only. The renderer classifies each borrowed section with the
+/// corresponding call, since a command's arguments can explain its status.
 pub(crate) fn parse_batch_sub_outputs_by_index(
     content: &str,
-) -> std::collections::BTreeMap<usize, BatchSubResult> {
+) -> std::collections::BTreeMap<usize, &str> {
     let mut results = std::collections::BTreeMap::new();
     let mut current_index: Option<usize> = None;
     let mut current_content_start: Option<usize> = None;
@@ -188,14 +174,8 @@ mod tests {
         let parsed = parse_batch_sub_outputs_by_index(content);
 
         assert_eq!(parsed.len(), 2);
-        assert_eq!(
-            parsed.get(&1).map(|result| result.content.as_str()),
-            Some("first output")
-        );
-        assert_eq!(
-            parsed.get(&2).map(|result| result.content.as_str()),
-            Some("second output")
-        );
+        assert_eq!(parsed.get(&1).copied(), Some("first output"));
+        assert_eq!(parsed.get(&2).copied(), Some("second output"));
     }
 
     #[test]

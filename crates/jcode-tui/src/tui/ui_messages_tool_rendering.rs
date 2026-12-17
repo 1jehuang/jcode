@@ -12,7 +12,7 @@ pub(crate) fn render_tool_message(
         msg,
         width,
         diff_mode,
-        tools_ui::tool_output_looks_failed(&msg.content),
+        tools_ui::tool_failure_reason(msg.tool_data.as_ref(), &msg.content).as_deref(),
     )
 }
 
@@ -20,8 +20,9 @@ pub(crate) fn render_tool_message_with_status(
     msg: &DisplayMessage,
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
-    output_failed: bool,
+    failure: Option<&str>,
 ) -> Vec<Line<'static>> {
+    let output_failed = failure.is_some();
     if let Some(lines) = render_scheduled_tool_message(msg, width) {
         return lines;
     }
@@ -320,13 +321,10 @@ pub(crate) fn render_tool_message_with_status(
             }
         }
     }
-    if is_error && (tc.name != "batch" || batch_counts.is_none()) {
-        lines.push(render_tool_failure_reason(
-            &msg.content,
-            Some(tc),
-            row_width,
-            2,
-        ));
+    if batch_counts.is_none()
+        && let Some(reason) = failure
+    {
+        lines.push(compact_failure_line(reason, row_width, 2));
         if centered {
             super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
@@ -422,12 +420,13 @@ pub(crate) fn render_tool_message_with_status(
                 thought_signature: None,
             };
 
-            let sub_result = sub_results.get(&(i + 1));
-            let sub_errored = sub_result.map(|result| result.errored).unwrap_or_else(|| {
-                batch_counts.is_some_and(|counts| {
-                    counts.failed > 0 && counts.succeeded == 0 && counts.total() == calls.len()
-                })
+            let sub_result = sub_results.get(&(i + 1)).copied();
+            let failure =
+                sub_result.and_then(|output| tools_ui::tool_failure_reason(Some(&sub_tc), output));
+            let all_failed = batch_counts.is_some_and(|counts| {
+                counts.failed > 0 && counts.succeeded == 0 && counts.total() == calls.len()
             });
+            let sub_errored = failure.is_some() || all_failed;
             let (sub_icon, sub_icon_color) = if sub_errored {
                 ("✗", rgb(220, 100, 100))
             } else {
@@ -440,15 +439,14 @@ pub(crate) fn render_tool_message_with_status(
                 sub_icon_color,
                 50,
                 Some(row_width),
-                sub_result.map(|result| result.content.as_str()),
+                sub_result,
             ));
 
             if sub_errored {
-                lines.push(render_tool_failure_reason(
-                    sub_result
-                        .map(|result| result.content.as_str())
-                        .unwrap_or("Error: Batch did not return this call's output"),
-                    Some(&sub_tc),
+                lines.push(compact_failure_line(
+                    failure
+                        .as_deref()
+                        .unwrap_or("Batch did not return a diagnostic for this call"),
                     row_width,
                     4,
                 ));
@@ -458,7 +456,7 @@ pub(crate) fn render_tool_message_with_status(
             if let Some(result) = sub_result
                 && let Some(mut draft_lines) = render_gmail_draft_card(
                     &sub_tc,
-                    &result.content,
+                    result,
                     sub_errored,
                     row_width.saturating_sub(4),
                 )
@@ -472,7 +470,7 @@ pub(crate) fn render_tool_message_with_status(
             if tools_ui::canonical_tool_name(&sub_tc.name) == "todo"
                 && !sub_errored
                 && let Some(result) = sub_result
-                && let Some(parsed) = parse_todo_tool_output(&result.content)
+                && let Some(parsed) = parse_todo_tool_output(result)
             {
                 let nested_width = row_width.saturating_sub(4).max(1).min(u16::MAX as usize) as u16;
                 let mut todo_lines =

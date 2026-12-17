@@ -190,11 +190,11 @@ pub(super) fn render_message_into(
             let tool_start_line = acc.lines.len();
             // Both copy targets and the header need the raw output status. A
             // cache miss should not scan the entire result a second time.
-            let output_failed = tools_ui::tool_output_looks_failed(&msg.content);
+            let failure = tools_ui::tool_failure_reason(msg.tool_data.as_ref(), &msg.content);
             let cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
-                messages::render_tool_message_with_status(msg, width, mode, output_failed)
+                messages::render_tool_message_with_status(msg, width, mode, failure.as_deref())
             });
-            if let Some(target) = tool_message_copy_target(msg, cached.len(), output_failed) {
+            if let Some(target) = tool_message_copy_target(msg, cached.len(), failure.is_some()) {
                 acc.copy_targets
                     .push(offset_copy_target(target, tool_start_line));
             }

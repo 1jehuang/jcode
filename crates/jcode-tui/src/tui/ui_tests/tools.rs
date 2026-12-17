@@ -276,10 +276,13 @@ fn test_parse_batch_sub_outputs_strips_footer_and_tracks_errors() {
     let results = tools_ui::parse_batch_sub_outputs(content);
 
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0].content, "1234");
-    assert!(!results[0].errored);
-    assert_eq!(results[1].content, "Error: 12345678");
-    assert!(results[1].errored);
+    assert_eq!(results[0], "1234");
+    assert!(tools_ui::tool_failure_reason(None, results[0]).is_none());
+    assert_eq!(results[1], "Error: 12345678");
+    assert_eq!(
+        tools_ui::tool_failure_reason(None, results[1]).as_deref(),
+        Some("12345678")
+    );
 }
 
 #[test]
@@ -289,9 +292,9 @@ fn test_parse_batch_sub_outputs_keeps_final_header_without_trailing_newline() {
     let results = tools_ui::parse_batch_sub_outputs(content);
 
     assert_eq!(results.len(), 2, "results={results:?}");
-    assert_eq!(results[0].content, "1234");
-    assert_eq!(results[1].content, "");
-    assert!(!results[1].errored);
+    assert_eq!(results[0], "1234");
+    assert_eq!(results[1], "");
+    assert!(tools_ui::tool_failure_reason(None, results[1]).is_none());
 }
 
 #[test]

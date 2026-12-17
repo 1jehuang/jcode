@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn inspection_tools_do_not_inherit_a_printed_failure() {
+    let log = "build log\nthread 'check' panicked at lib.rs:5:3:\nassertion failed: available";
+    for (name, command) in [
+        ("functions.bash", Some("cat build.log")),
+        ("shell_exec", Some("git show HEAD:build.log")),
+        ("read", None),
+        ("agentgrep", None),
+    ] {
+        assert_eq!(failure_reason_for_call(name, command, log), None);
+        assert_eq!(
+            failure_reason_for_call(
+                name,
+                command,
+                "[tool timing: duration=3ms] Error: permission denied"
+            )
+            .as_deref(),
+            Some("permission denied")
+        );
+    }
+    assert!(failure_reason_for_call("bash", Some("cargo test"), log).is_some());
+    assert_eq!(
+        failure_reason_for_call("Bash", Some("rg sample"), "Exit code: 1").as_deref(),
+        Some("no matches · exit 1")
+    );
+    assert_eq!(
+        failure_reason_for_call(
+            "bash",
+            Some("cat file"),
+            "cat: file: Permission denied\nExit code: 1"
+        )
+        .as_deref(),
+        Some("cat: file: Permission denied")
+    );
+    assert_eq!(
+        failure_reason_for_call("bash", Some("false && rg foo"), "Exit code: 1").as_deref(),
+        Some("exit 1")
+    );
+}
+
+#[test]
 fn printed_source_and_nested_receipts_do_not_fail_the_tool() {
     for content in [
         "struct Reply {\n    error: Option<String>,\n    failed: bool,\n}",

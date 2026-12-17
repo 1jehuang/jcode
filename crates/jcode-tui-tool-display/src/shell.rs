@@ -1,11 +1,12 @@
-/// Some commands use a nonzero exit to communicate a normal negative result
-/// and emit no diagnostic. Only explain it when the final command is clear.
-/// Never echo arguments (which may contain private data) into the compact row.
-pub fn shell_exit_hint(command: &str, code: i32) -> Option<&'static str> {
-    if !matches!(code, 1 | 124) {
+use jcode_command_risk::Token;
+
+/// The risk tokenizer understands quoted separators, but isn't a shell. Don't
+/// infer which command ran through control flow, comments or redirections.
+fn final_command(command: &str) -> Option<Vec<Token>> {
+    if command.contains(['#', '`', '<', '>']) {
         return None;
     }
-    let tokens =
+    let mut tokens =
         jcode_command_risk::tokenize(command.trim_end_matches([';', ' ', '\t', '\n', '\r']));
     let mut last = 0;
     for (index, token) in tokens.iter().enumerate() {
@@ -15,13 +16,51 @@ pub fn shell_exit_hint(command: &str, code: i32) -> Option<&'static str> {
                 // The final command may never have run, or may be a subshell.
                 _ => return None,
             }
-        } else if matches!(token.text.as_str(), "set" | "!" | "exit" | "return") && index == last {
+        } else if matches!(
+            token.text.as_str(),
+            "set" | "!" | "exit" | "return" | "exec"
+        ) && index == last
+        {
             return None;
         }
     }
-    let (program, args) = tokens.get(last..)?.split_first()?;
+    tokens.drain(..last);
+    Some(tokens)
+}
+
+/// A successful inspection can print a whole failing run. Bash appends a
+/// nonzero footer on failure but often prints no success footer at all.
+pub(super) fn prints_data(command: &str) -> bool {
+    let Some(tokens) = final_command(command) else {
+        return false;
+    };
+    let Some((program, args)) = tokens.split_first() else {
+        return false;
+    };
+    match program.basename().as_str() {
+        "cat" | "head" | "tail" | "sed" | "rg" | "grep" | "egrep" | "fgrep" | "echo" | "printf"
+        | "cut" | "sort" | "less" | "bat" => true,
+        "git" => args.first().is_some_and(|arg| {
+            matches!(
+                arg.text.as_str(),
+                "log" | "show" | "diff" | "grep" | "blame"
+            )
+        }),
+        _ => false,
+    }
+}
+
+/// Only explain a nonzero status when the command is unambiguous. Never echo
+/// its arguments (which may contain private data) into the compact row.
+pub(super) fn shell_exit_hint(command: &str, code: i32) -> Option<&'static str> {
+    if !matches!(code, 1 | 124) {
+        return None;
+    }
+    let tokens = final_command(command)?;
+    let (program, args) = tokens.split_first()?;
     let name = program.text.rsplit('/').next()?;
     match (name, code) {
+        ("rg", 1) if args.iter().any(|t| t.text == "--files") => Some("no matching files"),
         ("rg" | "grep" | "egrep" | "fgrep" | "git-grep", 1) => Some("no matches"),
         ("git", 1) if args.first()?.text == "grep" => Some("no matches"),
         ("pgrep", 1) => Some("no matching process"),
@@ -56,6 +95,9 @@ fn quiet_exit_hints_require_unambiguous_command_and_status() {
         "grep x | other",
         "false && rg foo",
         "! grep foo",
+        "false # ; rg foo",
+        "exec another; rg foo",
+        "rg foo > output",
         "set -e; false; rg foo",
         "printf 'a; rg foo'",
         "cat <<'EOF'\nrg foo\nEOF",

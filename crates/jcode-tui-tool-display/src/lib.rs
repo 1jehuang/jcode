@@ -5,7 +5,6 @@ pub use jcode_tool_types::failure::{
     ToolFailureSummary, parse_known_tool_failure, parse_tool_failure,
 };
 mod shell;
-pub use shell::shell_exit_hint;
 
 #[cfg(test)]
 mod diagnostic_tests;
@@ -123,6 +122,49 @@ pub fn truncate_middle_display(s: &str, max_width: usize) -> String {
 
 pub fn concise_tool_error_summary(content: &str) -> Option<String> {
     parse_tool_failure(content).map(|failure| failure.reason)
+}
+
+/// The runner reports tool errors explicitly and appends a nonzero exit to
+/// failed commands. Without either, inspection tools can quote diagnostics
+/// verbatim without failing themselves. Keep the input out of the reason.
+pub fn failure_reason_for_call(name: &str, command: Option<&str>, content: &str) -> Option<String> {
+    let failure = parse_tool_failure(content)?;
+    let name = jcode_tool_types::resolve_tool_name(name);
+    if name == "bash"
+        && let Some(code) = failure.exit_code
+        && failure.is_exit_only()
+        && let Some(hint) = command.and_then(|cmd| shell::shell_exit_hint(cmd, code))
+    {
+        return Some(format!("{hint} · exit {code}"));
+    }
+    if failure.exit_code.is_none() {
+        let text = content.trim_start();
+        let text = text
+            .strip_prefix("[tool timing:")
+            .and_then(|s| s.split_once(']'))
+            .map_or(text, |(_, rest)| rest.trim_start());
+        let explicit = [
+            "Error:",
+            "[Error]",
+            "Failed:",
+            "[Skipped",
+            "[Tool '",
+            "Tool output missing",
+            "[stderr]",
+            "✗",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix));
+        if !explicit
+            && (matches!(
+                name,
+                "read" | "agentgrep" | "session_search" | "conversation_search"
+            ) || name == "bash" && command.is_some_and(shell::prints_data))
+        {
+            return None;
+        }
+    }
+    Some(failure.reason)
 }
 
 pub fn tool_output_looks_failed(content: &str) -> bool {
