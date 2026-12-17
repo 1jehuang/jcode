@@ -65,17 +65,18 @@ pub(super) fn detail(err: &anyhow::Error) -> String {
         RETIRED
     } else if lower.contains("oauth authentication is currently not allowed") {
         ORG
-    } else if [
-        "401",
-        "unauthorized",
-        "invalid authentication",
-        "invalid api key",
-        "invalid_api_key",
-        "invalid x-api-key",
-        "api key not valid",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
+    } else if crate::auth::refresh_state::error_is_permanent_rejection(&lower)
+        || [
+            "401",
+            "unauthorized",
+            "invalid authentication",
+            "invalid api key",
+            "invalid_api_key",
+            "invalid x-api-key",
+            "api key not valid",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
     {
         "login expired or invalid"
     } else if lower.contains("timed out") || lower.contains("timeout") {
@@ -148,6 +149,15 @@ mod tests {
             detail(&anyhow::anyhow!("HTTP 401: invalid_api_key")),
             "login expired or invalid"
         );
+        for message in [
+            "refresh_token_reused",
+            "openai refresh token was previously rejected",
+        ] {
+            assert_eq!(
+                detail(&anyhow::anyhow!("{message} private")),
+                "login expired or invalid"
+            );
+        }
         assert!(!detail(&anyhow::anyhow!("unrecognized sk-private")).contains("sk-private"));
     }
 }
