@@ -186,9 +186,8 @@ fn probe_or_log<T>(what: &str, result: Result<Option<T>>) -> Option<T> {
 /// entirely, so without this every model would inherit a generic large default
 /// while the server silently truncates prompts to a far smaller window.
 ///
-/// The native probes each count as a request for random header rotation:
-/// reusing the catalog GET's frozen pick would send the same rotated headers
-/// to `/api/ps` and every `/api/show` instead of advancing the window.
+/// Native metadata probes are separate requests, so each draws from shared rotation.
+/// Reusing the catalog GET's pick would pin one header choice across all probes.
 pub(crate) async fn maybe_enrich(
     client: &Client,
     api_base: &str,
@@ -221,7 +220,7 @@ pub(crate) async fn maybe_enrich(
 /// model reports a much larger trained window, a one-line hint is logged so the
 /// user knows to raise `OLLAMA_CONTEXT_LENGTH` instead of assuming jcode lost
 /// the conversation.
-/// Draw the effective header set for one probe, advancing the rotation.
+/// Pick one effective header set and advance the shared rotation.
 fn probe_headers(
     http_header_overrides: &HeaderMap,
     random_header_candidates: &std::collections::BTreeMap<String, Vec<String>>,
