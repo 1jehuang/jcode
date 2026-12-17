@@ -1,5 +1,41 @@
 use super::*;
 
+// The requested alias can differ from the backend named in metadata.raw.
+// Match only explicit upstream throttling; an ordinary 429 may be account-wide.
+pub fn is_openrouter_upstream_limit(error: &str) -> bool {
+    error.contains("temporarily rate-limited upstream")
+        && error.lines().any(|line| {
+            line.trim()
+                .strip_prefix("status:")
+                .and_then(|s| s.split_whitespace().next())
+                == Some("429")
+        })
+}
+
+fn openrouter_model_key(model: &str) -> String {
+    format!("openrouter::model::{}", model.trim())
+}
+
+const ROUTER_COOLDOWN: &str = "OpenRouter model cooldown:";
+
+pub fn is_openrouter_model_cooldown(error: &str) -> bool {
+    error.contains(ROUTER_COOLDOWN)
+}
+
+pub fn record_openrouter_upstream_limit(model: &str) {
+    record_provider_unavailable_for_key(
+        openrouter_model_key(model),
+        &format!(
+            "{ROUTER_COOLDOWN} {model} was rate-limited upstream (HTTP 429). Other models can still be used."
+        ),
+    );
+}
+
+pub fn openrouter_model_cooldown(model: &str) -> Option<String> {
+    runtime_provider_unavailability_for_key(&openrouter_model_key(model))
+        .map(format_provider_unavailability_detail)
+}
+
 pub(super) fn runtime_provider_unavailability(
     provider: &str,
 ) -> Option<RuntimeProviderUnavailability> {
