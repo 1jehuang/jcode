@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn terminal_cyber_policy_error_never_starts_a_client_retry_or_route_switch() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for (auto_poke, auto_retry, retry_after_secs) in [
+        (true, true, Some(1)),
+        (true, true, None),
+        (false, false, None),
+    ] {
+        let mut app = create_test_app();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.is_remote = true;
+        app.is_processing = true;
+        app.current_message_id = Some(22);
+        app.auto_poke_incomplete_todos = auto_poke;
+        app.remote_provider_name = Some("OpenAI".into());
+        app.remote_provider_model = Some("gpt-5.5".into());
+        app.remote_model_options = vec![
+            openai_oauth_route("gpt-5.5"),
+            claude_oauth_route("claude-sonnet-4"),
+        ];
+        app.rate_limit_pending_message = Some(test_pending_remote_message(
+            "finish the tests",
+            false,
+            auto_retry,
+            0,
+        ));
+        app.queued_messages = vec![
+            crate::todo::build_auto_poke_message(1),
+            "user follow-up".into(),
+        ];
+
+        let message = "invalid_request (cyber_policy): rejected";
+        app.handle_server_event(
+            crate::protocol::ServerEvent::Error {
+                id: 22,
+                message: message.into(),
+                retry_after_secs,
+            },
+            &mut remote,
+        );
+
+        assert!(!app.is_processing);
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert!(app.pending_fallback_resend.is_none());
+        assert_eq!(app.queued_messages(), &["user follow-up"]);
+        assert_eq!(app.input, "finish the tests");
+        assert_eq!(app.auto_poke_incomplete_todos, auto_poke);
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|row| row.role == "error" && row.content == message)
+        );
+    }
+}
+
+#[test]
 fn test_provider_guardrail_event_offers_opus_reroute_with_resend_payload() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();

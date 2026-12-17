@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Presence, catalog and telemetry traffic must not defeat idle hibernation.
+/// Other events may mutate the transcript or start active work.
+pub(super) fn wake_reason(event: &ServerEvent) -> Option<&'static str> {
+    match event {
+        ServerEvent::Pong { .. }
+        | ServerEvent::Ack { .. }
+        | ServerEvent::SwarmStatus { .. }
+        | ServerEvent::SidePanelState { .. }
+        | ServerEvent::Todos { .. }
+        | ServerEvent::AccountUsage { .. }
+        | ServerEvent::ModelUsageUpdated { .. }
+        | ServerEvent::AvailableModelsUpdated { .. }
+        | ServerEvent::MemoryActivity { .. }
+        | ServerEvent::McpReady { .. }
+        | ServerEvent::McpStatus { .. } => None,
+        ServerEvent::History { .. } => Some("server_history"),
+        ServerEvent::SidePaneImages { .. } => Some("server_images"),
+        ServerEvent::SwarmPlan { .. } => Some("server_swarm_plan"),
+        ServerEvent::Notification { .. } => Some("server_notification"),
+        ServerEvent::ModelChanged { .. } => Some("server_model_changed"),
+        ServerEvent::AgentModelsChanged { .. } => Some("server_agent_models_changed"),
+        _ => Some("server_event"),
+    }
+}
+
 pub(in crate::tui::app) fn handle_server_event(
     app: &mut App,
     event: ServerEvent,
