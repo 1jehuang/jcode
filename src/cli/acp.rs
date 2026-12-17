@@ -2032,9 +2032,8 @@ struct EventMapper {
 }
 
 mod event_mapper;
-mod poke;
-use poke::*;
 mod idle_drain;
+mod poke;
 use idle_drain::*;
 mod notices;
 mod subagents;
