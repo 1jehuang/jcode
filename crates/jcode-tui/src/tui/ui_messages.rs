@@ -2906,7 +2906,7 @@ pub(crate) fn render_background_task_message(
                 })
             })
             .unwrap_or_else(|| format!("took {}", parsed.duration));
-        let preview = parsed.preview.as_deref().unwrap_or_default();
+        let preview = parsed.preview.as_deref().unwrap_or("");
         // Keep unprefixed explicit failures, but let a stronger preview diagnostic win.
         let output = match parsed.failure_summary.as_deref() {
             Some(summary) => Cow::Owned(format!("Error: {summary}\n{preview}")),
