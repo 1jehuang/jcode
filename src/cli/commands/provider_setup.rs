@@ -248,11 +248,7 @@ pub(crate) fn configure_provider_profile(
             shell_quote(&name),
             shell_quote(&model)
         ),
-        auth_test_command: format!(
-            "jcode --provider-profile {} auth-test --prompt {}",
-            shell_quote(&name),
-            shell_quote("Reply exactly JCODE_PROVIDER_SETUP_OK")
-        ),
+        auth_test_command: format!("jcode --provider-profile {} auth-test", shell_quote(&name)),
     })
 }
 
