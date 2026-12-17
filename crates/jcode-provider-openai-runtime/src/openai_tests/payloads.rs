@@ -834,6 +834,9 @@ fn persistent_client_budget_keeps_the_wire_prefix_across_notifications() {
             assistant_tool_use("shot", "read", serde_json::json!({})),
             result,
             ChatMessage::user("DM from maple: ready"),
+            ChatMessage::user("Cross-swarm DM from maple (swarm 'test'): ready"),
+            ChatMessage::user("broadcast from maple: ready"),
+            ChatMessage::user("#builds from maple: ready"),
             ChatMessage::user("<system-reminder>check progress</system-reminder>"),
             ChatMessage::user("[System reminder: your previous response ended before completion]"),
         ]);
@@ -841,7 +844,7 @@ fn persistent_client_budget_keeps_the_wire_prefix_across_notifications() {
         assert!(next.starts_with(&first));
         assert_eq!(
             next.len(),
-            first.len() + 6,
+            first.len() + 9,
             "tool media and context must not renew a deadline"
         );
         history.push(user_text("legacy prompt with no timestamp"));
@@ -850,6 +853,32 @@ fn persistent_client_budget_keeps_the_wire_prefix_across_notifications() {
         assert_eq!(legacy.len(), next.len() + 2);
         assert_eq!(legacy, input(&history));
     }
+}
+
+#[test]
+fn persistent_client_budget_does_not_shift_onto_discarded_compaction() {
+    use jcode_base::provider::openai_request::OPENAI_ENCRYPTED_CONTENT_SAFE_MAX_CHARS;
+
+    let mut discarded = user_text("summary");
+    discarded.content.push(ContentBlock::OpenAICompaction {
+        encrypted_content: "x".repeat(OPENAI_ENCRYPTED_CONTENT_SAFE_MAX_CHARS + 1),
+    });
+    let mut prompt = ChatMessage::user("# Notes from today: review the diff");
+    prompt.timestamp = Some("2026-12-15T03:00:00Z".parse().unwrap());
+    let messages = [discarded, prompt];
+    let prefix = build_responses_input(&messages[..1]);
+    assert_eq!(prefix.len(), 2);
+    let mut input = build_responses_input(&messages);
+    persistent_reasoning::insert_client_budgets(&mut input, &messages);
+    assert!(input.starts_with(&prefix));
+    assert_eq!(input.len(), 4);
+    assert!(
+        input[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("2026-12-16T03:00:00")
+    );
+    assert_eq!(input[3]["role"], "user");
 }
 
 #[test]

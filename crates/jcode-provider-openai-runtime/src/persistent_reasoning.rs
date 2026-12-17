@@ -27,12 +27,26 @@ fn is_context(text: &str) -> bool {
         || text.starts_with("[System reminder:")
         || jcode_base::todo::is_auto_poke_message(text)
         || jcode_base::message::is_background_task_notification_content(text)
-        || ((text.starts_with("DM from ") || text.starts_with("Cross-swarm DM from "))
-            && text.contains(": "))
+        || is_swarm_delivery(text)
         || (text.starts_with("Agent ")
             && text.split_once("\n\n").is_some_and(|(_, body)| {
                 body.starts_with("Lane plan:\n") || body.starts_with("Final response:\n")
             }))
+}
+
+// Matches `scope from sender: body` emitted by client_comm_message. A
+// Markdown heading such as "# Notes from today: ..." isn't a channel.
+fn is_swarm_delivery(text: &str) -> bool {
+    let Some((scope, sender)) = text
+        .split_once(": ")
+        .and_then(|(header, _)| header.split_once(" from "))
+    else {
+        return false;
+    };
+    !sender.is_empty()
+        && !sender.contains('\n')
+        && (matches!(scope, "DM" | "Cross-swarm DM" | "broadcast")
+            || (scope.starts_with('#') && scope.len() > 1 && !scope.contains(char::is_whitespace)))
 }
 
 fn starts_task(message: &ChatMessage) -> bool {
@@ -53,34 +67,38 @@ fn starts_task(message: &ChatMessage) -> bool {
     })
 }
 
+// Match build_responses_input_with_media: each text/media run emits one
+// user item. A rejected compaction emits its own user placeholder, which
+// must not consume the next real prompt's timestamp.
+fn user_item_sources(message: &ChatMessage) -> impl Iterator<Item = &ChatMessage> {
+    let mut in_content = false;
+    message.content.iter().filter_map(move |block| match block {
+        ContentBlock::Text { .. } | ContentBlock::Image { .. } | ContentBlock::Video { .. }
+            if !in_content =>
+        {
+            in_content = true;
+            Some(message)
+        }
+        ContentBlock::ToolResult { .. } => {
+            in_content = false;
+            None
+        }
+        ContentBlock::OpenAICompaction { encrypted_content } => {
+            in_content = false;
+            (!jcode_provider_openai::openai_encrypted_content_is_sendable(encrypted_content))
+                .then_some(message)
+        }
+        _ => None,
+    })
+}
+
 /// Never move an already-sent developer message to the newest user-role
 /// item. That invalidates the WebSocket cursor even on an append-only turn.
 pub(super) fn insert_client_budgets(input: &mut Vec<Value>, messages: &[ChatMessage]) {
-    // User text and media form one wire item per run between outputs and
-    // compactions. Tool images consume a slot but don't start a new task.
     let mut sources = messages
         .iter()
         .filter(|m| m.role == Role::User)
-        .flat_map(|m| {
-            m.content
-                .split(|b| {
-                    matches!(
-                        b,
-                        ContentBlock::ToolResult { .. } | ContentBlock::OpenAICompaction { .. }
-                    )
-                })
-                .filter(|part| {
-                    part.iter().any(|b| {
-                        matches!(
-                            b,
-                            ContentBlock::Text { .. }
-                                | ContentBlock::Image { .. }
-                                | ContentBlock::Video { .. }
-                        )
-                    })
-                })
-                .map(move |_| m)
-        });
+        .flat_map(user_item_sources);
     let mut out = Vec::with_capacity(input.len() + 1);
     let mut needs_budget = true;
     for item in input.drain(..) {
