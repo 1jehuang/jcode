@@ -12,6 +12,34 @@ use super::SessionAgents;
 
 const RELOAD_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
+pub(super) fn hosted_daemon() -> bool {
+    jcode_env::var(crate::serverless_client::SERVERLESS_RUNTIME_ENV)
+        .is_ok_and(|value| !value.trim().is_empty())
+}
+
+/// A hint for History and Reload replies only. Admission below is authoritative:
+/// a peer can start work after this check, including before its first stream.
+pub(super) fn hosted_turn_running() -> bool {
+    hosted_daemon() && !crate::turn_cancel_registry::active_session_ids().is_empty()
+}
+
+/// A hosted stream is a relay, not the owner of the turn. Interrupting it
+/// drops the worker while the old gateway can still hold the session lease.
+/// Don't queue a writer behind an active turn: nested tool calls and Stop
+/// must still be admitted. Hold the idle reservation all the way to exec.
+async fn wait_for_hosted_idle(
+    gate: &crate::runtime_activity::ActivityGate,
+) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+    loop {
+        if let Some(idle) = gate.try_idle() {
+            return idle;
+        }
+        // A release can race the notification subscription, and the last
+        // reader can still hold its runtime lock when it notifies waiters.
+        let _ = tokio::time::timeout(Duration::from_secs(1), gate.changed()).await;
+    }
+}
+
 fn prepare_server_exec(cmd: &mut std::process::Command, socket_path: &std::path::Path) {
     // The replacement daemon must own the published socket paths. Unlink them
     // before exec so we never inherit a stale on-disk endpoint through reload.
@@ -149,6 +177,11 @@ pub(super) async fn await_reload_signal(
                 "prefer_selfdev_binary": signal.prefer_selfdev_binary,
             }),
         );
+        let hosted_idle = if hosted_daemon() {
+            Some(wait_for_hosted_idle(crate::runtime_activity::global()).await)
+        } else {
+            None
+        };
         let reload_started = std::time::Instant::now();
         crate::server::write_reload_state(
             &signal.request_id,
@@ -157,6 +190,9 @@ pub(super) async fn await_reload_signal(
             signal.triggering_session.clone(),
         );
         super::acknowledge_reload_signal(&signal);
+        if hosted_idle.is_some() {
+            super::client_session::notify_reloading(&swarm_members).await;
+        }
 
         if jcode_env::var("JCODE_TEST_SESSION")
             .map(|value| {
@@ -175,6 +211,7 @@ pub(super) async fn await_reload_signal(
             &signal.request_id,
             &swarm_members,
             signal.triggering_session.as_deref(),
+            hosted_idle.is_none(),
         )
         .await;
         super::reload_trace::record_value(
@@ -183,15 +220,17 @@ pub(super) async fn await_reload_signal(
             serde_json::json!({}),
         );
 
-        graceful_shutdown_sessions(
-            &signal.request_id,
-            &sessions,
-            &swarm_members,
-            &shutdown_signals,
-            &swarm_event_tx,
-            signal.triggering_session.as_deref(),
-        )
-        .await;
+        if hosted_idle.is_none() {
+            graceful_shutdown_sessions(
+                &signal.request_id,
+                &sessions,
+                &swarm_members,
+                &shutdown_signals,
+                &swarm_event_tx,
+                signal.triggering_session.as_deref(),
+            )
+            .await;
+        }
         persist_unpersisted_live_sessions(&signal.request_id, &sessions).await;
         crate::logging::info(&format!(
             "Server: graceful shutdown completed for reload request={} after {}ms state={}",
@@ -384,6 +423,7 @@ async fn persist_reload_recovery_intents(
     reload_id: &str,
     swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
     triggering_session: Option<&str>,
+    interrupting: bool,
 ) {
     let candidates = {
         let members = swarm_members.read().await;
@@ -424,7 +464,10 @@ async fn persist_reload_recovery_intents(
         let Some(directive) = ReloadContext::recovery_directive_for_session(
             &session_id,
             reload_ctx.as_ref(),
-            is_headless || !is_triggering,
+            // A hosted turn drained before exec. Swarm status can still say
+            // running until its client handles Done. Preserve explicit reload
+            // context, never manufacture a continuation from that stale row.
+            interrupting && (is_headless || !is_triggering),
             None,
         ) else {
             super::reload_trace::record_value(

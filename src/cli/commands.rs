@@ -1958,7 +1958,9 @@ fn validate_server_reload_report(report: &ServerReloadReport) -> Result<()> {
     // running (`had_listener == false`), or the binary was already current
     // (`already_current`). Only the not-ready handoff, where the daemon is
     // genuinely not serving yet, reports failure.
-    if report.had_listener && !report.already_current && !report.handoff_ready {
+    // A queued hosted reload has not begun handoff. Its old daemon remains
+    // usable and the report must not claim a new binary is already serving.
+    if report.reloaded && !report.handoff_ready {
         anyhow::bail!(
             "jcode server reload was requested but the new server never became ready: {}",
             report.detail
@@ -1979,7 +1981,8 @@ fn validate_server_reload_report(report: &ServerReloadReport) -> Result<()> {
 ///   already on the newest binary reports "already up to date" and does
 ///   nothing, which keeps an installer from downgrading a newer/dev daemon or
 ///   re-entering the reload-loop family (#277).
-/// - With `force == true`, the server reloads unconditionally.
+/// - `force` bypasses the version check. A serverless daemon still waits
+///   for active work to finish before dropping its gateway connections.
 /// - If no server is running, this is a successful no-op so installers can call
 ///   it unconditionally.
 pub async fn run_server_reload_command(force: bool, emit_json: bool) -> Result<()> {
@@ -2083,6 +2086,17 @@ async fn run_server_reload_command_to(
             }
             Ok(ServerEvent::ReloadProgress { step, .. }) if step == "skip" => {
                 skipped = true;
+            }
+            Ok(ServerEvent::ReloadProgress { step, message, .. }) if step == "deferred" => {
+                return emit(ServerReloadReport {
+                    socket: socket.display().to_string(),
+                    had_listener: true,
+                    forced: force,
+                    reloaded: false,
+                    already_current: false,
+                    handoff_ready: false,
+                    detail: message,
+                });
             }
             Ok(ServerEvent::ReloadProgress { .. }) => {}
             Ok(ServerEvent::Done { id }) if id == request_id => break,

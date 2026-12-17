@@ -23,6 +23,12 @@ use tokio::sync::{Mutex, RwLock};
 const ATTACH_MODEL_PREFETCH_DEBOUNCE_SECS: u64 = 15;
 const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 
+// An update hint makes the TUI defer applying History and request a forced
+// reload before attach. A new window must be able to join a busy daemon.
+fn advertise_reload() -> bool {
+    !super::reload::hosted_turn_running() && server_has_newer_binary()
+}
+
 #[path = "history_timing.rs"]
 mod history_timing;
 use history_timing::Timing;
@@ -851,7 +857,7 @@ async fn send_history_from_persisted_session(
         server_version: Some(jcode_build_meta::version().to_string()),
         server_name: Some(server_name.to_string()),
         server_icon: Some(server_icon.to_string()),
-        server_has_update: Some(server_has_newer_binary()),
+        server_has_update: Some(advertise_reload()),
         was_interrupted,
         reload_recovery: history_reload_recovery_snapshot_with(session_id, was_interrupted, || {
             inferred_interrupted.unwrap_or(false)
@@ -1120,7 +1126,7 @@ async fn send_history_with_guard(
             let overrides = crate::session::Session::read_agent_model_overrides(session_id);
             let overrides_ms = t.elapsed().as_millis();
             let t = Instant::now();
-            let has_update = server_has_newer_binary();
+            let has_update = advertise_reload();
             let update_ms = t.elapsed().as_millis();
             let t = Instant::now();
             let recovery =

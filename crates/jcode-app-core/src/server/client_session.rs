@@ -1074,7 +1074,13 @@ pub(super) async fn handle_reload(
     }
 
     let request_id = crate::id::new_id("reload");
-    mark_remote_reload_started(&request_id);
+    // Even automatic TUI updates use force=true. Force bypasses the version
+    // check, not the requirement to keep a hosted turn's relay alive.
+    let hosted = super::reload::hosted_daemon();
+    let deferred = super::reload::hosted_turn_running();
+    if !deferred {
+        mark_remote_reload_started(&request_id);
+    }
 
     let (triggering_session, prefer_selfdev_binary) = match agent.try_lock() {
         Ok(agent_guard) => (
@@ -1090,6 +1096,30 @@ pub(super) async fn handle_reload(
         }
     };
 
+    if deferred {
+        let _ = client_event_tx.send(ServerEvent::ReloadProgress {
+            step: "deferred".into(),
+            message: "A hosted turn is running. The server will reload when idle.".into(),
+            success: None,
+            output: None,
+        });
+    } else if !hosted && notify_reloading(swarm_members).await == 0 {
+        let _ = client_event_tx.send(ServerEvent::Reloading { new_socket: None });
+    }
+
+    let hash = jcode_build_meta::git_hash().to_string();
+    let signal_request_id =
+        crate::server::send_reload_signal(hash, triggering_session.clone(), prefer_selfdev_binary);
+
+    crate::logging::info(&format!(
+        "handle_reload: queued reload signal {signal_request_id} from remote client request {request_id} (triggering_session={triggering_session:?}, prefer_selfdev_binary={prefer_selfdev_binary}, hosted={hosted}, deferred={deferred})"
+    ));
+    let _ = client_event_tx.send(ServerEvent::Done { id });
+}
+
+pub(super) async fn notify_reloading(
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> usize {
     let live_sessions = {
         let members = swarm_members.read().await;
         members
@@ -1113,25 +1143,11 @@ pub(super) async fn handle_reload(
         )
         .await;
     }
-    if delivered == 0 {
-        let _ = client_event_tx.send(ServerEvent::Reloading { new_socket: None });
-    }
-
-    let hash = jcode_build_meta::git_hash().to_string();
-    let signal_request_id =
-        crate::server::send_reload_signal(hash, triggering_session.clone(), prefer_selfdev_binary);
-
     crate::logging::info(&format!(
-        "handle_reload: queued reload signal {} from remote client request {} (triggering_session={:?}, prefer_selfdev_binary={}, reload_notified_sessions={}, reload_notified_clients={})",
-        signal_request_id,
-        request_id,
-        triggering_session,
-        prefer_selfdev_binary,
-        live_sessions.len(),
-        delivered
+        "Server reload: notified {delivered} clients across {} sessions",
+        live_sessions.len()
     ));
-
-    let _ = client_event_tx.send(ServerEvent::Done { id });
+    delivered
 }
 
 #[allow(clippy::too_many_arguments)]
