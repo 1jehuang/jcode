@@ -59,6 +59,7 @@ async fn sdk_dispatch_cannot_be_backgrounded_before_its_receipt() {
         working_dir: None,
         stdin_request_tx: None,
         graceful_shutdown_signal: None,
+        decision_request_tx: None,
         execution_mode: ToolExecutionMode::AgentTurn,
     };
     for action in ["status", "wait"] {
