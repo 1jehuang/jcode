@@ -84,14 +84,15 @@ const MAX_DIRTY_SESSIONS: usize = 1024;
 static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-static FAILURE_BACKOFF: Mutex<Option<FailureBackoff>> = Mutex::new(None);
+static SYNC_MEMORY: Mutex<Option<SyncMemory>> = Mutex::new(None);
 
 // Process-local only: restarting, changing account/endpoint/home, or toggling
 // sync starts fresh. Failed uploads never advance durable successful progress.
 #[derive(Default)]
-struct FailureBackoff {
+struct SyncMemory {
     scope: (PathBuf, u64, String, u64),
-    sessions: BTreeMap<String, FailedSession>,
+    failures: BTreeMap<String, FailedSession>,
+    journals: journal::Cache,
 }
 
 struct FailedSession {
@@ -100,33 +101,33 @@ struct FailedSession {
     retry_at: Instant,
 }
 
-impl FailureBackoff {
+impl SyncMemory {
     fn deferred(&mut self, id: &str, revision: [u64; 4], fresh: bool, now: Instant) -> bool {
         if fresh
             || self
-                .sessions
+                .failures
                 .get(id)
                 .is_some_and(|failure| failure.revision != revision)
         {
-            self.sessions.remove(id);
+            self.failures.remove(id);
         }
-        self.sessions
+        self.failures
             .get(id)
             .is_some_and(|failure| now < failure.retry_at)
     }
 
     fn failed(&mut self, id: &str, revision: [u64; 4], now: Instant) {
         let attempts = self
-            .sessions
+            .failures
             .get(id)
             .map_or(1, |f| f.attempts.saturating_add(1));
-        if self.sessions.len() >= MAX_DIRTY_SESSIONS && !self.sessions.contains_key(id) {
-            self.sessions.pop_first();
+        if self.failures.len() >= MAX_DIRTY_SESSIONS && !self.failures.contains_key(id) {
+            self.failures.pop_first();
         }
         let seconds = 20u64
             .saturating_mul(1u64 << attempts.saturating_sub(1).min(4))
             .min(300);
-        self.sessions.insert(
+        self.failures.insert(
             id.to_owned(),
             FailedSession {
                 revision,
@@ -716,6 +717,7 @@ pub use wire_payload::wire_messages;
 #[cfg(test)]
 use wire_payload::{attached_images, generated_images};
 use wire_payload::{image_thumbnail, message_chunks};
+#[cfg(test)]
 fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for message in messages.iter().take_while(|message| message.seq < end) {
@@ -726,9 +728,12 @@ fn wire_fingerprint(messages: &[WireMessage], end: usize) -> u64 {
 
 #[path = "mobile_sync_incremental_cache.rs"]
 mod incremental_cache;
+mod journal;
 
+#[cfg(test)]
 fn incremental_messages(session: &Session, progress: &SessionProgress) -> (Vec<WireMessage>, u64) {
-    incremental_cache::messages(session, progress)
+    let rendered = incremental_cache::render(session, progress);
+    (rendered.messages, rendered.wire.finish())
 }
 
 fn mtime_ms(path: &Path) -> u64 {
@@ -959,12 +964,12 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         api_base.clone(),
         credential_hash.finish(),
     );
-    let mut failures = FAILURE_BACKOFF
+    let mut memory = SYNC_MEMORY
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .filter(|cache| cache.scope == scope)
-        .unwrap_or_else(|| FailureBackoff {
+        .unwrap_or_else(|| SyncMemory {
             scope,
             ..Default::default()
         });
@@ -984,7 +989,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     let dirty = std::mem::take(&mut *DIRTY_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()));
     let mut pending = dirty.clone();
     if reconcile {
-        pending.extend(failures.sessions.keys().cloned());
+        pending.extend(memory.failures.keys().cloned());
     }
     for id in &pending {
         if valid_session_id(id) && !candidates.iter().any(|(candidate, _, _)| candidate == id) {
@@ -1012,7 +1017,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                     progress.wire_version == WIRE_VERSION && progress.revision == Some(revision)
                 })
         };
-        if failures.deferred(&id, revision, fresh, Instant::now()) || unchanged(&state) {
+        if memory.deferred(&id, revision, fresh, Instant::now()) || unchanged(&state) {
             unchanged_count += 1;
             continue;
         }
@@ -1035,16 +1040,24 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             .get(&id)
             .cloned()
             .unwrap_or_else(SessionProgress::default);
-        let mut session = match Session::load_from_path(&path) {
-            Ok(s) => s,
+        let previous = memory.journals.take(&id).filter(|_| fresh);
+        let prepared = match journal::prepare(&path, &id, revision, &progress, previous) {
+            Ok(prepared) => prepared,
             Err(_) => {
                 upload_timing.outcome = "load_error";
-                failures.failed(&id, revision, Instant::now());
+                memory.failed(&id, revision, Instant::now());
                 continue;
             }
         };
-        if session.is_debug || session.messages.is_empty() {
-            failures.sessions.remove(&id);
+        let Some(journal::Prepared {
+            mut session,
+            messages,
+            uploaded,
+            fingerprint,
+            cursor,
+        }) = prepared
+        else {
+            memory.failures.remove(&id);
             upload_timing.outcome = "skipped_empty_or_debug";
             updates.insert(
                 id,
@@ -1057,10 +1070,8 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 },
             );
             continue;
-        }
-        let (messages, fingerprint) = incremental_messages(&session, &progress);
+        };
         // Retain only the wire payload, not the raw transcript, across HTTP waits.
-        let uploaded = session.messages.len();
         session.messages = Vec::new();
         let (todo_title, todos) = todo_payload::load(&session);
         let title = synced_session_title(&session, todo_title.as_deref());
@@ -1107,7 +1118,8 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
             report.messages_uploaded += chunk.len();
         }
         if ok {
-            failures.sessions.remove(&id);
+            memory.failures.remove(&id);
+            memory.journals.remember(&id, cursor);
             upload_timing.outcome = "success";
             report.sessions_uploaded += 1;
             updates.insert(
@@ -1121,7 +1133,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 },
             );
         } else if upload_timing.outcome == "error" {
-            failures.failed(&id, revision, Instant::now());
+            memory.failed(&id, revision, Instant::now());
         } else {
             // A generation fence is not an upload failure. Preserve fresh work.
             mark_dirty(&id);
@@ -1146,7 +1158,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     // Merge under a cross-process lock, never write a stale enabled flag or
     // overwrite another process's unrelated session progress.
     let mut commit = SyncTiming::new("progress_commit");
-    *FAILURE_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()) = Some(failures);
+    *SYNC_MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(memory);
     commit.outcome = "error";
     commit_progress(state.generation, &updates)?;
     commit.outcome = if updates.is_empty() {

@@ -1,0 +1,260 @@
+use super::*;
+use jcode_env::EnvVarGuard;
+
+fn text(value: &str) -> ContentBlock {
+    ContentBlock::Text {
+        text: value.to_owned(),
+        cache_control: None,
+    }
+}
+
+fn checkpoint(path: &Path, prepared: &Prepared) -> SessionProgress {
+    SessionProgress {
+        wire_version: WIRE_VERSION,
+        revision: Some(session_revision(path)),
+        uploaded: prepared.uploaded,
+        fingerprint: Some(prepared.fingerprint),
+        mtime_ms: session_mtime_ms(path),
+    }
+}
+
+fn seed(mebibytes: usize) -> (Session, PathBuf, SessionProgress, Cursor) {
+    let mut session = Session::create_with_id("append-sync".into(), None, Some("fixture".into()));
+    session.is_debug = false;
+    session.add_message(Role::User, vec![text("initial")]);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "fixture-call".into(),
+            content: "x".repeat(mebibytes * 1024 * 1024),
+            is_error: None,
+        }],
+    );
+    session.save().unwrap();
+    let path = crate::session::session_path(&session.id).unwrap();
+    let prepared = prepare(
+        &path,
+        &session.id,
+        session_revision(&path),
+        &SessionProgress::default(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(prepared.uploaded, 2);
+    let progress = checkpoint(&path, &prepared);
+    (session, path, progress, prepared.cursor.unwrap())
+}
+
+#[test]
+fn journal_append_tracks_metadata_hidden_offsets_and_visible_fingerprints() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, mut progress, mut cursor) = seed(1);
+    for pass in 0..3 {
+        session.custom_title = Some(format!("rename {pass}"));
+        session.working_dir = Some("/fake/repo".into());
+        session.model = Some("model".into());
+        session.saved = true;
+        session.save_label = Some("label".into());
+        session.save().unwrap();
+        if pass != 0 {
+            session.add_message(Role::User, vec![text("<system-reminder>hidden")]);
+            session.add_message(Role::Assistant, vec![text("visible tail")]);
+            session.save().unwrap();
+        }
+        let next = cursor
+            .advance(&path, &session.id, session_revision(&path), &progress)
+            .unwrap();
+        let canonical = Session::load_from_path(&path).unwrap();
+        assert_eq!(next.session.custom_title, canonical.custom_title);
+        assert_eq!(next.session.title, canonical.title);
+        assert_eq!(next.session.created_at, canonical.created_at);
+        assert_eq!(next.session.updated_at, canonical.updated_at);
+        assert_eq!(next.session.working_dir, canonical.working_dir);
+        assert_eq!(next.session.model, canonical.model);
+        assert_eq!(next.session.saved, canonical.saved);
+        assert_eq!(next.session.save_label, canonical.save_label);
+        assert_eq!(next.uploaded, canonical.messages.len());
+        assert_eq!(next.messages, wire_messages(&canonical, progress.uploaded));
+        assert_eq!(
+            next.fingerprint,
+            wire_fingerprint(&wire_messages(&canonical, 0), next.uploaded)
+        );
+        progress = checkpoint(&path, &next);
+        cursor = next.cursor.unwrap();
+    }
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
+fn journal_rejects_unconfirmed_progress_duplicate_ids_debug_and_mutable_images() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, cursor) = seed(1);
+    session.add_message(Role::Assistant, vec![text("tail")]);
+    session.save().unwrap();
+    let revision = session_revision(&path);
+    for invalid in [
+        SessionProgress {
+            fingerprint: None,
+            ..progress.clone()
+        },
+        SessionProgress {
+            uploaded: 0,
+            ..progress.clone()
+        },
+        SessionProgress {
+            revision: None,
+            ..progress.clone()
+        },
+        SessionProgress {
+            wire_version: WIRE_VERSION - 1,
+            ..progress.clone()
+        },
+    ] {
+        assert!(
+            cursor
+                .clone()
+                .advance(&path, &session.id, revision, &invalid)
+                .is_none()
+        );
+    }
+    session.append_stored_message(session.messages[0].clone());
+    session.save().unwrap();
+    assert!(
+        cursor
+            .clone()
+            .advance(&path, &session.id, session_revision(&path), &progress)
+            .is_none()
+    );
+    let prepared = prepare(
+        &path,
+        &session.id,
+        session_revision(&path),
+        &progress,
+        Some(cursor),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(prepared.uploaded, 3);
+    let progress = checkpoint(&path, &prepared);
+    session.add_message(Role::Assistant, vec![text("![mutable](missing.png)")]);
+    session.save().unwrap();
+    let prepared = prepare(
+        &path,
+        &session.id,
+        session_revision(&path),
+        &progress,
+        prepared.cursor,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(prepared.cursor.is_none());
+    session.is_debug = true;
+    session.save().unwrap();
+    assert!(
+        prepare(&path, &session.id, session_revision(&path), &progress, None)
+            .unwrap()
+            .is_none()
+    );
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
+fn journal_rejects_rewritten_prefix_and_same_size_same_mtime_snapshot() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, cursor) = seed(1);
+    session.add_message(Role::Assistant, vec![text("old tail")]);
+    session.save().unwrap();
+    let next = cursor
+        .advance(&path, &session.id, session_revision(&path), &progress)
+        .unwrap();
+    let progress = checkpoint(&path, &next);
+    let cursor = next.cursor.unwrap();
+    let journal = crate::session::session_journal_path_from_snapshot(&path);
+    let original = std::fs::read_to_string(&journal).unwrap();
+    session.add_message(Role::User, vec![text("new prompt")]);
+    session.save().unwrap();
+    let appended = std::fs::read_to_string(&journal).unwrap();
+    assert!(appended.starts_with(&original));
+    std::fs::write(&journal, appended.replace("old tail", "rewritten")).unwrap();
+    assert!(
+        cursor
+            .clone()
+            .advance(&path, &session.id, session_revision(&path), &progress)
+            .is_none()
+    );
+    std::fs::write(&journal, appended).unwrap();
+    let modified = path.metadata().unwrap().modified().unwrap();
+    let bytes = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("initial", "changed");
+    storage::write_bytes(&path, bytes.as_bytes()).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(session_revision(&path)[..2], cursor.revision[..2]);
+    let replay = prepare(
+        &path,
+        &session.id,
+        session_revision(&path),
+        &progress,
+        Some(cursor),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(replay.messages[0].seq, 0);
+    assert_eq!(replay.messages[0].text, "changed");
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
+#[ignore = "paired synthetic 84 MiB snapshot with a journal append"]
+fn benchmark_large_snapshot_append() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, cursor) = seed(84);
+    session.add_message(Role::Assistant, vec![text("newly persisted tail")]);
+    session.save().unwrap();
+    drop(session);
+    let revision = session_revision(&path);
+    let mut samples = [Vec::new(), Vec::new()];
+    for pair in 0..7 {
+        let mut output = Vec::new();
+        for mode in [pair % 2, (pair + 1) % 2] {
+            let previous = (mode == 1).then(|| cursor.clone());
+            let start = Instant::now();
+            let result = if mode == 0 {
+                let session = Session::load_from_path(&path).unwrap();
+                incremental_messages(&session, &progress)
+            } else {
+                let fast = prepare(&path, "append-sync", revision, &progress, previous)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(fast.session.messages.len(), 1, "must not fall back");
+                (fast.messages, fast.fingerprint)
+            };
+            samples[mode].push(start.elapsed().as_micros());
+            output.push(result);
+        }
+        assert_eq!(output[0], output[1]);
+    }
+    for times in &mut samples {
+        times.sort_unstable();
+    }
+    eprintln!(
+        "synthetic snapshot_bytes={} journal_bytes={} paired append median us: full={} journal={}",
+        path.metadata().unwrap().len(),
+        revision[3],
+        samples[0][3],
+        samples[1][3]
+    );
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
