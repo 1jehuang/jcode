@@ -1478,6 +1478,9 @@ fn message_fingerprint(message: &Message) -> Option<String> {
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::ToolReference { .. }
             | ContentBlock::ProviderNative { .. } => {}
+            // Cursor ACP never sends video blocks; only the discriminant
+            // participates in the fingerprint.
+            ContentBlock::Video { .. } => {}
         }
     }
     Some(format!("{hasher:x}", hasher = hasher.finish()))
@@ -1609,6 +1612,9 @@ fn build_prompt(system: &str, messages: &[Message]) -> Vec<Value> {
                 // only replayed by the provider that emitted them; Cursor ACP
                 // ignores them.
                 ContentBlock::ProviderNative { .. } => {}
+                // Cursor ACP has no video channel; the block contributes no
+                // prompt text.
+                ContentBlock::Video { .. } => {}
             }
         }
         text.push('\n');
