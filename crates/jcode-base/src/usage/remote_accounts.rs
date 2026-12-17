@@ -13,6 +13,29 @@ struct RemoteAccounts {
 
 static REMOTE: OnceLock<Mutex<RemoteAccounts>> = OnceLock::new();
 
+#[cfg(test)]
+thread_local! {
+    static LOCAL_USAGE_CACHE_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) struct LocalUsageCacheForTest {
+    previous: bool,
+}
+
+#[cfg(test)]
+pub(super) fn use_local_usage_cache_for_test() -> LocalUsageCacheForTest {
+    let previous = LOCAL_USAGE_CACHE_FOR_TEST.with(|enabled| enabled.replace(true));
+    LocalUsageCacheForTest { previous }
+}
+
+#[cfg(test)]
+impl Drop for LocalUsageCacheForTest {
+    fn drop(&mut self) {
+        LOCAL_USAGE_CACHE_FOR_TEST.with(|enabled| enabled.set(self.previous));
+    }
+}
+
 fn try_remote_lock(
     mutex: &Mutex<RemoteAccounts>,
 ) -> Option<std::sync::MutexGuard<'_, RemoteAccounts>> {
@@ -141,6 +164,11 @@ pub(super) fn cached(
     provider: MultiAccountProviderKind,
     label: &str,
 ) -> Option<Option<AccountUsageSnapshot>> {
+    #[cfg(test)]
+    if LOCAL_USAGE_CACHE_FOR_TEST.with(std::cell::Cell::get) {
+        return None;
+    }
+
     let remote = REMOTE.get()?;
     // Once enabled, contention or expired data must never fall back to local credentials.
     let Ok(state) = remote.try_lock() else {

@@ -368,6 +368,7 @@ mod account_snapshot_tests {
 
     #[test]
     fn cached_account_snapshot_is_scoped_fresh_and_nonblocking() {
+        let _local_cache = crate::usage::remote_accounts::use_local_usage_cache_for_test();
         let label = "router-cache-only-test";
         let key = format!("label:{label}");
         let provider = MultiAccountProviderKind::Anthropic;
@@ -423,6 +424,7 @@ mod account_snapshot_tests {
 
     #[test]
     fn pool_prefers_fresh_quota_within_priority_tier() {
+        let _local_cache = crate::usage::remote_accounts::use_local_usage_cache_for_test();
         use crate::auth::account_pool::AccountPool;
         let unknown = "claude:quota-order-unknown".to_string();
         let healthy = "claude:quota-order-healthy".to_string();

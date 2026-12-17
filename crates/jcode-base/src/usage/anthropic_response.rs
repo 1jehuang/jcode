@@ -94,6 +94,7 @@ mod tests {
             }
         }
         let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
+        let _local_cache = super::remote_accounts::use_local_usage_cache_for_test();
         crate::env::set_var("JCODE_HOME", dir.path());
         f(tokio::runtime::Builder::new_current_thread()
             .enable_all()
