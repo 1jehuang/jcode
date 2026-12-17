@@ -413,6 +413,44 @@ fn saved_toggle_survives_a_project_definition_without_flags() {
     result.expect("saved toggle survives the merge");
 }
 
+/// Only `~/.jcode/mcp.json` carries saved toggles. A disable written into a
+/// lower-precedence project file must not follow the definition when a
+/// higher-precedence project file replaces it without flags.
+#[test]
+fn project_disable_does_not_leak_into_a_higher_precedence_definition() {
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let project = tempfile::tempdir().expect("project tempdir");
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    std::fs::create_dir_all(project.path().join(".jcode")).unwrap();
+    std::fs::write(
+        project.path().join(".jcode/mcp.json"),
+        r#"{"mcpServers":{"replaced":{"command":"node","enabled":false,"disabled":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".mcp.json"),
+        r#"{"mcpServers":{"replaced":{"command":"node","args":["new.js"]}}}"#,
+    )
+    .unwrap();
+
+    let result = std::panic::catch_unwind(|| {
+        let config = McpConfig::load_for_dir(Some(project.path()));
+        let server = &config.servers["replaced"];
+        assert_eq!(server.args, ["new.js"]);
+        assert_eq!(server.enabled, None);
+        assert_eq!(server.disabled, None);
+    });
+
+    match previous_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    result.expect("higher-precedence definition replaces flags");
+}
+
 #[test]
 fn expanded_values_invalidate_schema_cache_fingerprint() {
     let raw = r#"{"mcpServers":{"srv":{"command":"node","args":["${SCRIPT}"],"env":{"TOKEN":"${TOKEN}"}}}}"#;

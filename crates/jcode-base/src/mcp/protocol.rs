@@ -778,10 +778,18 @@ impl McpConfig {
         let claude_mcp_enabled = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 
         // Load jcode's own global config (~/.jcode/mcp.json)
+        // Its entries are the only source that carries saved toggles, so keep
+        // them aside and reapply after every other source has merged.
+        let mut saved_toggles = std::collections::HashMap::new();
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_mcp = jcode_dir.join("mcp.json");
             if jcode_mcp.exists() {
                 if let Ok(config) = Self::load_from_file(&jcode_mcp) {
+                    for (name, server) in &config.servers {
+                        if server.enabled.is_some() || server.disabled.is_some() {
+                            saved_toggles.insert(name.clone(), (server.enabled, server.disabled));
+                        }
+                    }
                     merged.servers.extend(config.servers);
                 }
             }
@@ -832,6 +840,16 @@ impl McpConfig {
             );
         }
 
+        // A later source may define a server whose saved toggle lives only in
+        // the global file, and that definition carries no flags. Reapply the
+        // saved toggles so a disabled server stays disabled across loads.
+        for (name, (enabled, disabled)) in saved_toggles {
+            if let Some(server) = merged.servers.get_mut(&name) {
+                server.enabled = enabled;
+                server.disabled = disabled;
+            }
+        }
+
         // Claude Code expands environment references after source precedence is
         // resolved, so remote servers receive already-expanded URLs and headers.
         merged.expand_environment_variables();
@@ -870,24 +888,16 @@ impl McpConfig {
         incoming: std::collections::HashMap<String, McpServerConfig>,
     ) {
         for (name, cfg) in incoming {
-            let mut cfg = cfg;
-            if let Some(current) = existing.get(&name) {
-                if current.is_stdio() && !cfg.is_stdio() {
-                    crate::logging::info(&format!(
-                        "MCP: Keeping existing stdio server '{}'; ignoring {} definition from a lower-precedence config",
-                        name,
-                        cfg.transport.as_deref().unwrap_or("http")
-                    ));
-                    continue;
-                }
-                // The global file may hold only the saved toggle for a
-                // project-defined server. A definition from a later source
-                // carries no flags, so keep the saved toggle or the next load
-                // silently re-enables a server the user disabled.
-                if cfg.enabled.is_none() && cfg.disabled.is_none() {
-                    cfg.enabled = current.enabled;
-                    cfg.disabled = current.disabled;
-                }
+            if let Some(current) = existing.get(&name)
+                && current.is_stdio()
+                && !cfg.is_stdio()
+            {
+                crate::logging::info(&format!(
+                    "MCP: Keeping existing stdio server '{}'; ignoring {} definition from a lower-precedence config",
+                    name,
+                    cfg.transport.as_deref().unwrap_or("http")
+                ));
+                continue;
             }
             existing.insert(name, cfg);
         }
