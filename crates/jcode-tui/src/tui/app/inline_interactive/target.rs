@@ -21,6 +21,27 @@ impl App {
         ));
     }
 
+    /// Cycle the save scope for the runtime picker's Swarm and Memory targets:
+    /// session (this session's override) then global (config, all sessions).
+    /// Consumed by Ctrl+G while a runtime model picker is open with a
+    /// scope-sensitive target, mirroring the `/agents` view's toggle.
+    pub(super) fn cycle_model_picker_save_scope(&mut self) {
+        self.agent_models_global_scope = !self.agent_models_global_scope;
+        self.set_status_notice(format!(
+            "Saving for {} · Ctrl+G switches",
+            self.model_picker_save_scope_label()
+        ));
+    }
+
+    /// Short scope label shared by the toggle notice and the save messages.
+    pub(super) fn model_picker_save_scope_label(&self) -> &'static str {
+        if self.agent_models_global_scope {
+            "global"
+        } else {
+            "session"
+        }
+    }
+
     /// Whether Enter should apply the highlighted entry to a non-Current
     /// target in the currently open runtime model picker.
     pub(super) fn model_picker_target_dispatch_ready(picker: &InlineInteractiveState) -> bool {
@@ -42,18 +63,24 @@ impl App {
             super::placeholder_routes::is_placeholder_route_method(&route.api_method)
         }) {
             return Some(format!(
-                "{} - the model list is still loading · pick again once it settles",
+                "{} - the model list is still loading · try again in a few seconds",
                 entry.name
             ));
         }
         // Picking a model the user cannot authenticate would save a default the
         // next turn cannot run, so refuse it here the same way the Current path
-        // refuses unavailable routes. Current keeps its own login offer.
+        // refuses unavailable routes. Like Current, name the credential fix
+        // instead of only echoing the raw provider detail.
         if !route.is_some_and(|route| route.available) {
-            let detail = route
-                .map(|route| route.detail.trim())
-                .filter(|detail| !detail.is_empty())
-                .unwrap_or("not available");
+            let route = route.expect("checked above");
+            let detail = route.detail.trim();
+            let detail = if detail.is_empty() { "not available" } else { detail };
+            if crate::tui::app::model_context::route_detail_needs_login(detail) {
+                return Some(format!(
+                    "{} - {} · run /login to add credentials",
+                    entry.name, detail
+                ));
+            }
             return Some(format!("{} - {}", entry.name, detail));
         }
         // Memory extraction only works on OpenAI/Claude routes, the same
@@ -133,7 +160,8 @@ impl App {
     /// Stage a Swarm/Memory target over SSH. The client cannot persist the
     /// server's agent defaults, and the picker handler has no connection, so
     /// this records the request for the remote event loop to send. Reaching
-    /// this from a non-remote session would be a bug.
+    /// this from a non-remote session would be a bug. The save is only
+    /// confirmed when the server acks with AgentModelsChanged.
     pub(super) fn stage_remote_agent_target(
         &mut self,
         target: AgentModelTarget,
@@ -144,15 +172,14 @@ impl App {
         let global = self.agent_models_global_scope;
         self.pending_agent_model_selection = Some((slug, Some(spec.clone()), global));
         self.inline_interactive_state = None;
+        let label = agent_model_target_label(target);
         self.push_display_message(DisplayMessage::system(format!(
-            "Saved {} model override: `{}`.",
-            agent_model_target_label(target),
-            spec
+            "Setting {} model to `{}` · asking the server",
+            label, spec
         )));
         self.set_status_notice(format!(
-            "{} model → {}",
-            agent_model_target_label(target),
-            spec
+            "{} → {} · waiting for the server",
+            label, spec
         ));
     }
 
@@ -167,9 +194,10 @@ impl App {
             return;
         };
         self.pending_route_selection = Some(picker_route_selection(entry, route));
+        // One closure signal for every successful target save.
+        self.inline_interactive_state = None;
         self.push_display_message(DisplayMessage::system(format!(
-            "Default (remote) → {}: the server saves this as its default model, and it becomes\
-             active here too (there is no default-only request).",
+            "Default (remote) → {}: saved as the server's default model, and active in this session too",
             model_entry_saved_spec(entry)
         )));
         self.set_status_notice(format!(
@@ -210,6 +238,9 @@ impl App {
                 // recent switch; cancel it so the flush cannot restore the
                 // older choice over this one.
                 self.pending_model_config_persist = None;
+                // One closure signal for every successful target save: the
+                // picker closes, exactly like the Swarm and Memory targets.
+                self.inline_interactive_state = None;
                 // Persist the effort variant the user picked, so an
                 // effort-qualified entry (e.g. "Claude Opus 5 (high)") survives
                 // restarts instead of silently dropping the effort (issue #675).

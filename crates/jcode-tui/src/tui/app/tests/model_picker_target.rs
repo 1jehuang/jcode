@@ -95,6 +95,102 @@ fn ctrl_t_outside_picker_still_toggles_queue_mode() {
 }
 
 #[test]
+fn ctrl_g_cycles_save_scope_for_swarm_and_memory_targets() {
+    with_temp_jcode_home(|| {
+        // Default scope is session, and the toggle works on both targets.
+        for target in [ModelPickerTarget::Swarm, ModelPickerTarget::Memory] {
+            let mut app = create_test_app();
+            app.inline_interactive_state = Some(gpt_picker(false));
+            app.model_picker_target = target;
+            assert!(!app.agent_models_global_scope, "session is the default");
+
+            app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+                .unwrap();
+            assert!(
+                app.agent_models_global_scope,
+                "Ctrl+G on {target:?} must switch to the global scope"
+            );
+            assert!(
+                app.status_notice()
+                    .is_some_and(|notice| notice.contains("global")),
+                "the toggle must name the new scope, got {:?}",
+                app.status_notice()
+            );
+
+            // Enter honors the toggled scope: global writes config.
+            app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+                .unwrap();
+            let saved = match target {
+                ModelPickerTarget::Swarm => crate::config::Config::load().agents.swarm_model,
+                _ => crate::config::Config::load().agents.memory_model,
+            };
+            assert!(
+                saved.is_some_and(|model| model.contains("gpt-5.5")),
+                "global scope Enter on {target:?} must persist the config override"
+            );
+        }
+
+        // Second Ctrl+G returns to session scope and Enter writes the session
+        // override only.
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.model_picker_target = ModelPickerTarget::Swarm;
+        app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(!app.agent_models_global_scope);
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.session
+                .effective_agent_model("swarm", None)
+                .is_some_and(|model| model.contains("gpt-5.5")),
+            "session scope Enter must write the session override"
+        );
+        assert!(
+            crate::config::Config::load().agents.swarm_model.is_none(),
+            "session scope Enter must not touch agents.swarm_model"
+        );
+    });
+}
+
+#[test]
+fn ctrl_g_is_ignored_for_current_and_default_targets() {
+    with_temp_jcode_home(|| {
+        for target in [ModelPickerTarget::Current, ModelPickerTarget::Default] {
+            let mut app = create_test_app();
+            app.inline_interactive_state = Some(gpt_picker(false));
+            app.model_picker_target = target;
+
+            app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+                .unwrap();
+
+            assert!(
+                !app.agent_models_global_scope,
+                "Ctrl+G must not change the scope on {target:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn ctrl_g_outside_picker_still_cancels_prompt_history_search() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.open_prompt_history_search();
+
+        app.handle_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
+            .unwrap();
+
+        assert!(
+            app.prompt_history_search.is_none(),
+            "Ctrl+G outside the picker must keep its history-search meaning"
+        );
+    });
+}
+
+#[test]
 fn enter_on_default_target_persists_default_model() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
@@ -116,10 +212,11 @@ fn enter_on_default_target_persists_default_model() {
             Some("openai-api:gpt-5.5"),
             "Default target must persist provider.default_model (route-qualified like Ctrl+O)"
         );
-        // The picker closes after a successful save, exactly like Ctrl+O.
+        // The picker closes after every successful target save, so all four
+        // targets share one closure signal.
         assert!(
-            app.inline_interactive_state.is_some(),
-            "the picker stays open so the user can keep browsing"
+            app.inline_interactive_state.is_none(),
+            "the picker must close after a successful default save"
         );
     });
 }
@@ -339,19 +436,128 @@ fn one_enter_applies_a_multi_route_model_to_each_target() {
 }
 
 #[test]
+fn catalog_refresh_rebuild_keeps_target_and_typed_filter() {
+    with_temp_jcode_home(|| {
+        let model = "gpt-5.5";
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("OpenAI".to_string());
+        app.remote_provider_model = Some(model.to_string());
+        app.remote_available_entries = vec![model.to_string()];
+        app.remote_model_options = vec![crate::provider::ModelRoute {
+            model: model.to_string(),
+            provider: "OpenAI".to_string(),
+            api_method: "remote-catalog".to_string(),
+            available: true,
+            detail: "refreshing route details…".to_string(),
+            usage: None,
+            cheapness: None,
+        }];
+
+        app.open_model_picker();
+        // Cycle to Swarm and type a filter, then let a catalog update rebuild
+        // the picker in place. The refresh must not reset the Ctrl+T target to
+        // Current: Enter right after it would switch the live model instead of
+        // saving the swarm override.
+        app.handle_inline_interactive_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            .unwrap();
+        app.handle_inline_interactive_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert_eq!(app.model_picker_target, ModelPickerTarget::Swarm);
+        if let Some(picker) = app.inline_interactive_state.as_mut() {
+            picker.filter = "gpt".to_string();
+            App::apply_inline_interactive_filter(picker);
+        }
+
+        app.remote_model_options = vec![crate::provider::ModelRoute {
+            model: model.to_string(),
+            provider: "OpenAI".to_string(),
+            api_method: "openai-api".to_string(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        }];
+        app.invalidate_model_picker_cache();
+        app.refresh_open_model_picker_after_catalog_update();
+
+        assert_eq!(
+            app.model_picker_target,
+            ModelPickerTarget::Swarm,
+            "a catalog refresh must not reset the Ctrl+T target"
+        );
+        let picker = app
+            .inline_interactive_state
+            .as_ref()
+            .expect("picker should stay open across the refresh");
+        assert_eq!(picker.filter, "gpt", "refresh must keep the typed filter");
+        assert!(
+            picker.entries.iter().any(|entry| entry.name.starts_with(model)),
+            "rebuilt picker should list the model"
+        );
+    });
+}
+
+#[test]
 fn current_target_keeps_the_column_walk() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();
         app.inline_interactive_state = Some(multi_route_picker(false));
         app.model_picker_target = ModelPickerTarget::Current;
 
-        // Current still walks columns so the user can pick a route first.
+        // Current still walks columns so the user can pick a route first, and
+        // each Enter names what it just did so the walk cannot look like a
+        // dead key.
         app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
             .unwrap();
         assert_eq!(
             app.inline_interactive_state.as_ref().map(|p| p.column),
             Some(1),
             "Current must still walk to the route column first"
+        );
+        assert!(
+            app.status_notice()
+                .is_some_and(|notice| notice.contains("choose route")),
+            "the first column-walk Enter must say what it did, got {:?}",
+            app.status_notice()
+        );
+
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.status_notice()
+                .is_some_and(|notice| notice.contains("switch this session")),
+            "the second column-walk Enter must say what it did, got {:?}",
+            app.status_notice()
+        );
+    });
+}
+
+#[test]
+fn remote_swarm_stage_message_is_in_progress_not_saved() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.model_picker_target = ModelPickerTarget::Swarm;
+
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+
+        assert!(app.pending_agent_model_selection.is_some());
+        let notices = app
+            .display_messages()
+            .iter()
+            .map(|msg| msg.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            notices.contains("Setting Swarm"),
+            "the staged message must be worded as in-progress, got: {notices}"
+        );
+        assert!(
+            !notices.contains("Saved Swarm"),
+            "a staged request must not claim the save already happened"
         );
     });
 }
@@ -453,6 +659,61 @@ fn preview_typing_flow_applies_targets_without_the_column_walk() {
         assert!(
             !saved.unwrap_or_default().contains("Loading"),
             "the loading placeholder must never be saved"
+        );
+    });
+}
+
+/// Ctrl+O over remote (SSH and non-SSH) must match Enter on DEFAULT: stage a
+/// route for the remote event loop, never write the client's local config and
+/// never refuse.
+#[test]
+fn ctrl_o_stages_remote_default_in_ssh_and_remote_modes() {
+    with_temp_jcode_home(|| {
+        struct RestoreEnv(Option<std::ffi::OsString>);
+        impl Drop for RestoreEnv {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => crate::env::set_var("JCODE_SSH_REMOTE", value),
+                    None => crate::env::remove_var("JCODE_SSH_REMOTE"),
+                }
+            }
+        }
+        let _restore = RestoreEnv(jcode_env::var_os("JCODE_SSH_REMOTE"));
+
+        // SSH mode: one staged path, no refusal.
+        crate::env::set_var("JCODE_SSH_REMOTE", "test-remote");
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("OpenAI".to_string());
+        app.remote_provider_model = Some("gpt-5.5".to_string());
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.handle_inline_interactive_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(
+            app.pending_route_selection.is_some(),
+            "SSH Ctrl+O must stage the route like Enter on DEFAULT"
+        );
+        assert!(
+            crate::config::Config::load().provider.default_model.is_none(),
+            "SSH Ctrl+O must not write the client's local config"
+        );
+
+        // Non-SSH remote mode: the same staged path.
+        crate::env::remove_var("JCODE_SSH_REMOTE");
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("OpenAI".to_string());
+        app.remote_provider_model = Some("gpt-5.5".to_string());
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.handle_inline_interactive_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert!(
+            app.pending_route_selection.is_some(),
+            "remote Ctrl+O must stage the route like Enter on DEFAULT"
+        );
+        assert!(
+            crate::config::Config::load().provider.default_model.is_none(),
+            "remote Ctrl+O must not write the client's local config"
         );
     });
 }

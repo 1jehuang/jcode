@@ -1084,7 +1084,8 @@ impl App {
     /// Catalog updates only invalidate the picker cache, so a picker opened on
     /// placeholder ("remote-catalog") rows would keep showing them until the
     /// user closed and reopened it. Reopen in place instead, preserving the
-    /// typed filter.
+    /// typed filter and the Ctrl+T target: resetting the target here silently
+    /// redirected an Enter from Swarm/Memory to a live model switch.
     pub(super) fn refresh_open_model_picker_after_catalog_update(&mut self) {
         let picker_open = self
             .inline_interactive_state
@@ -3362,15 +3363,27 @@ impl App {
             {
                 self.cycle_model_picker_target();
             }
+            // Ctrl+G cycles the save scope (session/global) for the Swarm and
+            // Memory targets, mirroring the /agents view's toggle. It only
+            // claims the chord while a runtime model picker is open with a
+            // scope-sensitive target; outside the picker Ctrl+G keeps its
+            // global meaning.
+            code if modifiers.contains(KeyModifiers::CONTROL)
+                && key_char_eq_ignore_ascii_case(code, 'g')
+                && self
+                    .inline_interactive_state
+                    .as_ref()
+                    .is_some_and(picker_is_runtime_model_picker)
+                && matches!(
+                    self.model_picker_target,
+                    ModelPickerTarget::Swarm | ModelPickerTarget::Memory
+                ) =>
+            {
+                self.cycle_model_picker_save_scope();
+            }
             code if modifiers.contains(KeyModifiers::CONTROL)
                 && key_char_eq_ignore_ascii_case(code, 'o') =>
             {
-                if super::commands_dispatch::ssh_local_action_blocked(
-                    self,
-                    "Saving a default model",
-                ) {
-                    return Ok(());
-                }
                 if let Some(ref picker) = self.inline_interactive_state {
                     if !picker_is_runtime_model_picker(picker) {
                         return Ok(());
@@ -3392,6 +3405,14 @@ impl App {
                         Self::model_picker_target_rejection(ModelPickerTarget::Default, &entry)
                     {
                         self.set_status_notice(rejection);
+                        return Ok(());
+                    }
+                    // Remote and SSH share one "set default" behavior with the
+                    // DEFAULT target: stage the route so the remote event loop
+                    // persists the server-side default. Writing the client's
+                    // local config from here diverged from Enter on DEFAULT.
+                    if self.is_remote {
+                        self.stage_remote_default_target(&entry);
                         return Ok(());
                     }
                     self.set_selected_model_as_default(&entry);
@@ -3446,10 +3467,20 @@ impl App {
                 {
                     if picker.column == 0 && entry.options.len() > 1 {
                         picker.column = 1;
+                        // The column walk swallows up to two Enters with only a
+                        // focus change otherwise. Say what Enter just did.
+                        self.set_status_notice(format!(
+                            "Enter: choose route for {} · arrows move, Enter again applies",
+                            entry.name
+                        ));
                         return Ok(());
                     }
                     if picker.column == 1 {
                         picker.column = picker.max_navigable_column();
+                        self.set_status_notice(format!(
+                            "Enter: switch this session to {}",
+                            entry.name
+                        ));
                         return Ok(());
                     }
                 }

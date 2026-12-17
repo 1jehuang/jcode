@@ -778,12 +778,19 @@ fn test_model_picker_ctrl_b_bedrock_selection_saves_bedrock_default() {
         app.handle_key(KeyCode::Char('o'), KeyModifiers::CONTROL)
             .unwrap();
 
-        let cfg = crate::config::Config::load();
-        assert_eq!(
-            cfg.provider.default_model.as_deref(),
-            Some("bedrock:amazon.nova-pro-v1:0")
+        // Remote Ctrl+O shares the DEFAULT target's staged path: it asks the
+        // server to persist its default instead of writing the client config.
+        assert!(
+            app.pending_route_selection.is_some(),
+            "remote Ctrl+O must stage the route for the server default"
         );
-        assert_eq!(cfg.provider.default_provider.as_deref(), Some("bedrock"));
+        assert!(
+            app.inline_interactive_state.is_none(),
+            "the picker must close after the staged default save"
+        );
+        let cfg = crate::config::Config::load();
+        assert_eq!(cfg.provider.default_model.as_deref(), None);
+        assert_eq!(cfg.provider.default_provider.as_deref(), None);
     });
 }
 

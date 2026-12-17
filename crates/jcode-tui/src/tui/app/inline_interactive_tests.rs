@@ -1,3 +1,5 @@
+use crate::tui::TuiState as _;
+
 #[test]
 fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
     if crate::tui::app::commands_dispatch::ssh_test_runs_in_child(
@@ -25,12 +27,15 @@ fn ssh_model_picker_uses_wire_catalog_without_local_cache() {
     app.persist_remote_model_catalog_cache();
     app.handle_inline_interactive_key(KeyCode::Char('o'), crossterm::event::KeyModifiers::CONTROL)
         .unwrap();
+    // Ctrl+O shares the DEFAULT target's refusal: the still-loading
+    // placeholder must not be staged as the server default. The staged
+    // assertion belongs to a settled route row.
+    assert!(app.pending_route_selection.is_none());
     assert!(
-        app.display_messages
-            .last()
-            .unwrap()
-            .content
-            .contains("Saving a default model")
+        app.status_notice()
+            .is_some_and(|notice| notice.contains("still loading")),
+        "Ctrl+O on the placeholder must explain the refusal, got {:?}",
+        app.status_notice()
     );
     // Choosing a runtime route still stages a request for the remote daemon.
     for _ in 0..3 {

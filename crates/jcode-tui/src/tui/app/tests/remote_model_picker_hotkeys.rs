@@ -104,20 +104,22 @@ fn test_remote_model_picker_preview_ctrl_o_sets_default() {
         ))
         .expect("Ctrl+O should be handled in the remote path");
 
-        let picker = app
-            .inline_interactive_state
-            .as_ref()
-            .expect("picker preview should stay open after Ctrl+O");
-        assert!(picker.preview, "picker should remain in preview mode");
+        // Remote Ctrl+O shares the DEFAULT target's staged path: the client
+        // asks the server to persist its default, then the picker closes.
         assert!(
-            picker.entries[0].is_default,
-            "Ctrl+O must mark the selected model as the default in remote sessions"
+            app.pending_route_selection.is_some(),
+            "remote Ctrl+O must stage the route for the server default"
+        );
+        assert!(
+            app.inline_interactive_state.is_none(),
+            "the picker must close after the staged default save"
         );
         assert!(
             app.display_messages()
                 .iter()
-                .any(|msg| msg.content.contains("Saved default model")),
-            "setting the default should confirm with a system message"
+                .any(|msg| msg.content.contains("Default (remote)")),
+            "the staged default should confirm what was requested, got: {:?}",
+            app.display_messages().last()
         );
     });
 }

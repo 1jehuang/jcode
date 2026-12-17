@@ -4,9 +4,14 @@ use super::*;
 
 impl App {
     pub(super) fn open_model_picker_inner(&mut self, preserve_input: bool) {
-        // Every fresh picker open starts on the Current target so a previous
-        // session's Ctrl+T choice never leaks into a new picker.
-        self.model_picker_target = ModelPickerTarget::Current;
+        // Every fresh user-initiated picker open starts on the Current target
+        // so a previous session's Ctrl+T choice never leaks into a new picker.
+        // In-place catalog refreshes (preserve_input) keep the current target:
+        // resetting it mid-session silently redirected an already-cycled
+        // Enter from Swarm/Memory to a live model switch.
+        if !preserve_input {
+            self.model_picker_target = ModelPickerTarget::Current;
+        }
         let picker_started = std::time::Instant::now();
         const RECENT_AUTH_BOOST_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
         if self
