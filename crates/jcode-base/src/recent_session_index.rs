@@ -111,6 +111,21 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?
     };
+    // Whether the is_debug backfill must run: either the column was added by
+    // this run (its ALTER defaults every pre-existing row to 0), or a marker
+    // row says a previous run added the column but died before finishing the
+    // flag writes — without the marker that interrupted state would stick
+    // forever, since column presence alone would read as "already done".
+    let mut backfill_debug_ids = Option::<Vec<String>>::None;
+    // Marker table and is_debug column add are atomic (same schema
+    // transaction), so a crash between the two cannot skip the backfill.
+    transaction.execute(
+        "CREATE TABLE IF NOT EXISTS session_index_migration_state (
+             key TEXT PRIMARY KEY NOT NULL,
+             pending INTEGER NOT NULL DEFAULT 1
+         )",
+        [],
+    )?;
     for (column, declaration) in [
         ("saved", "INTEGER NOT NULL DEFAULT 0"),
         ("save_label", "TEXT"),
@@ -124,10 +139,131 @@ fn open_at(path: &std::path::Path) -> Result<Connection> {
                 &format!("ALTER TABLE recent_sessions ADD COLUMN {column} {declaration}"),
                 [],
             )?;
+            if column == "is_debug" {
+                transaction.execute(
+                    "INSERT INTO session_index_migration_state (key, pending)
+                     VALUES ('is_debug_backfill', 1)
+                     ON CONFLICT(key) DO UPDATE SET pending = 1",
+                    [],
+                )?;
+            }
         }
     }
+    // Read the marker AFTER the ALTER loop: a first upgrade that adds the
+    // column in this run inserts the pending row above, so this same open
+    // collects the ids and backfills; a previously interrupted run reads
+    // its own pending row the same way. The connection is cached by
+    // with_connection, so deferring to the next open would leave old debug
+    // sessions visible in the list until another process opened the db.
+    let marker_pending = transaction
+        .query_row(
+            "SELECT pending FROM session_index_migration_state
+             WHERE key = 'is_debug_backfill'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        != 0;
+    if backfill_debug_ids.is_none() && marker_pending {
+        // A previous run added the column but did not finish the flag
+        // writes: re-collect the ids and retry. The reads and UPDATEs are
+        // idempotent, so a partially completed backfill is safe to redo.
+        backfill_debug_ids = Some({
+            let mut statement = transaction.prepare("SELECT session_id FROM recent_sessions")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        });
+    }
     transaction.commit()?;
+    // Backfill the real is_debug flags OUTSIDE the schema transaction: the
+    // per-row file reads can take seconds on a large archive, and the schema
+    // transaction holds the shared connection's write lock, so local index
+    // callers would queue behind it and other-process writers could hit the
+    // busy timeout. The marker row stays pending until these UPDATEs commit,
+    // so a crash anywhere below leaves the backfill armed for the next open.
+    // A missing/unreadable session file keeps the DEFAULT 0 value.
+    if let Some(ids) = backfill_debug_ids.take()
+        && !ids.is_empty()
+    {
+        let mut flags = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let path = crate::session::session_path(id)?;
+            let Some(flag) = read_session_is_debug(&path) else {
+                continue;
+            };
+            flags.push((id, flag));
+        }
+        let transaction = rusqlite::Transaction::new_unchecked(
+            &connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        {
+            let mut statement = transaction
+                .prepare("UPDATE recent_sessions SET is_debug = ?2 WHERE session_id = ?1")?;
+            for (id, flag) in &flags {
+                statement.execute(params![id, flag])?;
+            }
+        }
+        transaction.execute(
+            "UPDATE session_index_migration_state SET pending = 0
+             WHERE key = 'is_debug_backfill'",
+            [],
+        )?;
+        transaction.commit()?;
+    } else if marker_pending {
+        // No rows needed the backfill (empty table or all files gone): still
+        // clear the marker so every future open skips the re-collection scan.
+        connection.execute(
+            "UPDATE session_index_migration_state SET pending = 0
+             WHERE key = 'is_debug_backfill'",
+            [],
+        )?;
+    }
     Ok(connection)
+}
+
+/// Read a session's is_debug flag from its snapshot (and journal, which
+/// holds the newest metadata for large sessions whose saves are
+/// journal-only) without building the full Session. There is no cheaper
+/// header-only reader in session.rs: the startup-stub loader's whole-file
+/// read is the lightest existing path. The journal's latest meta entry
+/// overrides the snapshot flag, matching `apply_journal_meta` semantics; a
+/// missing or malformed journal keeps the snapshot value.
+fn read_session_is_debug(path: &std::path::Path) -> Option<bool> {
+    #[derive(serde::Deserialize)]
+    struct DebugFlagStub {
+        #[serde(default)]
+        is_debug: bool,
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let stub: DebugFlagStub = serde_json::from_slice(&bytes).ok()?;
+    let mut flag = stub.is_debug;
+    let journal_path = crate::session::session_journal_path_from_snapshot(path);
+    #[derive(serde::Deserialize)]
+    struct JournalMetaStub {
+        #[serde(default)]
+        is_debug: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct JournalEntryStub {
+        meta: JournalMetaStub,
+    }
+    // Apply every entry's metadata in order, like `apply_latest_journal_meta`:
+    // later entries can carry compatibility fields from earlier ones.
+    if let Ok(file) = std::fs::File::open(&journal_path) {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+            let Ok(line) = line else { break };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(entry) = serde_json::from_str::<JournalEntryStub>(trimmed) {
+                flag = entry.meta.is_debug;
+            }
+        }
+    }
+    Some(flag)
 }
 
 pub fn recent(limit: usize) -> Result<Vec<RecentSessionMetadata>> {

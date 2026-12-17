@@ -304,6 +304,8 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
             id: Some(json!(1)),
             method: Some("session/fork".into()),
             params: json!({"sessionId": parent_id}),
+            result: None,
+            error: None,
         })
         .await
         .expect("fork should attach");
@@ -328,6 +330,8 @@ async fn forked_session_accepts_a_prompt_on_the_requesting_connection() {
                     }}
                 ]
             }),
+            result: None,
+            error: None,
         })
         .await
         .expect("prompt should be accepted");
@@ -3265,6 +3269,8 @@ mod poke_reconnect {
                     id: None,
                     method: Some("session/cancel".into()),
                     params: json!({"sessionId": SESSION}),
+                    result: None,
+                    error: None,
                 })
                 .await
                 .unwrap();
@@ -3360,6 +3366,8 @@ mod poke_reconnect {
                     id: None,
                     method: Some("session/cancel".into()),
                     params: json!({"sessionId": SESSION}),
+                    result: None,
+                    error: None,
                 })
                 .await
                 .unwrap();
@@ -3426,6 +3434,8 @@ mod poke_reconnect {
                     id: None,
                     method: Some("session/cancel".into()),
                     params: json!({"sessionId": SESSION}),
+                    result: None,
+                    error: None,
                 })
                 .await
                 .unwrap();

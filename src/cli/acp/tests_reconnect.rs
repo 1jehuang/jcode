@@ -215,6 +215,8 @@ async fn model_config_option_reattaches_and_persists_default() {
             "configId": CONFIG_ID_MODEL,
             "value": "picked-model",
         }),
+        result: None,
+        error: None,
     };
     let (result, _conn) =
         timed(async { tokio::join!(harness.runtime.handle_set_config_option(message), daemon) })
@@ -287,6 +289,8 @@ async fn cancel_during_reattach_is_not_lost() {
                 id: None,
                 method: Some("session/cancel".into()),
                 params: json!({"sessionId": SESSION}),
+                result: None,
+                error: None,
             })
             .await
             .unwrap();

@@ -25,11 +25,6 @@ impl Config {
 # Environment variables override these settings.
 # Run `/config` in jcode to see current settings.
 
-# Emit OSC 9 terminal status side-channel updates for integrations such as herdr.
-# Set to false to disable all `jcode:working`, `jcode:blocked`, and `jcode:idle`
-# escape sequences. Env override: JCODE_TERMINAL_STATUS_OSC9.
-terminal_status_osc9 = true
-
 [cloud]
 # Scoped local resource access after handoff, in seconds (default: 24 hours).
 # Set to 0 to disable. Disconnecting or switching sessions still revokes access.
@@ -218,17 +213,6 @@ emoji = true
 # Usage percentage wording: "left" (default) or "used".
 usage_display = "left"
 
-# Show the consolidated single Overview panel in the transcript margins
-# instead of the separate per-section info widgets (default: true).
-# Set false for the classic layout: Swarm, Background, Compaction,
-# Runtime, Usage, KV cache, Git and Commits each dock on their own.
-# Env override: JCODE_SINGLE_OVERVIEW.
-single_overview = true
-
-# Show the streaming tokens/sec row in the info panel and status line
-# (default: true). Set false to hide live throughput everywhere.
-show_tps = true
-
 # Show thinking/reasoning content (default: true)
 show_thinking = true
 
@@ -412,10 +396,16 @@ persist_memory_injections = false
 # (avoidable) reason: system prompt, tool set, or message prefix changed. These
 # should essentially never happen and indicate a prefix-cache bug.
 kv_cache_miss_notices = true
-# Fold large tool output before it enters session history. Runs once at capture
-# time and never rewrites already-sent messages, so provider prompt caches stay
-# valid. Off by default; enable with /fold on.
-output_folding = false
+# ask_user decision chooser: when the agent needs a decision it blocks the turn
+# and shows an inline chooser instead of guessing. Set false to disable: ask_user
+# then never blocks and the agent asks in plain text.
+# Env override: JCODE_DECISIONS
+decisions = true
+# How long ask_user waits for the user before auto-picking the first option,
+# in seconds. 0 (default) waits forever until the user answers, the client
+# disconnects, or the turn is shut down.
+# Env override: JCODE_DECISION_TIMEOUT_SECS
+decision_timeout_secs = 0
 # Update channel: "stable" (releases only) or "main" (latest commits on push)
 # Set to "main" for bleeding edge updates every time code is pushed
 update_channel = "stable"
@@ -477,17 +467,6 @@ bing_market = "en-US"
 # title_pointer = "/title"
 # url_pointer = "/url"
 # snippet_pointer = "/snippet"
-
-[file_mention]
-# @file mention picker tuning. All values are optional; zero or missing
-# fields fall back to the built-in defaults shown here.
-# Base index refresh TTL in seconds. Workspaces with 2000+ indexed files
-# refresh at 4x this TTL so expensive rebuilds happen less often.
-refresh_ttl_secs = 30
-# Maximum suggestions shown in the @file popover per query.
-max_results = 15
-# Maximum files indexed per workspace (safety cap for huge trees).
-max_files = 5000
 
 [tools]
 # Opt into Jev browser handoff. Default off, direct browser actions still work.
@@ -775,37 +754,9 @@ swarm_stall_after_secs = 600
 # Optional text-generating extraction is separate from recall. Disable it to
 # learn only through the main agent's explicit memory writes.
 # (OpenAI defaults to gpt-5.6-luna with reasoning effort "none").
-# Env overrides: JCODE_MEMORY_SIDECAR_ENABLED, JCODE_MEMORY_MODEL,
-# JCODE_MEMORY_EFFORT
+# Env overrides: JCODE_MEMORY_SIDECAR_ENABLED, JCODE_MEMORY_MODEL
 # memory_sidecar_enabled = true
-# Model for the memory sidecar (extraction). Unset = sidecar auto-select
-# (OpenAI defaults to gpt-5.6-luna with reasoning effort "none").
-# When memory_sidecar_backend = "provider", this is applied to the active provider
-# via set_model before complete_simple, so it can be any model your active provider
-# supports (e.g. a custom OpenAI-compatible gateway model).
 # memory_model = "gpt-5.6-luna"
-# Reasoning effort for the memory extraction sidecar on any backend:
-# OpenAI effort, Claude thinking budget or output_config effort
-# (model-dependent), or the live provider's effort knob
-# ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | ...).
-# Leave unset for the per-model default.
-# memory_effort = "none"
-#
-# Backend for the memory sidecar. Unset or "auto" = auto-select (OpenAI > Claude
-# > active provider). "openai" = force OpenAI Responses API. "claude" = force
-# Claude Messages API. "provider" = dispatch through the active agent provider
-# via complete_simple (works with any provider: Copilot, Gemini, Cursor, Bedrock,
-# OpenRouter, custom OpenAI-compatible, etc.). Use "provider" when you want the
-# sidecar to use your main provider's model instead of OpenAI/Claude.
-# Env override: JCODE_MEMORY_SIDECAR_BACKEND
-# memory_sidecar_backend = "auto"
-#
-# Fallback behavior when no memory model is marked (neither via the TUI model
-# picker nor via memory_model above). Default "openai_claude" preserves the
-# legacy auto-select (OpenAI > Claude > active provider). "provider" uses the
-# active provider's current model directly. "none" disables the sidecar when
-# no model is explicitly marked. Env: JCODE_MEMORY_SIDECAR_FALLBACK
-# memory_sidecar_fallback = "openai_claude"
 # Legacy memory_rerank_* and memory_embedding_* settings are accepted for
 # backwards compatibility, but have no effect on Jev recall.
 
@@ -1130,57 +1081,14 @@ mod tests {
             ReasoningDisplayMode::Full,
             "the shipped user config must keep the full reasoning trace visible"
         );
-        assert_eq!(
-            config.file_mention.refresh_ttl_secs, DEFAULT_FILE_MENTION_REFRESH_TTL_SECS,
-            "the template must ship the default @file refresh TTL"
+        assert!(
+            config.features.decisions,
+            "the template must ship the decision chooser enabled"
         );
         assert_eq!(
-            config.file_mention.max_results, DEFAULT_FILE_MENTION_MAX_RESULTS,
-            "the template must ship the default @file popover size"
+            config.features.decision_timeout_secs, 0,
+            "the template must ship the default no-timeout decision chooser"
         );
-        assert_eq!(
-            config.file_mention.max_files, DEFAULT_FILE_MENTION_MAX_FILES,
-            "the template must ship the default @file index cap"
-        );
-    }
-
-    /// The `[file_mention]` knobs must round-trip through TOML and default
-    /// themselves when the section or individual fields are missing.
-    #[test]
-    fn file_mention_config_defaults_and_overrides() {
-        let missing_section = toml::from_str::<Config>("").expect("empty config must parse");
-        assert_eq!(
-            missing_section.file_mention,
-            FileMentionConfig::default(),
-            "an absent [file_mention] section must fall back to defaults"
-        );
-
-        let partial = toml::from_str::<Config>("[file_mention]\nmax_results = 40\n")
-            .expect("partial section must parse");
-        assert_eq!(partial.file_mention.max_results, 40);
-        assert_eq!(
-            partial.file_mention.refresh_ttl_secs, DEFAULT_FILE_MENTION_REFRESH_TTL_SECS,
-            "unset fields must keep their defaults"
-        );
-        assert_eq!(
-            partial.file_mention.max_files,
-            DEFAULT_FILE_MENTION_MAX_FILES
-        );
-
-        let full = toml::from_str::<Config>(
-            "[file_mention]\nrefresh_ttl_secs = 120\nmax_results = 25\nmax_files = 8000\n",
-        )
-        .expect("full section must parse");
-        assert_eq!(full.file_mention.refresh_ttl_secs, 120);
-        assert_eq!(full.file_mention.max_results, 25);
-        assert_eq!(full.file_mention.max_files, 8_000);
-
-        // Round-trip through serialization so a saved config re-reads the same.
-        let serialized =
-            toml::to_string_pretty(&full.file_mention).expect("FileMentionConfig must serialize");
-        let reparsed: FileMentionConfig =
-            toml::from_str(&serialized).expect("FileMentionConfig must re-parse");
-        assert_eq!(reparsed, full.file_mention);
     }
 
     #[test]

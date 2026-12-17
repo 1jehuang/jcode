@@ -7,10 +7,13 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
+
+mod elicitation;
+use elicitation::{PendingRequestMap, parse_elicitation_form};
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
 
@@ -79,6 +82,11 @@ struct JsonRpcMessage {
     id: Option<Value>,
     method: Option<String>,
     params: Value,
+    /// Top-level `result` of a client's response to a request we sent.
+    result: Option<Value>,
+    /// Top-level `error` of a client's response, kept whole so the code
+    /// and message both reach the pending-request waiter.
+    error: Option<Value>,
 }
 
 impl JsonRpcMessage {
@@ -104,6 +112,8 @@ impl JsonRpcMessage {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             params: object.get("params").cloned().unwrap_or(Value::Null),
+            result: object.get("result").cloned(),
+            error: object.get("error").cloned(),
         })
     }
 }
@@ -398,6 +408,12 @@ struct AcpRuntime {
     /// Dial this socket instead of the shared daemon, without spawning one.
     /// Lets tests stand in a daemon that restarts.
     socket_override: Option<PathBuf>,
+    /// Whether the client advertised `clientCapabilities.elicitation.form`,
+    /// gating `elicitation/create` forwarding of daemon decisions.
+    elicitation_form: Arc<AtomicBool>,
+    /// Outbound request ids -> waiters; entries live only while expected.
+    pending_requests: PendingRequestMap,
+    next_request_id: Arc<AtomicU64>,
 }
 
 impl AcpRuntime {
@@ -422,6 +438,9 @@ impl AcpRuntime {
             plan_supported: Arc::new(AtomicBool::new(false)),
             initialized: Arc::new(AtomicBool::new(false)),
             socket_override: None,
+            elicitation_form: Arc::new(AtomicBool::new(false)),
+            pending_requests: Arc::new(Mutex::new(elicitation::PendingRequests::default())),
+            next_request_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -484,9 +503,11 @@ impl AcpRuntime {
 
     async fn handle_message(&self, message: JsonRpcMessage) -> Result<()> {
         let Some(method) = message.method.as_deref() else {
-            if let Some(id) = message.id {
+            if let Some(id) = &message.id
+                && !self.resolve_pending_response(&message).await
+            {
                 self.write_error_value(
-                    id,
+                    id.clone(),
                     JSONRPC_INVALID_REQUEST,
                     "JSON-RPC request missing method".to_string(),
                 )
@@ -506,6 +527,8 @@ impl AcpRuntime {
                     .store(capabilities.notices, Ordering::Relaxed);
                 self.plan_supported
                     .store(capabilities.plan, Ordering::SeqCst);
+                self.elicitation_form
+                    .store(parse_elicitation_form(&message.params), Ordering::SeqCst);
                 if let Some(id) = message.id {
                     self.write_result(id, initialize_result(&message.params, self.profile))
                         .await?;
@@ -872,10 +895,11 @@ impl AcpRuntime {
             sessions.get(&session_id).cloned()
         };
         if let Some(session) = session {
-            // Only forward a cancel when an ACP prompt is in flight. An idle
-            // daemon cancel can emit a stray interrupt that the next prompt
-            // would otherwise misattribute to itself.
+            // Only forward a cancel when an ACP prompt is in flight; an idle
+            // daemon cancel can emit a stray interrupt the next prompt would
+            // misattribute to itself.
             if session.prompt_running.load(Ordering::SeqCst) {
+                self.cancel_pending_requests(&session.session_id).await;
                 let _ = session.cancel_prompt().await;
             }
         } else {
@@ -949,6 +973,7 @@ impl AcpRuntime {
             return Ok(());
         }
         if let Some(session) = self.sessions.lock().await.remove(&session_id) {
+            self.cancel_pending_requests(&session_id).await;
             let cancel_id = session.next_id();
             let _ = session.send(&Request::Cancel { id: cancel_id }).await;
         }
@@ -1004,9 +1029,9 @@ impl AcpRuntime {
                     .await
                 {
                     Ok(session) => {
-                        // A fork must stay addressable by the id just returned. If the
-                        // daemon attached a different (for example transient) session,
-                        // the client would resume a conversation that never reached disk.
+                        // A fork must stay addressable by the returned id; a
+                        // different session would resume a conversation that
+                        // never reached disk.
                         if session.session_id != child_id {
                             self.write_error_value(
                                 id,
@@ -1101,8 +1126,6 @@ impl AcpRuntime {
             return Ok(());
         }
 
-        let _foreground = session.foreground().await;
-
         // Select options are the values this agent advertised for the option;
         // anything else is an invalid parameter, not a daemon failure. Some
         // providers would otherwise accept arbitrary model ids and report a
@@ -1142,8 +1165,8 @@ impl AcpRuntime {
         }
 
         // Model and effort changes are idempotent, so a dead connection is
-        // reattached and the change retried. Any failure becomes a JSON-RPC
-        // error rather than ending the ACP process.
+        // reattached and retried; failures become a JSON-RPC error instead of
+        // ending the ACP process.
         let apply_result = self
             .with_reconnect(&session, || async {
                 let request_id = session.next_id();
@@ -1216,8 +1239,8 @@ impl AcpRuntime {
         Ok(())
     }
 
-    /// Compatibility entry points used by ACP hosts that implemented the
-    /// pre-configOptions model and reasoning controls. Normalize them through
+    /// Compatibility entry points for ACP hosts that implemented the
+    /// pre-configOptions model and reasoning controls; normalized through
     /// the standard config option path so both interfaces stay in sync.
     async fn handle_compat_config_option(
         &self,
@@ -1298,10 +1321,9 @@ impl AcpRuntime {
         Ok(stream.into_split())
     }
 
-    /// Reattach `session` after its daemon connection dropped, for example
-    /// because the shared daemon restarted. The daemon persists sessions
-    /// across restarts, so this resubscribes to the same session id on a new
-    /// socket, the way a TUI client reconnects, and swaps the socket in place.
+    /// Reattach `session` after its daemon connection dropped (shared daemon
+    /// restart). The daemon persists sessions, so this resubscribes to the
+    /// same session id on a new socket, like a TUI client reconnecting.
     async fn reconnect_session(&self, session: &DaemonSession) -> Result<()> {
         let cwd = session
             .working_dir
@@ -1315,6 +1337,7 @@ impl AcpRuntime {
         let mut events = session::spawn_pump(reader);
         let resume_id = 1;
         let mut json = serde_json::to_string(&Request::Subscribe {
+            supports_decisions: self.elicitation_form.load(Ordering::SeqCst),
             system_prompt: None,
             tool_allowlist: None,
             supports_pdf_panels: false,
@@ -1423,26 +1446,7 @@ impl AcpRuntime {
         let session = DaemonSession::new(String::new(), reader, writer, 2);
         let subscribe_id = 1;
         session
-            .send(&Request::Subscribe {
-                system_prompt: None,
-                tool_allowlist: None,
-                supports_pdf_panels: false,
-                supports_user_response: false,
-                supports_server_failover: true,
-                supports_turn_identity: false,
-                crash_on_disconnect: false,
-                continue_on_disconnect: false,
-                id: subscribe_id,
-                working_dir: Some(cwd.display().to_string()),
-                selfdev: None,
-                target_session_id: None,
-                client_instance_id: Some("acp".to_string()),
-                client_has_local_history: false,
-                history_base: None,
-                allow_session_takeover: false,
-                terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
-                client_name: None,
-            })
+            .send(&acp_subscription(self, subscribe_id, &cwd, None))
             .await?;
         self.wait_for_done(&session, subscribe_id).await?;
         let history = self.request_history(&session).await?;
@@ -1520,26 +1524,12 @@ impl AcpRuntime {
             );
         let resume_id = 1;
         session
-            .send(&Request::Subscribe {
-                system_prompt: None,
-                tool_allowlist: None,
-                supports_pdf_panels: false,
-                supports_user_response: false,
-                supports_server_failover: true,
-                supports_turn_identity: false,
-                crash_on_disconnect: false,
-                continue_on_disconnect: false,
-                id: resume_id,
-                working_dir: Some(cwd.display().to_string()),
-                selfdev: None,
-                target_session_id: Some(target_session_id.clone()),
-                client_instance_id: Some("acp".to_string()),
-                client_has_local_history: false,
-                history_base: None,
-                allow_session_takeover: false,
-                terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
-                client_name: None,
-            })
+            .send(&acp_subscription(
+                self,
+                resume_id,
+                &cwd,
+                Some(target_session_id.clone()),
+            ))
             .await?;
 
         let mut attached_id = target_session_id.clone();
@@ -1902,11 +1892,55 @@ impl AcpRuntime {
             outcome.observe(&event, prompt_id);
             match event {
                 ServerEvent::Ack { .. } => {}
+                ServerEvent::DecisionRequest {
+                    request_id,
+                    question,
+                    tool_call_id: _,
+                    options,
+                } => {
+                    // Forward out-of-band: awaiting the form reply inline would
+                    // stall this loop. The epoch read before the spawn lets
+                    // cancel_pending_requests also retire a spawned waiter that
+                    // has not registered yet.
+                    let epoch = self.session_cancel_epoch(&session.session_id).await;
+                    let runtime = self.clone();
+                    let decision_session = {
+                        let sessions = self.sessions.lock().await;
+                        sessions.get(&session.session_id).cloned()
+                    };
+                    if let Some(decision_session) = decision_session {
+                        tokio::spawn(async move {
+                            if let Err(err) = runtime
+                                .handle_decision_request(
+                                    &decision_session,
+                                    request_id,
+                                    question,
+                                    options,
+                                    epoch,
+                                )
+                                .await
+                            {
+                                crate::logging::warn(&format!(
+                                    "Decision forwarding failed: {err:#}"
+                                ));
+                            }
+                        });
+                    } else {
+                        session
+                            .send(&Request::DecisionResponse {
+                                id: session.next_id(),
+                                request_id,
+                                choice: crate::protocol::DecisionChoice::Dismissed,
+                            })
+                            .await?;
+                    }
+                }
                 ServerEvent::Done { id } if id == prompt_id => break,
                 ServerEvent::Interrupted
                 | ServerEvent::TurnStopped { .. }
                 | ServerEvent::ProviderGuardrail { .. } => {}
                 ServerEvent::Error { id, message, .. } if id == prompt_id => {
+                    self.cancel_pending_requests(&session.session_id).await;
                     if session.cancel_requested.load(Ordering::SeqCst) {
                         // Cancellation-induced failures still complete as cancelled.
                         // The client pre-marked its tools on session/cancel, so
@@ -2030,6 +2064,7 @@ impl AcpRuntime {
         // The client pre-marks its own tools on session/cancel; any other
         // open tool here is a daemon-side straggler needing a terminal update.
         self.finish_turn(session, !cancel_requested).await?;
+        self.cancel_pending_requests(&session.session_id).await;
         cleanup_prompt_state(session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
@@ -2389,6 +2424,36 @@ impl AcpRuntime {
     }
 }
 
+/// Build the same capability-aware subscription for new and resumed sessions.
+fn acp_subscription(
+    runtime: &AcpRuntime,
+    id: u64,
+    cwd: &std::path::Path,
+    target_session_id: Option<String>,
+) -> Request {
+    Request::Subscribe {
+        supports_decisions: runtime.elicitation_form.load(Ordering::SeqCst),
+        system_prompt: None,
+        tool_allowlist: None,
+        supports_pdf_panels: false,
+        supports_user_response: false,
+        supports_server_failover: true,
+        supports_turn_identity: false,
+        crash_on_disconnect: false,
+        continue_on_disconnect: false,
+        id,
+        working_dir: Some(cwd.display().to_string()),
+        selfdev: None,
+        target_session_id,
+        client_instance_id: Some("acp".to_string()),
+        client_has_local_history: false,
+        history_base: None,
+        allow_session_takeover: false,
+        terminal_env: crate::terminal_launch::snapshot_client_terminal_env(),
+        client_name: None,
+    }
+}
+
 mod session_configuration;
 use session_configuration::*;
 
@@ -2607,6 +2672,9 @@ mod turn_envelope_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "acp/tests_elicitation.rs"]
+mod tests_elicitation;
 #[cfg(all(test, unix))]
 #[path = "acp/tests_reconnect.rs"]
 mod tests_reconnect;

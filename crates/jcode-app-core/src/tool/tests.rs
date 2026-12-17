@@ -14,7 +14,7 @@ struct TestHomeGuard {
 
 impl TestHomeGuard {
     fn new(path: &std::path::Path) -> Self {
-        let previous = jcode_env::var_os("JCODE_HOME");
+        let previous = std::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self { previous }
     }
@@ -62,6 +62,7 @@ fn mcp_test_context(working_dir: &std::path::Path) -> ToolContext {
         tool_call_id: "mcp-call".to_string(),
         working_dir: Some(working_dir.to_path_buf()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     }
@@ -361,6 +362,7 @@ async fn test_batch_resolves_function_namespaced_tools() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -396,6 +398,7 @@ async fn test_batch_rejects_function_namespaced_batch_recursion() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -426,6 +429,7 @@ async fn test_batch_resolves_oauth_names() {
         tool_call_id: "test".to_string(),
         working_dir: Some(temp_dir),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -450,6 +454,7 @@ async fn registry_execute_enforces_session_tool_policy_after_alias_resolution() 
         tool_call_id: "test".to_string(),
         working_dir: Some(temp_dir.clone()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -488,7 +493,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
     std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o755))
         .expect("chmod policy");
 
-    let prev = jcode_env::var_os("JCODE_HOOK_PRE_TOOL");
+    let prev = crate::env::var_os("JCODE_HOOK_PRE_TOOL");
     crate::env::set_var("JCODE_HOOK_PRE_TOOL", policy.to_string_lossy().to_string());
     // jcode-base is compiled without cfg(test) here, so the config cache only
     // re-checks env every 500ms; force a reload so the hook is visible now.
@@ -500,6 +505,7 @@ async fn registry_execute_pre_tool_hook_blocks_and_allows() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1148,6 +1154,7 @@ async fn unknown_tool_error_lists_available_tools_and_suggestions() {
         tool_call_id: "test".to_string(),
         working_dir: None,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1389,6 +1396,7 @@ async fn execute_big_output_in(session_id: &str, input: Value) -> String {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1545,6 +1553,7 @@ async fn test_batch_guards_both_its_subcalls_and_its_own_aggregate() {
         tool_call_id: "test".to_string(),
         working_dir: Some(std::env::temp_dir()),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: ToolExecutionMode::Direct,
     };
@@ -1860,7 +1869,7 @@ async fn post_tool_feedback_hook_appends_stdout_to_tool_result() {
     )
     .expect("write script");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    let previous = jcode_env::var_os("JCODE_HOOK_POST_TOOL_FEEDBACK");
+    let previous = crate::env::var_os("JCODE_HOOK_POST_TOOL_FEEDBACK");
     crate::env::set_var("JCODE_HOOK_POST_TOOL_FEEDBACK", &script);
     // jcode-base is compiled without cfg(test) here, so the config cache only
     // re-checks env every 500ms; force a reload so the hook is visible now

@@ -12,9 +12,7 @@ include!("ui_input/cursor.rs");
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
 pub(super) use status_rendering::last_response_age_for_footer;
-pub(super) use status_rendering::{
-    build_notification_spans, composer_text_hint, draw_input, draw_status,
-};
+pub(super) use status_rendering::{build_notification_spans, draw_input, draw_status};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -509,7 +507,6 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
     previews
 }
 
-#[cfg(test)]
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
     draw_queued_aligned(frame, app, area, start_num, Alignment::Right, 0);
 }

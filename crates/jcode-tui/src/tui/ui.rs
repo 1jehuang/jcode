@@ -2463,8 +2463,10 @@ pub(crate) fn inline_image_expand_target_from_screen(column: u16, row: u16) -> O
     snapshot.inline_image_id_for_label_line(point.abs_line)
 }
 
-/// Return the transcript message index only for clicks on the trailing toggle
-/// badge. The summary and the empty cells after the badge stay selectable.
+/// If a screen click landed on a collapsed/expanded swarm notification's
+/// `▸ expand` / `▾ collapse` badge, return the transcript message index so the
+/// caller can toggle that notification. Only clicks on the trailing badge
+/// token count, so the tldr text itself stays selectable.
 pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<usize> {
     let point = copy_point_from_screen(column, row)?;
     if point.pane != crate::tui::CopySelectionPane::Chat {
@@ -2477,19 +2479,18 @@ pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<u
     };
     let text = snapshot.wrapped_plain_line(point.abs_line)?;
     let trimmed = text.trim_end();
-    let badge_columns = [
+    let badge_start = [
         messages::SWARM_EXPAND_BADGE,
         messages::SWARM_COLLAPSE_BADGE,
         messages::SWARM_DIFF_EXPAND_BADGE,
         messages::SWARM_DIFF_COLLAPSE_BADGE,
     ]
-    .into_iter()
+    .iter()
     .find_map(|badge| {
         let prefix = trimmed.strip_suffix(badge)?;
-        let start = line_display_width(prefix);
-        Some(start..start + line_display_width(badge))
+        Some(line_display_width(prefix))
     })?;
-    if !badge_columns.contains(&point.column) {
+    if point.column < badge_start {
         return None;
     }
     prepared.message_index_at_line(point.abs_line)
@@ -2895,18 +2896,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     // Calculate pending messages (queued + interleave) for numbering and layout
     let pending_count = input_ui::pending_prompt_count(app);
-    // When the composer shows a hint row, the queue preview takes the left of
-    // that row (hint goes right), so the input keeps the full width.
-    let queue_hint = if pending_count > 0 {
-        input_ui::composer_text_hint(app).map(|(hint, _)| hint.trim().chars().count() as u16 + 2)
+    let queue_width = if pending_count > 0 {
+        (chat_area.width / 3).min(42)
     } else {
-        None
+        0
     };
-    // The last preview can share the composer's hint row.
-    let queue_row_height = pending_count
-        .saturating_sub(usize::from(queue_hint.is_some()))
-        .min(usize::from(chat_area.height)) as u16;
-    let input_width = chat_area.width;
+    let input_width = chat_area.width - queue_width;
 
     // Count user messages to show next prompt number
     let next_prompt = input_ui::next_input_prompt_number(app);
@@ -2919,14 +2914,13 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             as u16;
     // Add 1 line for command suggestions, shell mode hints, or the Ctrl+Enter hint.
     let hint_line_height = input_ui::input_hint_line_height(app);
-    let inline_block_height: u16 = inline_ui_height(app);
+    let inline_block_height: u16 = inline_ui_height(app, chat_area.width);
     let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
     let blocker_height = blocker_lines
         .len()
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
     let inline_ui_gap_height: u16 = blocker_height.max(if inline_block_height > 0 { 1 } else { 0 });
-    let composer_height = base_input_height + hint_line_height;
-    let input_height = composer_height.saturating_add(queue_row_height);
+    let input_height = base_input_height + hint_line_height;
 
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("prepare_messages".to_string());
@@ -3276,20 +3270,15 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             ]
         })
         .split(chat_area);
-    // Keep the composer visible even when the queue exceeds the viewport.
-    let queue_row_height = queue_row_height.min(chunks[7].height.saturating_sub(composer_height));
     let input_area = Rect {
-        y: chunks[7].y + queue_row_height,
-        height: chunks[7].height.saturating_sub(queue_row_height),
         width: input_width,
         ..chunks[7]
     };
-    let shared_row = queue_hint.is_some() && input_area.height > hint_line_height;
     let queue_area = Rect::new(
-        chunks[7].x,
-        chunks[7].y,
-        input_width,
-        queue_row_height + u16::from(shared_row),
+        input_area.right(),
+        input_area.y,
+        queue_width,
+        input_area.height.min(1),
     );
     record_status_area(chunks[3]);
 
@@ -3298,7 +3287,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         capture.layout.use_packed = use_packed;
         capture.layout.estimated_content_height = content_height as usize;
         capture.layout.messages_area = Some(chunks[0].into());
-        if queue_area.height > 0 {
+        if queue_width > 0 {
             capture.layout.queued_area = Some(queue_area.into());
         }
         capture.layout.status_area = Some(chunks[3].into());
@@ -3508,6 +3497,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         });
     }
     let chrome_start = Instant::now();
+    if queue_width > 0 {
+        if let Some(ref mut capture) = debug_capture {
+            capture.render_order.push("draw_queued".to_string());
+        }
+        input_ui::draw_queued(frame, app, queue_area, user_count + 1);
+    }
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("draw_status".to_string());
     }
@@ -3534,19 +3529,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         user_count + pending_count + 1,
         &mut debug_capture,
     );
-    if queue_area.height > 0 {
-        if let Some(ref mut capture) = debug_capture {
-            capture.render_order.push("draw_queued".to_string());
-        }
-        input_ui::draw_queued_aligned(
-            frame,
-            app,
-            queue_area,
-            user_count + 1,
-            Alignment::Left,
-            queue_hint.unwrap_or(0),
-        );
-    }
 
     if overscroll_height > 0 {
         input_ui::draw_overscroll_status(frame, app, chunks[8]);

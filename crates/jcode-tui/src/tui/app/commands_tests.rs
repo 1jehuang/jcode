@@ -477,9 +477,8 @@ mod session_picker_query_parsing {
     }
 }
 
-/// Behavioral tests for `/settings risk-gate`, driven through the real `App`
-/// dispatch path to cover what a user types: show status, toggle on/off,
-/// persistence, and error handling.
+/// Behavioral tests for settings commands, driven through the real `App`
+/// dispatch path to cover status, persistence, and error handling.
 mod settings {
     use crate::tui::app::commands_dispatch::dispatch_local_command;
     use crate::tui::app::tests::create_test_app;
@@ -520,20 +519,30 @@ mod settings {
         {
             let mut config = crate::config::Config::load();
             config.provider.risk_gate_enabled = true;
+            config.features.decisions = true;
+            config.features.decision_timeout_secs = 0;
             let _ = config.save();
         }
         body();
     }
 
     #[test]
-    fn settings_show_displays_current_risk_gate_status() {
+    fn settings_show_displays_risk_gate_and_decisions_status() {
         with_clean_config(|| {
             let mut app = create_test_app();
             assert!(dispatch_local_command(&mut app, "/settings"));
             let output = last_message(&app);
             assert!(
                 output.contains("Risk Gate ..... enabled"),
-                "/settings should show 'Risk Gate ..... enabled', got: {output}"
+                "unexpected /settings output: {output}"
+            );
+            assert!(
+                output.contains("Decision Chooser ..... enabled"),
+                "unexpected /settings output: {output}"
+            );
+            assert!(
+                output.contains("Decision Timeout ..... wait forever"),
+                "unexpected /settings output: {output}"
             );
         });
     }
@@ -543,34 +552,19 @@ mod settings {
         with_clean_config(|| {
             let mut app = create_test_app();
             assert!(dispatch_local_command(&mut app, "/settings risk-gate off"));
-            let output = last_message(&app);
-            assert!(
-                output.contains("disabled"),
-                "toggling off should report 'disabled', got: {output}"
-            );
-            assert!(
-                !crate::config::Config::load().provider.risk_gate_enabled,
-                "risk_gate_enabled should be false after /settings risk-gate off"
-            );
+            assert!(last_message(&app).contains("disabled"));
+            assert!(!crate::config::Config::load().provider.risk_gate_enabled);
         });
     }
 
     #[test]
     fn settings_risk_gate_on_persists_and_reports() {
         with_clean_config(|| {
-            // First disable, then re-enable
             let mut app = create_test_app();
             assert!(dispatch_local_command(&mut app, "/settings risk-gate off"));
             assert!(dispatch_local_command(&mut app, "/settings risk-gate on"));
-            let output = last_message(&app);
-            assert!(
-                output.contains("enabled"),
-                "toggling on should report 'enabled', got: {output}"
-            );
-            assert!(
-                crate::config::Config::load().provider.risk_gate_enabled,
-                "risk_gate_enabled should be true after /settings risk-gate on"
-            );
+            assert!(last_message(&app).contains("enabled"));
+            assert!(crate::config::Config::load().provider.risk_gate_enabled);
         });
     }
 
@@ -582,11 +576,7 @@ mod settings {
                 &mut app,
                 "/settings risk-gate maybe"
             ));
-            let output = last_message(&app);
-            assert!(
-                output.contains("Usage"),
-                "invalid value should show usage, got: {output}"
-            );
+            assert!(last_message(&app).contains("Usage"));
         });
     }
 
@@ -595,11 +585,77 @@ mod settings {
         with_clean_config(|| {
             let mut app = create_test_app();
             assert!(dispatch_local_command(&mut app, "/settings risk-gate"));
-            let output = last_message(&app);
-            assert!(
-                output.contains("Usage"),
-                "bare '/settings risk-gate' should show usage, got: {output}"
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn settings_decisions_off_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings decisions off"));
+            assert!(last_message(&app).contains("disabled"));
+            assert!(!crate::config::Config::load().features.decisions);
+        });
+    }
+
+    #[test]
+    fn settings_decisions_on_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings decisions off"));
+            assert!(dispatch_local_command(&mut app, "/settings decisions on"));
+            assert!(last_message(&app).contains("enabled"));
+            assert!(crate::config::Config::load().features.decisions);
+        });
+    }
+
+    #[test]
+    fn settings_decisions_invalid_value_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decisions maybe"
+            ));
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn settings_decision_timeout_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decision-timeout 30"
+            ));
+            assert!(last_message(&app).contains("30s"));
+            assert_eq!(
+                crate::config::Config::load().features.decision_timeout_secs,
+                30
             );
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decision-timeout 0"
+            ));
+            assert!(last_message(&app).contains("wait forever"));
+            assert_eq!(
+                crate::config::Config::load().features.decision_timeout_secs,
+                0
+            );
+        });
+    }
+
+    #[test]
+    fn settings_decision_timeout_invalid_value_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decision-timeout soon"
+            ));
+            assert!(last_message(&app).contains("Usage"));
         });
     }
 
@@ -608,11 +664,7 @@ mod settings {
         with_clean_config(|| {
             let mut app = create_test_app();
             assert!(dispatch_local_command(&mut app, "/settings frobnicate"));
-            let output = last_message(&app);
-            assert!(
-                output.contains("Usage"),
-                "unknown subcommand should show usage, got: {output}"
-            );
+            assert!(last_message(&app).contains("Usage"));
         });
     }
 
@@ -620,10 +672,7 @@ mod settings {
     fn non_settings_command_is_not_swallowed() {
         with_clean_config(|| {
             let mut app = create_test_app();
-            assert!(
-                !dispatch_local_command(&mut app, "/setting"),
-                "/setting must not be claimed by /settings"
-            );
+            assert!(!dispatch_local_command(&mut app, "/setting"));
         });
     }
 }
