@@ -127,12 +127,10 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
     app.status = ProcessingStatus::Sending;
     app.status_detail = None;
     app.processing_started = Some(Instant::now());
-    if !content.is_empty() {
-        if is_system {
-            app.visible_turn_started.get_or_insert_with(Instant::now);
-        } else {
-            app.visible_turn_started = Some(Instant::now());
-        }
+    if !is_system {
+        app.start_visible_turn();
+    } else if !content.is_empty() {
+        app.visible_turn_started.get_or_insert_with(Instant::now);
     }
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
@@ -634,7 +632,7 @@ pub(super) async fn submit_remote_input_shell(
     app.status = ProcessingStatus::Sending;
     app.status_detail = None;
     app.processing_started = Some(Instant::now());
-    app.visible_turn_started = Some(Instant::now());
+    app.start_visible_turn();
     app.last_stream_activity = Some(Instant::now());
     app.remote_resume_activity = None;
     app.reset_streaming_tps();

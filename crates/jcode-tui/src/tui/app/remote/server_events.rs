@@ -922,7 +922,8 @@ fn handle_server_event_inner(
                     "RECOVERY_TURN_SETTLED",
                     "done_received",
                 );
-                let turn_duration_secs = app.display_turn_duration_secs();
+                let elapsed = app.visible_turn_elapsed();
+                let turn_duration_secs = elapsed.map(|d| d.as_secs_f32());
                 app.remember_terminal_title_work();
                 if completes_resumed_turn {
                     crate::logging::info(&format!(
@@ -945,7 +946,6 @@ fn handle_server_event_inner(
                 }
                 app.pause_streaming_tps(false);
                 if !app.streaming.streaming_text.is_empty() {
-                    let duration = app.display_turn_duration_secs();
                     let content = app.take_streaming_text();
                     let content = app.collapse_reasoning_for_commit(content);
                     if !content.trim().is_empty() {
@@ -953,15 +953,14 @@ fn handle_server_event_inner(
                             role: "assistant".to_string(),
                             content,
                             tool_calls: vec![],
-                            duration_secs: duration,
+                            duration_secs: turn_duration_secs,
                             title: None,
                             tool_data: None,
                         });
                     }
-                    app.push_turn_footer(duration);
-                } else if app.has_streaming_footer_stats() {
-                    let duration = app.display_turn_duration_secs();
-                    app.push_turn_footer(duration);
+                    app.push_turn_footer(turn_duration_secs);
+                } else if app.has_streaming_footer_stats() || app.has_auto_pokes() {
+                    app.push_turn_footer(turn_duration_secs);
                 }
                 crate::tui::mermaid::clear_streaming_preview_diagram();
                 app.is_processing = false;
@@ -994,12 +993,10 @@ fn handle_server_event_inner(
                 stop_fields.push(("completed_request_id", id.to_string()));
                 stop_fields.push(("followup_scheduled", auto_poked.to_string()));
                 crate::logging::event_info("RECOVERY_TURN_FOLLOWUP_DECISION", stop_fields);
-                if !auto_poked {
-                    app.clear_visible_turn_started();
-                    if app.queued_messages.is_empty() {
-                        app.maybe_offer_experience_feedback();
-                        app.maybe_notify_turn_complete(turn_duration_secs);
-                    }
+                app.finish_visible_turn(elapsed, auto_poked);
+                if !auto_poked && app.queued_messages.is_empty() {
+                    app.maybe_offer_experience_feedback();
+                    app.maybe_notify_turn_complete(turn_duration_secs);
                 }
             } else if app.is_processing {
                 let is_stale = app.current_message_id.is_some_and(|mid| id < mid);
@@ -3058,6 +3055,17 @@ fn handle_server_event_inner(
             notification_type,
             message,
         } => {
+            // The daemon emits one progress notification per dispatched
+            // follow-up, not a Done/TurnStarted pair. A skipped poke, worker
+            // message or sync-wait notice is not a turn boundary.
+            if from_session == "runtime"
+                && from_name.as_deref() == Some("daemon continuation")
+                && matches!(&notification_type, crate::protocol::NotificationType::Message {
+                    scope: Some(scope), ..
+                } if scope == "runtime")
+            {
+                app.note_daemon_poke();
+            }
             let sender = from_name
                 .clone()
                 .or_else(|| crate::id::extract_session_name(&from_session).map(str::to_string))

@@ -154,6 +154,7 @@ mod tui_state;
 mod turn;
 mod turn_memory;
 mod turn_notify;
+mod turn_timing;
 mod ui_prefs;
 
 pub(crate) use self::state_ui_storage::compact_display_messages_for_storage;
@@ -1076,9 +1077,9 @@ pub struct App {
     // Batch progress (shown during batch tool execution)
     batch_progress: Option<crate::bus::BatchProgress>,
     processing_started: Option<Instant>,
-    // User-visible turn timer. Preserved across synthetic auto-poke follow-ups so elapsed time
-    // reflects the original user turn rather than only the latest poke resend.
+    // Start of the current live segment, retained across transport recovery.
     visible_turn_started: Option<Instant>,
+    poke_timing: turn_timing::PokeTiming,
     // When the last API response completed (for cache TTL tracking)
     last_api_completed: Option<Instant>,
     // Provider/model that produced the last completed API response. A warm cache is only

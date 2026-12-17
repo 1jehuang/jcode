@@ -1866,6 +1866,7 @@ impl App {
             self.push_display_message(DisplayMessage::user(text.to_string()));
             return;
         }
+        self.start_poke_request();
         let notice = crate::todo::auto_poke_display_summary(text)
             .map(str::to_string)
             .unwrap_or_else(|| {
@@ -4077,7 +4078,7 @@ impl App {
         self.streaming.streaming_tps_observed_output_tokens = 0;
         self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
         self.processing_started = Some(Instant::now());
-        self.visible_turn_started = Some(Instant::now());
+        self.start_visible_turn();
         self.pending_turn = true;
     }
 
@@ -4157,13 +4158,7 @@ impl App {
             self.streaming.streaming_tps_observed_output_tokens = 0;
             self.streaming.streaming_tps_observed_elapsed = Duration::ZERO;
             self.processing_started = Some(Instant::now());
-            if has_combined {
-                if preserve_visible_turn {
-                    self.visible_turn_started.get_or_insert_with(Instant::now);
-                } else {
-                    self.visible_turn_started = Some(Instant::now());
-                }
-            }
+            self.start_queued_turn_timing(&messages);
             self.is_processing = true;
             self.status = ProcessingStatus::Sending;
 

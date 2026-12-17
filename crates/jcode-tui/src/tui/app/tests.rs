@@ -18,6 +18,7 @@ include!("tests/state_model_poke_02/part_02.rs");
 include!("tests/state_model_poke_03.rs");
 #[path = "tests/daemon_poke.rs"]
 mod daemon_poke;
+mod poke_timing;
 include!("tests/remote_startup_input_01/part_01.rs");
 include!("tests/remote_startup_input_01/part_02.rs");
 include!("tests/remote_startup_input_02/part_01.rs");

@@ -315,7 +315,7 @@ pub(super) fn activate_auto_poke_local(app: &mut App) {
             app.streaming.streaming_tps_observed_output_tokens = 0;
             app.streaming.streaming_tps_observed_elapsed = std::time::Duration::ZERO;
             app.processing_started = Some(Instant::now());
-            app.visible_turn_started = Some(Instant::now());
+            app.start_visible_turn();
             app.pending_turn = true;
         }
     }
