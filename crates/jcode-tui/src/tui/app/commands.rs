@@ -1307,6 +1307,8 @@ fn run_btw_fork(
             &format!("{BTW_INSTRUCTIONS}\n\nQuestion: {question}"),
         ])
         .env("JCODE_RUN_MCP", "0")
+        // The fork inherits open todos; auto-poke would resume the main task.
+        .env("JCODE_RUN_AUTO_POKE", "0")
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
         .output();

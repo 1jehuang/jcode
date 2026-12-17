@@ -780,8 +780,14 @@ impl Tool for ScheduleTool {
                     "type": "string",
                     "description": "Task. Required for action=create."
                 },
-                "wake_in_minutes": { "type": "integer" },
-                "wake_at": { "type": "string" },
+                "wake_in_minutes": {
+                    "type": "integer",
+                    "description": "Wake in N minutes. Required for action=create."
+                },
+                "wake_at": {
+                    "type": "string",
+                    "description": "Wake at an RFC3339 time. Required for action=create; ignored for cancel."
+                },
                 "priority": {
                     "type": "string",
                     "enum": ["low", "normal", "high"]
