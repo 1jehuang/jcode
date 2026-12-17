@@ -88,19 +88,14 @@ pub(super) fn save_agent_model_override(
     target: AgentModelTarget,
     model: Option<&str>,
 ) -> anyhow::Result<()> {
-    let mut cfg = crate::config::Config::load_for_update()?;
-    let value = model
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    match target {
-        AgentModelTarget::Swarm => cfg.agents.swarm_model = value,
-        AgentModelTarget::Review => cfg.autoreview.model = value,
-        AgentModelTarget::Judge => cfg.autojudge.model = value,
-        AgentModelTarget::Memory => cfg.agents.memory_model = value,
-        AgentModelTarget::Ambient => cfg.ambient.model = value,
-    }
-    cfg.save()
+    let target = match target {
+        AgentModelTarget::Swarm => "swarm",
+        AgentModelTarget::Review => "review",
+        AgentModelTarget::Judge => "judge",
+        AgentModelTarget::Memory => "memory",
+        AgentModelTarget::Ambient => "ambient",
+    };
+    crate::config::Config::set_agent_model_default(target, model)
 }
 
 pub(super) fn model_entry_base_name(entry: &PickerEntry) -> String {
@@ -150,11 +145,19 @@ pub(super) fn picker_route_model_spec(entry: &PickerEntry, route: &PickerOption)
                 bare_name
             }
         }
-        crate::provider::ModelRouteApiMethod::OpenRouter if route.provider != "auto" => format!(
-            "{}@{}",
-            openrouter_route_model_id(&bare_name),
-            route.provider
-        ),
+        crate::provider::ModelRouteApiMethod::OpenRouter if route.provider != "auto" => {
+            // openrouter_route_model_id preserves an existing base@provider
+            // pin; appending route.provider on top would double it.
+            let model_id = openrouter_route_model_id(&bare_name);
+            if model_id
+                .rsplit_once('@')
+                .is_some_and(|(_, pin)| !pin.trim().is_empty())
+            {
+                model_id
+            } else {
+                format!("{}@{}", model_id, route.provider)
+            }
+        }
         _ => bare_name,
     }
 }

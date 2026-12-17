@@ -639,10 +639,20 @@ pub struct NamedProviderModelConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub reasoning_effort: Option<String>,
-    /// Human-friendly display name shown in the `/model` picker instead of the
-    /// raw model id. Mirrors opencode's per-model `name` field.
-    #[serde(default, alias = "name", skip_serializing_if = "Option::is_none")]
+    /// Short model label shown in the picker. Requests still use `id`; `name`,
+    /// `display-name`, and `label` are accepted as configuration aliases.
+    #[serde(
+        default,
+        alias = "name",
+        alias = "display-name",
+        alias = "label",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub display_name: Option<String>,
+    /// Programmatic compatibility field for callers constructing this config.
+    /// TOML `name` values are deserialized into `display_name` instead.
+    #[serde(skip)]
+    pub name: Option<String>,
     #[serde(
         default,
         alias = "context_limit",
@@ -1435,6 +1445,8 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
     /// Default provider to use (claude|openai|copilot|openrouter)
     pub default_provider: Option<String>,
+    /// Persist user-initiated model switches back to config.toml so new sessions use them.
+    pub persist_model_switch: bool,
     /// Explicit OpenAI effort override. Unset selects persistent where supported, otherwise low if available.
     pub openai_reasoning_effort: Option<String>,
     /// Reasoning effort for Anthropic Messages API output_config (none|low|medium|high|xhigh; max aliases to strongest supported)
@@ -1542,6 +1554,7 @@ impl Default for ProviderConfig {
         Self {
             default_model: None,
             default_provider: None,
+            persist_model_switch: true,
             openai_reasoning_effort: None,
             anthropic_reasoning_effort: Some("low".to_string()),
             anthropic_cache_ttl_1h: true,

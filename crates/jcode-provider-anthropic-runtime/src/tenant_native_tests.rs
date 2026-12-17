@@ -145,7 +145,7 @@ async fn tenant_native_messages_isolate_credentials_and_preserve_images_tools() 
         );
         assert!(body["messages"].to_string().contains("call_history"));
     }
-    assert_eq!(env_before, std::env::vars_os().collect::<Vec<_>>());
+    assert_eq!(env_before, jcode_env::vars_os().collect::<Vec<_>>());
 }
 
 #[tokio::test]

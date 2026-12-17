@@ -1241,7 +1241,7 @@ mod link_url_tests {
         assert!(resolve_local_markdown_image_path("").is_none());
     }
 
-    #[cfg(feature = "mermaid")]
+    #[cfg(feature = "mermaid-renderer")]
     #[test]
     fn local_markdown_image_renders_inline_placeholder_when_protocol_available() {
         // Minimal valid 1x1 PNG

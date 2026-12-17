@@ -237,6 +237,7 @@ impl Columns {
             0,
         ])
     }
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         age: &str,
@@ -493,7 +494,6 @@ fn build_labels_classify_self_reported_provenance() {
     assert_eq!(client_flag(Some("1.6.0+93e856519"), "au"), "?");
     assert_eq!(client_flag(None, "au"), "-");
 }
-
 fn os_label(raw: &str) -> &str {
     match raw {
         "windows" => "Windows",
@@ -503,7 +503,6 @@ fn os_label(raw: &str) -> &str {
         other => other,
     }
 }
-
 fn freshness(raw: Option<&str>, baseline: Option<&str>) -> ratatui::style::Color {
     let parse = |s: Option<&str>| {
         s.and_then(semver_label)
@@ -632,7 +631,7 @@ fn compact_tokens(n: u64) -> String {
         let whole = (n + scale / 2) / scale;
         if whole < 1000 {
             let tenths = (n * 10 + scale / 2) / scale;
-            return if tenths < 1000 && tenths % 10 != 0 {
+            return if tenths < 1000 && !tenths.is_multiple_of(10) {
                 format!("{}.{}{suffix}", tenths / 10, tenths % 10)
             } else {
                 format!("{whole}{suffix}")
@@ -752,7 +751,7 @@ fn quota_hours(seconds: u64) -> String {
         return "<0.1h".into();
     }
     let tenths = seconds / 360;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{}h", tenths / 10)
     } else {
         format!("{}.{}h", tenths / 10, tenths % 10)
@@ -848,6 +847,7 @@ pub(super) fn selected_session(
     Some((t.to_owned(), s.to_owned()))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_session_rows(
     snap: &GatewayStatusSnapshot,
     width: usize,

@@ -595,23 +595,23 @@ fn attach_session_unknown_target_error_is_correlated_and_clears_pending_attach()
 
 #[test]
 fn subscribe_forwards_hello_client_name() {
-    let mut state = BridgeState::default();
-    state.client_name = Some("jcode-ios/0.3.0".into());
+    let mut state = BridgeState {
+        client_name: Some("jcode-ios/0.3.0".into()),
+        ..BridgeState::default()
+    };
     let out =
         state.api_request_to_legacy(&json!({"req": "attach_session", "id": 1, "session_id": "s1"}));
     let Outbound::Legacy(value) = &out[0] else {
-        panic!("expected legacy outbound");
+        panic!("expected legacy outbound")
     };
     assert_eq!(value["client_name"], "jcode-ios/0.3.0");
-
     let mut state = BridgeState::default();
     let out = state.api_request_to_legacy(&json!({"req": "create_session", "id": 1}));
     let Outbound::Legacy(value) = &out[0] else {
-        panic!("expected legacy outbound");
+        panic!("expected legacy outbound")
     };
     assert!(value.get("client_name").is_none());
 }
-
 #[test]
 fn mobile_sessions_continue_after_transport_disconnect() {
     for client in [
@@ -621,8 +621,10 @@ fn mobile_sessions_continue_after_transport_disconnect() {
         "jcode-android/1.0",
     ] {
         for req in ["create_session", "attach_session"] {
-            let mut state = BridgeState::default();
-            state.client_name = Some(client.into());
+            let mut state = BridgeState {
+                client_name: Some(client.into()),
+                ..BridgeState::default()
+            };
             let out = state.api_request_to_legacy(&json!({
                 "req": req, "id": 1, "session_id": "mobile-session",
             }));
@@ -634,7 +636,6 @@ fn mobile_sessions_continue_after_transport_disconnect() {
         }
     }
 }
-
 #[test]
 fn non_mobile_sessions_keep_existing_disconnect_policy() {
     for client in [
@@ -661,7 +662,6 @@ fn non_mobile_sessions_keep_existing_disconnect_policy() {
         }
     }
 }
-
 #[test]
 fn desktop_owned_session_requests_crash_on_disconnect() {
     let mut state = BridgeState::with_crash_on_disconnect(true);
@@ -671,7 +671,6 @@ fn desktop_owned_session_requests_crash_on_disconnect() {
     };
     assert_eq!(value["crash_on_disconnect"], true);
 }
-
 #[test]
 fn detach_disarms_crash_on_disconnect() {
     let mut state = BridgeState::with_crash_on_disconnect(true);

@@ -634,6 +634,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Toggle favorite model (in /model picker)",
     ));
     lines.push(key_entry("Alt+M", "Mark memory model (in /model picker)"));
+    lines.push(key_entry(
+        "Ctrl+T",
+        "Cycle model target: current/default/swarm/memory (in /model picker)",
+    ));
 
     lines.push(Line::from(""));
     lines.push(separator());

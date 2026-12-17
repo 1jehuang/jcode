@@ -176,6 +176,60 @@ async fn idle_session_reattaches_after_daemon_restart() {
     assert!(!session.prompt_running.load(Ordering::SeqCst));
 }
 
+#[tokio::test]
+async fn model_config_option_reattaches_and_persists_default() {
+    let mut harness = Harness::new();
+    let (session, first) = harness.session().await;
+    {
+        let mut state = session.ui_state.lock().await;
+        state.model = Some("old-model".into());
+        state.available_models = vec!["picked-model".into()];
+    }
+    drop(first);
+
+    let daemon = async {
+        let mut conn = FakeConn::accept_reattach(&harness.listener).await;
+        let Request::SetModel {
+            id,
+            model,
+            persist_default,
+        } = conn.read().await
+        else {
+            panic!("expected the retried model change");
+        };
+        assert_eq!(model, "picked-model");
+        assert!(persist_default);
+        conn.write(json!({
+            "type": "model_changed",
+            "id": id,
+            "model": model,
+        }))
+        .await;
+        conn
+    };
+    let message = JsonRpcMessage {
+        id: Some(json!(3)),
+        method: Some("session/set_config_option".into()),
+        params: json!({
+            "sessionId": SESSION,
+            "configId": CONFIG_ID_MODEL,
+            "value": "picked-model",
+        }),
+    };
+    let (result, _conn) =
+        timed(async { tokio::join!(harness.runtime.handle_set_config_option(message), daemon) })
+            .await;
+    result.expect("config option should recover after daemon disconnect");
+
+    harness.expect_reattach_update().await;
+    let response = timed(harness.next_output()).await;
+    assert_eq!(response["id"], 3);
+    assert_eq!(
+        session.ui_state.lock().await.model.as_deref(),
+        Some("picked-model")
+    );
+}
+
 /// Once the daemon has read a prompt, whether it ran is unknown, so the
 /// bridge must not resend it, with or without an Ack. The session must
 /// still work for the next prompt.

@@ -703,6 +703,32 @@ fn parse_command_spec(raw: &str) -> Option<Vec<String>> {
 #[path = "gemini_tests.rs"]
 mod tests;
 
+/// A fresh Google id token for the stored Gemini login, for proving its email
+/// to the Jcode account service. Refreshes (Google does not rotate refresh
+/// tokens for this grant, but a rotated one is saved anyway).
+pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
+    let tokens = load_tokens()?;
+    let refreshed = crate::auth::google_oauth::refresh_access_token(
+        "Gemini",
+        &gemini_client_id(),
+        &gemini_client_secret(),
+        &tokens.refresh_token,
+        None,
+    )
+    .await?;
+    let id_token = refreshed
+        .id_token
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("Gemini refresh returned no id token"))?;
+    save_tokens(&GeminiTokens {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: refreshed.expires_at_ms,
+        email: tokens.email.clone(),
+    })?;
+    Ok((tokens.email, id_token))
+}
+
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod authorization_code_request_tests {
@@ -746,30 +772,4 @@ mod authorization_code_request_tests {
             );
         }
     }
-}
-
-/// A fresh Google id token for the stored Gemini login, for proving its email
-/// to the Jcode account service. Refreshes (Google does not rotate refresh
-/// tokens for this grant, but a rotated one is saved anyway).
-pub async fn fresh_id_token() -> Result<(Option<String>, String)> {
-    let tokens = load_tokens()?;
-    let refreshed = crate::auth::google_oauth::refresh_access_token(
-        "Gemini",
-        &gemini_client_id(),
-        &gemini_client_secret(),
-        &tokens.refresh_token,
-        None,
-    )
-    .await?;
-    let id_token = refreshed
-        .id_token
-        .clone()
-        .ok_or_else(|| anyhow::anyhow!("Gemini refresh returned no id token"))?;
-    save_tokens(&GeminiTokens {
-        access_token: refreshed.access_token,
-        refresh_token: refreshed.refresh_token,
-        expires_at: refreshed.expires_at_ms,
-        email: tokens.email.clone(),
-    })?;
-    Ok((tokens.email, id_token))
 }

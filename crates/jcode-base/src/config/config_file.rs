@@ -16,6 +16,7 @@ static TRUSTED_EXTERNAL_AUTH_MEMO: std::sync::Mutex<
 impl Config {
     /// Persist only the update preference, without baking in environment overrides.
     pub fn set_update_channel(channel: UpdateChannel) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut config = Self::load_for_update()?;
         config.features.update_channel = channel;
         config.save()
@@ -23,12 +24,30 @@ impl Config {
 
     /// Persist the tool-output folding preference without baking in env overrides.
     pub fn set_output_folding(enabled: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut config = Self::load_for_update()?;
         config.features.output_folding = enabled;
         config.save()
     }
 
-    /// Get the config file path
+    /// Persist the serverless preference without overwriting concurrent edits.
+    pub fn set_serverless_enabled(enabled: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
+        let mut config = Self::load_for_update()?;
+        config.features.serverless = Some(enabled);
+        config.save()
+    }
+
+    /// Update the persisted color map while holding the config read-modify-write lock.
+    pub fn update_display_colors(
+        update: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
+    ) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
+        let mut config = Self::load_for_update()?;
+        update(&mut config.display.colors);
+        config.save()
+    }
+
     pub fn path() -> Option<PathBuf> {
         jcode_dir().ok().map(|d| d.join("config.toml"))
     }
@@ -56,7 +75,7 @@ impl Config {
     /// Saving those defaults would destroy the user's existing config. It also
     /// deliberately skips environment overrides so transient process settings
     /// are not baked into the file as a side effect of changing one preference.
-    pub fn load_for_update() -> anyhow::Result<Self> {
+    fn load_for_update() -> anyhow::Result<Self> {
         Ok(Self::load_from_file_strict()?.unwrap_or_default())
     }
 
@@ -91,8 +110,16 @@ impl Config {
         Ok(Some(config))
     }
 
-    /// Save config to file
+    /// Save config to file.
+    ///
+    /// Multiple processes (client app plus the shared daemon) persist
+    /// preferences concurrently; a lock file next to the config serializes
+    /// their load-patch-save sequences, and the temp-file rename means a racing
+    /// writer can never leave a truncated mix of two configs behind.
     pub fn save(&self) -> anyhow::Result<()> {
+        // Per-path mutex + flock in `lock_store` serializes concurrent savers
+        // both inside this process and across processes.
+        let _cross_process = Self::cross_process_lock()?;
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("No config path"))?;
 
         // Ensure parent directory exists
@@ -101,9 +128,41 @@ impl Config {
         }
 
         let content = toml::to_string_pretty(self)?;
-        std::fs::write(&path, content)?;
+        // `NamedTempFile::persist` renames over the destination path itself,
+        // which replaces a symlink instead of writing through it. Resolve the
+        // stored path so a config.toml symlinked into a dotfiles checkout keeps
+        // pointing at the real file after saves. The temp file must live in
+        // the RESOLVED file's directory: a rename across filesystems (tmpfs
+        // next to a symlinked dotfiles checkout on another volume) fails, and
+        // creating it beside the symlink would break the rename.
+        let persist_path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let temp = tempfile::NamedTempFile::new_in(
+            persist_path
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("No config parent"))?,
+        )?;
+        std::fs::write(temp.path(), &content)?;
+        temp.persist(&persist_path)
+            .map_err(|error| anyhow::anyhow!("Failed to replace config file: {error}"))?;
         Self::invalidate_cache();
         Ok(())
+    }
+
+    /// Cross-process lock over config.toml read-modify-write, using the
+    /// account-store sidecar convention: a `.config.toml.lock` next to the
+    /// config, never replaced (the data file is, via rename), so every process
+    /// flocks the same inode and client/daemon saves cannot interleave.
+    ///
+    /// `lock_store` rejects a symlinked home, but a symlinked `~/.jcode` is a
+    /// supported layout (dotfiles checkouts): resolve it first so saves keep
+    /// working there while the lock still pins the real directory. The
+    /// canonicalized path has no symlink components left, so the sidecar
+    /// checks below stay effective. (4837276929)
+    fn cross_process_lock() -> anyhow::Result<crate::auth::account_store::StoreLockGuard> {
+        let home = crate::storage::jcode_dir()?;
+        let home = home.canonicalize().unwrap_or(home);
+        crate::auth::account_store::lock_store(&home, "config.toml")
+            .map_err(|e| anyhow::anyhow!("Could not lock config.toml for writing: {e}"))
     }
 
     /// Mark the process-cached config as stale and notify dependent caches.
@@ -118,6 +177,7 @@ impl Config {
 
     /// Persist a worker-model default (`/agents global`). None clears it.
     pub fn set_agent_model_default(target: &str, model: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let value = model
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -136,6 +196,7 @@ impl Config {
 
     /// Persist the Anthropic cache duration for clients and the shared daemon.
     pub fn set_anthropic_cache_ttl_1h(enabled: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.anthropic_cache_ttl_1h = enabled;
         cfg.save()
@@ -144,6 +205,7 @@ impl Config {
     /// Update the copilot premium mode in the config file.
     /// Reloads, patches, and saves so it doesn't clobber other fields.
     pub fn set_copilot_premium(mode: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.copilot_premium = mode.map(|s| s.to_string());
         cfg.save()?;
@@ -157,7 +219,27 @@ impl Config {
     /// Update just the default model and provider in the config file.
     /// This reloads, patches, and saves so it doesn't clobber other fields.
     pub fn set_default_model(model: Option<&str>, provider: Option<&str>) -> anyhow::Result<()> {
+        Self::set_default_model_if_changed(model, provider).map(|_| ())
+    }
+
+    /// Update just the default model and provider in the config file, returning
+    /// whether the file was actually written.
+    pub fn set_default_model_if_changed(
+        model: Option<&str>,
+        provider: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
+        if cfg.provider.default_model.as_deref() == model
+            && cfg.provider.default_provider.as_deref() == provider
+        {
+            crate::logging::info(&format!(
+                "Default model already saved: {}, provider: {}",
+                model.unwrap_or("(none)"),
+                provider.unwrap_or("(auto)")
+            ));
+            return Ok(false);
+        }
         cfg.provider.default_model = model.map(|s| s.to_string());
         cfg.provider.default_provider = provider.map(|s| s.to_string());
         cfg.save()?;
@@ -173,23 +255,26 @@ impl Config {
         {
             crate::logging::error(&format!("Could not sync account order: {error}"));
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Update just the default provider in the config file.
     pub fn set_default_provider(provider: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let cfg = Self::load_for_update()?;
         Self::set_default_model(cfg.provider.default_model.as_deref(), provider)
     }
 
     /// Update just the default model in the config file.
     pub fn set_default_model_only(model: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let cfg = Self::load_for_update()?;
         Self::set_default_model(model, cfg.provider.default_provider.as_deref())
     }
 
     /// Update the persisted OpenAI reasoning effort preference.
     pub fn set_openai_reasoning_effort(value: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.openai_reasoning_effort = value.map(|s| s.to_string());
         cfg.save()?;
@@ -202,6 +287,7 @@ impl Config {
 
     /// Update the persisted Anthropic reasoning effort preference.
     pub fn set_anthropic_reasoning_effort(value: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.anthropic_reasoning_effort = value.map(|s| s.to_string());
         cfg.save()?;
@@ -214,6 +300,7 @@ impl Config {
 
     /// Update the persisted OpenAI transport preference.
     pub fn set_openai_transport(value: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.openai_transport = value.map(|s| s.to_string());
         cfg.save()?;
@@ -226,6 +313,7 @@ impl Config {
 
     /// Update the persisted OpenAI service tier preference.
     pub fn set_openai_service_tier(value: Option<&str>) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.provider.openai_service_tier = value.map(|s| s.to_string());
         cfg.save()?;
@@ -238,6 +326,7 @@ impl Config {
 
     /// Update the persisted default alignment preference.
     pub fn set_display_centered(centered: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.centered = centered;
         cfg.save()?;
@@ -247,6 +336,7 @@ impl Config {
 
     /// Update the persisted reasoning display mode preference.
     pub fn set_reasoning_display(mode: ReasoningDisplayMode) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.set_reasoning_display(mode);
         cfg.save()?;
@@ -259,6 +349,7 @@ impl Config {
 
     /// Update the persisted compact-notifications preference.
     pub fn set_compact_notifications(compact: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.compact_notifications = compact;
         cfg.save()?;
@@ -271,6 +362,7 @@ impl Config {
 
     /// Update the persisted pinned-todos preference.
     pub fn set_pin_todos(pin: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.pin_todos = pin;
         cfg.save()?;
@@ -280,6 +372,7 @@ impl Config {
 
     /// Update the persisted single-overview preference.
     pub fn set_single_overview(single: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.single_overview = single;
         cfg.save()?;
@@ -292,6 +385,7 @@ impl Config {
 
     /// Update the persisted overview-pinned preference.
     pub fn set_overview_pinned(pinned: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.overview_pinned = pinned;
         cfg.save()?;
@@ -304,6 +398,7 @@ impl Config {
 
     /// Update the persisted show-agentgrep-output preference.
     pub fn set_show_agentgrep_output(show: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.show_agentgrep_output = show;
         cfg.save()?;
@@ -316,6 +411,7 @@ impl Config {
 
     /// Update the persisted LaTeX rendering mode.
     pub fn set_latex_rendering(mode: LatexRenderingMode) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.latex_rendering = mode;
         cfg.save()?;
@@ -328,6 +424,7 @@ impl Config {
 
     /// Update the persisted tool-call-details preference.
     pub fn set_tool_call_details(show: bool) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.tool_call_details = show;
         cfg.save()?;
@@ -347,6 +444,7 @@ impl Config {
         entries: Vec<jcode_config_types::LaunchHotkeyEntry>,
         enabled: bool,
     ) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.launch_hotkeys.entries = entries;
         cfg.launch_hotkeys.enabled = Some(enabled);
@@ -758,6 +856,7 @@ impl Config {
             anyhow::bail!("External auth source id cannot be empty");
         }
 
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         if !cfg
             .auth
@@ -783,6 +882,7 @@ impl Config {
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
         let entry = Self::trusted_external_auth_path_entry(source_id, path)?;
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         if !cfg
             .auth
@@ -807,6 +907,7 @@ impl Config {
         path: &std::path::Path,
     ) -> anyhow::Result<()> {
         let entry = Self::trusted_external_auth_path_entry(source_id, path)?;
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         let before = cfg.auth.trusted_external_source_paths.len();
         cfg.auth
@@ -829,6 +930,7 @@ impl Config {
         if source_id.is_empty() {
             return Ok(());
         }
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         let before = cfg.auth.trusted_external_sources.len();
         cfg.auth
@@ -895,6 +997,59 @@ mod issue_1056_tests {
         std::fs::write(&path, "[broken").unwrap();
         assert!(Config::set_update_channel(super::UpdateChannel::Preview).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[broken");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn save_creates_temp_file_beside_resolved_target_not_beside_symlink() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        let real_dir = tempfile::tempdir().unwrap();
+        let real_path = real_dir.path().join("config.toml");
+        std::fs::write(&real_path, "[features]\nmemory = false\n").unwrap();
+        let link_path = home.path().join("config.toml");
+        std::os::unix::fs::symlink(&real_path, &link_path).unwrap();
+        Config::set_update_channel(super::UpdateChannel::Preview).unwrap();
+        // A temp file created beside the symlink (in JCODE_HOME) instead of
+        // beside the resolved target would leak into the home dir; the save
+        // must only leave the real file (plus the lock sidecar) behind.
+        let leftovers: Vec<_> = std::fs::read_dir(home.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+            .filter(|name| name != "config.toml" && name != ".config.toml.lock")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "stray files in JCODE_HOME: {leftovers:?}"
+        );
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&real_path).unwrap()).unwrap();
+        assert_eq!(saved.features.update_channel, super::UpdateChannel::Preview);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn save_follows_config_symlink_instead_of_replacing_it() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        let real_dir = tempfile::tempdir().unwrap();
+        let real_path = real_dir.path().join("config.toml");
+        std::fs::write(&real_path, "[features]\nmemory = false\n").unwrap();
+        let link_path = home.path().join("config.toml");
+        std::os::unix::fs::symlink(&real_path, &link_path).unwrap();
+        Config::set_update_channel(super::UpdateChannel::Preview).unwrap();
+        // The symlink must survive the save and now expose the new content.
+        assert!(
+            link_path
+                .symlink_metadata()
+                .expect("config symlink stat")
+                .file_type()
+                .is_symlink()
+        );
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&real_path).unwrap()).unwrap();
+        assert_eq!(saved.features.update_channel, super::UpdateChannel::Preview);
+        assert!(!saved.features.memory);
     }
 
     #[test]
@@ -1015,5 +1170,35 @@ reasoning_effort = "high"
         let kwargs = &extra["chat_template_kwargs"];
         assert_eq!(kwargs["thinking"], true);
         assert_eq!(kwargs["reasoning_effort"], "high");
+    }
+
+    #[test]
+    fn concurrent_saves_never_leave_a_corrupt_config() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("JCODE_HOME", home.path());
+        let path = home.path().join("config.toml");
+        std::fs::write(&path, "[provider]\ndefault_model = \"m0\"\n").unwrap();
+
+        // Many threads doing load-patch-save on the same config.toml. Without
+        // serialization and atomic replace, interleaved writes used to leave
+        // truncated TOML that later loads failed to parse.
+        let writers: Vec<_> = (1..=12)
+            .map(|seed| {
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        let model = format!("model-{seed}-{i}");
+                        Config::set_default_model_only(Some(&model)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        let content = std::fs::read_to_string(&path).unwrap();
+        toml::from_str::<Config>(&content)
+            .unwrap_or_else(|error| panic!("config corrupted: {error}\n{content}"));
     }
 }

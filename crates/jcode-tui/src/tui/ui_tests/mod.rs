@@ -155,6 +155,7 @@ struct TestState {
     remote_startup_phase_active: bool,
     inline_view_state: Option<crate::tui::InlineViewState>,
     inline_interactive_state: Option<crate::tui::InlineInteractiveState>,
+    model_picker_target: crate::tui::ModelPickerTarget,
     changelog_scroll: Option<usize>,
     help_scroll: Option<usize>,
     chat_native_scrollbar: bool,
@@ -477,6 +478,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn inline_interactive_state(&self) -> Option<&crate::tui::InlineInteractiveState> {
         self.inline_interactive_state.as_ref()
+    }
+    fn model_picker_target(&self) -> crate::tui::ModelPickerTarget {
+        self.model_picker_target
     }
     fn inline_view_state(&self) -> Option<&crate::tui::InlineViewState> {
         self.inline_view_state.as_ref()

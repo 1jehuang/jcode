@@ -1101,6 +1101,8 @@ impl AcpRuntime {
             return Ok(());
         }
 
+        let _foreground = session.foreground().await;
+
         // Select options are the values this agent advertised for the option;
         // anything else is an invalid parameter, not a daemon failure. Some
         // providers would otherwise accept arbitrary model ids and report a
@@ -1151,6 +1153,7 @@ impl AcpRuntime {
                             .send(&Request::SetModel {
                                 id: request_id,
                                 model: value.clone(),
+                                persist_default: true,
                             })
                             .await?;
                         wait_for_model_changed(&session, request_id).await
@@ -2140,6 +2143,7 @@ impl AcpRuntime {
                     .send(&Request::SetModel {
                         id,
                         model: model.clone(),
+                        persist_default: true,
                     })
                     .await?;
                 wait_for_model_changed(session, id).await?;

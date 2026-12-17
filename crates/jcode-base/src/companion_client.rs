@@ -473,6 +473,9 @@ mod tests {
 #[cfg(test)]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
+// Deserialization oracle frozen from the pre-contextual wire format: the fields
+// are intentionally never read, only rejection of unknown operations is asserted.
+#[expect(dead_code)]
 enum OldCompanionRequest {
     Status,
     Open {

@@ -155,6 +155,12 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_VOICE_JEV_MODEL",
     "JCODE_ENABLE_MERMAID",
     "JCODE_MEMORY_MODEL",
+    "JCODE_MEMORY_EFFORT",
+    "JCODE_MEMORY_SIDECAR_BACKEND",
+    "JCODE_MEMORY_SIDECAR_FALLBACK",
+    "JCODE_OUTPUT_FOLDING",
+    "JCODE_OVERVIEW_PINNED",
+    "JCODE_SINGLE_OVERVIEW",
     "JCODE_MEMORY_SIDECAR_ENABLED",
     "JCODE_PERSIST_MEMORY_INJECTIONS",
     "JCODE_MESSAGE_TIMESTAMPS",
@@ -1124,3 +1130,7 @@ mod mcp_tests;
 #[cfg(test)]
 #[path = "config_color_tests.rs"]
 mod color_tests;
+
+#[cfg(test)]
+#[path = "config/config_lock_tests.rs"]
+mod config_lock_tests;

@@ -214,7 +214,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         pill("Demo", Tone::Warn)
     } else if state.snapshot.is_some() {
         pill(
-            if state.poll_count % 2 == 0 {
+            if state.poll_count.is_multiple_of(2) {
                 "Online"
             } else {
                 "Online ·"
@@ -235,11 +235,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
         let count = |st: &str| snap.onboarding.iter().filter(|o| o.state == st).count();
         let done = count("completed");
         let total = snap.onboarding.len();
-        let pct = if total == 0 {
-            100
-        } else {
-            (done * 100 / total) as u8
-        };
+        let pct = (done * 100).checked_div(total).unwrap_or(100) as u8;
         let mut row = vec![
             bold(count("stuck").to_string(), BAD),
             s(" stuck  ·  ", MUTED),

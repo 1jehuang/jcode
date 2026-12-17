@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::time::Duration;
 use tokio::time::sleep;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tokio::time::timeout;
 
 mod changes;
 pub use changes::NetworkChanges;
@@ -133,10 +135,7 @@ pub mod test_hooks {
     }
 
     pub(super) fn current_hooks() -> Option<TestNetworkHooks> {
-        match ACTIVE_TEST_HOOKS.try_with(Clone::clone) {
-            Ok(hooks) => Some(hooks),
-            Err(_) => None,
-        }
+        ACTIVE_TEST_HOOKS.try_with(Clone::clone).ok()
     }
 }
 
@@ -543,20 +542,37 @@ impl NetworkRecoveryTracker {
 }
 
 pub async fn wait_until_probably_online() {
-    wait_until_online_with(false, probe_connectivity).await;
+    wait_until_online_with(
+        false,
+        probe_connectivity,
+        wait_for_platform_change_or_delay_unit,
+    )
+    .await;
 }
 
 /// A reachable internet probe on the first attempt is not a restoration:
 /// a provider-only failure must keep its original backoff.
 pub async fn wait_for_connectivity_restoration() {
-    wait_until_online_with(true, probe_connectivity).await;
+    wait_until_online_with(
+        true,
+        probe_connectivity,
+        wait_for_platform_change_or_delay_unit,
+    )
+    .await;
 }
 
-async fn wait_until_online_with<P>(require_transition: bool, mut probe: impl FnMut() -> P)
-where
+async fn wait_for_platform_change_or_delay_unit(delay: Duration) {
+    let _changed = wait_for_platform_change_or_delay(delay).await;
+}
+
+async fn wait_until_online_with<P, W>(
+    require_transition: bool,
+    mut probe: impl FnMut() -> P,
+    mut wait: impl FnMut(Duration) -> W,
+) where
     P: std::future::Future<Output = bool>,
+    W: std::future::Future<Output = ()>,
 {
-    let mut changes = NetworkChanges::new();
     let mut delay = Duration::from_secs(1);
     if probe().await {
         if require_transition {
@@ -565,15 +581,11 @@ where
         return;
     }
     loop {
-        let changed = changes.wait(delay).await;
+        wait(delay).await;
         if probe().await {
             return;
         }
-        delay = if changed {
-            Duration::from_secs(1)
-        } else {
-            (delay * 2).min(Duration::from_secs(30))
-        };
+        delay = (delay * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -597,6 +609,72 @@ async fn probe_connectivity() -> bool {
         }
     }
     false
+}
+
+async fn wait_for_platform_change_or_delay(delay: Duration) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if command_exists("ip").await {
+            let fut = wait_for_command_output("ip", &["monitor", "link", "address", "route"]);
+            return matches!(timeout(delay, fut).await, Ok(true));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if command_exists("route").await {
+            let fut = wait_for_command_output("route", &["-n", "monitor"]);
+            return matches!(timeout(delay, fut).await, Ok(true));
+        }
+    }
+    sleep(delay).await;
+    false
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn command_exists(command: &str) -> bool {
+    jcode_env::tokio_command("sh")
+        .arg("-c")
+        .arg(format!(
+            "command -v {} >/dev/null 2>&1",
+            shell_escape(command)
+        ))
+        .status()
+        .await
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn shell_escape(value: &str) -> String {
+    value.replace('\'', "'\\''")
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
+    let mut command_builder = jcode_env::tokio_command(command);
+    command_builder
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let mut child = match command_builder.spawn() {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    let mut saw_event = false;
+    if let Some(mut stdout) = child.stdout.take() {
+        use tokio::io::AsyncReadExt;
+        let mut buf = [0u8; 1];
+        if let Ok(bytes) = stdout.read(&mut buf).await {
+            saw_event = bytes > 0;
+        }
+    }
+    if let Err(err) = child.kill().await {
+        crate::logging::debug(&format!(
+            "Failed to kill network monitor child process: {err}"
+        ));
+    }
+    saw_event
 }
 
 #[cfg(test)]
@@ -629,30 +707,50 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn restoration_needs_an_offline_probe_then_a_verified_change() {
-        use std::future::ready;
-        use test_hooks::{TestNetworkHooks, with_test_network_hooks};
+        use std::future::{poll_fn, ready};
+        use std::task::Poll;
         fn require_send(_: impl Send) {}
         require_send(wait_for_connectivity_restoration());
-        let hooks = TestNetworkHooks::from_probe_sequence(vec![false, false, true]);
+        let online = std::cell::Cell::new(false);
+        let change = std::sync::Arc::new(tokio::sync::Notify::new());
+        let wait = wait_until_online_with(
+            true,
+            || ready(online.get()),
+            |_| {
+                let change = std::sync::Arc::clone(&change);
+                async move {
+                    change.notified().await;
+                }
+            },
+        );
+        tokio::pin!(wait);
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+        change.notify_one();
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+        online.set(true);
+        change.notify_one();
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_ready())).await);
+        let provider_only = wait_until_online_with(true, || ready(true), |_| async {});
+        tokio::pin!(provider_only);
+        assert!(poll_fn(|cx| Poll::Ready(provider_only.as_mut().poll(cx).is_pending())).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn restoration_reprobes_after_each_wait_until_online() {
+        use std::future::ready;
+        let sequence = [false, false, true];
         let mut probes = 0;
-        let probe = hooks.probe.clone();
-        let start = tokio::time::Instant::now();
-        with_test_network_hooks(
-            hooks,
-            wait_until_online_with(true, || {
+        wait_until_online_with(
+            true,
+            || {
+                let result = sequence[probes];
                 probes += 1;
-                ready(probe())
-            }),
+                ready(result)
+            },
+            |_| async {},
         )
         .await;
-        assert_eq!(probes, 3, "the first hint did not restore connectivity");
-        assert_eq!(start.elapsed(), Duration::ZERO);
-        let provider_only = wait_until_online_with(true, || ready(true));
-        assert!(
-            tokio::time::timeout(Duration::from_secs(60), provider_only)
-                .await
-                .is_err()
-        );
+        assert_eq!(probes, 3);
     }
 
     #[test]

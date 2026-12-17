@@ -314,7 +314,7 @@ async fn automatic_failover_revalidates_after_waiting_for_agent_lock() {
     let lock = agent.lock().await;
     timeout(
         Duration::from_millis(100),
-        handle_set_route(29, selection, true, &agent, &tx),
+        handle_set_route(29, selection, true, false, &agent, &tx),
     )
     .await
     .expect("route request must not block on the agent lock");
@@ -403,7 +403,7 @@ async fn cycle_model_pushes_the_new_effective_reasoning_effort_to_clients() {
         .expect("reasoning model accepts effort changes");
 
     // Cycle forward: test-model-a -> test-model-b (the plain stand-in).
-    handle_cycle_model(21, 1, &agent, &client_event_tx).await;
+    handle_cycle_model(21, 1, false, &agent, &client_event_tx).await;
 
     let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
         .await
@@ -422,7 +422,7 @@ async fn cycle_model_pushes_the_new_effective_reasoning_effort_to_clients() {
     );
 
     // Cycle forward again wraps back to the reasoning model.
-    handle_cycle_model(22, 1, &agent, &client_event_tx).await;
+    handle_cycle_model(22, 1, false, &agent, &client_event_tx).await;
     let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
         .await
         .expect("model change event should arrive");
@@ -458,7 +458,14 @@ async fn set_model_pushes_the_new_effective_reasoning_effort_to_clients() {
     assert_eq!(provider.reasoning_effort().as_deref(), Some("medium"));
 
     // Switch to the plain model: the provider clears the stored effort.
-    handle_set_model(11, "test-model-b".to_string(), &agent, &client_event_tx).await;
+    handle_set_model(
+        11,
+        "test-model-b".to_string(),
+        false,
+        &agent,
+        &client_event_tx,
+    )
+    .await;
 
     let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
         .await
@@ -484,7 +491,14 @@ async fn set_model_pushes_the_new_effective_reasoning_effort_to_clients() {
     );
 
     // Switching back restores the reasoning model's effort and pushes it.
-    handle_set_model(12, "test-model-a".to_string(), &agent, &client_event_tx).await;
+    handle_set_model(
+        12,
+        "test-model-a".to_string(),
+        false,
+        &agent,
+        &client_event_tx,
+    )
+    .await;
     let model_event = timeout(Duration::from_secs(1), client_event_rx.recv())
         .await
         .expect("model change event should arrive");
@@ -519,7 +533,13 @@ async fn set_model_does_not_wait_for_busy_agent_lock() {
 
     timeout(
         Duration::from_millis(100),
-        handle_set_model(8, "test-model-b".to_string(), &agent, &client_event_tx),
+        handle_set_model(
+            8,
+            "test-model-b".to_string(),
+            false,
+            &agent,
+            &client_event_tx,
+        ),
     )
     .await
     .expect("model changes must not wait for a busy agent mutex");

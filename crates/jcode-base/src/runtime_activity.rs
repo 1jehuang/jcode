@@ -588,13 +588,16 @@ mod tests {
         let gate = Arc::new(ActivityGate::default());
         let selected = BTreeSet::from(["selected".into()]);
         let other_gate = gate.clone();
-        let child = gate
-            .spawn_session("selected", async move {
-                other_gate.spawn(std::future::pending::<()>()).unwrap()
-            })
-            .unwrap()
-            .await
-            .unwrap();
+        // The session future must finish immediately; the child handle is sent
+        // out so the session await below never awaits an awaitable value.
+        let (detached_tx, detached_rx) = tokio::sync::oneshot::channel();
+        gate.spawn_session("selected", async move {
+            let _ = detached_tx.send(other_gate.spawn(std::future::pending::<()>()).unwrap());
+        })
+        .unwrap()
+        .await
+        .unwrap();
+        let child = detached_rx.await.unwrap();
         assert!(gate.try_idle_sessions(&selected).is_none());
         assert!(
             gate.try_idle_sessions(&BTreeSet::from(["other".into()]))

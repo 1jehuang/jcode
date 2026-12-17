@@ -1,6 +1,8 @@
 #[path = "mod_picker_memory.rs"]
 mod picker_memory;
 use picker_memory::estimate_picker_entry_bytes;
+mod model_picker_target;
+pub use model_picker_target::ModelPickerTarget;
 
 pub mod account_picker;
 pub(crate) mod app;
@@ -1212,6 +1214,12 @@ pub trait TuiState {
     /// Interactive inline UI state (picker-like flows shown above input)
     // ---- Inline ----
     fn inline_interactive_state(&self) -> Option<&InlineInteractiveState>;
+    /// Which surface Enter applies the highlighted runtime `/model` entry to
+    /// (Ctrl+T cycles it). Only meaningful while a runtime model picker is
+    /// open.
+    fn model_picker_target(&self) -> ModelPickerTarget {
+        ModelPickerTarget::Current
+    }
     /// Passive inline UI state (informational views shown above input)
     fn inline_view_state(&self) -> Option<&InlineViewState> {
         None

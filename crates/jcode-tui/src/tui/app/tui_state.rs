@@ -2247,6 +2247,9 @@ impl crate::tui::TuiState for App {
     fn inline_interactive_state(&self) -> Option<&crate::tui::InlineInteractiveState> {
         self.inline_interactive_state.as_ref()
     }
+    fn model_picker_target(&self) -> crate::tui::ModelPickerTarget {
+        self.model_picker_target
+    }
 
     fn inline_view_state(&self) -> Option<&crate::tui::InlineViewState> {
         self.inline_view_state.as_ref()

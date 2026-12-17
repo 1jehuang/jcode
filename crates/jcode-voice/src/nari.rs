@@ -715,6 +715,9 @@ mod tests {
         ));
     }
 
+    // Tungstenite's handshake callback must return its large ErrorResponse verbatim;
+    // the assertions never construct it.
+    #[allow(clippy::result_large_err)]
     async fn relay_server(bearer: String, stream: bool) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/voice/realtime", listener.local_addr().unwrap());

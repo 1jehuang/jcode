@@ -252,10 +252,7 @@ impl App {
                 if enabled { "on" } else { "off" }
             ));
         } else {
-            let save_result = crate::config::Config::load_for_update().and_then(|mut config| {
-                config.features.serverless = Some(enabled);
-                config.save()
-            });
+            let save_result = crate::config::Config::set_serverless_enabled(enabled);
             if let Err(err) = save_result {
                 crate::logging::warn(&format!("failed to save serverless choice: {err}"));
             }

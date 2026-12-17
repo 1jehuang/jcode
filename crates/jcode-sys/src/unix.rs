@@ -177,6 +177,9 @@ mod tests {
 
     #[allow(clippy::zombie_processes)]
     #[test]
+    // The child is reaped below via waitpid_nohang instead of Child::wait,
+    // which is exactly what this test exercises.
+    #[allow(clippy::zombie_processes)]
     fn reap_and_passwd() {
         // `waitpid_nohang` below reaps the child; std's own `wait` is unused
         // on purpose so the libc path is exercised directly.

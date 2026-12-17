@@ -28,6 +28,7 @@ use crate::session::{Session, StoredMessage};
 use crate::skill::SkillRegistry;
 use crate::tool::selfdev::ReloadContext;
 use crate::tool::{Registry, ToolContext};
+use crate::tui::ModelPickerTarget;
 use crate::tui::terminal_events::EventStream;
 use anyhow::Result;
 use auth::PendingLogin;
@@ -100,6 +101,8 @@ mod local;
 mod memory_optimize;
 mod misc_ui;
 mod model_context;
+mod model_context_persist;
+use model_context_persist::PendingModelConfigPersist;
 mod navigation;
 pub(crate) mod oauth_telemetry;
 mod observe;
@@ -1022,6 +1025,9 @@ pub struct App {
     messages: Vec<Message>,
     session: Session,
     agent_models_global_scope: bool,
+    /// Which surface the highlighted entry applies to on Enter in the runtime
+    /// `/model` picker; Ctrl+T cycles it. Reset to Current on every picker open.
+    model_picker_target: ModelPickerTarget,
     pending_agent_model_request_id: Option<u64>,
     display_messages: Vec<DisplayMessage>,
     display_messages_version: u64,
@@ -1755,6 +1761,12 @@ pub struct App {
     // prompts submitted in this window are held so the first request cannot race
     // the model switch and use stale provider/model state.
     remote_model_switch_in_flight: bool,
+    // Debounced config.toml write for user-initiated local model switches. Rapid
+    // model cycling replaces this pending write and only the final choice is
+    // persisted. Remote switches do not use this: the server owns the config
+    // new sessions read, so it persists them server-side via the
+    // persist_default request flag.
+    pending_model_config_persist: Option<PendingModelConfigPersist>,
     pending_prompt_after_model_switch: Option<input::PreparedInput>,
     // A manually submitted prompt that arrived before the remote session's
     // bootstrap History payload was applied. Submitting in that window is racy:
@@ -1769,6 +1781,10 @@ pub struct App {
     pending_startup_prompt_echo: Option<String>,
     // Pending account switch from inline picker (for remote mode async processing)
     pending_account_picker_action: Option<crate::tui::AccountPickerAction>,
+    /// Agent-model write chosen from the runtime `/model` picker's Swarm/Memory
+    /// target. Remote sessions cannot persist it client-side, and the picker
+    /// handler has no connection, so the remote event loop sends it.
+    pending_agent_model_selection: Option<(String, Option<String>, bool)>,
     /// Last sent account switch, used only as the cycle cursor until acknowledged.
     pending_account_switch_target: Option<crate::tui::AccountPickerAction>,
     // Keybindings for model switching

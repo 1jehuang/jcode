@@ -249,9 +249,7 @@ fn reset_colors(app: &mut App, role_key: Option<&str>) {
 fn persist(
     mutate: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
 ) -> anyhow::Result<()> {
-    let mut config = crate::config::Config::load_for_update()?;
-    mutate(&mut config.display.colors);
-    config.save()?;
+    crate::config::Config::update_display_colors(mutate)?;
     crate::tui::theme_detect::init_palette();
     Ok(())
 }
