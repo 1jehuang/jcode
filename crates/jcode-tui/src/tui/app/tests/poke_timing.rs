@@ -56,10 +56,9 @@ fn daemon_pokes_share_one_clock_and_one_final_footer() {
     app.handle_server_event(ServerEvent::Done { id: 7 }, &mut remote);
     let footer = last_footer(&app);
     assert!(
-        footer.starts_with("1m 15s total · 20s initial + "),
+        footer.starts_with("1m 15s total (2 pokes) · ↑123 ↓45"),
         "{footer}"
     );
-    assert!(footer.contains("in 2 auto-pokes · ↑123 ↓45"), "{footer}");
     assert_eq!(
         app.display_messages()
             .iter()
@@ -100,10 +99,7 @@ fn queued_pokes_sum_completed_and_live_time_until_the_next_user_prompt() {
             app.handle_server_event(ServerEvent::Done { id }, &mut connection);
         }
         // No trailing text or new usage report: timing must still be visible.
-        assert_eq!(
-            last_footer(&app),
-            "1m 45s total · 1m 5s initial + 40s in 2 auto-pokes"
-        );
+        assert_eq!(last_footer(&app), "1m 45s total (2 pokes)");
 
         app.queued_messages
             .push(crate::todo::TODO_FINAL_RESPONSE_CONTINUATION_MESSAGE.into());
@@ -135,10 +131,7 @@ fn peer_poke_uses_only_finished_work_and_interrupt_discards_the_chain() {
         &mut connection,
     );
     assert_eq!(TuiState::elapsed(&app).unwrap().as_secs(), 65);
-    assert_eq!(
-        app.turn_duration_label(95.0),
-        "1m 35s total · 1m 5s initial + 30s in 1 auto-poke"
-    );
+    assert_eq!(app.turn_duration_label(95.0), "1m 35s total (1 poke)");
     app.handle_server_event(ServerEvent::Interrupted, &mut connection);
     assert!(app.elapsed().is_none());
     assert!(!app.has_auto_pokes());

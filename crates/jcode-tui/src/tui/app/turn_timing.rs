@@ -5,15 +5,11 @@ use super::{App, Duration, Instant, Message, commands, commands_overnight};
 #[derive(Clone, Copy, Default)]
 struct Totals {
     elapsed: Duration,
-    initial: Duration,
     pokes: u32,
 }
 
 impl Totals {
-    fn note_poke(&mut self, elapsed: Duration) {
-        if self.pokes == 0 {
-            self.initial = elapsed;
-        }
+    fn note_poke(&mut self) {
         self.pokes = self.pokes.saturating_add(1);
     }
 }
@@ -57,11 +53,8 @@ impl App {
     /// The daemon keeps the same accepted request running, so the live clock
     /// already includes this work. Splitting it again would double count it.
     pub(super) fn note_daemon_poke(&mut self) {
-        if self.is_processing
-            && !self.is_replay
-            && let Some(elapsed) = self.visible_turn_elapsed()
-        {
-            self.poke_timing.active.note_poke(elapsed);
+        if self.is_processing && !self.is_replay && self.visible_turn_elapsed().is_some() {
+            self.poke_timing.active.note_poke();
         }
     }
 
@@ -82,7 +75,7 @@ impl App {
 
     pub(super) fn start_poke_request(&mut self) {
         if let Some(mut previous) = self.poke_timing.completed {
-            previous.note_poke(previous.elapsed);
+            previous.note_poke();
             self.poke_timing.active = previous;
             self.visible_turn_started = Some(self.processing_started.unwrap_or_else(Instant::now));
         }
@@ -95,16 +88,10 @@ impl App {
     pub(super) fn turn_duration_label(&self, secs: f32) -> String {
         let ms = (secs.max(0.0) * 1000.0).round() as u64;
         let total = Message::format_duration(ms);
-        let Totals { pokes, initial, .. } = self.poke_timing.active;
-        if pokes == 0 {
-            return total;
+        match self.poke_timing.active.pokes {
+            0 => total,
+            1 => format!("{total} total (1 poke)"),
+            pokes => format!("{total} total ({pokes} pokes)"),
         }
-        let initial_ms = (initial.as_secs_f64() * 1000.0).round() as u64;
-        format!(
-            "{total} total · {} initial + {} in {pokes} auto-poke{}",
-            Message::format_duration(initial_ms),
-            Message::format_duration(ms.saturating_sub(initial_ms)),
-            if pokes == 1 { "" } else { "s" },
-        )
     }
 }
