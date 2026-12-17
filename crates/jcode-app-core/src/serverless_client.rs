@@ -1664,10 +1664,10 @@ impl InterleaveForwarder {
             "{}/v1/sessions/{session_id}/turns/{turn_id}/interleave",
             gateway_url.trim_end_matches('/')
         );
-        let mut interval = tokio::time::interval(Duration::from_millis(150));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            interval.tick().await;
+            // Subscribe before inspecting the queue. This also drains input
+            // queued before the turn started or while it was handing off.
+            let arrived = crate::wait_registry::user_input_arrived(session_id);
             while let Some(message) = self.take_user_message() {
                 let request = client
                     .post(&url)
@@ -1698,6 +1698,7 @@ impl InterleaveForwarder {
                     "SERVERLESS_INTERLEAVE_FORWARDED content_bytes={content_bytes}"
                 ));
             }
+            arrived.await;
         }
     }
 }

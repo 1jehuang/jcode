@@ -14,6 +14,60 @@ mod preflight_tests;
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
 
+#[tokio::test(start_paused = true)]
+async fn interleaves_wake_on_enqueue_without_a_timer_and_restore_unconfirmed_input() {
+    use jcode_agent_runtime::{InterruptSignal, SoftInterruptQueue, SoftInterruptSource};
+    let session = "interleave-signal";
+    let queue = SoftInterruptQueue::default();
+    let control = crate::server::SessionControlHandle::cancel_only(
+        session,
+        queue.clone(),
+        InterruptSignal::new(),
+    );
+    let fwd = InterleaveForwarder::new(queue.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = build_client(&url, None).unwrap();
+    assert!(control.queue_soft_interrupt(
+        "other".into(),
+        vec![],
+        false,
+        SoftInterruptSource::System
+    ));
+    {
+        let run = fwd.run(&client, &url, session, "grant", "t");
+        tokio::pin!(run);
+        assert!(futures::poll!(&mut run).is_pending());
+        crate::wait_registry::notify_user_input("not-this-turn");
+        assert!(futures::poll!(&mut run).is_pending());
+        assert!(control.queue_soft_interrupt_with_id(
+            "course correction".into(),
+            vec![("image/png".into(), "data".into())],
+            false,
+            SoftInterruptSource::User,
+            Some("m1".into())
+        ));
+        assert!(futures::poll!(&mut run).is_pending());
+        assert_eq!(control.pending_soft_interrupt_count(), 1);
+        assert_eq!(fwd.sent.lock().unwrap()[0].content, "course correction");
+        // Dropping the forwarder in the middle of the request must not lose
+        // the message or reorder it behind a second unprocessed input.
+        assert!(control.queue_soft_interrupt(
+            "second".into(),
+            vec![],
+            false,
+            SoftInterruptSource::User
+        ));
+    }
+    fwd.restore_unconfirmed();
+    let first = fwd.take_user_message().unwrap();
+    assert_eq!(first.client_id.as_deref(), Some("m1"));
+    assert_eq!(first.images[0].1, "data");
+    assert_eq!(fwd.take_user_message().unwrap().content, "second");
+    assert!(fwd.take_user_message().is_none());
+    assert_eq!(queue.lock().unwrap()[0].content, "other");
+}
+
 #[test]
 fn only_unambiguous_terminal_200_can_authorize_resume() {
     let id = uuid::Uuid::new_v4().to_string();
