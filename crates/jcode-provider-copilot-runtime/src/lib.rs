@@ -651,13 +651,16 @@ impl CopilotApiProvider {
                     connection: format!("copilot-api ({})", model),
                 }))
                 .await;
-            if let Some(requested) = body["model"].as_str() {
-                let _ = tx
+            if let Some(requested) = body["model"].as_str()
+                && tx
                     .send(Ok(StreamEvent::ServingRoute {
                         model: requested.to_owned(),
                         auth_method: jcode_provider_core::ServingAuth::Oauth,
                     }))
-                    .await;
+                    .await
+                    .is_err()
+            {
+                return;
             }
 
             // Track whether this attempt streams replay-visible output so a
