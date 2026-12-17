@@ -121,8 +121,7 @@ static TEST_INVENTORY: Mutex<Option<Arc<Inventory>>> = Mutex::new(None);
 pub(crate) fn scoped_empty_inventory_for_tests() -> InventoryOverrideGuard {
     *TEST_INVENTORY
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-        Some(Arc::new(Inventory::default()));
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(Inventory::default()));
     InventoryOverrideGuard
 }
 
