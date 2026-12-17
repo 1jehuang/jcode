@@ -98,7 +98,6 @@ impl GrantLifecycle {
                 retry_after: 0,
                 renewal_failed_offline: false,
             })),
-
         );
         Self {
             gateway_url,
