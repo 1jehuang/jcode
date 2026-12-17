@@ -22,6 +22,7 @@ use tokio::time::{Duration, Instant as TokioInstant, MissedTickBehavior};
 mod elapsed_review;
 mod model;
 mod ownership;
+mod preview;
 mod progress;
 mod scoped;
 #[path = "background/stall_watchdog.rs"]
@@ -230,11 +231,7 @@ impl BackgroundTaskManager {
 
         Self::write_status_file(status_path, &status).await;
 
-        let output_preview = if output.len() > 500 {
-            format!("{}...", crate::util::truncate_str(&output, 500))
-        } else {
-            output
-        };
+        let output_preview = status.completion_preview(output);
         Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
             tool_name: status.tool_name.clone(),
@@ -325,11 +322,7 @@ impl BackgroundTaskManager {
 
         let output_path = self.output_path_for(&status.task_id);
         let output = fs::read_to_string(&output_path).await.unwrap_or_default();
-        let output_preview = if output.len() > 500 {
-            format!("{}...", crate::util::truncate_str(&output, 500))
-        } else {
-            output
-        };
+        let output_preview = status.completion_preview(output);
         Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
             task_id: status.task_id.clone(),
             tool_name: status.tool_name.clone(),
@@ -605,16 +598,10 @@ impl BackgroundTaskManager {
             tasks_for_prune.write().await.remove(&task_id_clone);
 
             // Read output preview for notification
-            let output_preview = tokio::fs::read_to_string(&output_path_clone)
+            let output = tokio::fs::read_to_string(&output_path_clone)
                 .await
-                .map(|s| {
-                    if s.len() > 500 {
-                        format!("{}...", crate::util::truncate_str(&s, 500))
-                    } else {
-                        s
-                    }
-                })
                 .unwrap_or_default();
+            let output_preview = final_status.completion_preview(output);
 
             // Publish completion event to the bus
             Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
@@ -844,11 +831,7 @@ impl BackgroundTaskManager {
             }
             tasks_for_prune.write().await.remove(&task_id_clone);
 
-            let output_preview = if output_text.len() > 500 {
-                format!("{}...", crate::util::truncate_str(&output_text, 500))
-            } else {
-                output_text
-            };
+            let output_preview = final_status.completion_preview(output_text);
 
             Bus::global().publish(BusEvent::BackgroundTaskCompleted(BackgroundTaskCompleted {
                 task_id: task_id_clone,

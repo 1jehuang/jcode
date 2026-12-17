@@ -2906,36 +2906,21 @@ pub(crate) fn render_background_task_message(
                 })
             })
             .unwrap_or_else(|| format!("took {}", parsed.duration));
-        // The notification parser splits on blank lines, including ones inside
-        // the preview. Recover only the fenced output, not the card's markdown.
-        let preview = parsed
-            .preview
-            .as_deref()
-            .or_else(|| {
-                let (_, body) = msg.content.split_once("\n```text")?;
-                let (preview, _) = body.split_once("\n```")?;
-                Some(preview.trim_matches(['\r', '\n']))
-            })
-            .unwrap_or_default();
+        let preview = parsed.preview.as_deref().unwrap_or_default();
         // Keep unprefixed explicit failures, but let a stronger preview diagnostic win.
         let output = match parsed.failure_summary.as_deref() {
             Some(summary) => Cow::Owned(format!("Error: {summary}\n{preview}")),
             None => Cow::Borrowed(preview),
         };
-        let clean = strip_ansi_escape_sequences(&output);
-        let detail = jcode_tui_tool_display::parse_known_tool_failure(&clean)
+        let detail = jcode_tui_tool_display::parse_known_tool_failure(&output)
             .map(|failure| {
-                let reason = failure
-                    .reason
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let reason = &failure.reason;
                 let reported = failure.exit_code.map(|code| format!("exit {code}"));
                 let exit_label = match (parsed.exit_label.as_str(), reported.as_deref()) {
                     ("exit n/a", Some(code)) => code,
                     (label, _) => label,
                 };
-                if reason == exit_label || reported.as_deref() == Some(reason.as_str()) {
+                if reason == exit_label || failure.is_exit_only() {
                     exit_label.to_string()
                 } else {
                     format!("{exit_label} · {reason}")
@@ -2967,14 +2952,7 @@ pub(crate) fn render_background_task_message(
         }
         let timing = Line::from(Span::styled(format!(" · {timing}"), muted));
         header = super::truncate_line_preserving_suffix_to_width(&header, &timing, row_width);
-        let reason = Line::from(vec![
-            Span::styled("  ╰─", muted),
-            Span::styled(detail, muted),
-        ]);
-        let mut lines = vec![
-            header,
-            super::truncate_line_with_ellipsis_to_width(&reason, row_width),
-        ];
+        let mut lines = vec![header, compact_failure_line(&detail, row_width, 2)];
         if centered {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
         }
@@ -4403,11 +4381,10 @@ fn render_tool_failure_reason(
     width: usize,
     indent: usize,
 ) -> Line<'static> {
-    let clean = strip_ansi_escape_sequences(content);
-    let summary = tools_ui::parse_tool_failure(&clean)
+    let summary = tools_ui::parse_tool_failure(content)
         .map(|failure| {
             if let Some(code) = failure.exit_code
-                && failure.reason == format!("exit {code}")
+                && failure.is_exit_only()
                 && let Some(tool) = tool
                 && tools_ui::resolve_display_tool_name(&tool.name) == "bash"
                 && let Some(command) = tool.input.get("command").and_then(|s| s.as_str())
@@ -4418,6 +4395,10 @@ fn render_tool_failure_reason(
             failure.reason
         })
         .unwrap_or_else(|| "Tool call failed".to_string());
+    compact_failure_line(&summary, width, indent)
+}
+
+fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'static> {
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
     // Preserve the cause after long paths, not just the directory prefix.
     let summary =
