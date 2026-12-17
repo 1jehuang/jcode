@@ -1792,6 +1792,12 @@ fn test_local_model_picker_openrouter_bare_openai_route_uses_openai_catalog_pref
 
 #[test]
 fn test_agent_model_picker_openrouter_bare_openai_route_saves_openai_catalog_prefix() {
+    // Selection writes the swarm model to disk. Other onboarding tests swap
+    // temporary homes, so hold the same environment lock through the save.
+    with_temp_jcode_home(check_saved_openrouter_agent_model);
+}
+
+fn check_saved_openrouter_agent_model() {
     let (mut app, _set_model_calls) = create_openrouter_spec_capture_test_app();
 
     app.open_agent_model_picker(crate::tui::AgentModelTarget::Swarm);
