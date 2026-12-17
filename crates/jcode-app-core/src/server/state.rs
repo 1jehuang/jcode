@@ -738,45 +738,22 @@ fn enqueue_soft_interrupt(
     source: SoftInterruptSource,
     client_id: Option<String>,
 ) -> bool {
-    let content_bytes = content.len();
-    let content_chars = content.chars().count();
-    if let Ok(mut pending) = queue.lock() {
-        let pending_before = pending.len();
-        pending.push(SoftInterruptMessage {
-            content,
-            images,
-            urgent,
-            source,
-            client_id,
-        });
-        crate::logging::info(&format!(
-            "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
-            source,
-            urgent,
-            content_bytes,
-            content_chars,
-            pending_before,
-            pending.len()
-        ));
-        drop(pending);
-        if matches!(
-            source,
-            SoftInterruptSource::User | SoftInterruptSource::JarvisUser
-        ) {
-            crate::wait_registry::notify_user_input(session_id);
-        }
-        true
-    } else {
-        crate::logging::warn(&format!(
-            "SOFT_INTERRUPT_QUEUE_PUSH_FAILED source={:?} urgent={} content_bytes={} content_chars={} reason=queue_lock_poisoned",
-            source, urgent, content_bytes, content_chars
-        ));
-        false
+    if !enqueue_soft_interrupt_with_id(queue, content, images, urgent, source, client_id) {
+        return false;
     }
+
+    if matches!(
+        source,
+        SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+    ) {
+        crate::wait_registry::notify_user_input(session_id);
+    }
+    true
 }
 
-/// Enqueue by reference so a poisoned live-queue lock does not consume the
-/// message before the caller can persist it for later delivery.
+/// Try to enqueue without consuming the message: clones only when the lock
+/// is healthy, so a poisoned lock leaves the caller holding the original and
+/// free to persist it to disk instead of silently dropping it.
 fn enqueue_soft_interrupt_ref(
     session_id: &str,
     queue: &SoftInterruptQueue,
@@ -815,6 +792,44 @@ fn enqueue_soft_interrupt_ref(
         crate::wait_registry::notify_user_input(session_id);
     }
     true
+}
+
+pub(super) fn enqueue_soft_interrupt_with_id(
+    queue: &SoftInterruptQueue,
+    content: String,
+    images: Vec<(String, String)>,
+    urgent: bool,
+    source: SoftInterruptSource,
+    client_id: Option<String>,
+) -> bool {
+    let content_bytes = content.len();
+    let content_chars = content.chars().count();
+    if let Ok(mut pending) = queue.lock() {
+        let pending_before = pending.len();
+        pending.push(SoftInterruptMessage {
+            content,
+            images,
+            urgent,
+            source,
+            client_id,
+        });
+        crate::logging::info(&format!(
+            "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
+            source,
+            urgent,
+            content_bytes,
+            content_chars,
+            pending_before,
+            pending.len()
+        ));
+        true
+    } else {
+        crate::logging::warn(&format!(
+            "SOFT_INTERRUPT_QUEUE_PUSH_FAILED source={:?} urgent={} content_bytes={} content_chars={} reason=queue_lock_poisoned",
+            source, urgent, content_bytes, content_chars
+        ));
+        false
+    }
 }
 
 /// Lock-free control-plane handles for a live session.
@@ -1192,6 +1207,8 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
         return QueueOutcome::NotFound;
     }
 
+    // No live queue took the message (none registered, agent busy, or a
+    // poisoned queue lock): persist it so reconnect or headless resume finds it.
     match crate::soft_interrupt_store::append(
         session_id,
         SoftInterruptMessage {

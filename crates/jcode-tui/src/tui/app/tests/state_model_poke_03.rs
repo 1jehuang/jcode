@@ -470,7 +470,9 @@ impl Provider for CountingModelRoutesProvider {
 
 #[test]
 fn test_subagent_model_large_catalog_uses_cached_searchable_picker() {
-    // Enter confirms a SubagentModelChoice, which persists the session under
+    // with_temp_jcode_home clears ambient named-profile env and uses a private
+    // home, so the counting provider stays the only route source. Enter
+    // confirms a SubagentModelChoice, which persists the session under
     // JCODE_HOME; keep that write inside a private home.
     with_temp_jcode_home(|| {
         // The helper clears env + persisted UI state but not the render-state
@@ -2051,6 +2053,7 @@ fn test_model_picker_filter_text_includes_provider_and_method() {
         is_current: false,
         is_default: false,
         is_favorite: false,
+        is_memory_model: false,
         recommended: false,
         recommendation_rank: usize::MAX,
         usage_score: 0,

@@ -49,3 +49,17 @@ fn external_default_edit_syncs_pool_without_reordering_on_unrelated_reload() {
     restore_env_var("JCODE_HOME", prev_home);
     Config::invalidate_cache();
 }
+
+#[test]
+fn memory_optimize_config_is_available_at_top_level() {
+    let defaults = Config::default();
+    assert!(!defaults.memory_optimize.enabled);
+
+    let config: Config = toml::from_str(
+        "[memory_optimize]\nenabled = true\nidle_secs = 60\nmin_interval_secs = 3600\n",
+    )
+    .expect("memory_optimize config should parse");
+    assert!(config.memory_optimize.enabled);
+    assert_eq!(config.memory_optimize.idle_secs, 60);
+    assert_eq!(config.memory_optimize.min_interval_secs, 3600);
+}

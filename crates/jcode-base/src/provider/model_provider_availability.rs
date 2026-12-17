@@ -245,6 +245,7 @@ pub(super) fn format_provider_unavailability_detail(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod quota_recovery_tests {
     use super::*;
 

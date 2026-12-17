@@ -531,6 +531,7 @@ pub(super) async fn start_processing_message(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn cancel_processing_message(
     state: &mut ProcessingState<'_>,
     session_control: &SessionControlHandle,

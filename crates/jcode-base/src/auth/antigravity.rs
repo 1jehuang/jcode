@@ -680,6 +680,7 @@ fn extract_project_id(value: Option<serde_json::Value>) -> Option<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     use crate::storage::lock_test_env;

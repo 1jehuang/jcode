@@ -704,6 +704,7 @@ fn parse_command_spec(raw: &str) -> Option<Vec<String>> {
 mod tests;
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod authorization_code_request_tests {
     use super::*;
 

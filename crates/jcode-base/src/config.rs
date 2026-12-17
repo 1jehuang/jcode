@@ -8,13 +8,13 @@ pub use jcode_config_types::{
     CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
     DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, DisplayConfig, FeatureConfig,
     GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
-    LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, ModelCostConfig,
-    NamedProviderAuth, NamedProviderConfig, NamedProviderModelConfig, NamedProviderType,
-    NativeScrollbarConfig, NotificationsConfig, PowerConfig, ProviderCompactionConfig,
-    ProviderConfig, REASONING_EFFORT_MAP_KEYS, ReasoningDisplayMode, ReasoningEffortMapConfig,
-    ReasoningEffortRungConfig, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
-    SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig,
-    WebSearchEngine,
+    LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MemoryOptimizeConfig,
+    MenubarConfig, ModelCostConfig, NamedProviderAuth, NamedProviderConfig,
+    NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig, NotificationsConfig,
+    PowerConfig, ProviderCompactionConfig, ProviderConfig, REASONING_EFFORT_MAP_KEYS,
+    ReasoningDisplayMode, ReasoningEffortMapConfig, ReasoningEffortRungConfig, ResumeOpenElsewhere,
+    ResumeTimeMode, SafetyConfig, SessionConfig, SessionPickerResumeAction, SwarmSpawnMode,
+    TerminalConfig, UpdateChannel, WebSearchConfig, WebSearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -68,7 +68,6 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_CHECK_UPDATES",
     "JCODE_BING_API_KEY",
     "JCODE_BLOCK_LID_CLOSE",
-    "JCODE_BROWSER_HANDOFF",
     "JCODE_BING_API_KEY_ENV",
     "JCODE_BING_MARKET",
     "JCODE_CENTERED_TOGGLE_KEY",
@@ -102,8 +101,6 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_DISCORD_CHANNEL_ID",
     "JCODE_DISCORD_REPLY_ENABLED",
     "JCODE_DISPLAY_CENTERED",
-    "JCODE_SINGLE_OVERVIEW",
-    "JCODE_OVERVIEW_PINNED",
     "JCODE_EFFORT_DECREASE_KEY",
     "JCODE_EFFORT_INCREASE_KEY",
     "JCODE_SPEED_DECREASE_KEY",
@@ -147,7 +144,6 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_MEMORY_EMBEDDING_DIM",
     "JCODE_MEMORY_EMBEDDING_MODEL",
     "JCODE_MEMORY_ENABLED",
-    "JCODE_MEMORY_EFFORT",
     "JCODE_MEMORY_JEV_PROVIDER",
     "JCODE_BROWSER_JEV_PROVIDER",
     "JCODE_VOICE_JEV_PROVIDER",
@@ -170,7 +166,6 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_NO_EMOJI",
     "JCODE_NTFY_SERVER",
     "JCODE_NTFY_TOPIC",
-    "JCODE_OUTPUT_FOLDING",
     "JCODE_OPENAI_NATIVE_COMPACTION_MODE",
     "JCODE_OPENAI_NATIVE_COMPACTION_THRESHOLD_TOKENS",
     "JCODE_OPENAI_REASONING_EFFORT",
@@ -574,6 +569,9 @@ pub struct Config {
     pub cloud: CloudConfig,
     /// Idle session memory hibernation policy.
     pub session: SessionConfig,
+
+    /// Long-term memory optimization policy.
+    pub memory_optimize: MemoryOptimizeConfig,
 
     /// Daemon behavior for autonomous wake requests.
     pub server: ServerConfig,
