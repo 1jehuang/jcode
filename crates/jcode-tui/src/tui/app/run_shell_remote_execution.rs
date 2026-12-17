@@ -213,6 +213,12 @@ impl App {
                             }
                             last_unfocused_draw =
                                 (!self.client_focused()).then(std::time::Instant::now);
+                            // The first post-History tick hydrates usage and model
+                            // routes. Let adjacent ModelChanged events coalesce,
+                            // but don't leave /model waiting on a 5s idle tick.
+                            if history_redraw && redraw_period > crate::tui::REDRAW_IDLE {
+                                redraw_interval.reset_after(crate::tui::REDRAW_IDLE);
+                            }
                             history_redraw = false;
                             needs_redraw = false;
                         }

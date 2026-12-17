@@ -1,5 +1,27 @@
 use super::*;
 
+pub(super) fn handle_todos(
+    app: &mut App,
+    remote: &impl RemoteEventState,
+    session_id: String,
+    payload: String,
+    pushes: bool,
+) -> bool {
+    // A resume pushes the current snapshot before History. Even a byte-identical
+    // answer on reconnect satisfies the first poll, but a stale session cannot.
+    let expected = app
+        .active_client_session_id()
+        .or(app.resume_session_id.as_deref());
+    if expected != Some(session_id.as_str()) {
+        return false;
+    }
+    app.remote_todos_pushed = pushes;
+    if pushes && !remote.has_loaded_history() {
+        app.remote_todos_requested_at = Some(Instant::now());
+    }
+    app.receive_remote_todos(session_id, payload)
+}
+
 pub(super) fn handle_tool_done(
     app: &mut App,
     remote: &mut impl RemoteEventState,

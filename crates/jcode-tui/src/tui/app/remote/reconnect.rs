@@ -933,23 +933,19 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         app.clear_remote_history_wait();
     }
 
-    // Hydrate route metadata as part of connection bootstrap, not when the
-    // user opens `/model`. History intentionally carries names only, so without
-    // this follow-up the public picker exposes generic `remote-catalog` rows.
-    // Request ordering keeps the authoritative History snapshot ahead of this
-    // expanded catalog response on a newly connected transport.
-    //
-    // The catalog is ~1MB. Requesting it alongside the bootstrap made every
-    // reconnecting client compete with every other client's History during a
-    // reload storm. Wait for History first; the tick sends it once loaded.
-    if remote.has_loaded_history() {
-        if let Err(error) = remote.request_model_catalog().await {
-            crate::logging::warn(&format!(
-                "Failed to hydrate model routes during remote bootstrap: {error}"
-            ));
-        }
-    } else {
-        app.model_catalog_after_history = true;
+    // History only carries model names. Hydrate the ~1MB route catalog for
+    // /model once per connection, normally after the first transcript paint.
+    // connect_with_session already sent it in eager mode. Don't carry a
+    // pending tick request from an older connection through a fast reconnect.
+    let eager = jcode_env::var_os("JCODE_REMOTE_BOOTSTRAP_MODEL_CATALOG").is_some();
+    app.model_catalog_after_history = !eager && !remote.has_loaded_history();
+    if !eager
+        && remote.has_loaded_history()
+        && let Err(error) = remote.request_model_catalog().await
+    {
+        crate::logging::warn(&format!(
+            "Failed to hydrate model routes during remote bootstrap: {error}"
+        ));
     }
 
     if let Some(model_spec) = app.take_pending_initial_model_spec() {

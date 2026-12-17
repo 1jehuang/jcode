@@ -1742,18 +1742,15 @@ fn handle_server_event_inner(
                 app.note_client_session_only();
             }
             if session_changed {
-                // Drop the previous session's snapshot and polling deadlines.
-                // Otherwise attach can inherit a 1s local / 2s SSH todo delay.
-                // A resume sends its authoritative todo snapshot before the
-                // large History frame. Keep that snapshot, never the old one.
+                // Keep only this attach's early snapshot and its poll deadline.
                 if app
                     .remote_todos_payload
                     .as_ref()
-                    .is_some_and(|(id, _)| id != &session_id)
+                    .is_none_or(|(id, _)| id != &session_id)
                 {
                     app.remote_todos_payload = None;
+                    app.remote_todos_requested_at = None;
                 }
-                app.remote_todos_requested_at = None;
                 app.pinned_todos_checked_at = None;
                 app.remote_available_service_tiers = None;
                 app.usage_reset.openai_quota_rejected = false;
@@ -2073,6 +2070,7 @@ fn handle_server_event_inner(
                     history_handler_start.elapsed().as_millis()
                 ));
                 remote.mark_history_loaded();
+                app.idle_hibernation.history_reload_needed = false;
                 // History arrived: cancel the "stuck on loading session…"
                 // recovery watchdog so it doesn't re-request on a later tick.
                 app.clear_remote_history_wait();
@@ -2375,10 +2373,7 @@ fn handle_server_event_inner(
             session_id,
             payload,
             pushes,
-        } => {
-            app.remote_todos_pushed = pushes;
-            app.receive_remote_todos(session_id, payload)
-        }
+        } => server_event_handlers::handle_todos(app, remote, session_id, payload, pushes),
         ServerEvent::SwarmStatus { members } => {
             if app.swarm_enabled {
                 // Surface member lifecycle transitions (done/failed/blocked/

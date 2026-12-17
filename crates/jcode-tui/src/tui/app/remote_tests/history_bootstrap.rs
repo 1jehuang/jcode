@@ -1,0 +1,107 @@
+use super::{create_test_app, handle_server_event, startup_history};
+use crate::protocol::{Request, ServerEvent};
+use crate::tui::app::remote::handle_tick;
+use crate::tui::backend::RemoteConnection;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+#[test]
+fn initial_todo_poll_is_satisfied_only_by_a_push_for_this_attach() {
+    for pushes in [true, false] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.resume_session_id = Some("resume".into());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        let mut remote = RemoteConnection::dummy();
+        let snapshot = |session: &str, pushes| ServerEvent::Todos {
+            session_id: session.into(),
+            payload: r#"{"todos":[],"plan":{},"goals":[]}"#.into(),
+            pushes,
+        };
+        handle_server_event(&mut app, snapshot("stale", true), &mut remote);
+        assert!(!app.remote_todos_pushed);
+        assert!(app.remote_todos_requested_at.is_none());
+        handle_server_event(&mut app, snapshot("resume", pushes), &mut remote);
+        // The same snapshot can be present locally across a reconnect.
+        app.request_remote_todos_refresh_soon();
+        assert!(!handle_server_event(
+            &mut app,
+            snapshot("resume", pushes),
+            &mut remote
+        ));
+        handle_server_event(&mut app, startup_history("resume"), &mut remote);
+        app.show_todo_card();
+        assert_eq!(app.remote_todos_refresh_due(), !pushes);
+        app.request_remote_todos_refresh_soon();
+        assert!(
+            app.remote_todos_refresh_due(),
+            "explicit refresh must still work"
+        );
+    }
+}
+
+#[test]
+fn explicit_replay_is_not_duplicated_by_a_due_watchdog() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("resume".into());
+    app.remote_history_wait_started = Some(Instant::now() - Duration::from_secs(60));
+    app.idle_hibernation.history_reload_needed = true;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let mut remote = RemoteConnection::dummy();
+        let (reader, _writer) = remote.take_dummy_peer().unwrap().into_split();
+        let mut requests = BufReader::new(reader).lines();
+        handle_tick(&mut app, &mut remote).await;
+        handle_tick(&mut app, &mut remote).await;
+        let request = tokio::time::timeout(Duration::from_secs(2), requests.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            serde_json::from_str::<Request>(&request).unwrap(),
+            Request::GetHistory { .. }
+        ));
+        assert_eq!(app.remote_history_recovery_attempts, 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), requests.next_line())
+                .await
+                .is_err()
+        );
+    });
+}
+
+#[test]
+fn transcript_wake_accepts_full_replay_for_an_already_loaded_session() {
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_session_id = Some("sleeping".into());
+    app.idle_hibernation.history_reload_needed = true;
+    app.model_catalog_after_history = true;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let mut remote = RemoteConnection::dummy();
+        remote.mark_history_loaded();
+        handle_tick(&mut app, &mut remote).await;
+        assert!(!remote.has_loaded_history());
+        assert!(
+            app.model_catalog_after_history,
+            "catalog must wait for replay"
+        );
+        let replay = serde_json::from_value(serde_json::json!({
+            "type": "history", "id": 1, "session_id": "sleeping",
+            "messages": [{"role":"user", "content":"restored"}], "mcp_servers": [], "skills": []
+        }))
+        .unwrap();
+        handle_server_event(&mut app, replay, &mut remote);
+        assert!(remote.has_loaded_history());
+        assert!(app.remote_history_wait_started.is_none());
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content == "restored")
+        );
+    });
+}
