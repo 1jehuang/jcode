@@ -23,6 +23,8 @@ mod elapsed_review;
 mod model;
 mod ownership;
 mod preview;
+#[cfg(test)]
+mod preview_tests;
 mod progress;
 mod scoped;
 #[path = "background/stall_watchdog.rs"]
