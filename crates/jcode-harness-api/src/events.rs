@@ -593,7 +593,7 @@ pub struct HistoryMessage {
     /// user turn. Tool-only intermediate rounds contribute to these totals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_stats: Option<ResponseStats>,
-    /// "user" | "assistant" | "tool".
+    /// Daemon display role (not provider role). Use `transcript::history_role` for older servers.
     pub role: String,
     pub content: String,
     /// On "tool" rows: the call this result answers, so clients can rebuild
