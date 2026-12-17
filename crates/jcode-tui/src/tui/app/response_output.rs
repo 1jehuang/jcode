@@ -5,11 +5,22 @@ pub(super) struct ResponseOutput {
     has_text: bool,
     has_tools: bool,
     ended_normally: bool,
+    /// Only model output since the last usage report. Never persisted or
+    /// included in provider counters, cache diagnostics, or the spend ledger.
+    pub(super) unreported_bytes: usize,
+    pub(super) output_price: Option<f32>,
+    /// Inline calls settle at completion, unlike the remote per-report path.
+    pub(super) pending_cost: f32,
 }
 
 impl ResponseOutput {
     pub(super) fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    pub(super) fn estimated_output_cost(&self) -> f32 {
+        let tokens = self.unreported_bytes / crate::util::APPROX_CHARS_PER_TOKEN;
+        tokens as f32 * self.output_price.unwrap_or_default() / 1_000_000.0
     }
 
     pub(super) fn text(&mut self, text: &str) {
@@ -25,6 +36,7 @@ impl ResponseOutput {
     }
 
     pub(super) fn finish(&mut self, stop_reason: Option<&str>) {
+        self.unreported_bytes = 0;
         // Unknown, truncated, tool-use, and guardrail endings are not evidence
         // that a final answer was delivered. None is normal for some providers.
         self.ended_normally = matches!(

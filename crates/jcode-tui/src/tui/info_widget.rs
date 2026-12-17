@@ -403,6 +403,8 @@ pub struct UsageInfo {
     pub spark_resets_at: Option<String>,
     /// Total cost in USD - for API-key providers (OpenRouter, direct API key)
     pub total_cost: f32,
+    /// Unreported output only. A display hint, never part of recorded spend.
+    pub estimated_output_cost: f32,
     /// Input tokens used - for cost calculation
     pub input_tokens: u64,
     /// Output tokens used - for cost calculation

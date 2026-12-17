@@ -1184,7 +1184,7 @@ struct OverscrollFacts {
     branch: Option<String>,
     git: Option<crate::tui::info_widget::GitInfo>,
     context: Option<(usize, usize)>,
-    cost: Option<f32>,
+    cost: Option<String>,
     account_remaining: Option<u8>,
     auth: Option<(&'static str, Color)>,
     provider: Option<String>,
@@ -1350,10 +1350,10 @@ fn overscroll_fact_spans(
         out.push(spans);
     }
 
-    if let Some(cost) = facts.cost
+    if let Some(cost) = &facts.cost
         && levels.cost == 0
     {
-        out.push(vec![Span::styled(format!("${cost:.4}"), muted)]);
+        out.push(vec![Span::styled(cost.clone(), muted)]);
     }
 
     if let Some((label, color)) = facts.auth {
@@ -1693,15 +1693,24 @@ fn overscroll_context_usage(
     Some((used_tokens, limit))
 }
 
-fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<f32> {
+fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<String> {
     let info = data.usage_info.as_ref()?;
-    (matches!(
+    if !matches!(
         info.provider,
         crate::tui::info_widget::UsageProvider::CostBased
-    ) && info.available
-        && info.total_cost.is_finite()
-        && info.total_cost >= 0.0)
-        .then_some(info.total_cost)
+    ) || !info.available
+        || !info.total_cost.is_finite()
+        || info.total_cost < 0.0
+    {
+        return None;
+    }
+    let estimate = info.estimated_output_cost;
+    let total = info.total_cost + estimate;
+    if estimate > 0.0 && total.is_finite() {
+        Some(format!("~${total:.4}"))
+    } else {
+        Some(format!("${:.4}", info.total_cost))
+    }
 }
 
 /// The tightest subscription window determines the remaining account allowance.

@@ -3674,6 +3674,8 @@ impl App {
     /// discarded. Render-only resets intentionally preserve these counters,
     /// so full session clears must call this separately.
     pub(super) fn clear_live_usage_state(&mut self) {
+        self.cost = Default::default();
+        self.streaming.response_output.reset();
         self.streaming.streaming_input_tokens = 0;
         self.streaming.streaming_output_tokens = 0;
         self.streaming.streaming_cache_read_tokens = None;
@@ -3694,6 +3696,8 @@ impl App {
     /// disappear or the replay would render duplicated output.
     pub(super) fn rollback_streaming_attempt(&mut self) {
         self.streaming.response_output.reset();
+        self.kv_cache.current_api_usage_recorded = false;
+        self.mark_stream_usage_call_boundary();
         self.stream_buffer.clear();
         self.clear_streaming_render_state();
         self.streaming_tool_calls.clear();
@@ -3781,6 +3785,8 @@ impl App {
         output_tokens: u64,
         call_output_tokens_seen: &mut u64,
     ) {
+        // A cumulative provider snapshot replaces the preview.
+        self.streaming.response_output.unreported_bytes = 0;
         let delta = if output_tokens >= *call_output_tokens_seen {
             output_tokens - *call_output_tokens_seen
         } else {

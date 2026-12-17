@@ -70,6 +70,9 @@ impl App {
             auth_method,
         });
         if self.is_serverless_session() {
+            if self.streaming.response_output.unreported_bytes != 0 {
+                self.refresh_output_price();
+            }
             crate::tui::ui::prepare::invalidate_header_prep_cache();
             self.refresh_serverless_account_marker(false);
         }
@@ -161,6 +164,9 @@ impl App {
     }
 
     pub(super) fn refresh_serverless_identity(&mut self, previous: Option<&Account>) {
+        if self.streaming.response_output.unreported_bytes != 0 {
+            self.refresh_output_price();
+        }
         self.usage_reset.openai_quota_rejected = false;
         crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.refresh_serverless_account_marker(false);

@@ -308,6 +308,7 @@ impl App {
                         self.last_stream_activity = Some(Instant::now());
                         match event {
                             StreamEvent::TextDelta(text) => {
+                                self.note_output_for_cost(&text);
                                 self.streaming.response_output.text(&text);
                                 if !text.is_empty() {
                                     self.usage_reset.openai_quota_rejected = false;
@@ -397,12 +398,14 @@ impl App {
                                 }
                             }
                             StreamEvent::ToolInputDelta(delta) => {
+                                self.note_output_for_cost(&delta);
                                 self.broadcast_debug(crate::tui::backend::DebugEvent::ToolInput {
                                     delta: delta.clone()
                                 });
                                 pending_tools.input(None, &delta);
                             }
                             StreamEvent::ToolInputDeltaFor { id, delta } => {
+                                self.note_output_for_cost(&delta);
                                 self.broadcast_debug(crate::tui::backend::DebugEvent::ToolInput {
                                     delta: delta.clone()
                                 });
@@ -487,6 +490,7 @@ impl App {
                                     cache_read_input_tokens,
                                     cache_creation_input_tokens,
                                 );
+                                self.preview_local_usage(&call_usage);
                                 let mut usage_changed = self
                                     .apply_stream_usage_input_report(
                                         input_tokens,
@@ -589,6 +593,7 @@ impl App {
                                 }
                             }
                             StreamEvent::RetryRollback { attempt, max } => {
+                                self.settle_local_call(&call_usage);
                                 serving_auth = None;
                                 self.serving_route = None;
                                 self.upstream_provider = None;
@@ -658,6 +663,7 @@ impl App {
                                 }
                             }
                             StreamEvent::ThinkingDelta(thinking_text) => {
+                                self.note_output_for_cost(&thinking_text);
                                 self.resume_streaming_tps();
                                 // Reflect active reasoning in the status line even when the
                                 // provider streams reasoning deltas without an explicit
@@ -916,6 +922,7 @@ impl App {
 
             // Record before the interleave early-continue: an interrupted call
             // still consumed whatever the provider reported.
+            self.settle_local_call(&call_usage);
             crate::telemetry::record_simple_completion_usage(
                 Some(&self.session.id),
                 &provider_name,

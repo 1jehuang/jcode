@@ -672,9 +672,6 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 pub(super) fn finish_turn(app: &mut App) {
     app.remember_terminal_title_work();
     let elapsed = app.visible_turn_elapsed();
-    app.token_accounting.total_input_tokens += app.streaming.streaming_input_tokens;
-    app.token_accounting.total_output_tokens += app.streaming.streaming_output_tokens;
-    app.update_cost_impl();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
     app.stream_message_ended = false;
