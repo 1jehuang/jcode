@@ -755,7 +755,11 @@ pub(super) fn get_tool_summary_with_budget(
                 .and_then(|v| v.as_array())
                 .map(|a| a.len())
                 .unwrap_or(0);
-            let suffix = format!(" ({} edits)", count);
+            let suffix = if count == 1 {
+                " (1 edit)".to_string()
+            } else {
+                format!(" ({count} edits)")
+            };
             max_width
                 .map(|w| truncate_path_with_suffix(path, suffix.as_str(), w))
                 .unwrap_or_else(|| format!("{}{}", path, suffix))

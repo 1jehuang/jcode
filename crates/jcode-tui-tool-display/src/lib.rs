@@ -124,20 +124,50 @@ pub fn concise_tool_error_summary(content: &str) -> Option<String> {
     parse_tool_failure(content).map(|failure| failure.reason)
 }
 
+fn is_null(value: &serde_json::Value, key: &str) -> bool {
+    value.get(key).is_some_and(serde_json::Value::is_null)
+}
+
+fn null_edit(input: &serde_json::Value) -> Option<(usize, usize)> {
+    let edits = input.get("edits")?.as_array()?;
+    let index = edits.iter().position(|edit| is_null(edit, "replace_all"))?;
+    Some((index, edits.len()))
+}
+
+/// Completed rows discard tool payloads. Preserve just the evidence needed to
+/// diagnose an explicit null, including the original edit position and count.
+pub fn retain_null_argument_context(
+    name: &str,
+    input: &serde_json::Value,
+    compact: &mut serde_json::Value,
+) {
+    let Some(fields) = compact.as_object_mut() else {
+        return;
+    };
+    let key = match jcode_tool_types::resolve_tool_name(name) {
+        "edit" => {
+            if let Some((index, count)) = null_edit(input) {
+                let mut edits = vec![serde_json::Value::Null; count];
+                edits[index] = serde_json::json!({"replace_all": null});
+                fields.insert("edits".into(), edits.into());
+            }
+            "replace_all"
+        }
+        "schedule" => "relevant_files",
+        _ => return,
+    };
+    if is_null(input, key) {
+        fields.insert(key.into(), serde_json::Value::Null);
+    }
+}
+
 /// Serde's type error doesn't carry a field path. Name the field only when
 /// both the receipt and the actual call agree. Missing keys are not nulls.
 fn null_argument_reason(name: &str, input: &serde_json::Value, reason: &str) -> Option<String> {
-    let is_null = |value: &serde_json::Value, key: &str| {
-        value.get(key).is_some_and(serde_json::Value::is_null)
-    };
     match (name, reason) {
         ("edit", "invalid type: null, expected a boolean") => {
             let hint = "replace_all must be true or false, not null";
-            if let Some(index) = input
-                .get("edits")
-                .and_then(|v| v.as_array())
-                .and_then(|edits| edits.iter().position(|edit| is_null(edit, "replace_all")))
-            {
+            if let Some((index, _)) = null_edit(input) {
                 return Some(format!("Edit {}: {hint}", index + 1));
             }
             is_null(input, "replace_all").then(|| hint.to_string())
