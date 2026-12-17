@@ -4,11 +4,19 @@ use serde_json::json;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(Clone, Copy, PartialEq)]
+enum FollowUp {
+    Wait,
+    WaitAfterEof,
+    InspectAfterEof,
+}
+
 #[derive(Clone)]
 struct BackgroundModel {
     calls: Arc<AtomicUsize>,
     marker: std::path::PathBuf,
     task: Arc<OnceLock<String>>,
+    follow_up: FollowUp,
 }
 
 fn receipt<'a>(messages: &'a [Message], id: &str) -> Result<&'a str> {
@@ -89,6 +97,18 @@ cat gate"#,
                 }
                 reply("started")
             }
+            2 if self.follow_up == FollowUp::InspectAfterEof => {
+                let id = self.task.get().unwrap();
+                tool(
+                    "batch",
+                    json!({"intent":"Check prior work", "tool_calls":[
+                        {"tool":"bg", "action":"output", "task_id":id, "tail_lines":20, "intent":"Inspect observer"},
+                        {"tool":"bash", "command":"echo once >> checks; echo sibling-result", "intent":"Record check"},
+                        {"tool":"read", "file_path":"starts", "intent":"Check starts"},
+                        {"tool":"read", "file_path":"gate", "intent":"Check gate"}
+                    ]}),
+                )
+            }
             2 => tool(
                 "bg",
                 json!({
@@ -97,6 +117,7 @@ cat gate"#,
                     "include_output_preview": true,
                 }),
             ),
+            3 if self.follow_up == FollowUp::InspectAfterEof => reply(receipt(messages, "batch")?),
             3 => reply(receipt(messages, "bg")?),
             _ => anyhow::bail!("unexpected additional inference"),
         };
@@ -118,15 +139,20 @@ async fn reply(mut stream: EventStream) -> Result<String> {
 
 #[tokio::test]
 async fn new_turn_preserves_adopted_bash_receipt_without_replay() -> Result<()> {
-    check_receipt("background-rotate", false).await
+    check_receipt("background-rotate", FollowUp::Wait).await
 }
 
 #[tokio::test]
 async fn worker_eof_after_adopted_bash_dispatch_is_unknown_without_replay() -> Result<()> {
-    check_receipt("background-eof", true).await
+    check_receipt("background-eof", FollowUp::WaitAfterEof).await
 }
 
-async fn check_receipt(session: &str, disconnect: bool) -> Result<()> {
+#[tokio::test]
+async fn batch_inspects_lost_background_receipt_without_aborting_or_replaying() -> Result<()> {
+    check_receipt("background-inspect", FollowUp::InspectAfterEof).await
+}
+
+async fn check_receipt(session: &str, follow_up: FollowUp) -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     let storage = tempfile::tempdir()?;
     let workspace = tempfile::tempdir()?;
@@ -136,6 +162,7 @@ async fn check_receipt(session: &str, disconnect: bool) -> Result<()> {
         calls: Default::default(),
         task: Default::default(),
         marker: workspace.path().join("starts"),
+        follow_up,
     });
     let (_gateway, mut provider, scoped) =
         live_worker(session, storage.path(), workspace.path(), model.clone()).await?;
@@ -149,7 +176,7 @@ async fn check_receipt(session: &str, disconnect: bool) -> Result<()> {
         assert!(manager.owned_by(&scoped, id).await);
         assert!(manager.has_live_session_tasks(&scoped).await);
 
-        if disconnect {
+        if follow_up != FollowUp::Wait {
             // A fork has its own ExecutionWorker. Drop the original provider
             // entirely and observe EOF before reconnecting or releasing bash.
             provider = provider.fork();
@@ -161,10 +188,37 @@ async fn check_receipt(session: &str, disconnect: bool) -> Result<()> {
             assert!(saved.outcome_unknown(), "{saved:?}");
             std::fs::write(&gate, "late result")?;
         }
+        let prompt = if follow_up == FollowUp::InspectAfterEof {
+            "inspect"
+        } else {
+            "wait"
+        };
         let second = provider
-            .complete(&[Message::user("wait")], &[], "", None)
+            .complete(&[Message::user(prompt)], &[], "", None)
             .await?;
-        if disconnect {
+        if follow_up == FollowUp::InspectAfterEof {
+            let output = reply(second).await?;
+            assert!(
+                output.contains(id) && output.contains("Do not rerun"),
+                "{output}"
+            );
+            assert!(output.contains("sibling-result"), "{output}");
+            assert!(
+                output.contains("late result") && output.contains(session),
+                "{output}"
+            );
+            assert!(
+                output.contains("Completed: 4 succeeded, 0 failed"),
+                "{output}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(workspace.path().join("checks"))?,
+                "once\n"
+            );
+            assert_eq!(model.calls.load(Ordering::SeqCst), 4);
+            let saved = manager.status(id).await.context("missing EOF receipt")?;
+            assert!(saved.outcome_unknown() && !saved.wake);
+        } else if follow_up == FollowUp::WaitAfterEof {
             let error = reply(second).await.unwrap_err().to_string();
             assert!(error.starts_with("turn failed (409 Conflict):"), "{error}");
             assert_eq!(
