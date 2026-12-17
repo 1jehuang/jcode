@@ -390,6 +390,42 @@ impl PinnedTodo<'_> {
             )
     }
 
+    /// Height-constrained hosts can keep both the request and the authoritative
+    /// count visible when a keyboard leaves no space for the full summary.
+    pub fn render_inline(&self, totals: Option<(usize, usize)>) -> Div {
+        let (progress, _) = Progress::count(self.tasks.iter()).with_totals(totals);
+        let text = self
+            .intention_text()
+            .or_else(|| focus(self.tasks).map(|i| self.tasks[i].text))
+            .unwrap_or("Tasks");
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                self.label(12., self.intent_color())
+                    .debug_selector(|| "pinned-todo-intention".into())
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(compact_text(text).into_owned()),
+            )
+            .child(
+                self.label(11., self.meta())
+                    .debug_selector(|| "pinned-todo-count".into())
+                    .flex_none()
+                    .child(progress.label()),
+            )
+            .child(
+                self.label(11., self.meta())
+                    .debug_selector(|| "pinned-todo-chevron".into())
+                    .flex_none()
+                    .child("▾"),
+            )
+    }
+
     /// Returns plain content so each host can attach its own hit target, frame,
     /// height budget and scroll id. Swipe previews can remain entirely inert.
     pub fn render(&self, decorations: &impl Decorations) -> Div {
