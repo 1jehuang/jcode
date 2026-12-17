@@ -1,8 +1,8 @@
 {
-  "total": 3908,
+  "total": 3909,
   "totals_by_pattern": {
-    "dot_ok": 1604,
-    "let_underscore": 1355,
+    "dot_ok": 1605,
+    "let_underscore": 1357,
     "unwrap_or_default": 949
   },
   "tracked_files": {
@@ -110,6 +110,11 @@
       "dot_ok": 0,
       "let_underscore": 5,
       "unwrap_or_default": 5
+    },
+    "crates/jcode-app-core/src/folding.rs": {
+      "dot_ok": 7,
+      "let_underscore": 0,
+      "unwrap_or_default": 0
     },
     "crates/jcode-app-core/src/lib.rs": {
       "dot_ok": 1,
