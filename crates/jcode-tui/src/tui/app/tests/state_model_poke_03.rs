@@ -1185,6 +1185,7 @@ fn test_tui_openai_compatible_local_refresh_failure_is_pending_not_final_failure
     assert!(!activity.message.contains("Login: failed"));
     assert!(!activity.message.contains("Unable to sign in"));
     assert!(!activity.message.contains("did not switch models"));
+    })
 }
 
 #[test]
@@ -1227,6 +1228,7 @@ fn test_model_picker_opens_simplified_state_before_async_routes_complete() {
         .expect("hydrated picker should still be open");
     assert!(picker.entries.len() >= 2);
     assert_eq!(app.status_notice(), Some("Model list updated".to_string()));
+    })
 }
 
 #[test]
