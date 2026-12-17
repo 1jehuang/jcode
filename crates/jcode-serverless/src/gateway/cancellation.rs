@@ -245,7 +245,7 @@ pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync
             })
             .unwrap_or_default();
         let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if p.execution_machine.as_deref().unwrap_or_default() != machine {
+        if p.execution_machine.as_deref().unwrap_or("") != machine {
             p.execution_machine = Some(machine);
             p.seq += 1;
         }

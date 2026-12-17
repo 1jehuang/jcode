@@ -96,7 +96,8 @@ pub fn live_serving_reporter(
 
 /// Account-only executors can still report without inventing a model.
 pub fn report_live_served_account(route: &VaultAccountRoute) {
-    let _ = live_serving_reporter(Some(route), None);
+    // The initial report is synchronous. There is no response model callback to retain.
+    drop(live_serving_reporter(Some(route), None));
 }
 
 #[cfg(test)]
@@ -154,7 +155,7 @@ mod tests {
             tokio::spawn(async move {
                 assert!(live_serving_reporter(None, Some("worker-model")).is_none());
                 current("response-b");
-                current("unsafe\nvalue");
+                current("invalid\nmodel");
             })
             .await
             .unwrap();
