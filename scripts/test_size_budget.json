@@ -22,7 +22,7 @@
     "crates/jcode-telemetry-core/src/tests.rs": 1736,
     "crates/jcode-tui/src/tui/app/commands_cloud_tests.rs": 1288,
     "crates/jcode-tui/src/tui/app/remote_tests.rs": 1307,
-    "crates/jcode-tui/src/tui/app/tests.rs": 1890,
+    "crates/jcode-tui/src/tui/app/tests.rs": 1891,
     "crates/jcode-tui/src/tui/app/tests/commands_accounts_01/part_01.rs": 1561,
     "crates/jcode-tui/src/tui/app/tests/onboarding_eval.rs": 3337,
     "crates/jcode-tui/src/tui/app/tests/onboarding_flow.rs": 1712,
@@ -41,9 +41,10 @@
     "crates/jcode-tui/src/tui/info_widget_tests.rs": 1604,
     "crates/jcode-tui/src/tui/session_picker/loading_tests.rs": 1497,
     "crates/jcode-tui/src/tui/session_picker_tests.rs": 2598,
-    "crates/jcode-tui/src/tui/ui_messages/tests.rs": 3598,
+    "crates/jcode-tui/src/tui/ui_messages/tests.rs": 3616,
     "crates/jcode-tui/src/tui/ui_tests/prepare.rs": 1278,
     "crates/jcode-tui/src/tui/ui_tests/tools.rs": 1461,
+    "crates/jcode-tui/src/tui/ui_todo_stages_tests.rs": 1204,
     "src/cli/commands_tests.rs": 1737
   },
   "version": 1
