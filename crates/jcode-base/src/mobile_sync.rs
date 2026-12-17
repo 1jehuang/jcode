@@ -82,6 +82,7 @@ const SYNC_DEBOUNCE: Duration = Duration::from_millis(150);
 // Evicted hints are recovered by the periodic snapshot/journal reconciliation.
 const MAX_DIRTY_SESSIONS: usize = 1024;
 static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static PRIORITY_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SYNC_MEMORY: Mutex<Option<SyncMemory>> = Mutex::new(None);
@@ -99,6 +100,7 @@ struct FailedSession {
     revision: [u64; 4],
     attempts: u32,
     retry_at: Instant,
+    accepted: Option<scheduler::Accepted>,
 }
 
 impl SyncMemory {
@@ -116,7 +118,7 @@ impl SyncMemory {
             .is_some_and(|failure| now < failure.retry_at)
     }
 
-    fn failed(&mut self, id: &str, revision: [u64; 4], now: Instant) {
+    fn failed(&mut self, id: &str, revision: [u64; 4], now: Instant) -> &mut FailedSession {
         let attempts = self
             .failures
             .get(id)
@@ -127,14 +129,15 @@ impl SyncMemory {
         let seconds = 20u64
             .saturating_mul(1u64 << attempts.saturating_sub(1).min(4))
             .min(300);
-        self.failures.insert(
-            id.to_owned(),
-            FailedSession {
+        self.failures
+            .entry(id.to_owned())
+            .insert_entry(FailedSession {
                 revision,
                 attempts,
                 retry_at: now + Duration::from_secs(seconds),
-            },
-        );
+                accepted: None,
+            })
+            .into_mut()
     }
 }
 
@@ -144,6 +147,7 @@ impl SyncMemory {
 pub(crate) fn notify_session_persisted(id: &str) {
     mark_dirty(id);
     PERSISTED.notify_one();
+    PRIORITY_WAKE.notify_one();
 }
 
 fn mark_dirty(id: &str) {
@@ -934,6 +938,8 @@ pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
     sync_pass(client, true).await
 }
 
+mod scheduler;
+
 async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncReport> {
     let mut queue = SyncTiming::new("queue_wait");
     let _pass = SYNC_PASS.lock().await;
@@ -946,7 +952,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     });
     timing.outcome = "error";
     // Keep the parsed inventory shared across unchanged passes and fences.
-    let mut state = load_state_snapshot();
+    let state = load_state_snapshot();
     if !state.enabled {
         timing.outcome = "skipped_disabled";
         return Ok(SyncReport::default());
@@ -978,9 +984,6 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let since = now_ms.saturating_sub(BACKFILL_WINDOW.as_millis() as u64);
-    let host = host_name();
-    let source = session_source();
-    let mut report = SyncReport::default();
     let mut candidates = if reconcile {
         candidate_sessions(since)?
     } else {
@@ -991,185 +994,32 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
     if reconcile {
         pending.extend(memory.failures.keys().cloned());
     }
-    for id in &pending {
-        if valid_session_id(id) && !candidates.iter().any(|(candidate, _, _)| candidate == id) {
-            let path = storage::jcode_dir()?
-                .join("sessions")
-                .join(format!("{id}.json"));
-            candidates.push((id.clone(), path.clone(), session_mtime_ms(&path)));
+    for (id, _, _) in &candidates {
+        pending.remove(id);
+    }
+    for id in pending {
+        if valid_session_id(&id) {
+            let path = crate::session::session_path(&id)?;
+            let mtime = session_mtime_ms(&path);
+            candidates.push((id, path, mtime));
         }
     }
-    candidates.sort_by_key(|(id, _, _)| !dirty.contains(id));
+    candidates.sort_by_key(|(id, _, mtime)| (!dirty.contains(id), std::cmp::Reverse(*mtime)));
 
-    let candidate_count = candidates.len();
-    let mut unchanged_count = 0;
-    let mut updates = BTreeMap::new();
-    let mut candidates = candidates.into_iter();
-    while let Some((id, path, mtime)) = candidates.next() {
-        if !valid_session_id(&id) {
-            continue;
-        }
-        let revision = session_revision(&path);
-        let fresh = dirty.contains(&id);
-        let unchanged = |state: &MobileSyncState| {
-            !fresh
-                && state.sessions.get(&id).is_some_and(|progress| {
-                    progress.wire_version == WIRE_VERSION && progress.revision == Some(revision)
-                })
-        };
-        if memory.deferred(&id, revision, fresh, Instant::now()) || unchanged(&state) {
-            unchanged_count += 1;
-            continue;
-        }
-        // Reuse the generation fence for changed candidates. While an earlier
-        // upload waited, a peer may have committed this session's latest save.
-        let mut upload_timing = SyncTiming::new("upload");
-        let current = load_state_snapshot();
-        if !current.enabled || current.generation != state.generation {
-            upload_timing.outcome = "skipped_disabled";
-            break;
-        }
-        state = current;
-        if unchanged(&state) {
-            upload_timing.outcome = "skipped_unchanged";
-            unchanged_count += 1;
-            continue;
-        }
-        let progress = state
-            .sessions
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(SessionProgress::default);
-        let previous = memory.journals.take(&id).filter(|_| fresh);
-        let prepared = match journal::prepare(&path, &id, revision, &progress, previous) {
-            Ok(prepared) => prepared,
-            Err(_) => {
-                upload_timing.outcome = "load_error";
-                memory.failed(&id, revision, Instant::now());
-                continue;
-            }
-        };
-        let Some(journal::Prepared {
-            mut session,
-            messages,
-            uploaded,
-            fingerprint,
-            cursor,
-        }) = prepared
-        else {
-            memory.failures.remove(&id);
-            upload_timing.outcome = "skipped_empty_or_debug";
-            updates.insert(
-                id,
-                SessionProgress {
-                    wire_version: WIRE_VERSION,
-                    uploaded: progress.uploaded,
-                    mtime_ms: mtime,
-                    revision: Some(revision),
-                    fingerprint: progress.fingerprint,
-                },
-            );
-            continue;
-        };
-        // Retain only the wire payload, not the raw transcript, across HTTP waits.
-        session.messages = Vec::new();
-        let (todo_title, todos) = todo_payload::load(&session);
-        let title = synced_session_title(&session, todo_title.as_deref());
-        let transcript_bytes = std::fs::metadata(&path)
-            .ok()
-            .map(|m| m.len())
-            .filter(|b| *b > 0);
-        let mut body = UploadBody {
-            title: title.map(bounded_metadata),
-            source,
-            host: host.as_deref().map(bounded_metadata).map(str::to_owned),
-            cwd: session.working_dir.as_deref().map(bounded_metadata),
-            model: session.model.as_deref().map(bounded_metadata),
-            created_at: session.created_at.to_rfc3339(),
-            updated_at: session.updated_at.to_rfc3339(),
-            transcript_bytes,
-            edit_stats: local_edit_stats(&path, &id),
-            todos: todos.as_deref(),
-            messages: &[],
-        };
-        let mut ok = true;
-        // Always send at least one request so metadata (title, updated_at) refreshes.
-        let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
-            vec![&[]]
-        } else {
-            message_chunks(&messages)
-        };
-        for chunk in chunks {
-            if !sync_still_enabled(state.generation) {
-                upload_timing.outcome = "skipped_disabled";
-                ok = false;
-                break;
-            }
-            body.messages = chunk;
-            if upload(client, &api_base, &api_key, &id, &body)
-                .await
-                .is_err()
-            {
-                upload_timing.outcome = "error";
-                report.errors += 1;
-                ok = false;
-                break;
-            }
-            report.messages_uploaded += chunk.len();
-        }
-        if ok {
-            memory.failures.remove(&id);
-            memory.journals.remember(&id, cursor);
-            upload_timing.outcome = "success";
-            report.sessions_uploaded += 1;
-            updates.insert(
-                id,
-                SessionProgress {
-                    wire_version: WIRE_VERSION,
-                    uploaded,
-                    mtime_ms: mtime,
-                    revision: Some(revision),
-                    fingerprint: Some(fingerprint),
-                },
-            );
-        } else if upload_timing.outcome == "error" {
-            memory.failed(&id, revision, Instant::now());
-        } else {
-            // A generation fence is not an upload failure. Preserve fresh work.
-            mark_dirty(&id);
-        }
-        if reconcile
-            && !DIRTY_SESSIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty()
-        {
-            // Finish this session, commit its progress, then let the event pass
-            // handle fresh saves. Unvisited backlog remains discoverable on the
-            // next periodic reconciliation. Preserve any consumed dirty hints.
-            for (id, _, _) in candidates {
-                if dirty.contains(&id) {
-                    mark_dirty(&id);
-                }
-            }
-            break;
-        }
-    }
-    // Merge under a cross-process lock, never write a stale enabled flag or
-    // overwrite another process's unrelated session progress.
-    let mut commit = SyncTiming::new("progress_commit");
-    *SYNC_MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(memory);
-    commit.outcome = "error";
-    commit_progress(state.generation, &updates)?;
-    commit.outcome = if updates.is_empty() {
-        "skipped_unchanged"
-    } else {
-        "success"
+    let target = scheduler::Target {
+        client,
+        api_base: &api_base,
+        api_key: &api_key,
+        generation: state.generation,
+        source: session_source(),
+        host: host_name()
+            .as_deref()
+            .map(bounded_metadata)
+            .map(str::to_owned),
     };
-    crate::logging::info(&format!(
-        "mobile_sync candidates={candidate_count} unchanged={unchanged_count} progress_updates={}",
-        updates.len()
-    ));
+    let result = scheduler::run(target, state, &mut memory, candidates, dirty).await;
+    *SYNC_MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(memory);
+    let report = result?;
     timing.outcome = if report.errors == 0 {
         "success"
     } else {
