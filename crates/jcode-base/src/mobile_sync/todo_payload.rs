@@ -14,6 +14,8 @@ const MAX_PLAN_UNITS: usize = 4096;
 pub(super) struct Snapshot {
     #[serde(skip)]
     pub(super) title: Option<String>,
+    #[serde(skip)]
+    pub(super) sidecars: Option<Sidecars>,
     #[serde(skip_serializing_if = "Option::is_none")]
     todos: Option<Box<RawValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,7 +167,7 @@ fn project(todos: &[TodoItem], source_bytes: usize) -> (Option<Box<RawValue>>, O
 
 // Cache only bounded projections, never task state. Include both sidecars and
 // the full home path. Atomic replacements can have the same size and mtime.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Revision {
     modified: SystemTime,
     len: u64,
@@ -186,7 +188,63 @@ fn revision(path: &Path) -> std::io::Result<Option<Revision>> {
     }))
 }
 
-type CacheKey = (PathBuf, Revision, Option<Revision>);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Sidecars {
+    todos: Option<Revision>,
+    plan: Option<Revision>,
+}
+
+impl Sidecars {
+    fn read(path: &Path, plan_path: &Path) -> Option<Self> {
+        Some(Self {
+            todos: revision(path).ok()?,
+            plan: revision(plan_path).ok()?,
+        })
+    }
+}
+
+// A transcript ACK may come from a daemon that omits large plans entirely.
+// Keep sidecar ACKs in the account/generation-scoped SyncMemory, not as new
+// fields in mobile_sync.json that such a daemon would erase on every write.
+pub(super) const WATCH_LIMIT: usize = 64;
+#[derive(Default)]
+pub(super) struct Watch(VecDeque<(String, Sidecars)>);
+
+impl Watch {
+    pub(super) fn changed(&mut self, home: &Path, id: &str, retry: bool) -> bool {
+        let Some(current) = Sidecars::read(
+            &todo_file_path(home, id, TodoFile::Todos),
+            &todo_file_path(home, id, TodoFile::Plan),
+        ) else {
+            return false;
+        };
+        if let Some((_, sent)) = self.0.iter().find(|(key, _)| key == id) {
+            return *sent != current;
+        }
+        // On takeover, catch recent edits even if the transcript was written
+        // later. Never migrate every historical plan on upgrade or restart.
+        if [current.todos, current.plan]
+            .into_iter()
+            .flatten()
+            .any(|r| {
+                retry || r.modified.elapsed().unwrap_or_default() <= Duration::from_secs(15 * 60)
+            })
+        {
+            return true;
+        }
+        // Establish a baseline so a later deletion also propagates a clear.
+        self.remember(id, current);
+        false
+    }
+
+    pub(super) fn remember(&mut self, id: &str, sent: Sidecars) {
+        self.0.retain(|(key, _)| key != id);
+        self.0.push_front((id.to_owned(), sent));
+        self.0.truncate(WATCH_LIMIT * 2);
+    }
+}
+
+type CacheKey = (PathBuf, Sidecars);
 static CACHE: Mutex<VecDeque<(CacheKey, Arc<Snapshot>)>> = Mutex::new(VecDeque::new());
 
 // Unlike UI readers, never turn a corrupt or unreadable file into a clear.
@@ -208,11 +266,10 @@ pub(super) fn load(session: &Session) -> Arc<Snapshot> {
     };
     let path = todo_file_path(&home, id, TodoFile::Todos);
     let plan_path = todo_file_path(&home, id, TodoFile::Plan);
-    let key = revision(&path)
-        .ok()
-        .flatten()
-        .filter(|rev| rev.len > MAX_JSON_UNITS as u64)
-        .and_then(|rev| Some((path.clone(), rev, revision(&plan_path).ok()?)));
+    let sidecars = Sidecars::read(&path, &plan_path);
+    let key = sidecars
+        .filter(|s| s.todos.is_some_and(|rev| rev.len > MAX_JSON_UNITS as u64))
+        .map(|s| (path.clone(), s));
     if let Some(key) = &key {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, snapshot)) = cache.iter().find(|(k, _)| k == key) {
@@ -231,6 +288,7 @@ pub(super) fn load(session: &Session) -> Arc<Snapshot> {
         .unwrap_or_default();
     let snapshot = Arc::new(Snapshot {
         title,
+        sidecars,
         todos,
         todo_plan: plan.map(compact_plan),
         todo_progress,

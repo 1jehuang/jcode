@@ -86,6 +86,153 @@ fn fixture(id: &str, count: usize) -> Session {
     session
 }
 
+async fn metadata_upload(
+    client: &reqwest::Client,
+    listener: &TcpListener,
+    id: &str,
+    succeed: bool,
+) -> serde_json::Value {
+    let pass = sync_once(client);
+    tokio::pin!(pass);
+    let (socket, body) = tokio::select! {
+        result = &mut pass => panic!("sidecar refresh skipped: {result:?}"),
+        request = upload_fixture(listener, id) => request,
+    };
+    respond(
+        socket,
+        if succeed { "200 OK" } else { "503 Unavailable" },
+        "{}",
+    )
+    .await;
+    assert_eq!(
+        pass.await.unwrap(),
+        SyncReport {
+            sessions_uploaded: usize::from(succeed),
+            messages_uploaded: 0,
+            errors: usize::from(!succeed),
+        }
+    );
+    assert_eq!(body["messages"], serde_json::json!([]));
+    body
+}
+
+async fn no_upload(client: &reqwest::Client, listener: &TcpListener) {
+    tokio::select! {
+        result = sync_once(client) => assert_eq!(result.unwrap(), SyncReport::default()),
+        _ = listener.accept() => panic!("unexpected upload"),
+    }
+}
+
+#[tokio::test]
+async fn sidecar_refresh_after_external_plan_only_change() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    let session = fixture("plan-only", MAX_MESSAGES_PER_UPLOAD + 1);
+    let path = home.path().join("todos/plan-only-plan.json");
+    let plan = serde_json::json!({"title":"New title", "user_intention":"New intent"});
+    let (pass, ()) = tokio::join!(sync_once(&client), async {
+        let (socket, first) = upload_fixture(&listener, &session.id).await;
+        // An external edit during a long upload has no process-local save hint.
+        storage::write_json_fast(&path, &plan).unwrap();
+        respond(socket, "200 OK", "{}").await;
+        let (socket, last) = upload_fixture(&listener, &session.id).await;
+        assert_eq!(last["todo_plan"], first["todo_plan"]);
+        respond(socket, "200 OK", "{}").await;
+    });
+    assert_eq!(pass.unwrap().messages_uploaded, session.messages.len());
+    let before = load_state();
+    let body = metadata_upload(&client, &listener, &session.id, true).await;
+    assert_eq!(body["title"], "New title");
+    assert_eq!(body["todo_plan"], plan);
+    no_upload(&client, &listener).await;
+    // A cold daemon must not repost historical plans, but should notice a
+    // subsequent deletion. Neither a failed refresh nor its backoff is an ACK.
+    File::open(&path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(60))
+        .unwrap();
+    *SYNC_MEMORY.lock().unwrap() = None;
+    no_upload(&client, &listener).await;
+    std::fs::remove_file(&path).unwrap();
+    metadata_upload(&client, &listener, &session.id, false).await;
+    no_upload(&client, &listener).await;
+    SYNC_MEMORY
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .failures
+        .get_mut(&session.id)
+        .unwrap()
+        .retry_at = Instant::now();
+    let cleared = metadata_upload(&client, &listener, &session.id, true).await;
+    assert_eq!(cleared["todo_plan"], serde_json::json!({}));
+    assert_eq!(cleared["title"], "plan-only");
+    assert_eq!(load_state(), before);
+    no_upload(&client, &listener).await;
+}
+
+#[tokio::test]
+async fn sidecar_refresh_after_legacy_transcript_ack() {
+    use crate::todo::TodoItem;
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    let id = "large-plan";
+    let path = home.path().join("todos/large-plan.json");
+    let mut tasks: Vec<_> = (0..5147)
+        .map(|i| TodoItem {
+            id: i.to_string(),
+            content: format!("Task {i}"),
+            priority: "high".into(),
+            status: "pending".into(),
+            ..Default::default()
+        })
+        .collect();
+    for (count, done) in [(1, 5125), (2, 5126)] {
+        for task in &mut tasks[..done] {
+            task.status = "completed".into();
+        }
+        storage::write_json_fast(&path, &tasks).unwrap();
+        // An older daemon uploads and acknowledges the latest transcript, but
+        // omits oversized todo arrays and knows nothing about todo_progress.
+        let session = fixture(id, count);
+        DIRTY_SESSIONS.lock().unwrap().clear();
+        let snapshot = crate::session::session_path(id).unwrap();
+        let fingerprint = wire_fingerprint(&wire_messages(&session, 0), count);
+        let progress = SessionProgress {
+            wire_version: WIRE_VERSION,
+            revision: Some(session_revision(&snapshot)),
+            mtime_ms: session_mtime_ms(&snapshot),
+            uploaded: count,
+            // Also exercise an older role rendering with a different digest.
+            fingerprint: Some(if count == 1 {
+                fingerprint
+            } else {
+                !fingerprint
+            }),
+        };
+        commit_progress(
+            load_state().generation,
+            &BTreeMap::from([(id.into(), progress.clone())]),
+        )
+        .unwrap();
+        let body = metadata_upload(&client, &listener, id, true).await;
+        assert_eq!(
+            body["todo_progress"],
+            serde_json::json!({"done": done,"total":5147})
+        );
+        assert_eq!(body["todos"][0]["id"], done.to_string());
+        assert_eq!(load_state().sessions[id], progress);
+        no_upload(&client, &listener).await;
+    }
+}
+
 #[tokio::test]
 async fn hidden_history_waits_for_first_wire_message_then_syncs_metadata() {
     let _lock = storage::lock_test_env();

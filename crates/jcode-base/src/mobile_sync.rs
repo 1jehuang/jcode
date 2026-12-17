@@ -94,6 +94,7 @@ struct SyncMemory {
     scope: (PathBuf, u64, String, u64),
     failures: BTreeMap<String, FailedSession>,
     journals: journal::Cache,
+    todos: todo_payload::Watch,
 }
 
 struct FailedSession {
