@@ -1,11 +1,11 @@
 use super::*;
 
-struct EnvGuard {
+pub(super) struct EnvGuard {
     vars: Vec<(String, Option<String>)>,
 }
 
 impl EnvGuard {
-    fn save(keys: &[&str]) -> Self {
+    pub(super) fn save(keys: &[&str]) -> Self {
         let vars: Vec<_> = keys
             .iter()
             .map(|k| (k.to_string(), jcode_env::var(k).ok()))
@@ -329,6 +329,11 @@ fn auth_issue_runtime_display_name_tracks_direct_compatible_profiles() {
         "JCODE_NAMED_PROVIDER_PROFILE",
         "JCODE_PROVIDER_PROFILE_ACTIVE",
         "JCODE_PROVIDER_PROFILE_NAME",
+        "JCODE_OPENAI_COMPAT_API_BASE",
+        "JCODE_OPENAI_COMPAT_API_KEY_NAME",
+        "JCODE_OPENAI_COMPAT_ENV_FILE",
+        "JCODE_OPENAI_COMPAT_SETUP_URL",
+        "JCODE_OPENAI_COMPAT_DEFAULT_MODEL",
     ]);
     // A named-profile shell exports the profile lock, and
     // apply_openai_compatible_profile_env skips env rewrites while it is held;

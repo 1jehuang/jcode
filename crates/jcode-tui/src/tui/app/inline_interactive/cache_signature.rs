@@ -14,7 +14,7 @@ impl App {
         config_default_model: Option<String>,
         config_default_provider: Option<String>,
         current_effort: Option<String>,
-        available_efforts: &[&str],
+        available_efforts: &[String],
     ) -> ModelPickerCacheSignature {
         ModelPickerCacheSignature {
             is_remote: self.is_remote,
@@ -29,10 +29,7 @@ impl App {
             config_default_model,
             config_default_provider,
             reasoning_effort: current_effort,
-            available_efforts: available_efforts
-                .iter()
-                .map(|effort| (*effort).to_string())
-                .collect(),
+            available_efforts: available_efforts.to_vec(),
             simplified_model_picker: crate::perf::tui_policy().simplified_model_picker,
             catalog_revision: self.model_picker_catalog_revision,
             remote_provider_name: self.remote_provider_name.clone(),

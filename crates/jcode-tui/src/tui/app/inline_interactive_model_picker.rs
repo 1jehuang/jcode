@@ -71,7 +71,11 @@ impl App {
         let available_efforts = if self.is_remote {
             self.remote_available_efforts()
         } else {
-            self.provider.available_efforts()
+            self.provider
+                .available_efforts()
+                .into_iter()
+                .map(ToString::to_string)
+                .collect()
         };
 
         let cache_signature = self.model_picker_cache_signature(

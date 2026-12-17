@@ -549,6 +549,19 @@ fn test_anthropic_catalog_scopes_isolate_routes_accounts_and_api_keys() {
         let oauth = anthropic_catalog_scope_for_route(true);
         assert_ne!(api, oauth);
         assert!(!api.contains("catalog-key-a"));
+        crate::env::set_var(
+            "JCODE_ANTHROPIC_HEADERS",
+            r#"{"x-api-key":"header-key-a"}"#,
+        );
+        let header_a = anthropic_catalog_scope_for_route(false);
+        assert_ne!(header_a, api);
+        assert!(!header_a.contains("header-key-a"));
+        crate::env::set_var(
+            "JCODE_ANTHROPIC_HEADERS",
+            r#"{"x-api-key":"header-key-b"}"#,
+        );
+        assert_ne!(anthropic_catalog_scope_for_route(false), header_a);
+        crate::env::remove_var("JCODE_ANTHROPIC_HEADERS");
         populate_anthropic_models_for_scope(&api, vec!["claude-api-exclusive".into()]);
         populate_anthropic_models_for_scope(&oauth, vec!["claude-oauth-exclusive".into()]);
         assert_eq!(

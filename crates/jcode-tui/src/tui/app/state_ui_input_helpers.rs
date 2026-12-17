@@ -871,13 +871,17 @@ impl App {
             let efforts = if self.is_remote {
                 self.remote_available_efforts()
             } else {
-                self.provider.available_efforts()
+                self.provider
+                    .available_efforts()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
             };
             return self.rank_suggestions(
                 input,
                 efforts
                     .iter()
-                    .map(|e| (format!("/effort {}", e), effort_display_label(e)))
+                    .map(|e| (format!("/effort {}", e), input_help::effort_help_label(e)))
                     .collect(),
             );
         }
