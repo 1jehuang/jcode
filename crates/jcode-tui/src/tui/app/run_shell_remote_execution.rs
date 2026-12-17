@@ -45,7 +45,6 @@ impl App {
             self.session.working_dir = remote_working_dir.clone();
         }
         super::super::terminal_liveness::capture_initial_tty();
-        let mut event_stream = EventStream::new();
         // Clipboard reads can finish before the server even has a socket. Keep
         // one subscription across every retry and the transition to connected.
         let mut bus_receiver_remote = Bus::global().subscribe();
@@ -63,6 +62,12 @@ impl App {
             super::super::handterm_native_scroll::HandtermNativeScrollClient::connect_from_env();
         let mut remote_state = remote::RemoteRunState::default();
 
+        // Let the git probe populate the header while the terminal answers
+        // OSC 11. EventStream checks for a ready reply before the first draw
+        // without waiting for it or discarding any queued keys or pastes.
+        super::super::helpers::prime_git_info(FIRST_FRAME_GIT_BUDGET);
+        let mut event_stream = EventStream::new();
+
         'outer: loop {
             // Each pass connects afresh, possibly to an older server. Poll
             // todos again until this server shows that it pushes them.
@@ -78,13 +83,6 @@ impl App {
                 }
             }
             if needs_redraw {
-                if !first_frame_reported {
-                    // The git probe was kicked off when the app was built. Let
-                    // it land (bounded) so the first frame already has the
-                    // branch, dirty counts, and commits rather than growing
-                    // them a frame later.
-                    super::super::helpers::prime_git_info(FIRST_FRAME_GIT_BUDGET);
-                }
                 status_spinner_renderer.draw_full(&mut self, &mut terminal)?;
                 if !first_frame_reported {
                     first_frame_reported = true;
