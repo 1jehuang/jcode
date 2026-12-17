@@ -29,10 +29,10 @@ use tokio::task::JoinHandle;
 pub use jcode_compaction_core::{
     CHARS_PER_TOKEN, COMPACTION_THRESHOLD, CRITICAL_THRESHOLD, CompactionAction, CompactionEvent,
     CompactionStats, DEFAULT_TOKEN_BUDGET, EMBED_MAX_CHARS_PER_MSG, EMBEDDING_HISTORY_WINDOW,
-    EMERGENCY_IMAGE_MAX_CHARS, EMERGENCY_TOOL_RESULT_MAX_CHARS, MANUAL_COMPACT_MIN_THRESHOLD,
-    MIN_TURNS_TO_KEEP, PAYLOAD_IMAGE_CHAR_BUDGET, RECENT_TURNS_TO_KEEP,
-    SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT, SYSTEM_OVERHEAD_TOKENS, Summary,
-    TOKEN_HISTORY_WINDOW, build_compaction_prompt, build_emergency_summary_text,
+    EMERGENCY_IMAGE_MAX_CHARS, EMERGENCY_TOOL_RESULT_MAX_CHARS, LocalCompactionReason,
+    MANUAL_COMPACT_MIN_THRESHOLD, MIN_TURNS_TO_KEEP, PAYLOAD_IMAGE_CHAR_BUDGET,
+    RECENT_TURNS_TO_KEEP, SEMANTIC_EMBED_CACHE_CAPACITY, SUMMARY_PROMPT, SYSTEM_OVERHEAD_TOKENS,
+    Summary, TOKEN_HISTORY_WINDOW, build_compaction_prompt, build_emergency_summary_text,
     compacted_summary_text_block, content_char_count, effective_context_tokens_from_usage,
     emergency_strip_large_images, emergency_truncate_large_payloads, estimate_compaction_tokens,
     is_context_limit_error, is_image_rejection_error, is_request_payload_too_large_error,
@@ -1087,7 +1087,7 @@ impl CompactionManager {
                         "[compaction] Context still at {:.1}% after waiting for in-flight compaction; escalating to hard compact",
                         post_wait_usage * 100.0,
                     ));
-                    match self.hard_compact_with(all_messages) {
+                    match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
                         Ok(dropped) => {
                             let post_usage = self.context_usage_with(all_messages);
                             crate::logging::info(&format!(
@@ -1111,7 +1111,7 @@ impl CompactionManager {
                     usage * 100.0,
                     CRITICAL_THRESHOLD * 100.0,
                 ));
-                match self.hard_compact_with(all_messages) {
+                match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
                     Ok(dropped) => {
                         let post_usage = self.context_usage_with(all_messages);
                         crate::logging::info(&format!(
@@ -1556,13 +1556,22 @@ impl CompactionManager {
         self.take_compaction_event()
     }
 
-    /// Emergency hard compaction: drop old messages without summarizing.
-    /// Takes the caller's full message list to inspect content.
+    /// Emergency hard compaction after a context overflow.
+    pub fn hard_compact_with(&mut self, all_messages: &[Message]) -> Result<usize, String> {
+        self.compact_locally_with(all_messages, LocalCompactionReason::ContextOverflow)
+    }
+
+    /// Checkpoint older messages without inference. The reason only describes
+    /// the checkpoint in the summary, never how much history to retain.
     ///
     /// When the remaining turns (after keeping `RECENT_TURNS_TO_KEEP`) still
     /// exceed the token budget, progressively keeps fewer turns down to
     /// `MIN_TURNS_TO_KEEP`.
-    pub fn hard_compact_with(&mut self, all_messages: &[Message]) -> Result<usize, String> {
+    pub fn compact_locally_with(
+        &mut self,
+        all_messages: &[Message],
+        reason: LocalCompactionReason,
+    ) -> Result<usize, String> {
         if self.clamp_compacted_count_to_messages(all_messages, "hard_compact_start") {
             self.log_compaction_state("hard_compact_clamped", "hard_compact", all_messages);
         }
@@ -1630,14 +1639,14 @@ impl CompactionManager {
         }
 
         let dropped_count = cutoff;
-        let summary_text = build_emergency_summary_text(
+        let summary_text = jcode_compaction_core::build_local_summary_text(
             self.active_summary
                 .as_ref()
                 .map(|summary| summary.text.as_str()),
-            dropped_count,
+            &active[..cutoff],
+            reason,
             pre_tokens,
             self.token_budget,
-            &active[..cutoff],
         );
 
         let summary = Summary {

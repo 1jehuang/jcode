@@ -523,6 +523,48 @@ pub fn semantic_cache_key(text: &str) -> u64 {
     hasher.finish()
 }
 
+/// A local checkpoint does not imply that the provider rejected a request.
+#[derive(Clone, Copy, Debug)]
+pub enum LocalCompactionReason {
+    Manual,
+    Threshold,
+    Critical,
+    ContextOverflow,
+}
+
+pub fn build_local_summary_text(
+    existing_summary: Option<&str>,
+    dropped_messages: &[Message],
+    reason: LocalCompactionReason,
+    pre_tokens: u64,
+    token_budget: usize,
+) -> String {
+    let count = dropped_messages.len();
+    let noun = if count == 1 { "message" } else { "messages" };
+    let notice = match reason {
+        LocalCompactionReason::Manual => format!(
+            "Manual checkpoint: the active context omits {count} earlier {noun}. The full transcript is retained."
+        ),
+        LocalCompactionReason::Threshold => format!(
+            "To make room for the next turn, the active context omits {count} earlier {noun}. The full transcript is retained."
+        ),
+        LocalCompactionReason::Critical => format!(
+            "**[Emergency compaction]**: Context usage reached the critical threshold (~{}k tokens). The active context omits {count} earlier {noun}.",
+            pre_tokens / 1000,
+        ),
+        LocalCompactionReason::ContextOverflow => {
+            return build_emergency_summary_text(
+                existing_summary,
+                count,
+                pre_tokens,
+                token_budget,
+                dropped_messages,
+            );
+        }
+    };
+    summary_with_hints(existing_summary, notice, dropped_messages)
+}
+
 pub fn build_emergency_summary_text(
     existing_summary: Option<&str>,
     dropped_count: usize,
@@ -530,14 +572,6 @@ pub fn build_emergency_summary_text(
     token_budget: usize,
     dropped_messages: &[Message],
 ) -> String {
-    let mut summary_parts: Vec<String> = Vec::new();
-
-    if let Some(existing) = existing_summary
-        && !existing.is_empty()
-    {
-        summary_parts.push(existing.to_string());
-    }
-
     let reason = if pre_tokens >= token_budget as u64 {
         format!(
             "The conversation had ~{}k tokens which exceeded the {}k limit.",
@@ -550,15 +584,30 @@ pub fn build_emergency_summary_text(
             pre_tokens / 1000,
         )
     };
-    summary_parts.push(format!(
+    let notice = format!(
         "**[Emergency compaction]**: {} messages were dropped to recover from context overflow. {}",
         dropped_count, reason,
-    ));
+    );
+    summary_with_hints(existing_summary, notice, dropped_messages)
+}
+
+fn summary_with_hints(
+    existing_summary: Option<&str>,
+    notice: String,
+    dropped_messages: &[Message],
+) -> String {
+    let mut summary_parts = Vec::new();
+    if let Some(existing) = existing_summary
+        && !existing.is_empty()
+    {
+        summary_parts.push(existing.to_string());
+    }
+    summary_parts.push(notice);
 
     let mut file_mentions = Vec::new();
     let mut tool_names = HashSet::new();
     for msg in dropped_messages {
-        collect_emergency_summary_hints(msg, &mut tool_names, &mut file_mentions);
+        collect_summary_hints(msg, &mut tool_names, &mut file_mentions);
     }
 
     if !tool_names.is_empty() {
@@ -577,7 +626,7 @@ pub fn build_emergency_summary_text(
     summary_parts.join("\n\n")
 }
 
-fn collect_emergency_summary_hints(
+fn collect_summary_hints(
     msg: &Message,
     tool_names: &mut HashSet<String>,
     file_mentions: &mut Vec<String>,
