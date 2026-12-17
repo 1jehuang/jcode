@@ -1,4 +1,49 @@
 use super::*;
+use serde_json::json;
+
+#[test]
+fn invalid_null_hints_require_a_matching_tool_field_and_error() {
+    let error = "Error: invalid type: null, expected a boolean";
+    let nested = json!({"edits": [
+        {"replace_all": false}, {"replace_all": null, "old_string": "private text"},
+        {"replace_all": null}
+    ]});
+    assert_eq!(
+        failure_reason_for_call("functions.file_edit", &nested, error).as_deref(),
+        Some("Edit 2: replace_all must be true or false, not null")
+    );
+    assert_eq!(
+        failure_reason_for_call("Edit", &json!({"replace_all": null}), error).as_deref(),
+        Some("replace_all must be true or false, not null")
+    );
+    assert_eq!(
+        failure_reason_for_call(
+            "schedule",
+            &json!({"relevant_files": null}),
+            "Error: invalid type: null, expected a sequence"
+        )
+        .as_deref(),
+        Some("relevant_files must be a list, not null (use [] for none)")
+    );
+    for (name, input) in [
+        ("edit", json!({"edits": [{}]})),
+        ("edit", json!({"replace_all": true})),
+        ("bash", nested.clone()),
+    ] {
+        assert_eq!(
+            failure_reason_for_call(name, &input, error).as_deref(),
+            Some("invalid type: null, expected a boolean")
+        );
+    }
+    assert_eq!(
+        failure_reason_for_call("edit", &nested, "Error: File not found").as_deref(),
+        Some("File not found")
+    );
+    assert_eq!(
+        failure_reason_for_call("edit", &nested, "Edited a.rs"),
+        None
+    );
+}
 
 #[test]
 fn inspection_tools_do_not_inherit_a_printed_failure() {
@@ -9,33 +54,39 @@ fn inspection_tools_do_not_inherit_a_printed_failure() {
         ("read", None),
         ("agentgrep", None),
     ] {
-        assert_eq!(failure_reason_for_call(name, command, log), None);
+        let input = json!({"command": command});
+        assert_eq!(failure_reason_for_call(name, &input, log), None);
         assert_eq!(
             failure_reason_for_call(
                 name,
-                command,
+                &input,
                 "[tool timing: duration=3ms] Error: permission denied"
             )
             .as_deref(),
             Some("permission denied")
         );
     }
-    assert!(failure_reason_for_call("bash", Some("cargo test"), log).is_some());
+    assert!(failure_reason_for_call("bash", &json!({"command":"cargo test"}), log).is_some());
     assert_eq!(
-        failure_reason_for_call("Bash", Some("rg sample"), "Exit code: 1").as_deref(),
+        failure_reason_for_call("Bash", &json!({"command":"rg sample"}), "Exit code: 1").as_deref(),
         Some("no matches · exit 1")
     );
     assert_eq!(
         failure_reason_for_call(
             "bash",
-            Some("cat file"),
+            &json!({"command":"cat file"}),
             "cat: file: Permission denied\nExit code: 1"
         )
         .as_deref(),
         Some("cat: file: Permission denied")
     );
     assert_eq!(
-        failure_reason_for_call("bash", Some("false && rg foo"), "Exit code: 1").as_deref(),
+        failure_reason_for_call(
+            "bash",
+            &json!({"command":"false && rg foo"}),
+            "Exit code: 1"
+        )
+        .as_deref(),
         Some("exit 1")
     );
 }
