@@ -709,6 +709,21 @@ mod tests {
     }
 
     #[test]
+    fn provider_add_suggests_auth_test_with_default_prompt() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let _key = EnvVarGuard::remove("JCODE_PROVIDER_MY_API_API_KEY");
+
+        let report = configure_provider_profile(base_options()).expect("configure provider");
+
+        assert_eq!(
+            report.auth_test_command,
+            "jcode --provider-profile my-api auth-test"
+        );
+    }
+
+    #[test]
     fn provider_add_rejects_remote_without_api_key_source() {
         let _lock = crate::storage::lock_test_env();
         let temp = tempfile::TempDir::new().expect("temp dir");
