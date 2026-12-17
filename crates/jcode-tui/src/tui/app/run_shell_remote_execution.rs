@@ -160,6 +160,7 @@ impl App {
             // them, one event per wakeup, and nothing on screen needs that
             // rate: text is revealed in REDRAW_UNFOCUSED_STREAM batches.
             let mut server_events_held_until: Option<tokio::time::Instant> = None;
+            let mut held_network_wait = None;
             // Main event loop
             loop {
                 self.sync_sleep_guard();
@@ -257,6 +258,11 @@ impl App {
                     }
                 }
 
+                remote::sync_held_network_wait(
+                    &mut held_network_wait,
+                    self.held_network_deadline(),
+                    remote::wait_for_held_network,
+                );
                 tokio::select! {
                     // Poll in declaration order so user input always wins the
                     // race against server/bus chatter. During heavy streaming
@@ -283,6 +289,16 @@ impl App {
                         } else {
                             tokio::time::sleep(redraw_period).await;
                         }
+                    }
+                    Some((deadline, online)) = async {
+                        let (deadline, wait) = held_network_wait.as_mut()?;
+                        Some((*deadline, wait.await))
+                    } => {
+                        held_network_wait = None;
+                        if self.finish_held_network_wait(deadline, online) {
+                            remote::handle_tick(&mut self, &mut remote_conn).await;
+                        }
+                        needs_redraw = true;
                     }
                     _ = status_spinner_interval.tick(), if spinner_available => {
                         super::super::wake_stats::note("spinner");
