@@ -15,6 +15,11 @@ pub struct TerminalCommand {
     /// The jcode session this terminal will run, when known.
     /// Exported as `JCODE_SPAWN_SESSION_ID`.
     pub session_id: Option<String>,
+    /// Ask the spawn to land in a small, side-sized window (e.g. `/btw`),
+    /// mirroring Claude Code's side-question window. Terminals with a native
+    /// small-window flag use it (kitty `--remember`); others keep their
+    /// default window. Hooks see `JCODE_SPAWN_SMALL_WINDOW=1`.
+    pub small_window: bool,
     /// Extra metadata env entries (e.g. `JCODE_SPAWN_SWARM_ID`) exported to
     /// spawn hooks and spawned terminals. Applied after the first-class
     /// `JCODE_SPAWN_*` keys, so entries here win on key collisions.
@@ -39,6 +44,7 @@ impl TerminalCommand {
             fresh_spawn: false,
             kind: None,
             session_id: None,
+            small_window: false,
             extra_env: Vec::new(),
             runtime_env: Vec::new(),
             client_terminal_env: Vec::new(),
@@ -62,6 +68,12 @@ impl TerminalCommand {
 
     pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Prefer a small window for this spawn.
+    pub fn small_window(mut self) -> Self {
+        self.small_window = true;
         self
     }
 
@@ -548,6 +560,9 @@ fn spawn_metadata_env(command: &TerminalCommand, cwd: &Path) -> Vec<(String, Str
     }
     if let Some(session_id) = &command.session_id {
         env.push(("JCODE_SPAWN_SESSION_ID".to_string(), session_id.clone()));
+    }
+    if command.small_window {
+        env.push(("JCODE_SPAWN_SMALL_WINDOW".to_string(), "1".to_string()));
     }
     if let Some(title) = &command.title {
         env.push(("JCODE_SPAWN_TITLE".to_string(), title.clone()));
@@ -1643,6 +1658,38 @@ mod tests {
         assert_eq!(
             env_value(&cmd, "JCODE_SPAWN_SESSION_ID").as_deref(),
             Some("ses_abc")
+        );
+    }
+
+    #[test]
+    fn small_window_exported_to_hooks_and_used_for_kitty() {
+        let command = TerminalCommand::new(
+            std::path::PathBuf::from("/usr/local/bin/jcode"),
+            vec!["--resume".to_string(), "ses_btw".to_string()],
+        )
+        .kind("resume")
+        .session_id("ses_btw")
+        .small_window();
+
+        let env = spawn_metadata_env(&command, Path::new("/work/dir"));
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "JCODE_SPAWN_SMALL_WINDOW" && v == "1"),
+            "hooks must see the small-window request"
+        );
+        let plain = TerminalCommand::new("/usr/local/bin/jcode", vec!["--resume".to_string()]);
+        assert!(
+            !spawn_metadata_env(&plain, Path::new("/work/dir"))
+                .iter()
+                .any(|(k, _)| k == "JCODE_SPAWN_SMALL_WINDOW"),
+            "default spawns must not carry the flag"
+        );
+
+        let cmd = build_spawn_command("kitty", &command, Path::new("/work/dir"))
+            .expect("kitty spawn command should build");
+        assert!(
+            cmd.get_args().any(|arg| arg == "--remember"),
+            "kitty should get --remember so a resized side window is reused"
         );
     }
 }

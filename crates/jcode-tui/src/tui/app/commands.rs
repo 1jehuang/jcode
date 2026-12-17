@@ -438,6 +438,7 @@ pub(super) fn poll_local_transfer_prepare(app: &mut App) -> bool {
                         &prepared.session_id,
                         &cwd,
                         socket.as_deref(),
+                        false,
                     ) {
                         Ok(true) => {
                             app.push_display_message(DisplayMessage::system(format!(
@@ -1212,7 +1213,8 @@ fn handle_btw_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
-    fork_session_with_prompt_local(app, Some(question));
+    // Like Claude Code: a side question belongs in its own small window.
+    fork_session_with_prompt_local(app, Some(question), true);
     true
 }
 
@@ -1228,14 +1230,18 @@ fn handle_fork_command(app: &mut App, trimmed: &str) -> bool {
     };
 
     let prompt = rest.trim();
-    fork_session_with_prompt_local(app, (!prompt.is_empty()).then_some(prompt));
+    fork_session_with_prompt_local(app, (!prompt.is_empty()).then_some(prompt), false);
     true
 }
 
 /// Fork the current session (like `/split`) and, when given, deliver `prompt`
 /// as the first message of the forked session. Shared by `/btw <question>`,
 /// `/fork [prompt]`, and `/split`.
-pub(super) fn fork_session_with_prompt_local(app: &mut App, prompt: Option<&str>) {
+pub(super) fn fork_session_with_prompt_local(
+    app: &mut App,
+    prompt: Option<&str>,
+    small_window: bool,
+) {
     // Images attached to the input belong to the prompt being forked off, so
     // they travel with it instead of lingering on the parent's next message.
     let images = if prompt.is_some() {
@@ -1244,7 +1250,7 @@ pub(super) fn fork_session_with_prompt_local(app: &mut App, prompt: Option<&str>
         Vec::new()
     };
     let staged = prompt.map(|prompt| (prompt.to_string(), images.clone()));
-    if let Err(error) = launch_forked_session_local(app, staged) {
+    if let Err(error) = launch_forked_session_local(app, staged, small_window) {
         if !images.is_empty() {
             app.pending_images = images;
         }

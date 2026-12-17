@@ -2526,7 +2526,7 @@ fn spawn_swarm_agent_window(
         jcode_app_core::terminal_launch::spawn_command_in_new_terminal,
         |exe, session_id, cwd| {
             let socket = jcode_env::var("JCODE_SOCKET").ok();
-            super::spawn_in_new_terminal(exe, session_id, cwd, socket.as_deref())
+            super::spawn_in_new_terminal(exe, session_id, cwd, socket.as_deref(), false)
         },
     )
 }

@@ -982,6 +982,7 @@ fn spawn_command_in_new_terminal(
     args: &[String],
     title: &str,
     cwd: &Path,
+    small_window: bool,
 ) -> anyhow::Result<bool> {
     if cfg!(test) {
         // Never launch real terminal windows from unit tests. Server-event
@@ -997,6 +998,9 @@ fn spawn_command_in_new_terminal(
             .spawn_env("JCODE_CLOUD_CONTINUE_MESSAGE", "")
             .spawn_env("JCODE_CLOUD_HANDOFF_PREVIEW_SESSION", "");
     }
+    if small_window {
+        command = command.small_window();
+    }
     crate::terminal_launch::spawn_command_in_new_terminal(&command, cwd)
 }
 
@@ -1006,7 +1010,7 @@ pub(super) fn spawn_resume_target_in_new_terminal(
     socket: Option<&str>,
 ) -> anyhow::Result<bool> {
     let (program, args, title) = build_resume_command(target, socket);
-    spawn_command_in_new_terminal(&program, &args, &title, cwd)
+    spawn_command_in_new_terminal(&program, &args, &title, cwd, false)
 }
 
 /// Build the terminal command used to spawn a brand-new jcode session.
@@ -1070,10 +1074,11 @@ pub(super) fn spawn_in_new_terminal(
     session_id: &str,
     cwd: &Path,
     socket: Option<&str>,
+    small_window: bool,
 ) -> anyhow::Result<bool> {
     let title = resumed_window_title(session_id);
     let args = resume_invocation_args(session_id, socket);
-    spawn_command_in_new_terminal(exe, &args, &title, cwd)
+    spawn_command_in_new_terminal(exe, &args, &title, cwd, small_window)
 }
 
 #[cfg(test)]

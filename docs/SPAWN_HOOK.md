@@ -60,6 +60,7 @@ The hook (and any terminal spawned by the built-in fallback) receives:
 | `JCODE_SPAWN_SWARM_ID` | (swarm spawns) The swarm the agent joins |
 | `JCODE_SPAWN_COORDINATOR_SESSION_ID` | (swarm spawns) The coordinator session that requested the spawn |
 | `JCODE_FRESH_SPAWN` | `1` when the spawn is a fresh window handoff |
+| `JCODE_SPAWN_SMALL_WINDOW` | `1` when the spawn asks for a small side window (e.g. `/btw`); built-in launches pass kitty `--remember` |
 
 When a spawn carries explicit local runtime context (`JCODE_HOME`,
 `JCODE_RUNTIME_DIR`, `JCODE_SOCKET`, or the other allowlisted runtime
@@ -139,6 +140,27 @@ spawn_hook = "tmux split-window -h"
 ```toml
 [terminal]
 spawn_hook = "kitty @ --to unix:/tmp/kitty.sock launch --type=tab --"
+```
+
+### Small side windows for `/btw`
+
+`/btw` sets `JCODE_SPAWN_SMALL_WINDOW=1` so side questions land in a small
+window instead of a full-sized one. Built-in kitty launches add `--remember`,
+which reuses the geometry of an existing window with the same title; a hook
+can do the same with `--remember`:
+
+```toml
+[terminal]
+spawn_hook = "kitty @ --to unix:/tmp/kitty.sock launch --type=os-window"
+```
+
+or in a router script:
+
+```bash
+if [ -n "$JCODE_SPAWN_SMALL_WINDOW" ]; then
+  kitty --title "$JCODE_SPAWN_TITLE" --remember -e "$@" &
+  exit
+fi
 ```
 
 ### Custom router script

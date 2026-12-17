@@ -602,7 +602,7 @@ Do not force-push or discard local commits without confirming they are already u
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
         let socket = jcode_env::var("JCODE_SOCKET").ok();
-        super::spawn_in_new_terminal(&exe, session_id, &cwd, socket.as_deref())
+        super::spawn_in_new_terminal(&exe, session_id, &cwd, socket.as_deref(), false)
     }
 }
 

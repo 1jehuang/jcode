@@ -256,6 +256,7 @@ fn terminal_command_from_parts(
     kind: Option<String>,
     session_id: Option<String>,
     env: Vec<(String, String)>,
+    small_window: bool,
 ) -> jcode_base::terminal_launch::TerminalCommand {
     if let Some(title) = title {
         command = command.title(title);
@@ -268,6 +269,9 @@ fn terminal_command_from_parts(
     }
     for (key, value) in env {
         command = command.spawn_env(key, value);
+    }
+    if small_window {
+        command = command.small_window();
     }
     command
 }
@@ -285,6 +289,7 @@ fn terminal_command_from_request(
             session_id,
             env,
             client_terminal_env,
+            small_window,
         } => Some((
             terminal_command_from_parts(
                 jcode_base::terminal_launch::TerminalCommand::new(program, args)
@@ -293,6 +298,7 @@ fn terminal_command_from_request(
                 kind,
                 session_id,
                 env,
+                small_window,
             ),
             cwd,
         )),
@@ -307,6 +313,7 @@ fn terminal_command_from_request(
             client_terminal_env,
             runtime_env,
             fresh_spawn,
+            small_window,
         } => Some((
             terminal_command_from_parts(
                 {
@@ -323,6 +330,7 @@ fn terminal_command_from_request(
                 kind,
                 session_id,
                 env,
+                small_window,
             ),
             cwd,
         )),
@@ -634,6 +642,7 @@ mod tests {
                 ("JCODE_API_KEY".into(), "drop".into()),
             ],
             fresh_spawn: true,
+            small_window: false,
         };
         let (command, cwd) = terminal_command_from_request(request).expect("terminal request");
         assert_eq!(command.program, PathBuf::from("/usr/bin/jcode"));
@@ -769,6 +778,7 @@ mod tests {
                     ("JCODE_API_KEY".into(), "must-not-cross".into()),
                 ],
                 fresh_spawn: true,
+                small_window: false,
             },
         )
         .await;
@@ -785,6 +795,7 @@ mod tests {
                 session_id: None,
                 env: vec![("JCODE_SPAWN_SWARM_ID".into(), "swarm-2".into())],
                 client_terminal_env: vec![("TMUX_PANE".into(), "%13".into())],
+                small_window: false,
             },
         )
         .await;

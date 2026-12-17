@@ -3390,7 +3390,7 @@ fn handle_server_event_inner(
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
             let socket = jcode_env::var("JCODE_SOCKET").ok();
-            match spawn_in_new_terminal(&exe, &new_session_id, &cwd, socket.as_deref()) {
+            match spawn_in_new_terminal(&exe, &new_session_id, &cwd, socket.as_deref(), false) {
                 Ok(true) => {
                     if let Some(label) = split_label.as_deref() {
                         app.push_display_message(DisplayMessage::system(format!(

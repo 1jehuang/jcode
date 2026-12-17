@@ -174,8 +174,13 @@ fn shell_command_quotes_single_quotes_for_handterm_exec() {
 fn resume_spawn_is_compiled_on_every_platform_with_platform_neutral_args() {
     // Referencing the item is the assertion: if it were cfg'd out for any
     // target, that target would fail to build this test.
-    let _: fn(&std::path::Path, &str, &std::path::Path, Option<&str>) -> anyhow::Result<bool> =
-        super::spawn_in_new_terminal;
+    let _: fn(
+        &std::path::Path,
+        &str,
+        &std::path::Path,
+        Option<&str>,
+        bool,
+    ) -> anyhow::Result<bool> = super::spawn_in_new_terminal;
 
     // The invocation it forwards must not vary by platform, so Windows gets
     // exactly what macOS/Linux get.

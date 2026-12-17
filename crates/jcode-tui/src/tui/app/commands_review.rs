@@ -743,15 +743,17 @@ pub(super) fn launch_prompt_in_new_session_local(
     content: String,
     images: Vec<(String, String)>,
 ) -> anyhow::Result<bool> {
-    launch_forked_session_local(app, Some((content, images)))
+    launch_forked_session_local(app, Some((content, images)), false)
 }
 
 /// Fork (split) the current session into a new window. When `prompt` is
 /// provided it is staged as the first submission of the forked session;
-/// otherwise the fork opens idle with the cloned conversation.
+/// otherwise the fork opens idle with the cloned conversation. `small_window`
+/// asks for a side-sized window (used by `/btw`, like Claude Code).
 pub(super) fn launch_forked_session_local(
     app: &mut App,
     prompt: Option<(String, Vec<(String, String)>)>,
+    small_window: bool,
 ) -> anyhow::Result<bool> {
     let (session_id, session_name) = clone_session_for_prompt(app)?;
     let has_prompt = prompt.is_some();
@@ -764,7 +766,8 @@ pub(super) fn launch_forked_session_local(
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let socket = jcode_env::var("JCODE_SOCKET").ok();
-    let opened = super::spawn_in_new_terminal(&exe, &session_id, &cwd, socket.as_deref())?;
+    let opened =
+        super::spawn_in_new_terminal(&exe, &session_id, &cwd, socket.as_deref(), small_window)?;
     match (opened, has_prompt) {
         (true, true) => {
             app.push_display_message(DisplayMessage::system(format!(
@@ -829,7 +832,7 @@ fn launch_review_window_local(
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let socket = jcode_env::var("JCODE_SOCKET").ok();
-    let opened = super::spawn_in_new_terminal(&exe, &session_id, &cwd, socket.as_deref())?;
+    let opened = super::spawn_in_new_terminal(&exe, &session_id, &cwd, socket.as_deref(), false)?;
     if opened {
         app.push_display_message(DisplayMessage::system(format!(
             "🔍 {} launched in {}.",

@@ -2934,7 +2934,7 @@ impl App {
                 session_cwd = std::path::PathBuf::from(dir);
             }
 
-            match spawn_in_new_terminal(&exe, session_id, &session_cwd, socket.as_deref()) {
+            match spawn_in_new_terminal(&exe, session_id, &session_cwd, socket.as_deref(), false) {
                 Ok(true) => spawned += 1,
                 Ok(false) => failed.push(session_id.clone()),
                 Err(e) => {

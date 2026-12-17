@@ -115,8 +115,13 @@ pub(super) fn build_spawn_command(
                 .args(command_parts(command));
         }
         "kitty" => {
-            cmd.args(["--title", title, "-e"])
-                .args(command_parts(command));
+            cmd.args(["--title", title, "-e"]);
+            if command.small_window {
+                // A side window like Claude Code's btw: remember the geometry
+                // so the next side question opens in the same small spot.
+                cmd.arg("--remember");
+            }
+            cmd.args(command_parts(command));
         }
         "wezterm" => {
             cmd.args(["start", "--always-new-process", "--"])

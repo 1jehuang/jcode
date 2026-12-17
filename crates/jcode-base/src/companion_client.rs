@@ -49,6 +49,9 @@ pub enum CompanionRequest {
         /// window lands in the terminal the user is attached to.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         client_terminal_env: Vec<(String, String)>,
+        /// Prefer a small side window (e.g. `/btw`).
+        #[serde(default)]
+        small_window: bool,
     },
     /// Runtime-context spawns use a distinct operation so an older companion
     /// rejects the request instead of accepting and silently dropping identity.
@@ -68,6 +71,9 @@ pub enum CompanionRequest {
         client_terminal_env: Vec<(String, String)>,
         #[serde(default)]
         fresh_spawn: bool,
+        /// Prefer a small side window (e.g. `/btw`).
+        #[serde(default)]
+        small_window: bool,
         #[serde(default, with = "runtime_env_wire")]
         runtime_env: Vec<(String, String)>,
     },
@@ -99,6 +105,7 @@ impl CompanionRequest {
                 session_id: command.session_id.clone(),
                 env: command.extra_env.clone(),
                 client_terminal_env: command.client_terminal_env.clone(),
+                small_window: command.small_window,
             }
         } else {
             Self::SpawnTerminalWithRuntime {
@@ -111,6 +118,7 @@ impl CompanionRequest {
                 env: command.extra_env.clone(),
                 client_terminal_env: command.client_terminal_env.clone(),
                 fresh_spawn: command.fresh_spawn,
+                small_window: command.small_window,
                 runtime_env,
             }
         }
@@ -304,6 +312,7 @@ mod tests {
             session_id: Some("ses_1".into()),
             env: vec![("JCODE_SPAWN_SWARM_ID".into(), "s".into())],
             client_terminal_env: vec![("TMUX".into(), "x".into())],
+            small_window: false,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.starts_with("{\"op\":\"spawn_terminal\""));
@@ -349,6 +358,7 @@ mod tests {
             env,
             client_terminal_env,
             fresh_spawn,
+            small_window,
             runtime_env,
         } = request
         else {
@@ -381,6 +391,7 @@ mod tests {
             env,
             client_terminal_env,
             fresh_spawn,
+            small_window,
             runtime_env: vec![
                 ("JCODE_SOCKET".into(), "/tmp/connected.sock".into()),
                 ("JCODE_API_KEY".into(), "must-filter-at-wire".into()),
