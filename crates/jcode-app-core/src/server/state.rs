@@ -730,51 +730,7 @@ impl Drop for TurnEventChannel {
 }
 
 pub(super) fn enqueue_soft_interrupt(
-    queue: &SoftInterruptQueue,
-    content: String,
-    images: Vec<(String, String)>,
-    urgent: bool,
-    source: SoftInterruptSource,
-) -> bool {
-    enqueue_soft_interrupt_with_id(queue, content, images, urgent, source, None)
-}
-
-/// Try to enqueue without consuming the message: clones only when the lock
-/// is healthy, so a poisoned lock leaves the caller holding the original and
-/// free to persist it to disk instead of silently dropping it.
-fn enqueue_soft_interrupt_ref(
-    queue: &SoftInterruptQueue,
-    content: &str,
-    images: &[(String, String)],
-    urgent: bool,
-    source: SoftInterruptSource,
-) -> bool {
-    let Ok(mut pending) = queue.lock() else {
-        return false;
-    };
-    let content_bytes = content.len();
-    let content_chars = content.chars().count();
-    let pending_before = pending.len();
-    pending.push(SoftInterruptMessage {
-        content: content.to_string(),
-        images: images.to_vec(),
-        urgent,
-        source,
-        client_id: None,
-    });
-    crate::logging::info(&format!(
-        "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
-        source,
-        urgent,
-        content_bytes,
-        content_chars,
-        pending_before,
-        pending.len()
-    ));
-    true
-}
-
-pub(super) fn enqueue_soft_interrupt_with_id(
+    session_id: &str,
     queue: &SoftInterruptQueue,
     content: String,
     images: Vec<(String, String)>,
@@ -817,6 +773,41 @@ pub(super) fn enqueue_soft_interrupt_with_id(
         ));
         false
     }
+}
+
+/// Try to enqueue without consuming the message: clones only when the lock
+/// is healthy, so a poisoned lock leaves the caller holding the original and
+/// free to persist it to disk instead of silently dropping it.
+fn enqueue_soft_interrupt_ref(
+    queue: &SoftInterruptQueue,
+    content: &str,
+    images: &[(String, String)],
+    urgent: bool,
+    source: SoftInterruptSource,
+) -> bool {
+    let Ok(mut pending) = queue.lock() else {
+        return false;
+    };
+    let content_bytes = content.len();
+    let content_chars = content.chars().count();
+    let pending_before = pending.len();
+    pending.push(SoftInterruptMessage {
+        content: content.to_string(),
+        images: images.to_vec(),
+        urgent,
+        source,
+        client_id: None,
+    });
+    crate::logging::info(&format!(
+        "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
+        source,
+        urgent,
+        content_bytes,
+        content_chars,
+        pending_before,
+        pending.len()
+    ));
+    true
 }
 
 /// Lock-free control-plane handles for a live session.
