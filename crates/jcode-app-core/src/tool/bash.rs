@@ -971,8 +971,9 @@ impl BashTool {
         // Run the command (read stdout/stderr, service stdin, wait for exit) in a
         // dedicated task so that, if it exceeds the foreground timeout, we can hand
         // the still-running task off to the background manager instead of killing it.
-        let mut work_handle: tokio::task::JoinHandle<Result<ToolOutput>> =
-            tokio::spawn(async move {
+        // Aborted when this call is dropped (turn cancelled, session closed), so
+        // kill_on_drop stops the command; a timeout promotion detaches it instead.
+        let mut work_handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
                 let stdout_task = tokio::spawn(collect_output_reporting_progress(
                     stdout_handle,
                     stdout_progress,
@@ -1004,7 +1005,7 @@ impl BashTool {
                 }
                 let output = format_command_output(output, status.code());
                 Ok(ToolOutput::new(output).with_title(title_for_work))
-            });
+            }));
 
         match tokio::time::timeout(timeout_duration, &mut work_handle).await {
             Ok(join_result) => match join_result {
@@ -1025,7 +1026,7 @@ impl BashTool {
                         &ctx.session_id,
                         params.notify,
                         params.wake,
-                        work_handle,
+                        work_handle.detach(),
                     )
                     .await;
                 // Route progress parsed from the still-running command's output
