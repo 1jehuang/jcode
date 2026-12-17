@@ -255,8 +255,8 @@ impl Tool for CodemodeTool {
             ..Limits::default()
         };
         let out = jcode_codemode::run(params.code, host.clone(), tools, store, limits).await;
-        // A catch cannot erase a lost receipt. A timeout or Promise.race can
-        // also tear down a host future before it reports an outcome. Close
+        // A catch cannot erase a lost receipt. Even after draining sibling
+        // calls, timeouts and task failures can leave outcomes missing. Close
         // admission under the same lock so a late task cannot start afterward.
         let uncertain = {
             let mut state = host.dispatch.lock().unwrap_or_else(|e| e.into_inner());

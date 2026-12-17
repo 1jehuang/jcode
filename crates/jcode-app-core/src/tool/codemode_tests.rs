@@ -83,6 +83,71 @@ async fn a_caught_javascript_error_cannot_hide_lost_dispatch() {
     assert_eq!(counter.0.load(Ordering::SeqCst), 1);
 }
 
+struct ParallelTool {
+    started: tokio::sync::Barrier,
+    finished: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Tool for ParallelTool {
+    fn name(&self) -> &str {
+        "parallel"
+    }
+
+    fn description(&self) -> &str {
+        "Reject one call while sibling receipts are pending"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput> {
+        self.started.wait().await;
+        if input["id"] == 0 {
+            anyhow::bail!("invalid workspace override");
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        if input["lost"] == true {
+            return Err(crate::tool::remote_exec::UnknownToolOutcome::new("test").into());
+        }
+        Ok(ToolOutput::new("done"))
+    }
+}
+
+#[tokio::test]
+async fn parallel_rejection_drains_siblings_and_preserves_real_receipt_loss() {
+    let registry = registry().await;
+    for lost in [false, true] {
+        let tool = Arc::new(ParallelTool {
+            started: tokio::sync::Barrier::new(5),
+            finished: AtomicUsize::new(0),
+        });
+        registry.register("parallel".into(), tool.clone()).await;
+        let code = format!(
+            "return Promise.all([0,1,2,3,4].map(id => tools.parallel({{id, lost: {lost} && id === 1}})));"
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            registry.execute("codemode", json!({"code":code}), ctx("codemode-parallel")),
+        )
+        .await
+        .expect("parallel calls should settle");
+        if lost {
+            let error = result.unwrap_err();
+            assert!(error.is::<crate::tool::remote_exec::UnknownToolOutcome>());
+        } else {
+            let report = result.expect("ordinary rejection is not a lost receipt");
+            assert!(
+                report.output.contains("invalid workspace override"),
+                "{report:?}"
+            );
+        }
+        assert_eq!(tool.finished.load(Ordering::SeqCst), 4);
+    }
+}
+
 struct TextTool;
 
 #[async_trait::async_trait]
