@@ -919,7 +919,9 @@ pub struct RandomHeaderRotation {
     /// Rotation window: 0 = disabled, 1 = per request, N = every N requests.
     pub every: u64,
     pub requests: u64,
-    pub current: Option<String>,
+    /// Held pick per header name, so each name keeps its own candidate for
+    /// the whole window instead of inheriting the last name's draw.
+    pub current: std::collections::BTreeMap<String, String>,
 }
 
 impl RandomHeaderRotation {
@@ -927,7 +929,7 @@ impl RandomHeaderRotation {
         Self {
             every,
             requests: 0,
-            current: None,
+            current: std::collections::BTreeMap::new(),
         }
     }
 
@@ -940,23 +942,26 @@ impl RandomHeaderRotation {
         self.requests = self.requests.wrapping_add(1);
     }
 
-    /// Return the current candidate pick for this request, re-picking
-    /// uniformly (O(1) index draw) when the rotation window elapses. No disk,
-    /// config, or env reads on this path.
-    fn pick(&mut self, candidates: &[String]) -> Option<String> {
+    /// Return the current candidate pick for this name in this request,
+    /// re-picking uniformly (O(1) index draw) when the rotation window
+    /// elapses. No disk, config, or env reads on this path.
+    fn pick(&mut self, name: &str, candidates: &[String]) -> Option<String> {
         use rand::seq::IndexedRandom;
         let window = self.every.max(1);
-        let need_pick =
-            self.current.is_none() || self.requests.saturating_sub(1).is_multiple_of(window);
+        let need_pick = !self.current.contains_key(name)
+            || self.requests.saturating_sub(1).is_multiple_of(window);
         if need_pick {
-            self.current = candidates.choose(&mut rand::rng()).cloned();
+            let drawn = candidates.choose(&mut rand::rng()).cloned();
+            if let Some(value) = drawn {
+                self.current.insert(name.to_string(), value);
+            }
         }
-        self.current.clone()
+        self.current.get(name).cloned()
     }
 
     pub fn reset(&mut self) {
         self.requests = 0;
-        self.current = None;
+        self.current.clear();
     }
 }
 
@@ -989,7 +994,7 @@ pub fn effective_provider_http_header_overrides(
         // Names and values were validated at construction; skip defensively.
         let (Ok(header_name), Some(value)) = (
             reqwest::header::HeaderName::from_bytes(name.as_bytes()),
-            rotation.pick(values),
+            rotation.pick(name, values),
         ) else {
             continue;
         };

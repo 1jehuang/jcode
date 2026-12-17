@@ -44,6 +44,11 @@ impl AnthropicProvider {
                 random_headers: std::sync::Arc::new(std::collections::BTreeMap::new()),
                 random_headers_identity: String::new(),
                 random_headers_rotation_requests: 0,
+                random_headers_rotation_state: std::sync::Arc::new(std::sync::Mutex::new((
+                    String::new(),
+                    0,
+                    jcode_base::provider_catalog::RandomHeaderRotation::default(),
+                ))),
                 auth_mode: "header".to_owned(),
                 auth_header: "x-api-key".to_owned(),
             },
