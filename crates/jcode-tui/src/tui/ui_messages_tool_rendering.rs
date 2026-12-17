@@ -77,7 +77,7 @@ pub(crate) fn render_tool_message_with_status(
     let fallback;
     let tc = match &msg.tool_data {
         Some(tc) => tc,
-        None if output_failed => {
+        None if output_failed || status.counts.is_some() => {
             fallback = ToolCall {
                 name: "tool".into(),
                 ..Default::default()
@@ -182,6 +182,8 @@ pub(crate) fn render_tool_message_with_status(
         ("⚠", rgb(214, 184, 92))
     } else if is_error {
         ("✗", rgb(220, 100, 100))
+    } else if status.children.iter().any(|child| child.missing_status()) {
+        ("?", dim_color())
     } else {
         ("✓", rgb(100, 180, 100))
     };
@@ -211,7 +213,11 @@ pub(crate) fn render_tool_message_with_status(
         msg.duration_secs,
         &msg.content,
     );
-    let display_name = tools_ui::resolve_display_tool_name(&tc.name).to_string();
+    let display_name = if batch_counts.is_some() {
+        "batch".to_string()
+    } else {
+        tools_ui::resolve_display_tool_name(&tc.name).to_string()
+    };
     let intent = tc
         .intent
         .as_deref()
@@ -418,7 +424,7 @@ pub(crate) fn render_tool_message_with_status(
             let sub_errored = failure.is_some() || all_failed;
             let (sub_icon, sub_icon_color) = if sub_errored {
                 ("✗", rgb(220, 100, 100))
-            } else if sub_result.is_none() {
+            } else if child.missing_status() {
                 ("?", dim_color())
             } else {
                 ("✓", rgb(100, 180, 100))

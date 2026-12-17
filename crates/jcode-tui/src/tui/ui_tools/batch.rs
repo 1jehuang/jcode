@@ -19,8 +19,24 @@ pub(crate) struct ChildStatus<'a> {
 
 impl<'a> ToolStatus<'a> {
     pub fn new(tool: Option<&'a ToolCall>, content: &'a str) -> Self {
-        let Some(batch) = tool.filter(|tc| matches!(tc.name.as_str(), "batch" | "functions.batch"))
-        else {
+        // Restored history uses "tool" as a placeholder when only the result
+        // survived. Recognize a complete envelope there, never in a named
+        // read/search result that happens to quote another batch.
+        let batch = match tool.map(|tc| tc.name.as_str()) {
+            Some("batch" | "functions.batch") => true,
+            None | Some("tool") => {
+                let receipt = jcode_tui_tool_display::tool_receipt("batch", content);
+                receipt.lines().next().and_then(section_header).is_some()
+                    && receipt
+                        .trim_end()
+                        .lines()
+                        .next_back()
+                        .and_then(BatchCompletionCounts::parse)
+                        .is_some()
+            }
+            _ => false,
+        };
+        if !batch {
             return Self {
                 failure: tool_failure_reason(tool, content),
                 ..Self::default()
@@ -40,9 +56,8 @@ impl<'a> ToolStatus<'a> {
                 ..Self::default()
             };
         }
-        let calls = batch
-            .input
-            .get("tool_calls")
+        let calls = tool
+            .and_then(|tc| tc.input.get("tool_calls"))
             .and_then(|v| v.as_array())
             .map_or(&[][..], Vec::as_slice);
         let mut children = Vec::with_capacity(calls.len().max(sections.len()));
@@ -86,6 +101,13 @@ impl<'a> ToolStatus<'a> {
 }
 
 impl<'a> ChildStatus<'a> {
+    pub fn missing_status(&self) -> bool {
+        self.output.is_none_or(|raw| {
+            jcode_tui_tool_display::canonical_tool_name(self.name) == "bash"
+                && raw.trim_end().ends_with("...\n(truncated)")
+        })
+    }
+
     fn new(input: &'a serde_json::Value, section: Option<BatchSection<'a>>) -> Self {
         let name = input
             .get("tool")

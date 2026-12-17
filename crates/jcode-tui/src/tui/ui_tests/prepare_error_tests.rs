@@ -190,6 +190,33 @@ fn restored_batch_without_input_recovers_child_causes_and_copy_badge() {
 }
 
 #[test]
+fn restored_batch_placeholder_does_not_turn_clipped_shell_output_green() {
+    let _lock = viewport_snapshot_test_lock();
+    let raw = "--- [1] bash ---\nsetup...\n(truncated)\n\n--- [2] read ---\nError: file not found\n\nCompleted: 1 succeeded, 1 failed";
+    let state = TestState {
+        display_messages: vec![DisplayMessage::tool(
+            raw,
+            ToolCall {
+                name: "tool".into(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let body = prepare::prepare_body(&state, 90, false);
+    let rows = body.wrapped_plain_lines.join("\n");
+    assert!(
+        rows.contains("⚠ batch") && rows.contains("? bash"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("✗ read") && rows.contains("╰─file not found"),
+        "{rows}"
+    );
+    assert_eq!(body.copy_targets[0].content, raw);
+}
+
+#[test]
 fn partial_batch_shows_the_outer_error_and_known_sibling_receipts() {
     let _lock = viewport_snapshot_test_lock();
     let raw = "Error: [batch] Tool outcome unknown: Missing batch receipts. Do not repeat the batch.\n\n--- [1] read ---\nok\n\n--- [2] edit ---\nError: Tool outcome unknown: disconnected\n\nCompleted: 1 succeeded, 1 failed";
