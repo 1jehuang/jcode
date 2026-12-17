@@ -41,14 +41,10 @@ impl<'a> ToolStatus<'a> {
                     .or_else(|| input.get("name"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
-                let command = input
-                    .get("parameters")
-                    .unwrap_or(input)
-                    .get("command")
-                    .and_then(|v| v.as_str());
+                let params = input.get("parameters").unwrap_or(input);
                 let output = outputs.get(&(i + 1)).copied();
                 let failure = output.and_then(|raw| {
-                    jcode_tui_tool_display::failure_reason_for_call(name, command, raw)
+                    jcode_tui_tool_display::failure_reason_for_call(name, params, raw)
                 });
                 ChildStatus {
                     name,

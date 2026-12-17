@@ -13,8 +13,8 @@ pub(crate) use jcode_tui_tool_display::{
 
 pub(super) fn tool_failure_reason(tool: Option<&ToolCall>, content: &str) -> Option<String> {
     let name = tool.map_or("", |tc| tc.name.as_str());
-    let command = tool.and_then(|tc| tc.input.get("command")?.as_str());
-    jcode_tui_tool_display::failure_reason_for_call(name, command, content)
+    let input = tool.map_or(&serde_json::Value::Null, |tc| &tc.input);
+    jcode_tui_tool_display::failure_reason_for_call(name, input, content)
 }
 
 /// Whether the dimmed technical detail (command, path, args) should render

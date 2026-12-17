@@ -124,12 +124,47 @@ pub fn concise_tool_error_summary(content: &str) -> Option<String> {
     parse_tool_failure(content).map(|failure| failure.reason)
 }
 
+/// Serde's type error doesn't carry a field path. Name the field only when
+/// both the receipt and the actual call agree. Missing keys are not nulls.
+fn null_argument_reason(name: &str, input: &serde_json::Value, reason: &str) -> Option<String> {
+    let is_null = |value: &serde_json::Value, key: &str| {
+        value.get(key).is_some_and(serde_json::Value::is_null)
+    };
+    match (name, reason) {
+        ("edit", "invalid type: null, expected a boolean") => {
+            let hint = "replace_all must be true or false, not null";
+            if let Some(index) = input
+                .get("edits")
+                .and_then(|v| v.as_array())
+                .and_then(|edits| edits.iter().position(|edit| is_null(edit, "replace_all")))
+            {
+                return Some(format!("Edit {}: {hint}", index + 1));
+            }
+            is_null(input, "replace_all").then(|| hint.to_string())
+        }
+        ("schedule", "invalid type: null, expected a sequence")
+            if is_null(input, "relevant_files") =>
+        {
+            Some("relevant_files must be a list, not null (use [] for none)".into())
+        }
+        _ => None,
+    }
+}
+
 /// The runner reports tool errors explicitly and appends a nonzero exit to
 /// failed commands. Without either, inspection tools can quote diagnostics
-/// verbatim without failing themselves. Keep the input out of the reason.
-pub fn failure_reason_for_call(name: &str, command: Option<&str>, content: &str) -> Option<String> {
+/// verbatim without failing themselves. Keep input values out of the reason.
+pub fn failure_reason_for_call(
+    name: &str,
+    input: &serde_json::Value,
+    content: &str,
+) -> Option<String> {
     let failure = parse_tool_failure(content)?;
     let name = jcode_tool_types::resolve_tool_name(name);
+    if let Some(reason) = null_argument_reason(name, input, &failure.reason) {
+        return Some(reason);
+    }
+    let command = input.get("command").and_then(|v| v.as_str());
     if name == "bash"
         && let Some(code) = failure.exit_code
         && failure.is_exit_only()
@@ -138,11 +173,7 @@ pub fn failure_reason_for_call(name: &str, command: Option<&str>, content: &str)
         return Some(format!("{hint} · exit {code}"));
     }
     if failure.exit_code.is_none() {
-        let text = content.trim_start();
-        let text = text
-            .strip_prefix("[tool timing:")
-            .and_then(|s| s.split_once(']'))
-            .map_or(text, |(_, rest)| rest.trim_start());
+        let text = jcode_tool_types::failure::without_timing(content);
         let explicit = [
             "Error:",
             "[Error]",
