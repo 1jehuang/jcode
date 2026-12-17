@@ -1,0 +1,609 @@
+//! The same compact plan and expanded checklist for desktop and touch. Only
+//! borrow the fields we paint: the two clients can update their SDKs separately.
+use gpui::{AnyElement, Div, FontWeight, Hsla, Pixels, div, prelude::*, px, rgb};
+
+#[derive(Clone, Copy, Default)]
+pub struct Task<'a> {
+    pub text: &'a str,
+    /// Canonical todo status from the host's SDK.
+    pub status: &'a str,
+    pub phase: Option<u32>,
+    pub lane: Option<&'a str>,
+    pub owner: Option<&'a str>,
+    pub auth: Option<&'a str>,
+    pub waiting: bool,
+    pub waiting_reason: Option<&'a str>,
+    pub blocked_by: &'a [String],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Done,
+    Cancelled,
+    Active,
+    SelfActive,
+    Open,
+    Blocked,
+    Auth,
+}
+
+fn clean(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+impl Task<'_> {
+    fn mark(&self) -> Mark {
+        match self.status {
+            "completed" => Mark::Done,
+            "cancelled" => Mark::Cancelled,
+            _ if clean(self.auth).is_some() => Mark::Auth,
+            _ if self.waiting || !self.blocked_by.is_empty() => Mark::Blocked,
+            "in_progress" if self.owner == Some("@self") => Mark::SelfActive,
+            "in_progress" => Mark::Active,
+            _ => Mark::Open,
+        }
+    }
+
+    fn finished(&self) -> bool {
+        matches!(self.mark(), Mark::Done | Mark::Cancelled)
+    }
+
+    fn note(&self) -> Option<String> {
+        match self.mark() {
+            Mark::Auth => clean(self.auth).map(str::to_owned),
+            Mark::Blocked => clean(self.waiting_reason)
+                .filter(|_| self.waiting)
+                .map(str::to_owned)
+                .or_else(|| {
+                    (!self.blocked_by.is_empty())
+                        .then(|| format!("after {}", self.blocked_by.join(", ")))
+                }),
+            _ => None,
+        }
+    }
+}
+
+fn focus(tasks: &[Task<'_>]) -> Option<usize> {
+    tasks
+        .iter()
+        .position(|t| matches!(t.mark(), Mark::Active | Mark::SelfActive))
+        .or_else(|| tasks.iter().position(|t| !t.finished()))
+}
+
+#[derive(Default)]
+struct Phase<'a> {
+    number: Option<u32>,
+    lanes: Vec<Lane<'a>>,
+}
+
+struct Lane<'a> {
+    name: Option<&'a str>,
+    items: Vec<usize>,
+}
+
+impl Phase<'_> {
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.lanes
+            .iter()
+            .flat_map(|lane| lane.items.iter().copied())
+    }
+}
+
+/// Preserve the server's order of first appearance, not numeric phase order.
+/// Older, unphased lists get a single strip without a synthetic phase number.
+fn phases<'a>(tasks: &[Task<'a>]) -> Vec<Phase<'a>> {
+    let mut phases = Vec::<Phase>::new();
+    for (index, task) in tasks.iter().enumerate() {
+        let phase = match phases.iter().position(|p| p.number == task.phase) {
+            Some(i) => &mut phases[i],
+            None => phases.push_mut(Phase {
+                number: task.phase,
+                ..Default::default()
+            }),
+        };
+        let name = clean(task.lane);
+        match phase.lanes.iter_mut().find(|lane| lane.name == name) {
+            Some(lane) => lane.items.push(index),
+            None => phase.lanes.push(Lane {
+                name,
+                items: vec![index],
+            }),
+        }
+    }
+    phases
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Progress {
+    done: usize,
+    total: usize,
+}
+
+impl Progress {
+    fn count<'a>(items: impl Iterator<Item = &'a Task<'a>>) -> Self {
+        let mut progress = Self::default();
+        for item in items {
+            match item.mark() {
+                Mark::Cancelled => continue,
+                Mark::Done => progress.done += 1,
+                _ => {}
+            }
+            progress.total += 1;
+        }
+        progress
+    }
+    fn label(&self) -> String {
+        if self.total == 0 {
+            "cancelled".into()
+        } else if self.total == self.done {
+            "✓ done".into()
+        } else {
+            format!("{}/{}", self.done, self.total)
+        }
+    }
+}
+
+/// Optional desktop hooks. Text selection and hover tips belong to the
+/// host, not to the layout or to a second copy of the card.
+pub trait Decorations {
+    fn text(&self, _key: String, text: &str) -> AnyElement {
+        text.to_owned().into_any_element()
+    }
+    fn marker(&self, _index: usize, mark: Div) -> AnyElement {
+        mark.into_any_element()
+    }
+}
+impl Decorations for () {}
+
+pub struct PinnedTodo<'a> {
+    pub title: Option<&'a str>,
+    pub intention: Option<&'a str>,
+    pub understanding: Option<&'a str>,
+    pub tasks: &'a [Task<'a>],
+    pub expanded: bool,
+    pub dark: bool,
+    pub font_size: fn(f32) -> Pixels,
+}
+
+impl PinnedTodo<'_> {
+    fn color(&self, dark: u32, light: u32) -> Hsla {
+        rgb(if self.dark { dark } else { light }).into()
+    }
+    fn meta(&self) -> Hsla {
+        self.color(0x9ba5b4, 0x555963)
+    }
+    fn done(&self) -> Hsla {
+        self.color(0x67bc70, 0x26733c)
+    }
+    fn active(&self) -> Hsla {
+        self.color(0x79aaff, 0x235bb2)
+    }
+    fn warning(&self) -> Hsla {
+        self.color(0xefb565, 0x84510b)
+    }
+    fn purple(&self) -> Hsla {
+        self.color(0xc4a8ee, 0x694293)
+    }
+    fn error(&self) -> Hsla {
+        self.color(0xe4878f, 0xa43641)
+    }
+    fn label(&self, size: f32, color: Hsla) -> Div {
+        div().text_size((self.font_size)(size)).text_color(color)
+    }
+    fn symbol(&self, mark: Mark, row: bool) -> Div {
+        let (glyph, color) = match mark {
+            Mark::Done => (if row { "✓" } else { "●" }, self.done()),
+            Mark::Cancelled => ("×", self.error()),
+            Mark::Active => ("●", self.active()),
+            Mark::SelfActive => ("●", self.color(0xffc864, 0x915900)),
+            Mark::Auth => ("✋", self.warning()),
+            Mark::Blocked => ("⊘", self.warning()),
+            Mark::Open => ("○", self.color(0x8993a3, 0x666978)),
+        };
+        self.label(if row { 13. } else { 11. }, color)
+            .flex_none()
+            .child(glyph)
+    }
+    fn dots(&self, indices: impl Iterator<Item = usize>) -> Div {
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .children(indices.map(|i| self.symbol(self.tasks[i].mark(), false)))
+    }
+    fn intention_text(&self) -> Option<&str> {
+        clean(self.intention)
+            .or_else(|| clean(self.title))
+            .or_else(|| {
+                // Completed desktop plans can have only a lane name, no plan metadata.
+                let lane = clean(self.tasks.first()?.lane)?;
+                self.tasks
+                    .iter()
+                    .all(|t| t.finished() && clean(t.lane) == Some(lane))
+                    .then_some(lane)
+            })
+    }
+    fn intent(&self, decorations: &impl Decorations) -> Option<Div> {
+        let intention = self.intention_text();
+        let state = clean(self.understanding).and_then(|s| match s {
+            "clear" => Some(("clear", self.done())),
+            "partial" => Some(("partial", self.warning())),
+            "uncertain" => Some(("uncertain", self.error())),
+            _ => None,
+        });
+        if intention.is_none() && state.is_none() {
+            return None;
+        }
+        let size = (self.font_size)(11.5);
+        Some(
+            div()
+                .debug_selector(|| "pinned-todo-intent-row".into())
+                .w_full()
+                .flex()
+                .items_start()
+                .min_w_0()
+                .gap(px(6.))
+                .text_size(size)
+                .text_color(self.meta())
+                .when(size > px(16.), |d| d.flex_col().gap(px(2.)))
+                .when_some(state, |line, (word, color)| {
+                    line.child(
+                        div()
+                            .debug_selector(|| "pinned-todo-intent-state".into())
+                            .flex_none()
+                            .flex()
+                            .child("Intent\u{a0}")
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(color)
+                                    .child(word),
+                            )
+                            .when(intention.is_some(), |d| d.child(":")),
+                    )
+                })
+                .when_some(intention, |line, text| {
+                    line.child(
+                        div()
+                            .debug_selector(|| "pinned-todo-intention".into())
+                            .min_w_0()
+                            .when(size <= px(16.), |d| d.flex_1())
+                            .when(size > px(16.), |d| d.w_full())
+                            .when(!self.expanded, |d| d.truncate())
+                            .child(decorations.text("intention".into(), text)),
+                    )
+                }),
+        )
+    }
+    fn row(&self, index: usize, key: String, decorations: &impl Decorations) -> Div {
+        let task = &self.tasks[index];
+        let mark = task.mark();
+        let color = match mark {
+            Mark::Done | Mark::Cancelled => self.meta(),
+            _ => self.color(0xb5c8e2, 0x303d50),
+        };
+        div()
+            .debug_selector(|| "todo-row".into())
+            .w_full()
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .child(decorations.marker(index, self.symbol(mark, true).w((self.font_size)(14.))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        self.label(13., color)
+                            .debug_selector(|| "todo-row-content".into())
+                            .when(mark == Mark::Cancelled, |d| d.line_through())
+                            .child(decorations.text(key, task.text)),
+                    )
+                    .when_some(task.note(), |d, note| {
+                        d.child(self.label(11., self.warning()).child(note))
+                    }),
+            )
+    }
+
+    /// Returns plain content so each host can attach its own hit target, frame,
+    /// height budget and scroll id. Swipe previews can remain entirely inert.
+    pub fn render(&self, decorations: &impl Decorations) -> Div {
+        let phases = phases(self.tasks);
+        let progress = Progress::count(self.tasks.iter());
+        let current = phases
+            .iter()
+            .position(|p| p.indices().any(|i| !self.tasks[i].finished()));
+        let phase_color = |n: usize| {
+            if current == Some(n) {
+                self.active()
+            } else if phases[n].indices().all(|i| self.tasks[i].finished()) {
+                self.done()
+            } else {
+                self.meta()
+            }
+        };
+        let header = div()
+            .debug_selector(|| "pinned-todo-progress".into())
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(10.))
+                    .gap_y(px(2.))
+                    .children(phases.iter().enumerate().map(|(n, phase)| {
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .when_some(phase.number, |d, number| {
+                                d.child(
+                                    self.label(11., phase_color(n))
+                                        .flex_none()
+                                        .child(number.to_string()),
+                                )
+                            })
+                            .child(self.dots(phase.indices()))
+                    })),
+            )
+            .child(
+                self.label(
+                    12.,
+                    if progress.done == progress.total && progress.total > 0 {
+                        self.done()
+                    } else {
+                        self.meta()
+                    },
+                )
+                .debug_selector(|| "pinned-todo-count".into())
+                .flex_none()
+                .child(progress.label()),
+            )
+            .child(
+                self.label(12., self.meta())
+                    .debug_selector(|| "pinned-todo-chevron".into())
+                    .flex_none()
+                    .child(if self.expanded { "▴" } else { "▾" }),
+            );
+        let mut card = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(self.intent(decorations))
+            .child(header);
+        let focus = focus(self.tasks);
+        let mut body = div()
+            .debug_selector(|| "todo-card-body".into())
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+        let mut group = 0;
+        for (n, phase) in phases.iter().enumerate() {
+            if self.expanded
+                && let Some(number) = phase.number
+            {
+                let color = phase_color(n);
+                let progress = Progress::count(phase.indices().map(|i| &self.tasks[i]));
+                body = body.child(
+                    div()
+                        .debug_selector(|| format!("pinned-todo-phase-{number}"))
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(4.))
+                        .child(
+                            self.label(12., color)
+                                .font_weight(FontWeight::BOLD)
+                                .child(format!("Phase {number}")),
+                        )
+                        .child(self.label(11., color).child(progress.label()))
+                        .when(current == Some(n), |d| {
+                            d.child(self.label(10., color).child("current"))
+                        }),
+                );
+            }
+            let named = phase.lanes.iter().any(|l| l.name.is_some());
+            for lane in &phase.lanes {
+                let id = group;
+                group += 1;
+                let show = self.expanded || focus.is_some_and(|i| lane.items.contains(&i));
+                if show && (lane.name.is_some() || self.expanded && named) {
+                    let owner = lane
+                        .items
+                        .iter()
+                        .find_map(|&i| clean(self.tasks[i].owner).filter(|s| *s != "@self"));
+                    body = body.child(
+                        div()
+                            .debug_selector(|| "pinned-todo-lane".into())
+                            .flex()
+                            .min_w_0()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(
+                                self.label(if self.expanded { 12. } else { 11. }, self.purple())
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .when(self.expanded, |d| d.font_weight(FontWeight::BOLD))
+                                    .child(
+                                        decorations.text(
+                                            format!("group-{id}"),
+                                            lane.name.unwrap_or("other"),
+                                        ),
+                                    ),
+                            )
+                            .when(self.expanded, |d| {
+                                d.when_some(owner, |d, name| {
+                                    d.child(
+                                        self.label(10., self.meta())
+                                            .min_w_0()
+                                            .max_w_full()
+                                            .truncate()
+                                            .rounded_full()
+                                            .px(px(5.))
+                                            .bg(self.meta().opacity(0.12))
+                                            .child(name.to_owned()),
+                                    )
+                                })
+                                .child(self.dots(lane.items.iter().copied()))
+                            }),
+                    );
+                }
+                for (row, &i) in lane.items.iter().enumerate() {
+                    if self.expanded || Some(i) == focus {
+                        body = body.child(self.row(i, format!("task-{id}-{row}"), decorations));
+                    }
+                }
+            }
+        }
+        if self.expanded || focus.is_some() {
+            card = card.child(body);
+        }
+        if !self.expanded {
+            for (i, task) in self.tasks.iter().enumerate() {
+                if Some(i) != focus && task.mark() == Mark::Auth {
+                    card = card.child(
+                        self.label(11., self.warning())
+                            .debug_selector(|| "pinned-todo-blocker".into())
+                            .child(format!(
+                                "✋ {}: {}",
+                                task.text,
+                                task.auth.unwrap_or_default()
+                            )),
+                    );
+                }
+            }
+        }
+        card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intention_precedes_title_and_only_finished_single_lane_lists_fall_back_to_lane() {
+        let task = Task {
+            status: "completed",
+            lane: Some("Design"),
+            ..Task::default()
+        };
+        let mut card = PinnedTodo {
+            title: Some("Title"),
+            intention: Some(" Actual intent "),
+            understanding: None,
+            tasks: &[task],
+            expanded: false,
+            dark: true,
+            font_size: px,
+        };
+        assert_eq!(card.intention_text(), Some("Actual intent"));
+        card.intention = Some("  ");
+        assert_eq!(card.intention_text(), Some("Title"));
+        card.title = None;
+        assert_eq!(card.intention_text(), Some("Design"));
+        let mixed = [
+            task,
+            Task {
+                lane: Some("Review"),
+                ..task
+            },
+        ];
+        card.tasks = &mixed;
+        assert_eq!(card.intention_text(), None);
+        let open = [Task {
+            status: "pending",
+            ..task
+        }];
+        card.tasks = &open;
+        assert_eq!(card.intention_text(), None);
+    }
+
+    #[test]
+    fn only_live_waits_override_prerequisites() {
+        let dependencies = ["check".to_owned()];
+        let mut task = Task {
+            status: "pending",
+            waiting: true,
+            waiting_reason: Some("Building"),
+            blocked_by: &dependencies,
+            ..Task::default()
+        };
+        assert_eq!(task.note().as_deref(), Some("Building"));
+        task.waiting = false;
+        assert_eq!(task.note().as_deref(), Some("after check"));
+        task.status = "cancelled";
+        assert_eq!(task.note(), None);
+    }
+
+    #[test]
+    fn lanes_stay_with_their_first_seen_phase_and_every_task_appears_once() {
+        let task = |phase, lane| Task {
+            phase,
+            lane,
+            ..Task::default()
+        };
+        let board = phases(&[
+            task(Some(3), Some("review")),
+            task(Some(1), Some("review")),
+            task(Some(3), Some("build")),
+            task(Some(3), Some(" review ")),
+            task(None, None),
+            task(None, Some(" ")),
+        ]);
+        assert_eq!(
+            board.iter().map(|p| p.number).collect::<Vec<_>>(),
+            [Some(3), Some(1), None]
+        );
+        assert_eq!(board[0].lanes.len(), 2);
+        assert_eq!(
+            board.iter().flat_map(Phase::indices).collect::<Vec<_>>(),
+            [0, 3, 2, 1, 4, 5]
+        );
+    }
+
+    #[test]
+    fn focus_skips_blocked_work_and_finished_items_drop_stale_notes() {
+        let mut tasks = [
+            Task {
+                status: "in_progress",
+                auth: Some("Login"),
+                ..Task::default()
+            },
+            Task {
+                status: "cancelled",
+                ..Task::default()
+            },
+            Task {
+                status: "in_progress",
+                owner: Some("@self"),
+                ..Task::default()
+            },
+        ];
+        assert_eq!(focus(&tasks), Some(2));
+        assert_eq!(tasks[0].note().as_deref(), Some("Login"));
+        tasks[2].status = "completed";
+        assert_eq!(Progress::count(tasks.iter()).label(), "1/2");
+        assert_eq!(focus(&tasks), Some(0));
+        tasks[0].status = "completed";
+        assert_eq!(tasks[0].note(), None);
+        assert_eq!(focus(&tasks), None);
+        assert_eq!(Progress::count(tasks.iter()).label(), "✓ done");
+        assert_eq!(Progress::count(tasks[1..2].iter()).label(), "cancelled");
+    }
+}

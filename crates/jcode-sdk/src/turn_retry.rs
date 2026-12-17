@@ -162,6 +162,7 @@ const PERMANENT_MARKERS: &[&str] = &[
     "invalid image",
     "image too large",
     // Policy.
+    "cyber_policy",
     "content_policy_violation",
     "safety_violation",
     "guardrail",

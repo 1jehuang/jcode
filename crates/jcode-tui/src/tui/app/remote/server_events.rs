@@ -1032,6 +1032,9 @@ fn handle_server_event_inner(
                 return false;
             }
             let hosted_stop = crate::network_retry::hosted_turn_stop(&message);
+            // Only the daemon may send the one policy follow-up. An Error here
+            // means it was suppressed or the provider still rejected the turn.
+            let policy_stop = crate::network_retry::is_cyber_policy_error(&message);
             // Exhaustion can be reported again while the route switch is staged
             // or awaiting acknowledgement. It belongs to the failed route, not
             // a new turn: do not print it again or replace the held payload.
@@ -1113,6 +1116,7 @@ fn handle_server_event_inner(
                 .then(|| hosted_route_rejection(&message))
                 .flatten();
             let reset_duration = if hosted_stop.is_some()
+                || policy_stop
                 || missing_login
                 || is_failover_prompt
                 || is_permanent_refresh_rejection
@@ -1211,6 +1215,11 @@ fn handle_server_event_inner(
             remote.reset_call_output_tokens_seen();
             if hosted_stop.is_some() || missing_login {
                 app.stop_hosted_resend(hosted_stop, &message);
+                return false;
+            }
+            if policy_stop {
+                app.stop_turn_resend();
+                app.set_status_notice("Auto-poke stopped for this turn: cyber_policy");
                 return false;
             }
             // Account quota exhaustion (e.g. OpenAI `usage_limit_reached`):

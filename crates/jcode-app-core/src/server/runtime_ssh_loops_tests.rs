@@ -217,6 +217,8 @@ fn launch_prompts_keep_plan_and_refactor_review_semantics() {
 #[derive(Clone, Default)]
 struct RecordingProvider {
     calls: Arc<AtomicUsize>,
+    policy_failures: &'static [usize],
+    owns_agent_loop: bool,
     progress_session: Arc<std::sync::Mutex<Option<String>>>,
     progress_turns: usize,
     block_first_stream: Option<Arc<tokio::sync::Notify>>,
@@ -232,6 +234,9 @@ impl Provider for RecordingProvider {
         _: Option<&str>,
     ) -> Result<EventStream> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.policy_failures.contains(&call) {
+            bail!("invalid_request (cyber_policy): flagged on call {call}");
+        }
         if call == 1
             && let Some(blocked) = self.block_first_stream.clone()
         {
@@ -263,6 +268,9 @@ impl Provider for RecordingProvider {
     }
     fn name(&self) -> &str {
         "remote-loop-test"
+    }
+    fn owns_agent_loop(&self) -> bool {
+        self.owns_agent_loop
     }
     fn supports_compaction(&self) -> bool {
         false
@@ -556,6 +564,80 @@ async fn ordinary_session_respects_host_default_off_and_explicit_on() {
         notices, UNCHANGED_TURNS,
         "observers see every daemon-owned continuation"
     );
+}
+
+#[tokio::test]
+async fn cyber_policy_budget_spans_todo_pokes_but_not_new_user_requests() {
+    use super::super::turn_failover::process_locked_message_with_server_failover as run;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = RecordingProvider {
+        policy_failures: &[2, 4, 5],
+        ..Default::default()
+    };
+    let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
+    initialize_remote_session(agent.session_id(), true).unwrap();
+    todo::save_todos(agent.session_id(), &open_snapshot().todos).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    // The user turn succeeds. Two normal todo pokes are flagged, with a
+    // successful policy reminder between them. Only the first gets a nudge.
+    let error = run(&mut agent, "start", vec![], None, tx.clone())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("flagged on call 4"), "{error}");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+    todo::save_todos(agent.session_id(), &[]).unwrap();
+    run(&mut agent, "next task", vec![], None, tx)
+        .await
+        .unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 6);
+}
+
+#[tokio::test]
+async fn cyber_policy_does_not_resend_visible_input_to_native_agent_loops() {
+    use super::super::turn_failover::process_locked_message_with_server_failover as run;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = RecordingProvider {
+        policy_failures: &[1],
+        owns_agent_loop: true,
+        ..Default::default()
+    };
+    let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
+    initialize_remote_session(agent.session_id(), true).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let error = run(&mut agent, "start", vec![], None, tx)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("flagged on call 1"), "{error}");
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn cyber_policy_poke_yields_to_interrupts_and_no_replay_receipts() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = RecordingProvider {
+        policy_failures: &[1],
+        ..Default::default()
+    };
+    let mut agent = Agent::new(Arc::new(provider), crate::tool::Registry::empty());
+    initialize_remote_session(agent.session_id(), true).unwrap();
+    let policy = agent.run_once_capture("start").await.unwrap_err();
+    assert_eq!(agent.last_message_role(), Some(Role::User));
+    let lease = agent.claim_server_turn().unwrap();
+    agent.queue_soft_interrupt(
+        "redirect".into(),
+        vec![],
+        false,
+        jcode_agent_runtime::SoftInterruptSource::User,
+    );
+    assert!(!reserve_policy_poke(&agent, &lease, &policy).unwrap());
+    agent.soft_interrupt_queue().lock().unwrap().clear();
+    let unknown =
+        anyhow::anyhow!("invalid_request (cyber_policy): hosted turn outcome unknown: tool");
+    assert!(!reserve_policy_poke(&agent, &lease, &unknown).unwrap());
+    assert!(reserve_policy_poke(&agent, &lease, &policy).unwrap());
+    agent.request_graceful_shutdown();
+    assert!(!reserve_policy_poke(&agent, &lease, &policy).unwrap());
 }
 
 #[tokio::test]

@@ -22,7 +22,9 @@ const MAX_SERVER_FAILOVERS: usize = 3;
 
 /// Whether `error` is the kind of failure the account router should handle.
 fn error_wants_failover(error: &str) -> bool {
-    if crate::network_retry::hosted_turn_stop(error).is_some() {
+    if crate::network_retry::hosted_turn_stop(error).is_some()
+        || crate::network_retry::is_cyber_policy_error(error)
+    {
         return false;
     }
     if crate::provider::parse_failover_prompt_message(error).is_some() {
@@ -259,11 +261,12 @@ pub(super) async fn process_reserved_message_with_server_failover(
         display_role,
     )
     .await;
-    if !enabled && result.is_err() {
-        return result;
-    }
-    retry_turn_with_server_failover(&mut guard, lease, result, reminder, event_tx.clone()).await?;
-    super::runtime_ssh_loops::run_reserved_followups(&mut guard, lease, event_tx).await
+    let result = if enabled {
+        retry_turn_with_server_failover(&mut guard, lease, result, reminder, event_tx.clone()).await
+    } else {
+        result
+    };
+    super::runtime_ssh_loops::run_reserved_followups(&mut guard, lease, result, event_tx).await
 }
 
 /// Server-initiated turn (swarm spawn/assign, wake, headless reload recovery)
@@ -308,8 +311,9 @@ pub(super) async fn process_reserved_locked_message_with_server_failover(
         event_tx.clone(),
     )
     .await;
-    retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await?;
-    super::runtime_ssh_loops::run_reserved_followups(agent, lease, event_tx).await
+    let result =
+        retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await;
+    super::runtime_ssh_loops::run_reserved_followups(agent, lease, result, event_tx).await
 }
 
 /// A server wake has no local user echo. Persist it as a context entry and
@@ -350,8 +354,9 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
             std::time::Duration::from_secs(30),
         );
     }
-    retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await?;
-    super::runtime_ssh_loops::run_reserved_followups(agent, lease, event_tx).await
+    let result =
+        retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await;
+    super::runtime_ssh_loops::run_reserved_followups(agent, lease, result, event_tx).await
 }
 
 /// [`process_locked_message_with_server_failover`] for callers holding an

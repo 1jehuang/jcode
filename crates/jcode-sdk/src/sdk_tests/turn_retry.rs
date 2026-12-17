@@ -61,6 +61,7 @@ fn deterministic_failures_are_never_retried() {
         "400 Bad Request: invalid_request_error: prompt is too long",
         "model_not_found: the model does not exist",
         "Context limit exceeded after 5 compaction retries",
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: invalid_request (cyber_policy): rejected",
         "content_policy_violation",
         "Interrupted by user",
         // Unknown failures are not retried: guessing could loop forever.

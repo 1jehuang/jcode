@@ -580,11 +580,8 @@ fn apply_effects(session_id: &str, effects: &todo::followup::TodoEffects) -> Res
     Ok(())
 }
 
-fn next_followup(
-    state: &mut LoopState,
-    snapshot: &todo::followup::TodoSnapshot,
-) -> todo::followup::Decision {
-    let suppression = if state.rearm_on_user_turn && !state.poke_enabled {
+fn continuation_suppression(state: &LoopState) -> Option<String> {
+    if state.rearm_on_user_turn && !state.poke_enabled {
         Some("auto-poke is paused. Use /poke to resume now.".into())
     } else if let Some(workflow) = &state.workflow {
         if !workflow.active {
@@ -601,8 +598,14 @@ fn next_followup(
         Some("auto-poke is off. Use /poke on to enable it.".into())
     } else {
         None
-    };
-    let decision = if let Some(reason) = suppression {
+    }
+}
+
+fn next_followup(
+    state: &mut LoopState,
+    snapshot: &todo::followup::TodoSnapshot,
+) -> todo::followup::Decision {
+    let decision = if let Some(reason) = continuation_suppression(state) {
         if !snapshot
             .todos
             .iter()
@@ -645,6 +648,42 @@ fn record_followup_error(state: &mut LoopState, error: &dyn std::fmt::Display) {
     }
 }
 
+const POLICY_POKE: &str = "The provider flagged the previous request (cyber_policy). Keep going only with permitted work. Respect the restriction, do not repeat completed actions, and stop if nothing safe remains.";
+
+fn reserve_policy_poke(
+    agent: &Agent,
+    lease: &crate::agent::TurnLease,
+    error: &anyhow::Error,
+) -> Result<bool> {
+    let message = crate::util::format_error_chain(error);
+    if !crate::network_retry::is_cyber_policy_error(&message)
+        || crate::network_retry::hosted_turn_stop(&message).is_some()
+        || lease.was_interrupted(&agent.graceful_shutdown_signal())
+        || agent.has_soft_interrupts()
+        || agent.last_message_role() != Some(crate::message::Role::User)
+    {
+        return Ok(false);
+    }
+    // Native agent loops only receive the last *visible* user prompt. The
+    // serverless relay is the exception: it forwards the full native history.
+    let provider = agent.provider_handle();
+    if provider.owns_agent_loop() && provider.name() != "serverless" {
+        return Ok(false);
+    }
+    initialize_remote_session(
+        agent.session_id(),
+        crate::config::config().features.auto_poke,
+    )?;
+    update_state(agent.session_id(), |state| {
+        if continuation_suppression(state).is_some() {
+            return Ok(false);
+        }
+        state.turns += 1;
+        state.last_notice = Some(POLICY_POKE.into());
+        Ok(true)
+    })
+}
+
 fn publish_skip(session_id: &str, event_tx: &mpsc::UnboundedSender<ServerEvent>, notice: String) {
     crate::logging::info(&format!(
         "Remote continuation paused for session {session_id}: {notice}"
@@ -674,19 +713,53 @@ pub(super) async fn run_followups(
     event_tx: mpsc::UnboundedSender<ServerEvent>,
 ) -> Result<()> {
     let lease = agent.claim_server_turn()?;
-    run_reserved_followups(agent, &lease, event_tx).await
+    run_reserved_followups(agent, &lease, Ok(()), event_tx).await
 }
 
 pub(super) async fn run_reserved_followups(
     agent: &mut Agent,
     lease: &crate::agent::TurnLease,
+    mut result: Result<()>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
 ) -> Result<()> {
     agent.validate_server_turn(lease)?;
     let session_id = agent.session_id().to_string();
-    initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
+    // Unrelated failures must not initialize (or be replaced by errors from)
+    // the continuation store. An eligible first error initializes it on demand.
+    if result.is_ok() {
+        initialize_remote_session(&session_id, crate::config::config().features.auto_poke)?;
+    }
+    // The original message and all its daemon pokes share this budget. Neither
+    // a new tool round nor a successful todo poke can reset it mid-dispatch.
+    let mut policy_poke_used = false;
+    let mut in_followup = false;
     // Actionable todos can continue indefinitely. Recheck controls and shutdown each turn.
     loop {
+        if let Err(error) = result {
+            if !policy_poke_used && reserve_policy_poke(agent, lease, &error)? {
+                policy_poke_used = true;
+                in_followup = true;
+                // A reminder-only turn is persisted and broadcast as [auto] system
+                // context. Never resubmit the original prompt, attachments or tools.
+                result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
+                    agent,
+                    lease,
+                    "",
+                    Vec::new(),
+                    Some(POLICY_POKE.into()),
+                    event_tx.clone(),
+                )
+                .await;
+                continue;
+            }
+            if in_followup {
+                update_state(&session_id, |state| {
+                    record_followup_error(state, &error);
+                    Ok(())
+                })?;
+            }
+            return Err(error);
+        }
         let mut snapshot = snapshot(&session_id)?;
         if lease.was_interrupted(&agent.graceful_shutdown_signal()) {
             if snapshot
@@ -762,7 +835,8 @@ pub(super) async fn run_reserved_followups(
             followup.kind
         ));
         // Completion gate state is committed before dispatch so it survives reloads.
-        let result = super::client_lifecycle::process_reserved_message_streaming_mpsc(
+        in_followup = true;
+        let attempt = super::client_lifecycle::process_reserved_message_streaming_mpsc(
             agent,
             lease,
             &followup.message,
@@ -771,21 +845,14 @@ pub(super) async fn run_reserved_followups(
             event_tx.clone(),
         )
         .await;
-        let result = super::turn_failover::retry_turn_with_server_failover(
+        result = super::turn_failover::retry_turn_with_server_failover(
             agent,
             lease,
-            result,
+            attempt,
             None,
             event_tx.clone(),
         )
         .await;
-        if let Err(error) = &result {
-            update_state(&session_id, |state| {
-                record_followup_error(state, error);
-                Ok(())
-            })?;
-        }
-        result?;
     }
 }
 
