@@ -569,8 +569,12 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         1,
         "throughput appears once, in the Runtime footer:\n{frame}"
     );
+    // The model identity (provider + pretty name) moved from the status
+    // line's exclusive facts to the widget-carried facts: the line keeps a
+    // shortened form, the panel carries the full identity row. Every other
+    // status-line fact must still appear exactly once, on the line.
     for owned in [
-        "GPT-5.6", "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
+        "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
     ] {
         assert!(
             !widgets.contains(owned),

@@ -68,11 +68,12 @@ fn first_prompt_stays_visible_with_widgets_during_processing_at_47x51() {
                 info_widget_data: info_widget::InfoWidgetData {
                     // Sentinel rides the model fact: the Overview's Models section
                     // paints it; the upstream row is excluded from the Overview.
+                    // No provider prefix: the 47-col dock truncates the identity
+                    // row, and the sentinel must survive that truncation.
                     model: Some(WIDGET.into()),
                     reasoning_effort: Some("high".into()),
                     context_limit: Some(256_000),
                     observed_context_tokens: Some(1_000),
-                    provider_name: Some("openai".into()),
                     ..Default::default()
                 },
                 ..Default::default()

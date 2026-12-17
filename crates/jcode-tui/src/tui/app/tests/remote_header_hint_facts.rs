@@ -522,7 +522,7 @@ fn serverless_live_identity_repaints_router_and_usage() {
         let data = app.info_widget_data();
         assert_eq!(data.auth_method, AuthMethod::OpenAIApiKey);
         assert_eq!(data.usage_info.unwrap().provider, UsageProvider::CostBased);
-        assert!(overview(&app).contains("API key · 42 in + 0 out"));
+        assert!(overview(&app).contains("API key · $0.0000 · 42 in + 0 out"));
         app.status_notice = None;
         assert!(!app.handle_server_event(update(2, None), &mut remote));
         assert!(app.status_notice.is_none());
