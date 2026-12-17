@@ -1,5 +1,5 @@
 {
-  "total": 161,
+  "total": 162,
   "tracked_files": {
     "crates/jcode-app-core/examples/tool_projection_probe.rs": 1,
     "crates/jcode-app-core/src/agent/provider.rs": 1,
@@ -26,7 +26,7 @@
     "crates/jcode-provider-anthropic/src/repair_cow_probe.rs": 2,
     "crates/jcode-provider-core/src/model_names.rs": 1,
     "crates/jcode-provider-openai/src/stream.rs": 3,
-    "crates/jcode-provider-openrouter-runtime/src/ollama_context.rs": 7,
+    "crates/jcode-provider-openrouter-runtime/src/ollama_context.rs": 8,
     "crates/jcode-render-core/src/math.rs": 4,
     "crates/jcode-render-core/src/preprocess.rs": 2,
     "crates/jcode-render-core/src/reasoning.rs": 1,
