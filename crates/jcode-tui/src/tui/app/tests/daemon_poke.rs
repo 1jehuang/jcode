@@ -103,3 +103,39 @@ fn daemon_poke_slash_commands_use_control_without_starting_turns() {
         }
     });
 }
+
+#[test]
+fn bg_slash_command_goes_to_the_daemon_even_mid_turn() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    with_temp_jcode_home(|| {
+        for (input, args) in [("/bg", vec![]), ("/bg stop 1", vec!["stop", "1"])] {
+            let mut app = create_test_app();
+            app.is_remote = true;
+            app.is_processing = true;
+            app.input = input.into();
+            app.cursor_pos = app.input.len();
+            let mut remote = crate::tui::backend::RemoteConnection::dummy();
+            let mut reader = BufReader::new(remote.take_dummy_peer().unwrap());
+            runtime.block_on(async {
+                app.handle_remote_key(KeyCode::Enter, KeyModifiers::empty(), &mut remote)
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                tokio::time::timeout(Duration::from_secs(1), reader.read_line(&mut line))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let request: crate::protocol::Request = serde_json::from_str(&line).unwrap();
+                assert!(
+                    matches!(request,
+                    crate::protocol::Request::RuntimeCommand { command, args: wire_args, .. }
+                    if command == "bg" && wire_args == args),
+                    "{input}"
+                );
+            });
+            assert!(app.queued_messages.is_empty(), "{input}");
+        }
+    });
+}

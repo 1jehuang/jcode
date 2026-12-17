@@ -170,6 +170,10 @@ impl Agent {
                 messages_with_memory.push(reminder);
             }
 
+            if let Some(reminder) = self.running_tasks_reminder(&messages).await {
+                ephemeral_signature_messages.push(reminder.clone());
+                messages_with_memory.push(reminder);
+            }
             logging::info(&format!(
                 "API call starting: {} messages, {} tools",
                 messages_with_memory.len(),

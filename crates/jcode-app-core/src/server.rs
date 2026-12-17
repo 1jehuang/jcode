@@ -64,6 +64,7 @@ mod runtime_commands;
 mod runtime_special_commands;
 mod runtime_ssh_accounts;
 mod runtime_ssh_host;
+mod runtime_bg;
 mod runtime_ssh_loops;
 mod runtime_ssh_sessions;
 mod runtime_upgrade;

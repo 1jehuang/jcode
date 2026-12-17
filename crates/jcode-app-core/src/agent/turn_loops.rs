@@ -190,6 +190,9 @@ impl Agent {
                 messages_with_memory.push(Message::user(&Self::plan_limit_reminder(&notice)));
             }
 
+            if let Some(reminder) = self.running_tasks_reminder(&messages).await {
+                messages_with_memory.push(reminder);
+            }
             logging::info(&format!(
                 "API call starting: {} messages, {} tools",
                 messages_with_memory.len(),

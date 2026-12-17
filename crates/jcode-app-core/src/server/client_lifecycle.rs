@@ -2311,6 +2311,10 @@ pub(super) async fn handle_client(
 
             Request::RuntimeCommand { id, command, args } => {
                 let result: anyhow::Result<(serde_json::Value, String)> = async {
+                    // Works mid-turn: needs neither the agent lock nor the model.
+                    if command == "bg" {
+                        return super::runtime_bg::execute(&client_session_id, &args).await;
+                    }
                     let loop_busy = super::runtime_ssh_loops::handles(&command)
                         && (client_is_processing || crate::turn_cancel_registry::has_active_turn(&client_session_id));
                     if let Some(result) = super::runtime_ssh_loops::control_for_turn(&client_session_id, &command, &args, loop_busy)? {
