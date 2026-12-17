@@ -1110,7 +1110,15 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     sessions: &super::SessionAgents,
 ) -> QueueOutcome {
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        if enqueue_soft_interrupt(session_id, &queue, content, images, urgent, source, None) {
+        if enqueue_soft_interrupt(
+            session_id,
+            &queue,
+            content.clone(),
+            images.clone(),
+            urgent,
+            source,
+            None,
+        ) {
             return QueueOutcome::Delivered;
         }
     } else {
@@ -1126,7 +1134,15 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
 
         if let Some(queue) = queue {
             register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-            if enqueue_soft_interrupt(session_id, &queue, content, images, urgent, source, None) {
+            if enqueue_soft_interrupt(
+                session_id,
+                &queue,
+                content.clone(),
+                images.clone(),
+                urgent,
+                source,
+                None,
+            ) {
                 return QueueOutcome::Delivered;
             }
         }
