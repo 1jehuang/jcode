@@ -28,7 +28,7 @@ pub(in crate::tui::ui) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-#[derive(Default, PartialEq, Eq, Clone)]
+#[derive(Default, PartialEq, Clone)]
 struct Inventory {
     logins: Vec<OAuthLogin>,
     pool: AccountPool,

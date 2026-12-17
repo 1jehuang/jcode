@@ -1131,6 +1131,9 @@ impl OpenRouterProvider {
         let api_base = self.api_base.clone();
         let conversation_id = self.conversation_id.clone();
         let provider_pin = Arc::clone(&self.provider_pin);
+        let http_header_overrides = self.http_header_overrides.clone();
+        let random_header_candidates = Arc::clone(&self.random_header_candidates);
+        let random_header_rotation = Arc::clone(&self.random_header_rotation);
         tokio::spawn(async move {
             if tx
                 .send(Ok(StreamEvent::ConnectionType {
@@ -1146,6 +1149,9 @@ impl OpenRouterProvider {
                 api_base,
                 auth,
                 false,
+                http_header_overrides,
+                random_header_candidates,
+                random_header_rotation,
                 conversation_id,
                 request,
                 true,
@@ -1184,6 +1190,26 @@ impl OpenRouterProvider {
     ) -> Option<jcode_provider_openrouter::DiskCache> {
         self.load_disk_cache_entry_for_this_profile()
             .filter(|entry| self.model_disk_cache_source_matches(entry))
+            // A catalog saved under a different effective header set (changed
+            // Authorization or routing header) must not be reused; the same
+            // endpoint can serve different models per header. Caches written
+            // before the fingerprint existed carry `None` and stay usable.
+            .filter(|entry| {
+                entry
+                    .source_headers_fingerprint
+                    .as_deref()
+                    .is_none_or(|stored| {
+                        stored
+                            == crate::catalog_fetch::http_header_overrides_fingerprint(
+                                &self.http_header_overrides,
+                                &self.random_header_candidates,
+                                self.random_header_rotation
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .every(),
+                            )
+                    })
+            })
     }
 
     /// Load this provider's own model disk cache, ignoring the process-global
