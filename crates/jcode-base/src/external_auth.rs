@@ -595,9 +595,7 @@ async fn validate_openai_import() -> Result<String> {
 
 async fn validate_gemini_import() -> Result<String> {
     let tokens = auth::gemini::load_tokens()?;
-    if tokens.access_token.trim().is_empty() && tokens.refresh_token.trim().is_empty() {
-        anyhow::bail!("Gemini source did not expose a usable access or refresh token.");
-    }
+    tokens.validate_for_import()?;
     Ok(format!(
         "Loaded Gemini credentials.{}",
         token_freshness_note(tokens.expires_at)
