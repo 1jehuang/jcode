@@ -25,6 +25,7 @@ pub(super) struct Emitter {
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
+    served_account: Option<String>,
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     sent_vault_sync: bool,
     sent_commit: bool,
@@ -41,6 +42,7 @@ impl Emitter {
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
+            served_account: None,
             worker_live: BTreeMap::new(),
             sent_vault_sync: false,
             sent_commit: false,
@@ -94,7 +96,7 @@ impl Emitter {
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
-        let (delta, events, tokens, workers_changed, sync, committed, preview) = {
+        let (delta, events, tokens, workers_changed, sync, committed, preview, account_changed) = {
             let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
@@ -113,6 +115,10 @@ impl Emitter {
                 self.worker_live.clone_from(&p.worker_live);
             }
             let sync = p.vault_sync_requested && !self.sent_vault_sync;
+            let account_changed = self.served_account != p.served_account;
+            if account_changed {
+                self.served_account.clone_from(&p.served_account);
+            }
             (
                 delta,
                 events,
@@ -121,6 +127,7 @@ impl Emitter {
                 sync,
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
+                account_changed,
             )
         };
         let tokens_changed = tokens != self.tokens;
@@ -131,11 +138,17 @@ impl Emitter {
             && !sync
             && !committed
             && !preview
+            && !account_changed
         {
             return false;
         }
         self.tokens = tokens;
         let mut event = serde_json::json!({ "type": "progress" });
+        if account_changed {
+            // Initial polling can get ahead of buffered SSE frames.
+            event["served_account"] = serde_json::json!(&self.served_account);
+            event["seq"] = self.seq.into();
+        }
         if sync {
             // Old relays ignore additive fields. No remote-supplied account,
             // credential, provider or endpoint is ever sent in this signal.
@@ -192,6 +205,55 @@ mod tests {
         cancellation::with_live_progress, live_worker_reporter, report_live_usage,
     };
     use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn serving_account_streams_without_text_and_only_for_the_coordinator() {
+        use crate::gateway::report_live_served_account;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let mut emitter = Emitter::new(p.clone());
+        let route = |key: &str| jcode_provider_core::VaultAccountRoute {
+            account_key: key.into(),
+            provider: "openai".into(),
+            slot: "private-slot".into(),
+            ..Default::default()
+        };
+        with_live_progress(p.clone(), async {
+            report_live_served_account(&route("openai:work"));
+            assert!(emitter.flush_progress(&mut stream).await);
+            report_live_served_account(&route("openai:work"));
+            tokio::spawn(async move { report_live_served_account(&route("openai:worker")) })
+                .await
+                .unwrap();
+            assert!(!emitter.flush_progress(&mut stream).await);
+            report_live_served_account(&route("openai-api"));
+            assert!(emitter.flush_progress(&mut stream).await);
+        })
+        .await;
+        stream.shutdown().await.unwrap();
+        let mut wire = String::new();
+        reader.read_to_string(&mut wire).await.unwrap();
+        let frames: Vec<serde_json::Value> = wire
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                serde_json::json!({"type":"progress","served_account":"openai:work","seq":1}),
+                serde_json::json!({"type":"progress","served_account":"openai-api","seq":2}),
+            ]
+        );
+        let snapshot = p.lock().unwrap();
+        assert_eq!(snapshot.served_account.as_deref(), Some("openai-api"));
+        assert!(!snapshot.observed_work());
+        assert!(snapshot.events.is_empty());
+    }
 
     #[tokio::test]
     async fn failed_stream_write_marks_only_local_delivery_state() {

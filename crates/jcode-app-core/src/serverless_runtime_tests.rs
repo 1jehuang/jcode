@@ -87,11 +87,19 @@ fn unsupported_provider_never_uses_anthropic_transport() {
     }
 }
 
+async fn byok_mock(
+    steps: Vec<(&'static str, u16, String)>,
+) -> (ByokTenantProvider, tokio::task::JoinHandle<()>) {
+    native_mock("anthropic", steps, None).await
+}
+
 // One listener serves both protocols. Every expected request is checked in
 // order, and an unexpected request receives no response, failing the bounded
 // client timeout rather than accidentally reaching an external service.
-async fn byok_mock(
+async fn native_mock(
+    provider: &str,
     steps: Vec<(&'static str, u16, String)>,
+    mut after_first_event: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> (ByokTenantProvider, tokio::task::JoinHandle<()>) {
     crate::provider::external::register_tenant_native_factory(
         crate::provider::external::ANTHROPIC_RUNTIME,
@@ -241,22 +249,42 @@ async fn byok_mock(
             } else {
                 "application/json"
             };
-            socket.write_all(format!(
-                "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
-            ).as_bytes()).await.unwrap();
+            let headers = format!(
+                "HTTP/1.1 {status} Mock\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            if is_native_success && let Some(gate) = after_first_event.take() {
+                let (first, rest) = body.split_once("\n\n").unwrap();
+                socket
+                    .write_all(format!("{headers}{first}\n\n").as_bytes())
+                    .await
+                    .unwrap();
+                gate.await.unwrap();
+                socket.write_all(rest.as_bytes()).await.unwrap();
+            } else {
+                socket
+                    .write_all(format!("{headers}{body}").as_bytes())
+                    .await
+                    .unwrap();
+            }
         }
     });
+    let path = if provider == "openai" {
+        "responses"
+    } else {
+        "messages"
+    };
     (
         ByokTenantProvider {
             proxy_endpoint: endpoint.clone(),
             grant: TEST_GRANT.to_string(),
-            provider_name: "anthropic".to_string(),
+            provider_name: provider.to_string(),
             client: reqwest::Client::builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(3))
                 .build()
                 .unwrap(),
-            native_endpoint: Some(format!("{endpoint}/v1/messages")),
+            native_endpoint: Some(format!("{endpoint}/v1/{path}")),
             routing_state: Arc::new(std::sync::Mutex::new(routing::RoutingState::default())),
             vault_sync: Default::default(),
             vault_routes: Default::default(),
@@ -299,12 +327,7 @@ async fn byok_vault_snapshot_preserves_oauth_type_and_account_id() {
 pub(super) async fn openai_mock(
     steps: Vec<(&'static str, u16, String)>,
 ) -> (ByokTenantProvider, tokio::task::JoinHandle<()>) {
-    let (mut provider, server) = byok_mock(steps).await;
-    provider.provider_name = "openai".into();
-    provider.native_endpoint = provider
-        .native_endpoint
-        .map(|url| url.replace("/messages", "/responses"));
-    (provider, server)
+    native_mock("openai", steps, None).await
 }
 
 pub(super) fn openai_routing_response() -> String {

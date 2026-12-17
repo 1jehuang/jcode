@@ -45,7 +45,7 @@ mod vault_routes;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, LiveVaultSync, live_event_reporter,
     live_interleave_taker, live_text_reporter, live_usage_reporter, live_video_preview_reporter,
-    live_worker_reporter, report_live_usage,
+    live_worker_reporter, report_live_served_account, report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{

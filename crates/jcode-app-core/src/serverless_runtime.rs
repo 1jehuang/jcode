@@ -271,6 +271,7 @@ impl ByokTenantProvider {
         started: u64,
     ) -> Result<()> {
         self.note_served(&route.account_key);
+        jcode_serverless::gateway::report_live_served_account(route);
         let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
         state.mark_success(route, started);
         state.persist()

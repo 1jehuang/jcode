@@ -565,6 +565,16 @@ pub(super) async fn handle_live_turn(
             );
             return Ok((String::new(), 0, None, None));
         }
+        // A worker fork may have used a different account after the last
+        // coordinator inference. Keep the receipt consistent with live status.
+        if let Some(account) = &active
+            .progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .served_account
+        {
+            result.served_account = Some(account.clone());
+        }
         let response = result.response.clone();
         let served_account = result.served_account.clone();
         let served_usage = result

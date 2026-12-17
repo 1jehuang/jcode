@@ -146,3 +146,151 @@ async fn stale_credential_lookup_cannot_pin_an_absent_account() -> Result<()> {
     server.await?;
     assert_reservations(ctx.store(), &[])
 }
+
+#[tokio::test]
+async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()> {
+    use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};
+    use jcode_serverless::{auth_proxy::GRANT_HEADER, gateway::STREAM_TURN_HEADER};
+    use serde_json::{Value, json};
+
+    // The gateway dependency also starts a public release lookup. Confine
+    // reqwest's process-wide proxy settings and the gateway flag to this child.
+    const CHILD: &str = "JCODE_TEST_GATEWAY_FALLBACK_CHILD";
+    if jcode_env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir()?;
+        let sink = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let mut child = jcode_env::command(std::env::current_exe()?);
+        child.env_clear();
+        for key in [
+            "PATH",
+            "LD_LIBRARY_PATH",
+            "DYLD_LIBRARY_PATH",
+            "SYSTEMROOT",
+            "RUST_MIN_STACK",
+        ] {
+            if let Some(value) = jcode_env::var_os(key) {
+                child.env(key, value);
+            }
+        }
+        let output = child
+            .args([
+                "byok_gateway_streams_api_fallback_before_turn_completion",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("JCODE_HOME", home.path().join("jcode"))
+            .env("JCODE_TEST_SESSION", "1")
+            .env("TMPDIR", home.path())
+            .env("ALL_PROXY", format!("http://{}", sink.local_addr()?))
+            .env("NO_PROXY", "127.0.0.1")
+            .current_dir(home.path())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "gateway test failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    let storage = tempfile::tempdir()?;
+    let mut manifest: Value = serde_json::from_str(&openai_routing_response())?;
+    manifest["routing"]["routes"][0]["known_exhausted"] = true.into();
+    manifest["routing"]["routes"][1]["account_key"] = "openai-api".into();
+    // Withhold response.completed until the client sees the actual serving
+    // identity. A progress event flushed only at turn end cannot pass.
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (provider, server) = native_mock(
+        "openai",
+        vec![
+            ("get /v1/vault/routing ", 200, manifest.to_string()),
+            (
+                "x-jcode-provider: openai#2\r\n",
+                200,
+                credential(ALTERNATE_SECRET),
+            ),
+            (
+                "authorization: bearer sk-alternate-regression-secret|model|gpt-future-native-2077",
+                200,
+                responses_sse("API fallback reply"),
+            ),
+        ],
+        Some(gate),
+    )
+    .await;
+    let signer = TenantGrantSigner::new(SecretString::new("fallback-test-key"));
+    let grant = signer.issue(&TenantId::remote("fallback-test")?, "openai", 60);
+    let gateway = start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.path().to_owned(),
+        provider.proxy_endpoint.clone(),
+        signer,
+        Arc::new(move |_, _| Ok(provider.fork())),
+    )
+    .await?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?
+        .post(format!(
+            "http://{}/v1/sessions/fallback/turn",
+            gateway.addr()
+        ))
+        .header(GRANT_HEADER, grant.expose())
+        .header(STREAM_TURN_HEADER, "1")
+        .json(&json!({
+            "prompt": "reply", "provider": "openai",
+            "context": {
+                "route": {"model": "gpt-future-native-2077", "api_method": "openai-oauth@a"},
+                "allow_account_failover": true
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        response.headers()[reqwest::header::CONTENT_TYPE],
+        "text/event-stream"
+    );
+    let body = response
+        .bytes_stream()
+        .map_err(std::io::Error::other)
+        .into_async_read();
+    let mut lines = BufReader::new(body).lines();
+    let mut release = Some(release);
+    let mut ended = false;
+    while let Some(line) = lines.try_next().await? {
+        for secret in [ALTERNATE_SECRET, TEST_GRANT, grant.expose()] {
+            assert!(
+                !line.contains(secret),
+                "credential leaked in gateway stream"
+            );
+        }
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        assert!(!ended, "unexpected event after terminal response");
+        let frame: Value = serde_json::from_str(data)?;
+        if frame["type"] == "end" {
+            assert!(release.is_none(), "no live serving account before end");
+            assert_eq!(frame["status"], "200 OK");
+            let receipt: Value = serde_json::from_str(frame["body"].as_str().unwrap())?;
+            assert_eq!(receipt["response"], "API fallback reply");
+            assert_eq!(receipt["served_account"], "openai-api");
+            ended = true;
+        } else if let Some(account) = frame.get("served_account") {
+            assert_eq!(frame["type"], "progress");
+            assert_eq!(account, "openai-api");
+            assert!(frame["seq"].as_u64().is_some_and(|seq| seq > 0));
+            release
+                .take()
+                .expect("duplicate account update")
+                .send(())
+                .unwrap();
+        }
+    }
+    assert!(ended, "missing terminal response");
+    server.await?;
+    Ok(())
+}

@@ -22,6 +22,10 @@ pub(super) struct ActiveTurn {
 /// single request/response turn POST is still open.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTurnProgress {
+    /// Same non-secret vault identity as TurnResult, available after the
+    /// coordinator's first accepted inference and updated on account rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_account: Option<String>,
     /// An optional display hint, independent of assistant output and replay safety.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent_video_preview: bool,
@@ -213,6 +217,18 @@ pub(super) async fn with_live_progress<T>(
 pub fn report_live_usage(input_tokens: Option<u64>, output_tokens: Option<u64>) {
     if let Some(report) = live_usage_reporter() {
         report(input_tokens, output_tokens);
+    }
+}
+
+/// Only the current turn may publish its serving identity. Spawned workers
+/// share routing health with the coordinator, but not this task local.
+pub fn report_live_served_account(route: &jcode_provider_core::VaultAccountRoute) {
+    if let Some(progress) = current_progress() {
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if p.served_account.as_ref() != Some(&route.account_key) {
+            p.served_account = Some(route.account_key.clone());
+            p.seq += 1;
+        }
     }
 }
 
@@ -415,6 +431,7 @@ impl TurnCancellations {
             .map(|(_, (_, p))| Arc::clone(p))?;
         let p = progress.lock().unwrap_or_else(|e| e.into_inner());
         Some(LiveTurnProgress {
+            served_account: None,
             silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),
             events: p.events.clone(),
