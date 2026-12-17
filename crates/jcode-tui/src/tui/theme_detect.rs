@@ -58,14 +58,6 @@ pub fn current_theme_label() -> &'static str {
     }
 }
 
-fn resolve_theme_mode() -> ThemeMode {
-    resolve_configured_theme(true)
-}
-
-fn resolve_theme_mode_without_terminal_query() -> ThemeMode {
-    resolve_configured_theme(false)
-}
-
 /// Install the user's configured color palette from `[display.colors]`.
 ///
 /// Invalid entries are logged and skipped rather than failing the palette, so
@@ -111,13 +103,6 @@ pub(crate) fn configured_theme_dirs() -> Vec<std::path::PathBuf> {
         }
     }
     dirs
-}
-
-fn configured_theme() -> String {
-    jcode_env::var("JCODE_THEME")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| crate::config::config().display.theme.clone())
 }
 
 /// Try `attempt` against every configured theme directory in order.
