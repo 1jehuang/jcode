@@ -641,14 +641,8 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "  default",
         "Save as the default model for future sessions",
     ));
-    lines.push(key_entry(
-        "  swarm",
-        "Set the model for subagents",
-    ));
-    lines.push(key_entry(
-        "  memory",
-        "Set the model for memory extraction",
-    ));
+    lines.push(key_entry("  swarm", "Set the model for subagents"));
+    lines.push(key_entry("  memory", "Set the model for memory extraction"));
 
     lines.push(Line::from(""));
     lines.push(separator());

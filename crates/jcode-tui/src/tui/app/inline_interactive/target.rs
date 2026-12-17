@@ -74,7 +74,11 @@ impl App {
         if !route.is_some_and(|route| route.available) {
             let route = route.expect("checked above");
             let detail = route.detail.trim();
-            let detail = if detail.is_empty() { "not available" } else { detail };
+            let detail = if detail.is_empty() {
+                "not available"
+            } else {
+                detail
+            };
             if crate::tui::app::model_context::route_detail_needs_login(detail) {
                 return Some(format!(
                     "{} - {} · run /login to add credentials",
@@ -177,10 +181,7 @@ impl App {
             "Setting {} model to `{}` · asking the server",
             label, spec
         )));
-        self.set_status_notice(format!(
-            "{} → {} · waiting for the server",
-            label, spec
-        ));
+        self.set_status_notice(format!("{} → {} · waiting for the server", label, spec));
     }
 
     /// Stage the Default target over SSH. The client's config is not the file

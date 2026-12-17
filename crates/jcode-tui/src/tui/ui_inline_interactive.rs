@@ -626,7 +626,9 @@ pub(super) fn model_suggestion_lines(
                 } else {
                     0
                 };
-            spans.push(Span::raw(" ".repeat(model_width.saturating_sub(name_width))));
+            spans.push(Span::raw(
+                " ".repeat(model_width.saturating_sub(name_width)),
+            ));
             spans.push(Span::styled(
                 format!(
                     "  {}",
@@ -681,7 +683,12 @@ pub(super) fn model_suggestion_lines(
         } else {
             "↑↓ choose · Enter select · Esc cancel"
         };
-        let line = format!("{}{}{}", hint.unwrap_or_default().trim(), filter, navigation);
+        let line = format!(
+            "{}{}{}",
+            hint.unwrap_or_default().trim(),
+            filter,
+            navigation
+        );
         lines.push(Line::from(Span::styled(
             truncate_display(&line, max_width),
             dim,
