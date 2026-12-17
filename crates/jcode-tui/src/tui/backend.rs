@@ -248,6 +248,8 @@ pub(crate) trait RemoteEventState {
     fn get_tool_input(&self, id: &str) -> serde_json::Value;
     fn handle_tool_exec(&mut self, id: &str, name: &str);
     fn handle_tool_done(&mut self, id: &str, name: &str, output: &str) -> String;
+    /// Drop just this call's state without reading files or rendering a local diff.
+    fn discard_tool(&mut self, id: &str);
     // Replays deliberately do not use wall-clock time: playback speed is arbitrary.
     fn take_tool_duration(&mut self, _id: &str) -> Option<f32> {
         None

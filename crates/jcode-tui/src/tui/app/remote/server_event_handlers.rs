@@ -30,18 +30,42 @@ pub(super) fn handle_tool_done(
     output: String,
     error: Option<String>,
 ) -> bool {
-    // Read the raw output before client-side diff rendering replaces it.
+    use jcode_tui_tool_display::tool_receipt;
+
     let observed_duration = remote.take_tool_duration(&id);
-    let duration_secs = DisplayMessage::tool_duration_from_output(&output).or(observed_duration);
-    let display_output = remote.handle_tool_done(&id, &name, &output);
-    let display_output = if error.is_some()
-        && !display_output.starts_with("Error:")
-        && !display_output.starts_with("error:")
-        && !display_output.starts_with("Failed:")
-    {
-        format!("Error: {}", display_output)
+    let duration_secs = DisplayMessage::tool_duration_from_output(&output)
+        .or_else(|| {
+            error
+                .as_deref()
+                .and_then(DisplayMessage::tool_duration_from_output)
+        })
+        .or(observed_duration);
+    // The output can include completed batch siblings that the shorter error
+    // omits. Use the error only if there's no body after the timing header.
+    let failed = error.is_some();
+    let output = match error {
+        Some(reason) if tool_receipt(&name, &output).is_empty() => reason,
+        _ => output,
+    };
+    let display_output = if failed {
+        // A local edit diff is not evidence of what a failed remote tool did.
+        remote.discard_tool(&id);
+        let receipt = tool_receipt(&name, &output);
+        if receipt.is_empty() {
+            "Error: No diagnostic captured".to_string()
+        } else if let Some(reason) = receipt.strip_prefix("error:") {
+            // A lowercase diagnostic alone can be quoted data from a read.
+            format!("Error:{reason}")
+        } else if ["Error:", "Failed:", "[Error]"]
+            .iter()
+            .any(|prefix| receipt.starts_with(prefix))
+        {
+            output.clone()
+        } else {
+            format!("Error: {output}")
+        }
     } else {
-        display_output
+        remote.handle_tool_done(&id, &name, &output)
     };
     let existing_tool_call = app
         .streaming_tool_calls
@@ -58,14 +82,9 @@ pub(super) fn handle_tool_done(
     app.commit_pending_streaming_assistant_message();
     crate::tui::mermaid::clear_streaming_preview_diagram();
     let is_batch = tool_call.name == "batch";
-    app.observe_tool_result(&tool_call, &output, error.is_some(), None);
-    app.note_tool_completed(&tool_call, error.is_some());
-    app.note_tool_completed_for_subscribe_nudge(
-        &tool_call,
-        duration_secs,
-        &output,
-        error.is_some(),
-    );
+    app.observe_tool_result(&tool_call, &output, failed, None);
+    app.note_tool_completed(&tool_call, failed);
+    app.note_tool_completed_for_subscribe_nudge(&tool_call, duration_secs, &output, failed);
     app.push_display_message(DisplayMessage {
         role: "tool".to_string(),
         content: display_output,
@@ -74,7 +93,7 @@ pub(super) fn handle_tool_done(
         title: None,
         tool_data: Some(tool_call.clone()),
     });
-    app.note_todo_gate_result(&tool_call, &output, error.is_some());
+    app.note_todo_gate_result(&tool_call, &output, failed);
     if is_batch {
         app.batch_progress = None;
     }
