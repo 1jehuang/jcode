@@ -15,17 +15,63 @@ impl Agent {
             return 0;
         }
 
-        let transcript = self.build_transcript_for_extraction();
-        if transcript.is_empty() {
-            return 0;
-        }
-
         logging::info(&format!(
             "Extracting memories from {} messages",
             self.session.messages.len()
         ));
 
-        if !crate::memory::memory_llm_judge_available() {
+        // Build transcript
+        let mut transcript = String::new();
+        for msg in &self.session.messages {
+            let role = match msg.role {
+                Role::User => "User",
+                Role::Assistant => "Assistant",
+            };
+            transcript.push_str(&format!("**{}:**\n", role));
+            for block in &msg.content {
+                match block {
+                    ContentBlock::Text { text, .. } => {
+                        if text.trim_start().starts_with("<system-reminder>") {
+                            continue;
+                        }
+                        transcript.push_str(text);
+                        transcript.push('\n');
+                    }
+                    ContentBlock::ToolUse { name, .. } => {
+                        transcript.push_str(&format!("[Used tool: {}]\n", name));
+                    }
+                    ContentBlock::ToolResult { content, .. } => {
+                        let preview = if content.len() > 200 {
+                            format!("{}...", crate::util::truncate_str(content, 200))
+                        } else {
+                            content.clone()
+                        };
+                        transcript.push_str(&format!("[Result: {}]\n", preview));
+                    }
+                    ContentBlock::Reasoning { .. }
+                    | ContentBlock::ReasoningTrace { .. }
+                    | ContentBlock::AnthropicThinking { .. }
+                    | ContentBlock::OpenAIReasoning { .. }
+                    | ContentBlock::ToolReference { .. }
+                    | ContentBlock::ProviderNative { .. } => {}
+                    ContentBlock::Image { .. } => {
+                        transcript.push_str("[Image]\n");
+                    }
+                    ContentBlock::Video { .. } => {
+                        transcript.push_str("[Video]\n");
+                    }
+                    ContentBlock::OpenAICompaction { .. } => {
+                        transcript.push_str("[OpenAI native compaction]\n");
+                    }
+                }
+            }
+            transcript.push('\n');
+        }
+
+        // Session-aware gate: an explicit `/agents memory` or Alt+M session
+        // choice must be able to enable extraction even when the global
+        // fallback is "none". (Greptile 4307810523)
+        if !crate::sidecar::Sidecar::llm_backend_available_for_session(Some(&self.session)) {
             logging::info("Memory extraction skipped: LLM judge unavailable");
             return 0;
         }

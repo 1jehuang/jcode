@@ -44,6 +44,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) agent_model_overrides: AgentModelOverrides,
     #[serde(default)]
+    pub(super) memory_model: Option<String>,
+    #[serde(default)]
     pub(super) improve_mode: Option<SessionImproveMode>,
     #[serde(default)]
     pub(super) autoreview_enabled: Option<bool>,
@@ -99,6 +101,7 @@ impl Session {
         session.context_cap = snapshot.context_cap;
         session.subagent_model = snapshot.subagent_model;
         session.agent_model_overrides = snapshot.agent_model_overrides;
+        session.memory_model = snapshot.memory_model;
         session.improve_mode = snapshot.improve_mode;
         session.autoreview_enabled = snapshot.autoreview_enabled;
         session.autojudge_enabled = snapshot.autojudge_enabled;
