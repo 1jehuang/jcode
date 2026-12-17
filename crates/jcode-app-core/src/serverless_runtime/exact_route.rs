@@ -1,6 +1,9 @@
 //! Exact routes are per-provider state. Only account health is shared between forks.
 use super::*;
-use jcode_provider_core::{ModelRouteApiMethod, VaultAccountRoute, VaultRoutingManifest};
+use jcode_provider_core::{
+    ActiveProvider, ModelRouteApiMethod, VaultAccountRoute, VaultRoutingManifest,
+    parse_provider_hint,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct ExactRoute {
@@ -23,6 +26,18 @@ impl ExactRoute {
             );
         }
         let (model, embedded) = match model.split_once(':') {
+            // Session restore qualifies an unpinned model with its provider.
+            // In the API-method vocabulary these same aliases would pin OAuth.
+            // Strip only our own family and keep any separately supplied method.
+            Some((prefix, model))
+                if matches!(
+                    (provider, parse_provider_hint(prefix)),
+                    ("anthropic", Some(ActiveProvider::Claude))
+                        | ("openai", Some(ActiveProvider::OpenAI))
+                ) =>
+            {
+                (model, None)
+            }
             Some((prefix, model))
                 if !matches!(
                     ModelRouteApiMethod::parse(prefix),
@@ -179,6 +194,56 @@ mod tests {
     }
 
     #[test]
+    fn provider_prefix_tracks_only_the_current_primary() {
+        for prefix in ["claude", "anthropic"] {
+            let mut manifest = manifest();
+            let model = format!("{prefix}:claude-future");
+            let exact = ExactRoute::parse("anthropic", &model, None).unwrap();
+            assert_eq!(exact.model, "claude-future");
+            assert_eq!(exact.oauth, None);
+            assert_eq!(exact.label, None);
+            assert_eq!(
+                exact.account("anthropic", &manifest).unwrap().account_key,
+                "anthropic-api"
+            );
+            // A non-primary OAuth slot is not a substitute for a missing primary.
+            manifest.routes[0].slot = "anthropic#2".into();
+            let error = exact.account("anthropic", &manifest).unwrap_err();
+            assert_eq!(error.downcast_ref(), Some(&VaultRouteError::Missing));
+            manifest.routes[1].slot = "anthropic".into();
+            assert_eq!(
+                exact.account("anthropic", &manifest).unwrap().account_key,
+                "claude:Personal"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_prefix_never_changes_an_explicit_method() {
+        let manifest = manifest();
+        for (method, expected) in [
+            ("anthropic-api-key", "anthropic-api"),
+            ("claude-oauth", "claude:Personal"),
+            ("claude-oauth@Personal", "claude:Personal"),
+        ] {
+            let exact =
+                ExactRoute::parse("anthropic", "claude:claude-future", Some(method)).unwrap();
+            assert_eq!(
+                exact.account("anthropic", &manifest).unwrap().account_key,
+                expected
+            );
+        }
+        let missing = ExactRoute::parse(
+            "anthropic",
+            "claude:claude-future",
+            Some("claude-oauth@Missing"),
+        )
+        .unwrap();
+        let error = missing.account("anthropic", &manifest).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&VaultRouteError::Missing));
+    }
+
+    #[test]
     fn exact_auth_mode_never_swaps_api_and_oauth() {
         let manifest = manifest();
         let oauth = ExactRoute::parse("anthropic", "claude-future", Some("claude-oauth")).unwrap();
@@ -224,6 +289,13 @@ mod tests {
 
     #[test]
     fn exact_rejects_cross_provider_and_conflicting_methods() {
+        for (provider, model) in [
+            ("anthropic", "openai:future"),
+            ("openai", "claude:future"),
+            ("openai", "anthropic:future"),
+        ] {
+            assert!(ExactRoute::parse(provider, model, None).is_err());
+        }
         for method in [
             "openai-oauth",
             "openai-api-key",

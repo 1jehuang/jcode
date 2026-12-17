@@ -734,6 +734,84 @@ fn routing_response() -> String {
 }
 
 #[tokio::test]
+async fn byok_exact_route_unpinned_restore_uses_api_only_primary() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for (name, header, response) in [
+        (
+            "anthropic",
+            "x-jcode-provider: anthropic\r\n",
+            r#"{"content":[],"stop_reason":"end_turn"}"#.to_owned(),
+        ),
+        ("openai", "x-jcode-provider: openai\r\n", responses_sse("ok")),
+    ] {
+        let key = format!("{name}-api");
+        let snapshot = serde_json::json!({
+            "routing_revision": 1,
+            "routing": {"version": 1, "failover_enabled": false, "routes": [{
+                "provider": name, "slot": name, "account_key": key,
+                "priority": 1, "auto_switch": false
+            }]}
+        });
+        let (provider, server) = native_mock(
+            name,
+            vec![
+                ("get /v1/vault/routing ", 200, snapshot.to_string()),
+                (header, 200, credential(PRIMARY_SECRET)),
+                (PRIMARY_SECRET, 200, response),
+            ],
+            None,
+        )
+        .await;
+        // Mirror the gateway's session for a turn with no client route. Attaching
+        // the agent re-applies this model with a provider-only prefix.
+        let provider = Arc::new(provider);
+        let model = provider.model();
+        let mut session = Session::create(None, None);
+        session.use_external_store();
+        session.model = Some(model.clone());
+        session.provider_key = Some(name.into());
+        session.route_api_method = None;
+        let registry = serverless_registry(provider.clone()).await;
+        let _agent = Agent::new_with_session(provider.clone(), registry, session, None);
+        assert_eq!(provider.model(), model);
+        let _stream = provider.complete(&[], &[], "", None).await?;
+        assert_eq!(provider.serving_account_key(), Some(key));
+        server.await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_exact_route_restore_preserves_model_and_saved_pins() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let (provider, server) = byok_mock(vec![]).await;
+    let model = "claude-future-2099";
+    for (method, oauth, label) in [
+        (None, None, None),
+        (Some("anthropic-api-key"), Some(false), None),
+        (Some("claude-oauth"), Some(true), None),
+        (Some("claude-oauth@Personal"), Some(true), Some("Personal")),
+    ] {
+        let restored = crate::provider::restore_session_model(
+            &provider,
+            model,
+            Some("anthropic"),
+            method,
+            false,
+        )?;
+        assert!(restored.healed_route.is_none());
+        assert!(provider.set_model("openai:other").is_err());
+        let route = provider.exact_route.lock().unwrap();
+        let route = route.as_ref().unwrap();
+        assert_eq!(route.model, model);
+        assert_eq!(route.oauth, oauth);
+        assert_eq!(route.label.as_deref(), label);
+    }
+    server.await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_exact_route_resolves_fresh_manual_slot_without_failover() {
     let mut snapshot: serde_json::Value = serde_json::from_str(&routing_response()).unwrap();
     snapshot["routing"]["failover_enabled"] = false.into();
