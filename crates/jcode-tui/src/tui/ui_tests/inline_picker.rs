@@ -288,6 +288,7 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
     let lines = crate::tui::ui::inline_interactive_ui::model_suggestion_lines(
         picker,
         10,
+        120,
         Default::default(),
     );
     let text = lines

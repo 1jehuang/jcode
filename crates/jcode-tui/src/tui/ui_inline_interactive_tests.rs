@@ -127,7 +127,7 @@ fn model_suggestions_align_provider_and_method_columns() {
     picker.filtered.push(1);
     for preview in [false, true] {
         picker.preview = preview;
-        let lines = model_suggestion_lines(&picker, 3, Default::default());
+        let lines = model_suggestion_lines(&picker, 3, 120, Default::default());
         let texts: Vec<String> = lines
             .iter()
             .take(2)
@@ -154,9 +154,9 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     hidden.name = "x".repeat(200);
     hidden.options[0].provider = "y".repeat(200);
     picker.entries.push(hidden);
-    let baseline = model_suggestion_lines(&picker, 1, Default::default());
+    let baseline = model_suggestion_lines(&picker, 1, 120, Default::default());
     picker.filtered.push(1);
-    let lines = model_suggestion_lines(&picker, 1, Default::default());
+    let lines = model_suggestion_lines(&picker, 1, 120, Default::default());
     // The only difference is the remaining-results indicator.
     assert_eq!(
         lines[0].spans[..lines[0].spans.len() - 1],
@@ -164,12 +164,12 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     );
     picker.filtered = vec![1, 0];
     picker.selected = 1;
-    let scrolled = model_suggestion_lines(&picker, 1, Default::default());
+    let scrolled = model_suggestion_lines(&picker, 1, 120, Default::default());
     assert_eq!(
         scrolled[0].spans[..scrolled[0].spans.len() - 1],
         baseline[0].spans
     );
-    assert!(model_suggestion_lines(&picker, 0, Default::default()).is_empty());
+    assert!(model_suggestion_lines(&picker, 0, 120, Default::default()).is_empty());
 }
 
 fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractiveState {
@@ -404,7 +404,7 @@ fn oauth_email_is_visible_in_unselected_suggestion_rows_and_width_scan() {
     picker.selected = 1;
     picker.entries[0].options[0].api_method = "claude-oauth@personal".into();
     picker.entries[0].options[0].detail = "account f***n@example.com".into();
-    let lines = model_suggestion_lines(&picker, 6, Default::default());
+    let lines = model_suggestion_lines(&picker, 6, 120, Default::default());
     assert!(
         lines
             .iter()

@@ -181,6 +181,7 @@ pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiS
         let lines = super::inline_interactive_ui::model_suggestion_lines(
             picker,
             height as usize,
+            area.width as usize,
             app.model_picker_target(),
         );
         if !lines.is_empty() && area.width > 0 {
