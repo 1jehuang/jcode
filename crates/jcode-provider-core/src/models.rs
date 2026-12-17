@@ -155,9 +155,46 @@ pub fn provider_key_from_hint(provider_hint: Option<&str>) -> Option<&'static st
     }
 }
 
+/// Transient rows from a loading picker are not upstream model identifiers.
+/// Match only the UI labels, not providers whose actual model IDs contain
+/// words like `loading` or `refreshing`.
+pub fn is_model_picker_placeholder(model: &str) -> bool {
+    let model = model.trim();
+    let Some(label) = model
+        .strip_suffix('…')
+        .or_else(|| model.strip_suffix("..."))
+    else {
+        return false;
+    };
+    [
+        "loading models",
+        "refreshing models",
+        "updating model list",
+        "refreshing model list",
+    ]
+    .iter()
+    .any(|name| label.trim_end().eq_ignore_ascii_case(name))
+}
+
 pub fn is_listable_model_name(model: &str) -> bool {
     let trimmed = model.trim();
-    !trimmed.is_empty() && !matches!(trimmed, "copilot models" | "openrouter models")
+    !trimmed.is_empty()
+        && !matches!(trimmed, "copilot models" | "openrouter models")
+        && !is_model_picker_placeholder(trimmed)
+}
+
+#[test]
+fn picker_placeholders_are_not_catalog_entries() {
+    for label in [
+        "Loading models…",
+        " loading models... ",
+        "Updating model list…",
+    ] {
+        assert!(!is_listable_model_name(label));
+    }
+    for model in ["gpt-future-2099", "loading-models", "loading models v2"] {
+        assert!(is_listable_model_name(model));
+    }
 }
 
 fn model_id_for_capability_lookup(model: &str, provider: Option<&str>) -> (String, bool) {

@@ -15,7 +15,9 @@ pub(super) struct Selection {
 /// Native vault routes are not arbitrary OpenAI-compatible endpoints. Reject
 /// known mismatches without turning the offline catalog into an allowlist.
 pub(super) fn compatible(provider: &str, method: Option<&str>, model: &str) -> bool {
-    if model == jcode_provider_core::CHATGPT_WEB_MODEL {
+    if model == jcode_provider_core::CHATGPT_WEB_MODEL
+        || jcode_provider_core::is_model_picker_placeholder(model)
+    {
         return false;
     }
     if matches!(
