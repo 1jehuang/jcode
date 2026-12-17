@@ -385,6 +385,10 @@ pub enum Request {
         id: u64,
         #[serde(default = "default_model_direction")]
         direction: i8,
+        /// Ask the server to persist the confirmed cycle as its own config
+        /// default. Default false keeps older clients unchanged.
+        #[serde(default, skip_serializing_if = "is_false")]
+        persist_default: bool,
     },
 
     #[serde(rename = "refresh_models")]
@@ -401,7 +405,16 @@ pub enum Request {
     /// below and make every structured route switch fail with
     /// `missing field \`model\``.
     #[serde(rename = "set_model")]
-    SetModel { id: u64, model: String },
+    SetModel {
+        id: u64,
+        model: String,
+        /// Ask the server to persist the confirmed switch as its own config
+        /// default (the server owns config.toml that new sessions read).
+        /// Default false keeps older clients and failover/auth switches from
+        /// overriding the user's configured default.
+        #[serde(default, skip_serializing_if = "is_false")]
+        persist_default: bool,
+    },
 
     /// Set a session context budget override. Null or zero clears the override.
     #[serde(rename = "set_context_cap")]

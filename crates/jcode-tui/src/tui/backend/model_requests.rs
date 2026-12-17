@@ -3,11 +3,14 @@ use crate::protocol::{Request, ServerEvent};
 use anyhow::Result;
 
 impl RemoteConnection {
-    /// Cycle the active model on the server
-    pub async fn cycle_model(&mut self, direction: i8) -> Result<()> {
+    /// Cycle the active model on the server. `persist_default` asks the
+    /// server to also save the confirmed model as its config default
+    /// (user-initiated cycling only).
+    pub async fn cycle_model(&mut self, direction: i8, persist_default: bool) -> Result<()> {
         let request = Request::CycleModel {
             id: self.next_request_id,
             direction,
+            persist_default,
         };
         self.next_request_id += 1;
         self.send_request(request).await
@@ -22,12 +25,15 @@ impl RemoteConnection {
         self.send_request(request).await
     }
 
-    /// Set the active model on the server
-    pub async fn set_model(&mut self, model: &str) -> Result<u64> {
+    /// Set the active model on the server. `persist_default` asks the server
+    /// to also save the confirmed model as its config default (user-initiated
+    /// switches only; failover/auth switches pass false).
+    pub async fn set_model(&mut self, model: &str, persist_default: bool) -> Result<u64> {
         let id = self.next_request_id;
         let request = Request::SetModel {
             id,
             model: model.to_string(),
+            persist_default,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -38,7 +44,9 @@ impl RemoteConnection {
     /// server may even defer that mutation while a resumed agent is busy.
     /// Fail closed before dispatching any startup work on a different route.
     pub(crate) async fn confirm_initial_model(&mut self, model: &str) -> Result<()> {
-        let request = self.set_model(model).await?;
+        // A CLI --model pin is a user choice: persist it as the config default
+        // so it survives relaunch, like an in-session picker switch.
+        let request = self.set_model(model, true).await?;
         let mut events = std::collections::VecDeque::new();
         loop {
             let event = match self.next_event().await {
@@ -80,13 +88,16 @@ impl RemoteConnection {
     pub async fn set_route_selection(
         &mut self,
         selection: crate::provider::RouteSelection,
+        persist_default: bool,
     ) -> Result<u64> {
-        self.set_route_selection_with_retry(selection, false).await
+        self.set_route_selection_with_retry(selection, persist_default, false)
+            .await
     }
 
     pub(in crate::tui) async fn set_route_selection_with_retry(
         &mut self,
         selection: crate::provider::RouteSelection,
+        persist_default: bool,
         retry_failed_input: bool,
     ) -> Result<u64> {
         let id = self.next_request_id;
@@ -95,6 +106,7 @@ impl RemoteConnection {
             selection,
             automatic_failover: false,
             retry_failed_input,
+            persist_default,
         };
         self.next_request_id += 1;
         self.send_request(request).await?;
@@ -102,6 +114,7 @@ impl RemoteConnection {
     }
 
     /// Apply an automatic target only if the daemon still approves its pool membership.
+    /// Never persists a default: the user did not choose this route.
     pub async fn set_route_selection_for_failover(
         &mut self,
         selection: crate::provider::RouteSelection,
@@ -113,6 +126,7 @@ impl RemoteConnection {
             selection,
             automatic_failover: true,
             retry_failed_input: false,
+            persist_default: false,
         })
         .await?;
         Ok(id)

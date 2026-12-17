@@ -1972,8 +1972,8 @@ pub(super) async fn handle_client(
                 .await;
             }
 
-            Request::CycleModel { id, direction } => {
-                handle_cycle_model(id, direction, &agent, &client_event_tx).await;
+            Request::CycleModel { id, direction, persist_default } => {
+                handle_cycle_model(id, direction, persist_default, &agent, &client_event_tx).await;
             }
 
             Request::RefreshModels { id } => {

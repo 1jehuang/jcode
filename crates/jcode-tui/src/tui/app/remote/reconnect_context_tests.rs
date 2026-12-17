@@ -1,6 +1,8 @@
 use super::*;
 use crate::tui::app::tests::create_test_app;
 
+include!("startup_override_body_tests.rs");
+
 #[test]
 fn reconnect_preserves_peeked_context_after_file_is_consumed() {
     let _env_guard = crate::storage::lock_test_env();
