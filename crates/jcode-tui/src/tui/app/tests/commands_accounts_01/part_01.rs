@@ -495,7 +495,7 @@ fn test_help_topic_shows_btw_command_details() {
         .expect("missing help response");
     assert_eq!(msg.role, "system");
     assert!(msg.content.contains("/btw <question>"));
-    assert!(msg.content.contains("Forks (splits) the session"));
+    assert!(msg.content.contains("side panel of this terminal"));
 }
 
 #[test]
@@ -1035,36 +1035,27 @@ fn test_btw_command_requires_question() {
 }
 
 #[test]
-fn test_btw_command_forks_session_with_question() {
+fn test_btw_command_answers_in_side_panel() {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
     let prev_home = jcode_env::var_os("JCODE_HOME");
     crate::env::set_var("JCODE_HOME", temp.path());
 
     let mut app = create_test_app();
+    let history_before = app.session.messages.len();
     app.input = "/btw what did we decide about config?".to_string();
     app.submit_input();
 
-    // Terminal spawning is disabled under cfg(test), so the fork reports the
-    // created session with a manual resume hint.
-    let msg = app
-        .display_messages()
-        .last()
-        .expect("missing btw fork message");
-    assert_eq!(msg.role, "system");
-    assert!(msg.content.contains("created for the next prompt"));
-    let session_id = msg
-        .content
-        .split("jcode --resume ")
-        .nth(1)
-        .expect("missing resume hint")
-        .trim()
-        .to_string();
-    let restored =
-        App::restore_input_for_reload(&session_id).expect("forked session should stage question");
-    assert_eq!(restored.input, "what did we decide about config?");
-    assert!(restored.submit_on_restore);
-    assert!(restored.pending_images.is_empty());
+    let page = app.side_panel.focused_page().expect("btw page should be focused");
+    assert_eq!(page.id, "btw");
+    assert!(page.content.contains("what did we decide about config?"));
+    assert_eq!(app.session.messages.len(), history_before);
+    assert!(
+        !app.display_messages()
+            .iter()
+            .any(|msg| msg.content.contains("jcode --resume")),
+        "/btw must not open or offer another terminal"
+    );
 
     if let Some(prev_home) = prev_home {
         crate::env::set_var("JCODE_HOME", prev_home);

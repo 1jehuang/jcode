@@ -878,6 +878,14 @@ pub(super) async fn handle_bus_event(
             app.handle_productivity_report_ready(event);
             true
         }
+        Ok(BusEvent::SidePanelUpdated(update)) => {
+            if app.active_client_session_id() == Some(update.session_id.as_str()) {
+                app.set_side_panel_snapshot(update.snapshot);
+                true
+            } else {
+                false
+            }
+        }
         Ok(BusEvent::MermaidRenderCompleted) => true,
         Ok(BusEvent::GitInfoRefreshed) => true,
         Ok(BusEvent::ClientBinaryChanged) => app.maybe_hot_reload_onto_new_binary(),

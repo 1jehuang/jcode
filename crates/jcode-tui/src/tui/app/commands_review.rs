@@ -689,23 +689,29 @@ fn clone_session_for_review(
 }
 
 pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
-    let parent_session_id = active_session_id(app);
-    let mut child = Session::create(Some(parent_session_id.clone()), None);
-    child.replace_messages(app.session.messages.clone());
-    child.compaction = app.session.compaction.clone();
-    child.system_prompt = app.session.system_prompt.clone();
-    child.tool_allowlist = app.session.tool_allowlist.clone();
-    child.working_dir = app.session.working_dir.clone();
-    child.model = app.session.model.clone();
-    child.inherit_provider_route(&app.session);
-    child.subagent_model = app.session.subagent_model.clone();
-    child.autoreview_enabled = app.session.autoreview_enabled;
-    child.autojudge_enabled = app.session.autojudge_enabled;
+    clone_session_from(&active_session_id(app), &app.session)
+}
+
+pub(super) fn clone_session_from(
+    parent_session_id: &str,
+    parent: &Session,
+) -> anyhow::Result<(String, String)> {
+    let mut child = Session::create(Some(parent_session_id.to_string()), None);
+    child.replace_messages(parent.messages.clone());
+    child.compaction = parent.compaction.clone();
+    child.system_prompt = parent.system_prompt.clone();
+    child.tool_allowlist = parent.tool_allowlist.clone();
+    child.working_dir = parent.working_dir.clone();
+    child.model = parent.model.clone();
+    child.inherit_provider_route(parent);
+    child.subagent_model = parent.subagent_model.clone();
+    child.autoreview_enabled = parent.autoreview_enabled;
+    child.autojudge_enabled = parent.autojudge_enabled;
     child.status = crate::session::SessionStatus::Closed;
     // The parent agent keeps ownership of any in-flight request; tell the
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
-    child.save_fork(&parent_session_id, app.session.display_name())?;
+    child.save_fork(parent_session_id, parent.display_name())?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
