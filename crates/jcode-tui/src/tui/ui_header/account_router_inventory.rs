@@ -1,21 +1,12 @@
 //! Account inventory and width-constrained rows.
 
 use super::*;
-use chrono::{DateTime, Local};
 
-/// Use the client's clock, including for remote accounts. A weekday alone is
-/// ambiguous when a weekly limit resets on the same weekday next week.
-pub(super) fn reset_time(at: &str, now: DateTime<Local>) -> Option<String> {
-    let reset = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Local);
-    if reset <= now {
-        return None;
-    }
-    let format = match (reset.date_naive() - now.date_naive()).num_days() {
-        0 => "%H:%M",
-        1..=6 => "%a %H:%M",
-        _ => "%b %-d %H:%M",
-    };
-    Some(reset.format(format).to_string())
+pub(super) fn reset_countdown(at: &str) -> Option<String> {
+    let wait = crate::usage::format_reset_time(at);
+    // The shared formatter echoes malformed input and returns "now" for a
+    // past reset. Neither is a remaining duration, especially on cached rows.
+    (wait != at && wait != "now").then_some(wait)
 }
 
 pub(super) struct Quota {
@@ -37,15 +28,13 @@ impl Quota {
         );
         // Inline quotas do not need the info widget's fixed-width label column.
         bar.spans[0].content = format!("{label} ").into();
-        let reset = resets_at
-            .and_then(|at| reset_time(at, Local::now()))
-            .map(|time| {
-                if used_pct == 100 {
-                    Span::styled(format!(" resets {time}"), bar.spans[3].style)
-                } else {
-                    Span::styled(format!(" ↻ {time}"), bar.spans[0].style)
-                }
-            });
+        let reset = resets_at.and_then(reset_countdown).map(|wait| {
+            if used_pct == 100 {
+                Span::styled(format!(" · resets in {wait}"), bar.spans[3].style)
+            } else {
+                Span::styled(format!(" ↻ {wait}"), bar.spans[0].style)
+            }
+        });
         Self {
             bar,
             used_pct,
@@ -397,8 +386,8 @@ pub(super) fn inventory_lines(
     lines
 }
 
-/// Fit while we still know which window owns each time. Never trade another
-/// window's label or percentage for a reset, or show half a timestamp.
+/// Fit while we still know which window owns each countdown. Never trade
+/// another window's label or percentage for a reset, or show half a countdown.
 pub(super) fn inline_account_row(
     mut row: Line<'static>,
     mut quotas: Vec<Quota>,

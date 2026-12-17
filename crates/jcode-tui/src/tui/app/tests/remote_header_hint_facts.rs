@@ -28,18 +28,16 @@ fn serverless_startup_limits_render_until_the_first_live_report() {
             row.five_hour_ratio = Some(ratio);
             row
         };
-        let today = chrono::Local::now().date_naive();
-        let weekly_report = |ratio, days, hour, minute| {
-            let reset = (today + chrono::Days::new(days))
-                .and_hms_opt(hour, minute, 0)
-                .unwrap()
-                .and_local_timezone(chrono::Local)
-                .unwrap();
+        let weekly_report = |ratio, days, hours| {
+            let reset = chrono::Utc::now()
+                + chrono::TimeDelta::days(days)
+                + chrono::TimeDelta::hours(hours)
+                + chrono::TimeDelta::minutes(30);
             let mut row = report(ratio);
             row.secondary_label = Some("7-day".into());
             row.seven_day_ratio = Some(1.0);
-            row.seven_day_resets_at = Some(reset.to_utc().to_rfc3339());
-            (row, reset.format("%a %H:%M").to_string())
+            row.seven_day_resets_at = Some(reset.to_rfc3339());
+            row
         };
         let receive = |app: &mut App, openai| {
             // Dropping the runtime also joins the background cache writer.
@@ -81,8 +79,7 @@ fn serverless_startup_limits_render_until_the_first_live_report() {
         launch();
         assert!(overview(&app).contains("Loading…"));
         assert!(header(&app).contains("limits pending"));
-        let (cached, cached_time) = weekly_report(0.25, 2, 14, 30);
-        receive(&mut app, vec![cached]);
+        receive(&mut app, vec![weekly_report(0.25, 2, 14)]);
 
         crate::server::set_socket_path("/unrelated/custom.sock");
         launch();
@@ -101,10 +98,7 @@ fn serverless_startup_limits_render_until_the_first_live_report() {
             pending.contains("75% left") && pending.contains("cached"),
             "{pending}"
         );
-        assert!(
-            pending.contains(&format!("0% left resets {cached_time}")),
-            "{pending}"
-        );
+        assert!(pending.contains("0% left · resets in 2d 14h"), "{pending}");
         assert!(!pending.contains("limits pending"));
         let sidebar = overview(&app);
         assert!(
@@ -125,14 +119,13 @@ fn serverless_startup_limits_render_until_the_first_live_report() {
         assert!(overview(&app).contains("Usage limit reached"));
         app.usage_reset.openai_quota_rejected = false;
 
-        let (live, live_time) = weekly_report(0.6, 4, 9, 5);
-        receive(&mut app, vec![live]);
+        receive(&mut app, vec![weekly_report(0.6, 4, 9)]);
         let live_header = header(&app);
         assert!(
-            live_header.contains(&format!("0% left resets {live_time}")),
+            live_header.contains("0% left · resets in 4d 9h"),
             "{live_header}"
         );
-        assert!(!live_header.contains(&cached_time), "{live_header}");
+        assert!(!live_header.contains("2d 14h"), "{live_header}");
         for text in [live_header, overview(&app)] {
             assert!(text.contains("40% left"), "{text}");
             assert!(

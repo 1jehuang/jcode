@@ -1,5 +1,6 @@
 use super::*;
 use crate::auth::{ActiveCredential, ProviderAuth};
+use chrono::{TimeDelta, Utc};
 
 fn text(lines: Vec<Line<'static>>) -> String {
     lines
@@ -14,6 +15,11 @@ fn text(lines: Vec<Line<'static>>) -> String {
         .join("\n")
 }
 
+// Keep fixtures midway between minute boundaries while the renderer reads its clock.
+fn reset_after(offset: TimeDelta) -> String {
+    (Utc::now() + offset + TimeDelta::seconds(30)).to_rfc3339()
+}
+
 #[test]
 fn remote_rows_mask_email_and_show_quota() {
     let account = crate::usage::AccountUsageSnapshot {
@@ -24,7 +30,7 @@ fn remote_rows_mask_email_and_show_quota() {
         primary_label: Some("5-hour".into()),
         five_hour_ratio: Some(0.15),
         secondary_label: None,
-        five_hour_resets_at: None,
+        five_hour_resets_at: Some(reset_after(TimeDelta::minutes(15))),
         seven_day_resets_at: None,
         seven_day_ratio: None,
         resets_at: None,
@@ -42,52 +48,50 @@ fn remote_rows_mask_email_and_show_quota() {
     assert!(out.contains("j***y@example.com"), "{out}");
     assert!(!out.contains("jeremy@"), "{out}");
     assert!(out.contains("85%"), "{out}");
+    assert!(out.contains("↻ 15m"), "{out}");
 }
 
 #[test]
-fn quota_reset_times_use_the_clients_local_calendar() {
-    use chrono::{Local, TimeZone, Utc};
-    let now = Local.with_ymd_and_hms(2030, 1, 15, 12, 0, 0).unwrap();
-    let at = |day| {
-        Local
-            .with_ymd_and_hms(2030, 1, day, 19, 5, 0)
-            .unwrap()
-            .with_timezone(&Utc)
-            .to_rfc3339()
-    };
-    for (day, expected) in [(15, "19:05"), (16, "Wed 19:05"), (22, "Jan 22 19:05")] {
+fn quota_reset_countdowns_only_show_time_remaining() {
+    for (offset, expected) in [
+        (TimeDelta::zero(), "1m"),
+        (TimeDelta::minutes(45), "45m"),
+        (TimeDelta::minutes(135), "2h 15m"),
+        (TimeDelta::hours(51), "2d 3h"),
+    ] {
         assert_eq!(
-            inventory::reset_time(&at(day), now).as_deref(),
+            inventory::reset_countdown(&reset_after(offset)).as_deref(),
             Some(expected)
         );
     }
-    for invalid in [at(14), now.to_rfc3339(), "not a date".into()] {
-        assert_eq!(inventory::reset_time(&invalid, now), None);
+    let now = Utc::now();
+    for invalid in [
+        (now - TimeDelta::days(1)).to_rfc3339(),
+        now.to_rfc3339(),
+        "not a date".into(),
+    ] {
+        assert_eq!(inventory::reset_countdown(&invalid), None);
     }
 }
 
 #[test]
 fn exhausted_window_keeps_its_own_reset_before_other_times_and_banked_expiry() {
-    use chrono::{Local, TimeDelta};
-    let now = Local::now();
-    let session = now + TimeDelta::hours(2);
-    let weekly = now + TimeDelta::days(3);
-    let model = now + TimeDelta::days(4);
+    let session = reset_after(TimeDelta::minutes(135));
     let usage = crate::usage::AccountUsageSnapshot {
         label: "work".into(),
         email: None,
         exhausted: true,
         primary_label: None,
         five_hour_ratio: Some(0.35),
-        five_hour_resets_at: Some(session.to_rfc3339()),
+        five_hour_resets_at: Some(session.clone()),
         secondary_label: None,
         seven_day_ratio: Some(1.0),
-        seven_day_resets_at: Some(weekly.to_rfc3339()),
-        resets_at: Some(session.to_rfc3339()),
+        seven_day_resets_at: Some(reset_after(TimeDelta::days(3) + TimeDelta::hours(5))),
+        resets_at: Some(session),
         additional_windows: vec![crate::protocol::AccountUsageWindow {
             label: "Spark".into(),
             usage_ratio: 0.25,
-            resets_at: Some(model.to_rfc3339()),
+            resets_at: Some(reset_after(TimeDelta::days(4) + TimeDelta::hours(8))),
         }],
         error: None,
     };
@@ -101,17 +105,17 @@ fn exhausted_window_keeps_its_own_reset_before_other_times_and_banked_expiry() {
         &crate::usage::AccountBankedResets {
             available: 1,
             next_available_at: None,
-            expires_at: Some((now + TimeDelta::days(8)).to_rfc3339()),
+            expires_at: Some(reset_after(TimeDelta::days(8))),
         },
     );
     for display_used in [false, true] {
-        let reset = format!("resets {}", weekly.format("%a %H:%M"));
+        let reset = "resets in 3d 5h";
         let mut two_windows = remaining_bars(&usage, display_used);
         two_windows.pop();
         let typical = inline_account_row(identity.clone(), two_windows, 99);
         assert!(typical.width() <= 99);
         let out = typical.to_string();
-        assert!(out.contains(&reset) && out.contains("↻ 1 reset"), "{out}");
+        assert!(out.contains(reset) && out.contains("↻ 1 reset"), "{out}");
         assert!(out.contains("界***界@example.test"), "{out}");
         for width in 0u16..=180 {
             let budget = usize::from(width.saturating_sub(1));
@@ -132,15 +136,15 @@ fn exhausted_window_keeps_its_own_reset_before_other_times_and_banked_expiry() {
                     .split_once("Spark ")
                     .unwrap()
                     .0;
-                assert!(weekly_part.contains(&reset), "{width}: {out}");
+                assert!(weekly_part.contains(reset), "{width}: {out}");
                 assert!(
                     weekly_part.contains(if display_used { "100%" } else { "0%" }),
                     "{out}"
                 );
             }
             if width == 180 {
-                assert!(out.contains(&session.format("%H:%M").to_string()), "{out}");
-                assert!(out.contains(&model.format("%a %H:%M").to_string()), "{out}");
+                assert!(out.contains("↻ 2h 15m"), "{out}");
+                assert!(out.contains("↻ 4d 8h"), "{out}");
                 assert!(out.contains("↻ 1 reset · exp "), "{out}");
             }
         }
@@ -945,10 +949,12 @@ fn router_inventory_weekly_only_usage_shows_reported_window() {
     assert!(text(vec![bar]).contains("100% left"));
     usage.seven_day_ratio = Some(1.0);
     assert!(text(vec![remaining_bar(&usage, false).unwrap()]).contains("0% left"));
-    usage.resets_at = Some("2099-01-01T00:00:00Z".into());
-    assert!(text(vec![remaining_bar(&usage, false).unwrap()]).contains("0% left resets "));
+    usage.resets_at = Some(reset_after(TimeDelta::minutes(135)));
+    assert!(
+        text(vec![remaining_bar(&usage, false).unwrap()]).contains("0% left · resets in 2h 15m")
+    );
     usage.five_hour_ratio = Some(0.5);
-    assert!(!text(vec![remaining_bar(&usage, false).unwrap()]).contains("resets"));
+    assert!(!text(vec![remaining_bar(&usage, false).unwrap()]).contains("2h 15m"));
     usage.five_hour_ratio = None;
     for ratio in [None, Some(f32::NAN), Some(-0.1), Some(1.1)] {
         usage.seven_day_ratio = ratio;
