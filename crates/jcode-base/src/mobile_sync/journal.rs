@@ -225,6 +225,12 @@ pub(super) fn prepare(
     let rendered = incremental_cache::render(&session, progress);
     let uploaded = session.messages.len();
     let fingerprint = rendered.wire.finish();
+    // The delta can be empty on a rename, and the stored count includes
+    // hidden context. Check the full wire fingerprint before seeding a
+    // cursor, so append-only updates always start from visible history.
+    if rendered.messages.is_empty() && fingerprint == DefaultHasher::new().finish() {
+        return Ok(None);
+    }
     let cursor = prior.and_then(|stamp| {
         if session.id != id || uploaded > MAX_MESSAGES || rendered.external_images {
             return None;

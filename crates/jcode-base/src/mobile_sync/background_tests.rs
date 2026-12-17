@@ -87,6 +87,71 @@ fn fixture(id: &str, count: usize) -> Session {
 }
 
 #[tokio::test]
+async fn hidden_history_waits_for_first_wire_message_then_syncs_metadata() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    let mut session = fixture("hidden-context", 0);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "<system-reminder>context</system-reminder>".into(),
+            cache_control: None,
+        }],
+    );
+    timeout(Duration::from_secs(5), async {
+        for title in ["initial", "refresh", "legacy"] {
+            if title == "legacy" {
+                // Older clients acknowledged hidden entries with an empty POST.
+                let mut state = load_state();
+                let progress = state.sessions.get_mut(&session.id).unwrap();
+                progress.uploaded = session.messages.len();
+                progress.fingerprint = Some(wire_fingerprint(&[], progress.uploaded));
+                save_state(&state).unwrap();
+            }
+            session.custom_title = Some(title.into());
+            session.save().unwrap();
+            tokio::select! {
+                result = sync_once(&client) => assert_eq!(result.unwrap(), SyncReport::default()),
+                _ = listener.accept() => panic!("{title}: attempted to upload hidden history"),
+            }
+        }
+
+        session.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "fixture-call".into(),
+                content: String::new(),
+                is_error: None,
+            }],
+        );
+        session.save().unwrap();
+        let (pass, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (socket, body) = upload_fixture(&listener, &session.id).await;
+            assert_eq!(body["messages"][0]["seq"], 1);
+            assert_eq!(body["messages"][0]["role"], "tool");
+            respond(socket, "200 OK", "{}").await;
+        });
+        assert_eq!(pass.unwrap().messages_uploaded, 1);
+
+        session.custom_title = Some("renamed".into());
+        session.save().unwrap();
+        let (pass, ()) = tokio::join!(sync_pass(&client, false), async {
+            let (socket, body) = upload_fixture(&listener, &session.id).await;
+            assert_eq!(body["title"], "renamed");
+            assert_eq!(body["messages"], serde_json::json!([]));
+            respond(socket, "200 OK", "{}").await;
+        });
+        assert_eq!(pass.unwrap().sessions_uploaded, 1);
+        assert_eq!(load_state().sessions[&session.id].uploaded, 2);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn fresh_upload_and_commit_bypass_stalled_request_without_overlapping_same_session() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();
