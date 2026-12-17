@@ -375,6 +375,44 @@ fn load_for_dir_expands_the_winning_merged_definition() {
     result.expect("merged config expansion assertions");
 }
 
+/// The global file can hold only a saved toggle for a project-defined server.
+/// A later definition carries no flags, so the disabled flag must survive the
+/// merge or the management action re-enables the server it just disabled on
+/// the very next load.
+#[test]
+fn saved_toggle_survives_a_project_definition_without_flags() {
+    let _guard = crate::storage::lock_test_env();
+    let previous_home = jcode_env::var_os("JCODE_HOME");
+    let home = tempfile::tempdir().expect("home tempdir");
+    let project = tempfile::tempdir().expect("project tempdir");
+    crate::env::set_var("JCODE_HOME", home.path());
+
+    std::fs::write(
+        home.path().join("mcp.json"),
+        r#"{"mcpServers":{"project-only":{"enabled":false,"disabled":true}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join(".mcp.json"),
+        r#"{"mcpServers":{"project-only":{"command":"node","args":["server.js"]}}}"#,
+    )
+    .unwrap();
+
+    let result = std::panic::catch_unwind(|| {
+        let config = McpConfig::load_for_dir(Some(project.path()));
+        let server = &config.servers["project-only"];
+        assert_eq!(server.command, "node");
+        assert_eq!(server.disabled, Some(true));
+        assert_eq!(server.enabled, Some(false));
+    });
+
+    match previous_home {
+        Some(value) => crate::env::set_var("JCODE_HOME", value),
+        None => crate::env::remove_var("JCODE_HOME"),
+    }
+    result.expect("saved toggle survives the merge");
+}
+
 #[test]
 fn expanded_values_invalidate_schema_cache_fingerprint() {
     let raw = r#"{"mcpServers":{"srv":{"command":"node","args":["${SCRIPT}"],"env":{"TOKEN":"${TOKEN}"}}}}"#;

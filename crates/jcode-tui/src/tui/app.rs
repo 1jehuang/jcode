@@ -2124,6 +2124,7 @@ pub(crate) struct InputUndoEntry {
     pub(crate) cursor_pos: usize,
     pub(crate) file_chips: Vec<PathBuf>,
     pub(crate) pending_images: Vec<(String, String)>,
+    pub(crate) detached_images: std::collections::HashMap<usize, (String, String)>,
 }
 
 impl App {

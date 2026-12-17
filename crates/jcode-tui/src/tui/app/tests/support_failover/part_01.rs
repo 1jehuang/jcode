@@ -310,6 +310,7 @@ fn debug_memory_profile_includes_app_owned_summary_for_large_client_state() {
         cursor_pos: 12,
         file_chips: Vec::new(),
         pending_images: Vec::new(),
+        detached_images: std::collections::HashMap::new(),
     });
 
     let profile = app.debug_memory_profile();

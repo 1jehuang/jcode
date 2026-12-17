@@ -561,7 +561,7 @@ pub(super) fn draw_queued_aligned(
     let extra = (beside && pending_count > 1).then(|| format!(" +{}", pending_count - 1));
     let extra = extra.as_deref().unwrap_or("");
     let first = if beside { 0 } else { pending_count - visible };
-    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(first) {
+    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(first).take(visible) {
         let row = (index - first) as u16;
         let width = if index + 1 == pending_count {
             area.width.saturating_sub(last_row_reserved)

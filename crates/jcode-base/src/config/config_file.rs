@@ -1007,6 +1007,7 @@ impl Config {
     /// Update the persisted theme preference and invalidate the config cache
     /// so the new value is picked up immediately.
     pub fn set_display_theme(theme: &str) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.display.theme = theme.to_string();
         cfg.save()?;
@@ -1018,6 +1019,7 @@ impl Config {
 
     /// Update the persisted memory sidecar model and invalidate the config cache.
     pub fn set_memory_model(model: &str) -> anyhow::Result<()> {
+        let _cross_process = Self::cross_process_lock()?;
         let mut cfg = Self::load_for_update()?;
         cfg.agents.memory_model = Some(model.to_string());
         cfg.save()?;

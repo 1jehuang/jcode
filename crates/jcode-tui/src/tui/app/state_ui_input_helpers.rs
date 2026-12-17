@@ -1804,6 +1804,7 @@ impl App {
             cursor_pos: self.cursor_pos.min(self.input.len()),
             file_chips: self.file_chips.clone(),
             pending_images: Vec::new(),
+            detached_images: std::collections::HashMap::new(),
         };
         if self.input_undo_stack.last() == Some(&snapshot) {
             return;

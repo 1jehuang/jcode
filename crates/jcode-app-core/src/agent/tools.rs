@@ -15,7 +15,9 @@ pub(super) fn fold_tool_output_for_history(
     output: &str,
     is_error: bool,
 ) -> String {
-    if is_error || !crate::folding::enabled() {
+    // `fold_expand` exists to hand the original back; folding its result again
+    // would return the same summary and reference the model just expanded.
+    if is_error || tool_name == "fold_expand" || !crate::folding::enabled() {
         return output.to_string();
     }
     let folded = crate::folding::fold_tool_output(tool_name, output, is_error);

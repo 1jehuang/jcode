@@ -62,10 +62,17 @@ pub(crate) fn configured_direct_random_headers() -> (Arc<BTreeMap<String, Vec<St
         let config = jcode_base::config::config();
         (
             Arc::new(
-                jcode_base::provider_catalog::merged_provider_random_header_candidates(
+                jcode_base::provider_catalog::resolved_provider_random_header_candidates(
                     &config.provider,
                     None,
-                ),
+                    "[provider]",
+                )
+                .unwrap_or_else(|error| {
+                    jcode_base::logging::error(&format!(
+                        "invalid random header config, sending none: {error}"
+                    ));
+                    BTreeMap::new()
+                }),
             ),
             String::new(),
         )

@@ -870,16 +870,24 @@ impl McpConfig {
         incoming: std::collections::HashMap<String, McpServerConfig>,
     ) {
         for (name, cfg) in incoming {
-            if let Some(current) = existing.get(&name)
-                && current.is_stdio()
-                && !cfg.is_stdio()
-            {
-                crate::logging::info(&format!(
-                    "MCP: Keeping existing stdio server '{}'; ignoring {} definition from a lower-precedence config",
-                    name,
-                    cfg.transport.as_deref().unwrap_or("http")
-                ));
-                continue;
+            let mut cfg = cfg;
+            if let Some(current) = existing.get(&name) {
+                if current.is_stdio() && !cfg.is_stdio() {
+                    crate::logging::info(&format!(
+                        "MCP: Keeping existing stdio server '{}'; ignoring {} definition from a lower-precedence config",
+                        name,
+                        cfg.transport.as_deref().unwrap_or("http")
+                    ));
+                    continue;
+                }
+                // The global file may hold only the saved toggle for a
+                // project-defined server. A definition from a later source
+                // carries no flags, so keep the saved toggle or the next load
+                // silently re-enables a server the user disabled.
+                if cfg.enabled.is_none() && cfg.disabled.is_none() {
+                    cfg.enabled = current.enabled;
+                    cfg.disabled = current.disabled;
+                }
             }
             existing.insert(name, cfg);
         }

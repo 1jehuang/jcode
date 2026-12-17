@@ -301,6 +301,8 @@ fn prune_ledger_with_budget(
 fn strip_ansi_and_progress(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split('\n') {
+        // Split first: a trailing `\r` is a CRLF ending, not a progress rewrite.
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let line = match line.rfind('\r') {
             Some(pos) => &line[pos + 1..],
             None => line,

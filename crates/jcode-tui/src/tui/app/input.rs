@@ -1006,6 +1006,7 @@ pub(super) fn handle_prompt_history_navigation(
                             cursor_pos: draft_cursor,
                             file_chips: std::mem::take(&mut app.file_chips),
                             pending_images: Vec::new(),
+                            detached_images: std::collections::HashMap::new(),
                         });
                         app.input = prompt.clone();
                         app.cursor_pos = app.input.len();
