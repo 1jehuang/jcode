@@ -172,9 +172,11 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
     let _lock = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;
     let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    // New logins get numbered storage keys, independent of the account's email.
+    let (otter_label, fox_label) = ("claude-1", "claude-2");
     for (label, email) in [
-        ("claude-otter", "otter@example.invalid"),
-        ("claude-fox", "fox@example.invalid"),
+        (otter_label, "otter@example.invalid"),
+        (fox_label, "fox@example.invalid"),
     ] {
         let assigned =
             crate::auth::claude::upsert_account(crate::auth::claude::AnthropicAccount {
@@ -189,8 +191,9 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
         assert_eq!(assigned, label);
     }
     let mut initial = crate::auth::claude::load_auth_file()?;
-    initial.active_anthropic_account = Some("claude-fox".to_string());
+    initial.active_anthropic_account = Some(fox_label.to_string());
     crate::auth::claude::save_auth_file(&initial)?;
+    assert_eq!(initial.anthropic_accounts[0].label, otter_label);
     let otter_before = serde_json::to_value(&initial.anthropic_accounts[0])?;
     let refreshed = OAuthTokens {
         access_token: "synthetic-new-fox-access".to_string(),
@@ -199,19 +202,16 @@ fn save_claude_tokens_updates_fox_without_touching_otter() -> Result<()> {
         id_token: None,
         scopes: Vec::new(),
     };
-    save_claude_tokens_for_account(&refreshed, "claude-fox")?;
+    save_claude_tokens_for_account(&refreshed, fox_label)?;
     let saved = crate::auth::claude::load_auth_file()?;
     assert_eq!(saved.anthropic_accounts.len(), 2);
-    assert_eq!(
-        saved.active_anthropic_account.as_deref(),
-        Some("claude-fox")
-    );
+    assert_eq!(saved.active_anthropic_account.as_deref(), Some(fox_label));
     assert_eq!(
         serde_json::to_value(&saved.anthropic_accounts[0])?,
         otter_before
     );
     let fox = &saved.anthropic_accounts[1];
-    assert_eq!(fox.label, "claude-fox");
+    assert_eq!(fox.label, fox_label);
     assert_eq!(fox.access, refreshed.access_token);
     assert_eq!(fox.refresh, refreshed.refresh_token);
     assert_eq!(fox.expires, refreshed.expires_at);
