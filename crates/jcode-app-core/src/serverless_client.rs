@@ -19,6 +19,7 @@ mod cancellation;
 pub mod conversation;
 mod credential_lifecycle;
 use credential_lifecycle::reupload_local_vault;
+pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
@@ -277,6 +278,7 @@ mod grant_cache_tests;
 
 mod exec_worker;
 mod handoff;
+mod preflight;
 use handoff::{NativeTurn, TurnOutcome};
 mod inference;
 pub(crate) use inference::bound_inference_provider;
@@ -496,17 +498,12 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .provider
                     .anthropic_retry_recoverable_rate_limits);
         context.reasoning_effort = selection.reasoning_effort;
-        let grant = match &self.grant_lifecycle {
-            Some(lifecycle) => lifecycle.grant().await?,
-            None => self.grant.clone(),
-        };
+        let grant = self.grant.clone();
+        let grant_lifecycle = self.grant_lifecycle.clone();
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
-        let generation = execution.generation();
-        let sid = execution
-            .ensure_ready_for_turn(&self.gateway_url, &grant)
-            .await?;
+        let (sid, generation) = execution.session_binding();
         context.jarvis = crate::tool::sdk::config(&sid)
             .as_ref()
             .and_then(crate::jarvis_voice::mode);
@@ -554,6 +551,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 let native = NativeTurn {
                     execution: &execution,
                     generation,
+                    grant_lifecycle: grant_lifecycle.as_ref(),
                     progress: &progress_tx,
                     interleaves: interleaves.as_ref(),
                 };
@@ -614,7 +612,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             // Dropping the stream (Stop, shutdown) abandons the request, as
             // dropping the old awaited future did.
             let outcome = tokio::select! {
-                outcome = outcome => outcome,
+                biased;
                 _ = tx.closed() => {
                     forward.abort();
                     if let Some(fwd) = &interleaves {
@@ -622,6 +620,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     }
                     return;
                 }
+                outcome = outcome => outcome,
             };
             drop(progress_tx);
             if forward.await.is_err() {
@@ -1257,72 +1256,6 @@ fn insert_account_slots(
 #[cfg(test)]
 #[path = "account_slot_tests.rs"]
 mod account_slot_tests;
-
-/// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
-/// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
-pub async fn exchange_grant(
-    gateway_url: &str,
-    account_token: &str,
-    provider: &str,
-    credentials: HashMap<String, String>,
-) -> Result<GrantExchange> {
-    exchange_grant_with_routing(gateway_url, account_token, provider, credentials, None).await
-}
-
-/// Exchange credentials together with a local routing policy snapshot.
-pub async fn exchange_grant_with_routing(
-    gateway_url: &str,
-    account_token: &str,
-    provider: &str,
-    credentials: HashMap<String, String>,
-    routing: Option<jcode_provider_core::VaultRoutingManifest>,
-) -> Result<GrantExchange> {
-    jcode_serverless::gateway::validate_byok_snapshot(&credentials)?;
-    let client = build_http_client(gateway_url)?;
-    if routing.is_some() {
-        routing_capability::require_routing_capability(&client, gateway_url).await?;
-    }
-    let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
-    let mut body = serde_json::json!({
-        "account_token": account_token,
-        "provider": provider,
-        "credentials": credentials,
-    });
-    // Cosmetic operator metadata, never an authentication or routing input.
-    if let Some(email) = crate::provider_catalog::load_env_value_from_env_or_config(
-        crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV,
-        crate::subscription_catalog::JCODE_ENV_FILE,
-    )
-    .filter(|email| !email.trim().is_empty())
-    {
-        body["account_email"] = serde_json::Value::String(email.trim().to_owned());
-    }
-    if let Some(routing) = routing {
-        let oauth_credentials =
-            credential_lifecycle::collect_oauth_credentials(&credentials, &routing);
-        if !oauth_credentials.is_empty() {
-            body["oauth_credentials"] = serde_json::to_value(oauth_credentials)?;
-        }
-        body["routing"] = serde_json::to_value(routing)?;
-    }
-    let resp = client
-        .post(&url)
-        .json(&body)
-        .send()
-        .await
-        .with_context(|| format!("could not reach serverless gateway at {url}"))?;
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
-        anyhow::bail!("auth exchange failed ({status}): {}", body.trim());
-    }
-    resp.json::<GrantExchange>()
-        .await
-        .context("invalid JSON from /v1/auth/exchange")
-}
 
 /// Per-process count of hosted turns in flight, keyed by session.
 mod in_flight {

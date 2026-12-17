@@ -93,7 +93,11 @@ async fn stop_interrupts_offline_wait_without_retrying_prompt_or_lookup() {
     );
 }
 
-async fn accept_worker(listener: &TcpListener, session: &str, env: &str) -> BufReader<TcpStream> {
+pub(super) async fn accept_worker(
+    listener: &TcpListener,
+    session: &str,
+    env: &str,
+) -> BufReader<TcpStream> {
     let (mut socket, headers) = next_request(listener).await;
     assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/worker ")));
     assert_eq!(header(&headers, CLIENT_ENV_HEADER), env);

@@ -10,6 +10,7 @@ mod receipt;
 pub(super) struct NativeTurn<'a> {
     pub execution: &'a exec_worker::ExecutionWorker,
     pub generation: u64,
+    pub grant_lifecycle: Option<&'a credential_lifecycle::GrantLifecycle>,
     pub progress: &'a ProgressSender,
     pub interleaves: Option<&'a InterleaveForwarder>,
 }
@@ -113,14 +114,25 @@ pub(super) async fn submit(
     request: TurnRequest,
     native: Option<&NativeTurn<'_>>,
 ) -> Result<FinishedTurn> {
-    if let Some(context) = &request.context {
-        conversation::require_context_support(
-            gateway_url,
-            Some(context),
-            request.provider == "worker",
-        )
-        .await?;
-    }
+    // Only initial setup is repeatable. Neither /turn nor a handoff /resume
+    // can be reached from the reconnect loop.
+    let prepared;
+    let grant = if let Some(native) = native {
+        prepared = native
+            .prepare(gateway_url, session_id, grant, &request)
+            .await?;
+        prepared.as_str()
+    } else {
+        if let Some(context) = &request.context {
+            conversation::require_context_support(
+                gateway_url,
+                Some(context),
+                request.provider == "worker",
+            )
+            .await?;
+        }
+        grant
+    };
     let turn_id = uuid::Uuid::new_v4().to_string();
     // Stop always targets the same turn, even while the worker is reattaching.
     // Keep its connection pool separate from the retiring gateway's sockets.

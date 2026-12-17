@@ -70,6 +70,11 @@ impl ExecutionWorker {
             .generation
     }
 
+    pub(super) fn session_binding(&self) -> (String, u64) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.session_id.clone(), state.generation)
+    }
+
     pub(super) fn machine(&self) -> Option<String> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let worker = state.worker.as_ref()?;
@@ -258,7 +263,10 @@ impl ExecutionWorker {
                 outcome.context("execution worker failed before readiness")?;
                 anyhow::bail!("execution worker closed before readiness");
             }
-            Err(_) => anyhow::bail!("execution worker attachment timed out after 15 seconds"),
+            Err(error) => {
+                return Err(error)
+                    .context("execution worker attachment timed out after 15 seconds");
+            }
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.generation != generation
@@ -268,7 +276,11 @@ impl ExecutionWorker {
             anyhow::bail!("session or workspace changed during execution worker attachment");
         }
         if task.is_finished() {
-            anyhow::bail!("execution worker disconnected before turn submission");
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "execution worker disconnected before turn submission",
+            )
+            .into());
         }
         state.worker = Some(Worker {
             task,

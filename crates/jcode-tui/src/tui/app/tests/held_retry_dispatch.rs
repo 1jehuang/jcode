@@ -182,6 +182,55 @@ fn held_retry_failed_write_at_limit_restores_draft_and_images() {
 }
 
 #[test]
+fn serverless_reconnect_exhausted_restores_unsent_draft_without_fallback() {
+    use crate::network_retry::SERVERLESS_RECONNECT_EXHAUSTED;
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_model_options = vec![openai_oauth_route("gpt-5.4")];
+    let mut connection = crate::tui::backend::RemoteConnection::dummy();
+    connection.mark_history_loaded();
+    let draft = "Check this [image 1]";
+    let images = vec![("image/png".to_string(), "aW1hZ2U=".to_string())];
+    rt.block_on(remote::submit_prepared_remote_input(
+        &mut app,
+        &mut connection,
+        input::PreparedInput {
+            raw_input: draft.into(),
+            expanded: "Expanded instructions [image 1]".into(),
+            images: images.clone(),
+        },
+    ))
+    .unwrap();
+    let before = app.display_messages().len();
+    app.handle_server_event(
+        crate::protocol::ServerEvent::Error {
+            id: app.current_message_id.unwrap(),
+            message: SERVERLESS_RECONNECT_EXHAUSTED.into(),
+            retry_after_secs: Some(1),
+        },
+        &mut connection,
+    );
+
+    assert!(!app.is_processing);
+    assert!(app.current_message_id.is_none());
+    assert_eq!(app.input, draft);
+    assert_eq!(app.pending_images, images);
+    assert!(app.rate_limit_pending_message.is_none());
+    assert!(app.rate_limit_reset.is_none());
+    assert!(app.pending_provider_failover.is_none());
+    assert!(app.pending_automatic_failover_route.is_none());
+    assert!(app.pending_fallback_offer.is_none());
+    assert!(app.pending_fallback_resend.is_none());
+    let notices = &app.display_messages()[before..];
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].role, "error");
+    assert_eq!(notices[0].content, SERVERLESS_RECONNECT_EXHAUSTED);
+}
+
+#[test]
 fn remote_disconnect_releases_unconfirmed_switch_and_restores_waiting_prompt() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

@@ -4,6 +4,80 @@ use super::*;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+/// Exchange a Jcode account token (+ optional BYOK credentials) for a signed
+/// `X-Jcode-Tenant-Grant` from `POST /v1/auth/exchange`.
+pub async fn exchange_grant(
+    gateway_url: &str,
+    account_token: &str,
+    provider: &str,
+    credentials: HashMap<String, String>,
+) -> Result<GrantExchange> {
+    exchange_grant_with_routing(gateway_url, account_token, provider, credentials, None).await
+}
+
+/// Exchange credentials together with a local routing policy snapshot.
+pub async fn exchange_grant_with_routing(
+    gateway_url: &str,
+    account_token: &str,
+    provider: &str,
+    credentials: HashMap<String, String>,
+    routing: Option<jcode_provider_core::VaultRoutingManifest>,
+) -> Result<GrantExchange> {
+    jcode_serverless::gateway::validate_byok_snapshot(&credentials)?;
+    let client = build_http_client(gateway_url)?;
+    let read_only = credentials.is_empty() && routing.is_none();
+    if routing.is_some() {
+        routing_capability::require_routing_capability(&client, gateway_url).await?;
+    }
+    let url = format!("{}/v1/auth/exchange", gateway_url.trim_end_matches('/'));
+    let mut body = serde_json::json!({
+        "account_token": account_token,
+        "provider": provider,
+        "credentials": credentials,
+    });
+    // Cosmetic operator metadata, never an authentication or routing input.
+    if let Some(email) = crate::provider_catalog::load_env_value_from_env_or_config(
+        crate::subscription_catalog::JCODE_ACCOUNT_EMAIL_ENV,
+        crate::subscription_catalog::JCODE_ENV_FILE,
+    )
+    .filter(|email| !email.trim().is_empty())
+    {
+        body["account_email"] = serde_json::Value::String(email.trim().to_owned());
+    }
+    if let Some(routing) = routing {
+        let oauth_credentials = collect_oauth_credentials(&credentials, &routing);
+        if !oauth_credentials.is_empty() {
+            body["oauth_credentials"] = serde_json::to_value(oauth_credentials)?;
+        }
+        body["routing"] = serde_json::to_value(routing)?;
+    }
+    let mut request = client.post(&url).json(&body);
+    if read_only {
+        // Don't spend the full vault upload deadline on one renewal probe.
+        request = request.timeout(Duration::from_secs(15));
+    }
+    let resp = request
+        .send()
+        .await
+        .with_context(|| format!("could not reach serverless gateway at {url}"))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        if read_only && crate::network_retry::transient_gateway_status(status.as_u16()) {
+            // Preserve a typed status, not an untrusted proxy error page.
+            resp.error_for_status_ref()
+                .context("Serverless grant service unavailable")?;
+        }
+        let body = resp
+            .text()
+            .await
+            .unwrap_or_else(|error| format!("<could not read error response: {error}>"));
+        anyhow::bail!("auth exchange failed ({status}): {}", body.trim());
+    }
+    resp.json::<GrantExchange>()
+        .await
+        .context("invalid JSON from /v1/auth/exchange")
+}
+
 /// Upload this machine's current signed-in accounts as the tenant's vault
 /// snapshot, the same exchange `jcode --serverless` performs at launch.
 pub(super) async fn reupload_local_vault(
@@ -70,7 +144,11 @@ impl CurrentGrant {
             return Ok(self.token.clone());
         }
         if self.renewal_failed_offline {
-            anyhow::bail!("Serverless grant renewal unavailable: connection error");
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Serverless grant renewal unavailable: connection error",
+            )
+            .into());
         }
         anyhow::bail!("Serverless grant renewal unavailable")
     }
@@ -158,7 +236,7 @@ impl GrantLifecycle {
                 // context and HTTP error bodies can include URLs or credentials.
                 current.renewal_failed_offline = error
                     .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|e| e.is_connect() || e.is_timeout());
+                    .is_some_and(preflight::transient_http);
                 // Do not suppress the next turn retry (3s) after expiry.
                 let now = now_unix_s();
                 current.retry_after = if current.expires_at > now {
@@ -461,6 +539,43 @@ mod tests {
                 format!("{err:#}"),
                 "Serverless grant renewal unavailable: connection error"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn renewal_forwards_transient_status_not_account_rejection_or_private_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, retryable) in [(503, true), (401, false), (403, false), (429, false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let gateway = format!("http://{}", listener.local_addr().unwrap());
+            let lifecycle = GrantLifecycle::new(
+                gateway.clone(),
+                "tenant:openai:1.signature".into(),
+                "openai".into(),
+                "tenant".into(),
+            );
+            let server = async {
+                let (mut peer, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                let size = peer.read(&mut buf).await.unwrap();
+                assert!(buf[..size].starts_with(b"POST /v1/auth/exchange "));
+                let body = "connection error: private canary";
+                peer.write_all(format!("HTTP/1.1 {status} Rejected\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            };
+            let renew = lifecycle
+                .grant_with(|| exchange_grant(&gateway, "fake-token", "openai", HashMap::new()));
+            let ((), result) = tokio::join!(server, renew);
+            let cooldown = lifecycle
+                .grant_with(|| async { panic!("should not exchange during cooldown") })
+                .await;
+            for err in [result.unwrap_err(), cooldown.unwrap_err()] {
+                assert_eq!(
+                    crate::network_retry::classify_network_interruption(err.as_ref()).is_some(),
+                    retryable
+                );
+                assert_eq!(err.is::<io::Error>(), retryable);
+                assert!(!format!("{err:#}").contains("canary"));
+            }
         }
     }
 

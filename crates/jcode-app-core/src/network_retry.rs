@@ -156,8 +156,25 @@ pub fn classify_message(message: &str) -> Option<String> {
 
 pub use jcode_provider_core::recovery::{
     HOSTED_NO_REPLAY, HOSTED_RETRIES_EXHAUSTED, INFERENCE_NO_REPLAY, TurnStop as HostedTurnStop,
-    turn_stop as hosted_turn_stop,
 };
+
+/// The local serverless client has already waited for its own endpoint. Do not
+/// let an outer retry or account switch start another wait for the same draft.
+pub const SERVERLESS_RECONNECT_EXHAUSTED: &str = "Could not reconnect to the Jcode serverless runtime. Your message was not sent. Retry when connected.";
+
+/// Only for requests made before submitting a turn. A 502 from a turn POST
+/// is not evidence that the gateway didn't execute it.
+pub(crate) fn transient_gateway_status(code: u16) -> bool {
+    matches!(code, 408 | 502 | 503 | 504)
+}
+
+pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
+    jcode_provider_core::recovery::turn_stop(message).or_else(|| {
+        message
+            .contains(SERVERLESS_RECONNECT_EXHAUSTED)
+            .then_some(HostedTurnStop::RetryBudget)
+    })
+}
 
 /// A receipt belongs to exactly one tool call. Check the batch before any
 /// local execution or removal of provider receipts.

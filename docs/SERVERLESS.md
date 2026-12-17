@@ -279,6 +279,20 @@ coordinator receives queued notices on its next turn, not an unsolicited billabl
 model call. Stopping a worker cancels its agent future, not already dispatched
 external side effects.
 
+### Reconnecting before the first submission
+
+If a native client's worker attachment, health check, or read-only grant
+renewal hits a transient connection failure, the client keeps the original
+turn locally for up to five minutes. It checks the configured gateway's
+`/health` and required capabilities after 2, 4, 8, then 16 seconds, capping
+subsequent delays at 20 seconds. A successful probe permits worker attachment
+for the same session and workspace. Stop interrupts the wait. A rejected
+login or incompatible gateway does not trigger this reconnect loop.
+
+If the wait expires, the TUI restores the unsent draft and attachments without
+offering a model switch. This loop never retries a turn POST. After submission,
+the separate turn-result and handoff protocols below apply.
+
 ### Native inference retries
 
 For vault-backed OpenAI and Anthropic calls, the gateway retries transient

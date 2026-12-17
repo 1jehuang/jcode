@@ -734,14 +734,36 @@ where
 
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
-    reader.read_line(&mut status_line).await?;
-    if status_line.split_whitespace().take(2).collect::<Vec<_>>() != ["HTTP/1.1", "101"] {
+    if reader.read_line(&mut status_line).await? == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    let mut status = status_line.split_whitespace();
+    let (version, code) = (status.next(), status.next());
+    if (version, code) != (Some("HTTP/1.1"), Some("101")) {
+        if version == Some("HTTP/1.1")
+            && let Some(code) = code
+            && crate::network_retry::transient_gateway_status(
+                code.parse().context("invalid worker upgrade status code")?,
+            )
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "gateway temporarily unavailable for worker upgrade",
+            )
+            .into());
+        }
         anyhow::bail!("gateway rejected worker upgrade: {}", status_line.trim());
     }
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await?;
-        anyhow::ensure!(n > 0, "worker upgrade ended before headers completed");
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "worker upgrade ended before headers completed",
+            )
+            .into());
+        }
         if line == "\r\n" || line == "\n" {
             break;
         }

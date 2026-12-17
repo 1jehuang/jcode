@@ -51,7 +51,7 @@ impl App {
         stop: Option<crate::network_retry::HostedTurnStop>,
         cause: &str,
     ) {
-        use crate::network_retry::HostedTurnStop::*;
+        use crate::network_retry::{HostedTurnStop::*, SERVERLESS_RECONNECT_EXHAUSTED};
         self.cancel_pending_provider_failover("Automatic resend stopped");
         self.clear_pending_fallback_offer();
         self.restore_terminal_remote_retry_input();
@@ -68,6 +68,8 @@ impl App {
             Some(CommittedWork) => {
                 "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
             }
+            // The error already explains that the turn was never submitted.
+            Some(RetryBudget) if cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) => return,
             Some(RetryBudget) => {
                 "The runtime retried the provider. Check completed tools before resending the turn."
             }

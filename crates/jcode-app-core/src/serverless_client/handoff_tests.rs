@@ -9,6 +9,8 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[path = "preflight_tests.rs"]
+mod preflight_tests;
 #[path = "receipt_tests.rs"]
 mod receipt_tests;
 
