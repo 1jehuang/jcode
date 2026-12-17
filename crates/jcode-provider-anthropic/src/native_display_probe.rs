@@ -1,11 +1,13 @@
 //! Exact-output legacy comparison and opt-in real thread CPU/allocation probe.
 use super::native_display_legacy::*;
 use super::*;
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
 
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;
 /// Counts allocation/reallocation requests and requested bytes, not RSS or live memory.
+#[cfg(target_os = "linux")]
 pub(super) fn measure_allocations<T>(f: impl FnOnce() -> T) -> (T, (u64, u64)) {
     let (value, c) = jcode_alloc_counter::count_thread(f);
     (value, (c.calls, c.bytes))

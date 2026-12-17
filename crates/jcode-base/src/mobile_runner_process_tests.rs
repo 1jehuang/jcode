@@ -57,6 +57,7 @@ async fn cancelling_supervision_removes_marker_and_leaves_no_child() {
 
 #[test]
 #[ignore = "subprocess fixture, invoked only by process regression tests"]
+#[allow(clippy::multiple_unsafe_ops_per_block)]
 fn fake_child() {
     let Ok(mode) = jcode_env::var("JCODE_MOBILE_PROCESS_FIXTURE") else {
         return;
@@ -69,8 +70,8 @@ fn fake_child() {
             // This fixture is its own process, so closing its pipe descriptors cannot
             // affect the parent test harness. Keep running after both pipe EOFs.
             #[cfg(unix)]
-            // SAFETY: closing fds 1 and 2 has no memory-safety preconditions. Nothing in
-            // this fixture process writes to stdout/stderr again before it exits.
+            // SAFETY: closing fds 1 and 2 has no memory-safety preconditions. Nothing
+            // in this fixture process writes to stdout/stderr again before it exits.
             unsafe {
                 libc::close(1);
                 libc::close(2);

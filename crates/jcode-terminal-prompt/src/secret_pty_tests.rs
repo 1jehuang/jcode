@@ -34,6 +34,7 @@ fn drain(master: &mut std::fs::File, timeout: Duration) -> Vec<u8> {
 
 /// Run `read_secret_line` in a forked child whose stdin/stderr are a pty slave,
 /// type `typed` into it, and return (echoed_bytes, value_read_by_the_child).
+#[allow(clippy::multiple_unsafe_ops_per_block)]
 fn read_secret_over_pty(typed: &str) -> (String, String) {
     // SAFETY: openpty/fork are the only way to give the function a real terminal.
     unsafe {

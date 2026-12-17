@@ -228,6 +228,9 @@ fn decoded_image_needs_change(media_type: &str, data_b64: &str, max_edge: u32) -
 }
 
 #[cfg(test)]
+// Frozen preflight oracle exercised by the isolated image_preflight_probe
+// integration test (which compiles this file with #[path]).
+#[expect(dead_code)]
 pub(super) fn preflight_probe(media: &str, data: Option<&str>, baseline: bool) -> bool {
     let Some(data) = data else { return false };
     data.len() > IMAGE_BASE64_BYTE_LIMIT

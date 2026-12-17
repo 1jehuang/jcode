@@ -53,6 +53,61 @@ fn review_gap_doubles_up_to_cap() {
     assert_eq!(next_review_gap(MAX_REVIEW_GAP), MAX_REVIEW_GAP);
 }
 
+async fn bounded_tail(path: &std::path::Path) -> String {
+    let Ok(mut file) = File::open(path).await else {
+        return String::new();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return String::new();
+    };
+    if file
+        .seek(std::io::SeekFrom::Start(meta.len().saturating_sub(2000)))
+        .await
+        .is_err()
+    {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if let Err(error) = file.take(2000).read_to_end(&mut bytes).await {
+        crate::logging::warn(&format!("Incomplete background output tail: {error}"));
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn review_event(
+    status: TaskStatusFile,
+    output_file: PathBuf,
+    mut output_tail: String,
+) -> Option<crate::bus::BackgroundTaskStalled> {
+    if !status.notify
+        || status.status != BackgroundTaskStatus::Running
+        || (status.detached && !status.pid.is_some_and(crate::platform::is_process_running))
+    {
+        return None;
+    }
+    if let Some(progress) = &status.progress {
+        output_tail = format!(
+            "Current progress: {}\n{}",
+            format_progress_summary(progress),
+            output_tail
+        );
+    }
+    Some(crate::bus::BackgroundTaskStalled {
+        elapsed_review: true,
+        running_secs: BackgroundTaskManager::status_duration_secs(&status.started_at, Utc::now())
+            .unwrap_or(REVIEW_AFTER.as_secs_f64()),
+        task_id: status.task_id,
+        tool_name: status.tool_name,
+        display_name: status.display_name,
+        session_id: status.session_id,
+        stall_wake_seconds: REVIEW_AFTER.as_secs(),
+        output_tail,
+        output_file,
+        notify: true,
+        wake: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,59 +163,4 @@ mod tests {
         manager.cancel(&info.task_id).await?;
         Ok(())
     }
-}
-
-async fn bounded_tail(path: &std::path::Path) -> String {
-    let Ok(mut file) = File::open(path).await else {
-        return String::new();
-    };
-    let Ok(meta) = file.metadata().await else {
-        return String::new();
-    };
-    if file
-        .seek(std::io::SeekFrom::Start(meta.len().saturating_sub(2000)))
-        .await
-        .is_err()
-    {
-        return String::new();
-    }
-    let mut bytes = Vec::new();
-    if let Err(error) = file.take(2000).read_to_end(&mut bytes).await {
-        crate::logging::warn(&format!("Incomplete background output tail: {error}"));
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-fn review_event(
-    status: TaskStatusFile,
-    output_file: PathBuf,
-    mut output_tail: String,
-) -> Option<crate::bus::BackgroundTaskStalled> {
-    if !status.notify
-        || status.status != BackgroundTaskStatus::Running
-        || (status.detached && !status.pid.is_some_and(crate::platform::is_process_running))
-    {
-        return None;
-    }
-    if let Some(progress) = &status.progress {
-        output_tail = format!(
-            "Current progress: {}\n{}",
-            format_progress_summary(progress),
-            output_tail
-        );
-    }
-    Some(crate::bus::BackgroundTaskStalled {
-        elapsed_review: true,
-        running_secs: BackgroundTaskManager::status_duration_secs(&status.started_at, Utc::now())
-            .unwrap_or(REVIEW_AFTER.as_secs_f64()),
-        task_id: status.task_id,
-        tool_name: status.tool_name,
-        display_name: status.display_name,
-        session_id: status.session_id,
-        stall_wake_seconds: REVIEW_AFTER.as_secs(),
-        output_tail,
-        output_file,
-        notify: true,
-        wake: true,
-    })
 }
