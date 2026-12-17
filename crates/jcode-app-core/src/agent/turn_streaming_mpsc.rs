@@ -202,17 +202,22 @@ impl Agent {
             let publish_identity = |model, identity| {
                 let (resolved_credential, provider_oauth_account_label, provider_oauth_email) =
                     identity;
-                let _ = event_tx.send(ServerEvent::ModelChanged {
-                    id: 0,
-                    model,
-                    provider_name: Some(provider.display_name()),
-                    context_window: Some(provider.context_window() as u64),
-                    error: None,
-                    resolved_credential,
-                    provider_oauth_email,
-                    provider_oauth_account_label,
-                    reasoning_effort: provider.reasoning_effort(),
-                });
+                if event_tx
+                    .send(ServerEvent::ModelChanged {
+                        id: 0,
+                        model,
+                        provider_name: Some(provider.display_name()),
+                        context_window: Some(provider.context_window() as u64),
+                        error: None,
+                        resolved_credential,
+                        provider_oauth_email,
+                        provider_oauth_account_label,
+                        reasoning_effort: provider.reasoning_effort(),
+                    })
+                    .is_err()
+                {
+                    logging::debug("Client disconnected before the serving identity update");
+                }
             };
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;

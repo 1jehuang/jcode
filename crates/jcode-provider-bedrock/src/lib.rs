@@ -35,7 +35,6 @@ use jcode_provider_core::{
     DEFAULT_CONTEXT_LIMIT, EventStream, ModelCatalogRefreshSummary, ModelRoute, Provider,
     RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
 };
-use serde::{Deserialize, Serialize};
 #[cfg(feature = "aws-sdk")]
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -80,20 +79,6 @@ struct BedrockModelInfo {
     supports_vision: bool,
     supports_reasoning: bool,
     pricing: Option<(u64, u64)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PersistedCatalog {
-    models: Vec<String>,
-    inference_profiles: Vec<String>,
-    #[serde(default)]
-    profile_required_models: Vec<String>,
-    #[serde(default)]
-    inference_profile_routes: HashMap<String, String>,
-    #[serde(default)]
-    legacy_models: Vec<String>,
-    region: Option<String>,
-    fetched_at_rfc3339: String,
 }
 
 pub struct BedrockProvider {
@@ -1236,9 +1221,13 @@ impl Provider for BedrockProvider {
                     return;
                 }
             };
-            let _ = tx
+            if tx
                 .send(Ok(StreamEvent::ServingRoute { model, auth_method }))
-                .await;
+                .await
+                .is_err()
+            {
+                return;
+            }
             let mut stream = resp.stream;
             let mut current_tool: Option<(String, String, String)> = None;
             loop {

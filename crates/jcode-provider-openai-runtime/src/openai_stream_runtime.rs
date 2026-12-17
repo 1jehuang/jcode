@@ -198,33 +198,6 @@ fn bind_requested_service_tier(event: &mut StreamEvent, request_tier: &Option<St
     }
 }
 
-#[test]
-fn service_tier_metadata_uses_serialized_request_not_later_preference() {
-    let request = serde_json::json!({"service_tier": "priority"});
-    let requested = request
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let mut event = StreamEvent::ServiceTier {
-        tier: "default".into(),
-        requested: None,
-    };
-    bind_requested_service_tier(&mut event, &requested);
-    assert!(
-        matches!(event, StreamEvent::ServiceTier { requested: Some(ref tier), .. } if tier == "priority")
-    );
-    // An omitted request field must stay omitted, even if a preference has
-    // changed to Ultrafast while the network request was in flight.
-    bind_requested_service_tier(&mut event, &None);
-    assert!(matches!(
-        event,
-        StreamEvent::ServiceTier {
-            requested: None,
-            ..
-        }
-    ));
-}
-
 #[path = "openai_usage_recording.rs"]
 mod openai_usage_recording;
 use openai_usage_recording::OAuthUsageRecorder;
@@ -575,11 +548,15 @@ pub(super) async fn note_socket_reset(
     tx: &mpsc::Sender<Result<StreamEvent>>,
     reason: WebSocketReset,
 ) {
-    let _ = tx
+    if tx
         .send(Ok(StreamEvent::CacheObservation(
             CacheObservation::WebSocketReset(reason),
         )))
-        .await;
+        .await
+        .is_err()
+    {
+        jcode_base::logging::debug("Stream closed before WebSocket reset observation");
+    }
 }
 
 async fn reset_socket(

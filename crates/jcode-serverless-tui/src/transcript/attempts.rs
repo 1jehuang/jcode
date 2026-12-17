@@ -76,7 +76,12 @@ fn gaps(history: &[Value], completed: &[Range<usize>], live: bool) -> Vec<Gap> {
 }
 
 fn matches_error(f: &Failure, at: u64, detail: &str) -> bool {
-    let code = |s: &str| s.get(..3).and_then(|s| s.parse::<u16>().ok());
+    fn code(detail: &str) -> Option<u16> {
+        let Ok(code) = detail.get(..3)?.parse() else {
+            return None;
+        };
+        Some(code)
+    }
     f.at.abs_diff(at) <= 1 && code(&f.detail) == code(detail)
 }
 
@@ -209,11 +214,17 @@ fn diagnostic(f: &Failure, width: usize) -> String {
 }
 
 fn instant(at: u64) -> Option<DateTime<Utc>> {
-    DateTime::from_timestamp(at.try_into().ok()?, 0)
+    let Ok(seconds) = i64::try_from(at) else {
+        return None;
+    };
+    DateTime::from_timestamp(seconds, 0)
 }
 
 pub(super) fn stamp(m: &Value) -> Option<DateTime<Utc>> {
-    m["timestamp"].as_str()?.parse().ok()
+    let Ok(time) = m["timestamp"].as_str()?.parse() else {
+        return None;
+    };
+    Some(time)
 }
 
 // Machine context, background wakes and model checkpoints were never typed.
@@ -243,7 +254,7 @@ fn playback_budget(message: &Value) -> Duration {
     for block in message["content"].as_array().into_iter().flatten() {
         ms += 300;
         if block["type"] == "text" && message["role"] == "assistant" {
-            ms += 4 * block["text"].as_str().unwrap_or_default().len() as i64;
+            ms += 4 * block["text"].as_str().map_or(0, str::len) as i64;
         }
     }
     Duration::milliseconds(ms)
@@ -266,7 +277,9 @@ pub(super) fn merge(
         for mut f in gap.failures.into_iter().rev() {
             if let Some(&index) = inputs.peek()
                 && f.prompt.as_ref().is_none_or(|preview| {
-                    let text = input(&history[index]).unwrap_or_default();
+                    let Some(text) = input(&history[index]) else {
+                        return false;
+                    };
                     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     flat.starts_with(preview.trim_end_matches('…'))
                         || preview.contains("<redacted>")

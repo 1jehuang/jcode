@@ -75,13 +75,22 @@ pub(super) async fn snapshot(path: &Path) -> Result<Vec<Placement>> {
             .into_iter()
             .map(|(pid, session_id)| (session_id, client_focus::process_ancestry(pid)));
         Ok(placements(&windows, &workspaces, clients, |id| {
-            recent_session_index::terminal_title(id).ok().flatten()
+            recent_session_index::terminal_title(id).unwrap_or_else(|_| {
+                crate::logging::debug("Cannot load session title for niri placement");
+                None
+            })
         }))
     })
     .await?
 }
 
 fn position(window: &Window, workspaces: &[Workspace], outputs: &BTreeSet<&str>) -> Option<Layout> {
+    fn coordinate(value: impl TryInto<u16>) -> Option<NonZeroU16> {
+        let Ok(value) = value.try_into() else {
+            return None;
+        };
+        NonZeroU16::new(value)
+    }
     let workspace_id = window.workspace_id?;
     let ws = workspaces.iter().find(|ws| ws.id == workspace_id)?;
     let output = outputs
@@ -92,10 +101,10 @@ fn position(window: &Window, workspaces: &[Workspace], outputs: &BTreeSet<&str>)
     Some(Layout {
         focused: window.is_focused,
         active: ws.is_active,
-        output: NonZeroU16::new(output.try_into().ok()?)?,
-        workspace: NonZeroU16::new(ws.idx.try_into().ok()?)?,
-        column: NonZeroU16::new(column.try_into().ok()?)?,
-        row: NonZeroU16::new(row.try_into().ok()?)?,
+        output: coordinate(output)?,
+        workspace: coordinate(ws.idx)?,
+        column: coordinate(column)?,
+        row: coordinate(row)?,
     })
 }
 

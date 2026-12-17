@@ -126,7 +126,7 @@ fn serving_events(
 ) -> crate::provider::EventStream {
     use tokio_stream::StreamExt;
     let local = gateway_family.is_none() && provider.inference.is_some();
-    let family = gateway_family.unwrap_or_default().to_owned();
+    let family = gateway_family.unwrap_or("").to_owned();
     let slot = provider.serving.clone();
     let execution = provider.execution.clone();
     let generation = execution.generation();

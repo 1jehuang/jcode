@@ -22,11 +22,11 @@ pub(crate) fn final_exit(content: &str) -> Option<i32> {
     if last.starts_with("Note: this command edits files in place.") {
         last = lines.next()?;
     }
-    last.strip_prefix("--- Command finished with exit code: ")
+    let number = last
+        .strip_prefix("--- Command finished with exit code: ")
         .and_then(|s| s.strip_suffix(" ---"))
-        .or_else(|| last.strip_prefix("Exit code: "))?
-        .parse()
-        .ok()
+        .or_else(|| last.strip_prefix("Exit code: "))?;
+    super::parse_status(number)
 }
 
 /// File-edit tools append a unified diff to the receipt. Context lines are
@@ -67,14 +67,16 @@ pub(super) fn is_success_receipt(text: &str) -> bool {
         return true;
     }
     if text.starts_with("[task ") {
-        let header = text.lines().next().unwrap_or_default();
+        let header = text.lines().next().unwrap_or(text);
         return header.contains(" · status: completed") && !header.contains(" · error: ");
     }
     if starts_with_any(
         text,
         &["Task: ", "Background task ", "No terminal event before "],
     ) {
-        let header = text.split("\nOutput preview:").next().unwrap_or_default();
+        let header = text
+            .split_once("\nOutput preview:")
+            .map_or(text, |(header, _)| header);
         let mut statuses = header
             .lines()
             .filter_map(|l| l.strip_prefix("Status: "))

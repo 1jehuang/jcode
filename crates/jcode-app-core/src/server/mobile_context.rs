@@ -35,16 +35,14 @@ fn sources(host: &DaemonSessions, sessions: &[LiveSession]) -> Vec<Source> {
         .filter_map(|session| {
             let id = &session.session_id;
             let member = members.get(id)?;
-            let agent = agents.get(id)?.try_lock().ok();
-            let provider = agent
-                .as_ref()
-                .map(|a| a.provider_handle())
-                .or_else(|| provider_for_session(id));
-            let cwd = agent
-                .as_ref()
-                .and_then(|a| a.working_dir())
-                .map(PathBuf::from)
-                .or_else(|| member.working_dir.clone());
+            let (provider, cwd) = match agents.get(id)?.try_lock() {
+                Ok(agent) => (
+                    Some(agent.provider_handle()),
+                    agent.working_dir().map(PathBuf::from),
+                ),
+                Err(_) => (provider_for_session(id), None),
+            };
+            let cwd = cwd.or_else(|| member.working_dir.clone());
             Some(Source {
                 id: id.clone(),
                 provider,

@@ -33,7 +33,7 @@ impl Credentials {
         })
     }
 
-    fn scope(&self, now: chrono::DateTime<Utc>) -> Scope {
+    fn scope(&self, now: chrono::DateTime<Utc>) -> Option<Scope> {
         let mut hash = Sha256::new();
         for field in [
             &self.project_id,
@@ -44,17 +44,11 @@ impl Credentials {
             hash.update(field.as_bytes());
             hash.update([0]);
         }
-        Scope {
+        let first = now.date_naive().with_day(1)?;
+        Some(Scope {
             fingerprint: hash.finalize().into(),
-            month_start: now
-                .date_naive()
-                .with_day(1)
-                .unwrap()
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp(),
-        }
+            month_start: first.and_time(chrono::NaiveTime::MIN).and_utc().timestamp(),
+        })
     }
 }
 
@@ -71,14 +65,14 @@ impl Scope {
         if cfg!(test) || crate::tui::is_ssh_remote() {
             return None;
         }
-        Some(Credentials::load()?.scope(Utc::now()))
+        Credentials::load()?.scope(Utc::now())
     }
 
     async fn fetch(self) -> Option<f64> {
-        let credentials = tokio::task::spawn_blocking(Credentials::load)
-            .await
-            .ok()??;
-        if credentials.scope(Utc::now()) != self {
+        let Ok(Some(credentials)) = tokio::task::spawn_blocking(Credentials::load).await else {
+            return None;
+        };
+        if credentials.scope(Utc::now())? != self {
             return None;
         }
         api::fetch(
@@ -117,7 +111,11 @@ impl Monitor {
             tokio::spawn(async move {
                 tokio::select! {
                     _ = tx.closed() => {},
-                    result = scope.fetch() => { let _ = tx.send(result); }
+                    result = scope.fetch() => {
+                        if tx.send(result).is_err() {
+                            crate::logging::debug("Discarded budget update for a retired account monitor");
+                        }
+                    }
                 }
             });
         }
@@ -138,6 +136,7 @@ mod tests {
             admin_key: "admin-fixture".into(),
         }
         .scope(date.parse().unwrap())
+        .unwrap()
     }
 
     fn inventory(scope: Scope) -> Inventory {

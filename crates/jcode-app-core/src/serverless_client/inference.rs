@@ -56,11 +56,13 @@ impl Drop for Binding {
     }
 }
 
+type BoundInference<Observer> = (Arc<dyn Provider>, Observer);
+
 pub(crate) fn bound_inference_provider(
     binding: &str,
     session: &str,
     coordinator: bool,
-) -> Result<(Arc<dyn Provider>, impl Fn(&Result<StreamEvent>) + use<>)> {
+) -> Result<BoundInference<impl Fn(&Result<StreamEvent>) + use<>>> {
     let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     let (provider, active) = bindings
         .get_mut(binding)

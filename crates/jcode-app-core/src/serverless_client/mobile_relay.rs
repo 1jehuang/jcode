@@ -45,14 +45,18 @@ fn decode_grant(encoded: &str, account: &str, now: u64) -> Option<GrantExchange>
     if encoded.len() > 65520 {
         return None;
     }
-    let ex: GrantExchange = serde_json::from_slice(&STANDARD.decode(encoded).ok()?).ok()?;
+    let Ok(bytes) = STANDARD.decode(encoded) else {
+        return None;
+    };
+    let Ok(ex) = serde_json::from_slice::<GrantExchange>(&bytes) else {
+        return None;
+    };
     let (payload, signature) = ex.grant.rsplit_once('.')?;
     let mut parts = payload.split(':');
-    let (tenant, provider, expiry) = (
-        parts.next()?,
-        parts.next()?,
-        parts.next()?.parse::<u64>().ok()?,
-    );
+    let (tenant, provider) = (parts.next()?, parts.next()?);
+    let Ok(expiry) = parts.next()?.parse::<u64>() else {
+        return None;
+    };
     if parts.next().is_some()
         || signature.len() != 64
         || !signature.bytes().all(|b| b.is_ascii_hexdigit())
@@ -158,7 +162,9 @@ fn has(exchange: &GrantExchange, provider: &str) -> bool {
 /// key. Only expose provider-default routes. Explicit saved pins are resolved
 /// separately by exact_route and are never changed by catalog discovery.
 pub(super) fn routes() -> Vec<crate::provider::ModelRoute> {
-    let slots = optional_serverless_env(SERVERLESS_STORED_PROVIDERS_ENV).unwrap_or_default();
+    let Some(slots) = optional_serverless_env(SERVERLESS_STORED_PROVIDERS_ENV) else {
+        return Vec::new();
+    };
     let mut routes = Vec::new();
     for (provider, key, display) in [
         ("anthropic", "claude", "Claude"),

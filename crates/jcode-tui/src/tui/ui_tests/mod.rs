@@ -1,5 +1,6 @@
 use super::*;
 
+mod browser_summary_tests;
 mod cloud_directories;
 mod codemode_preview;
 mod compact_agent_dms;

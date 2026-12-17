@@ -37,7 +37,9 @@ impl Cache {
 #[cfg(unix)]
 fn identity(path: &Path) -> Option<[u64; 4]> {
     use std::os::unix::fs::MetadataExt;
-    let meta = path.metadata().ok()?;
+    let Ok(meta) = path.metadata() else {
+        return None;
+    };
     (meta.is_file() && meta.len() >= MIN_SNAPSHOT_BYTES).then(|| {
         [
             meta.dev(),
@@ -60,10 +62,15 @@ fn journal_bytes(path: &Path, len: u64) -> Option<Vec<u8>> {
     if len > MAX_JOURNAL_BYTES {
         return None;
     }
-    let file =
-        std::fs::File::open(crate::session::session_journal_path_from_snapshot(path)).ok()?;
+    let Ok(file) = std::fs::File::open(crate::session::session_journal_path_from_snapshot(path))
+    else {
+        return None;
+    };
     let mut bytes = Vec::with_capacity(len as usize);
-    file.take(len + 1).read_to_end(&mut bytes).ok()?;
+    if file.take(len + 1).read_to_end(&mut bytes).is_err() {
+        crate::logging::debug("Mobile journal read failed, falling back to the session loader");
+        return None;
+    }
     (bytes.len() == len as usize && bytes.ends_with(b"\n")).then_some(bytes)
 }
 
@@ -146,7 +153,10 @@ impl Cursor {
         let mut appended = Vec::new();
         let mut latest = None;
         for line in tail.strip_suffix(b"\n")?.split(|byte| *byte == b'\n') {
-            let entry: Entry = serde_json::from_slice(line).ok()?;
+            let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
+                crate::logging::debug("Mobile journal needs a full reload after an invalid entry");
+                return None;
+            };
             // Stale or duplicate entries, torn writes and image decay require
             // the canonical loader's repair, dedupe and visibility policies.
             if entry.meta.is_debug || entry.meta.updated_at <= self.updated_at {

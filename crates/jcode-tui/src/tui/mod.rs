@@ -2134,11 +2134,7 @@ pub(crate) fn serverless_runtime_label() -> Option<String> {
         }
     }
 
-    if has_serverless_flag {
-        return Some("serverless".to_string());
-    }
-
-    None
+    has_serverless_flag.then(|| "serverless".to_string())
 }
 
 // A submitted prompt is an explicit retry request, not an automatic retry.

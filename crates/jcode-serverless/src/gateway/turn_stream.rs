@@ -133,11 +133,7 @@ impl Emitter {
                 self.worker_live.clone_from(&p.worker_live);
             }
             let sync = p.vault_sync_requested && !self.sent_vault_sync;
-            let identities = p
-                .serving_updates
-                .pending
-                .replace(Default::default())
-                .unwrap_or_default();
+            let identities = std::mem::take(p.serving_updates.pending.get_or_insert_default());
             let machine_changed = self.execution_machine != p.execution_machine;
             if machine_changed {
                 self.execution_machine.clone_from(&p.execution_machine);

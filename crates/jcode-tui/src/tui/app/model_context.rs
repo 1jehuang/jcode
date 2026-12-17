@@ -1166,10 +1166,10 @@ impl App {
     /// next usage report replaces (rather than merges into) the cache
     /// counters. See [`Self::apply_stream_usage_input_report`].
     pub(super) fn mark_stream_usage_call_boundary(&mut self) {
-        if self.is_remote {
-            self.cost.settle_remote_call();
-            self.cost.remote_call = RemoteCallCost::default();
-        }
+        // Server usage events update this snapshot regardless of client mode.
+        // Reset it with the per-call output watermark, not on compaction.
+        self.cost.settle_remote_call();
+        self.cost.remote_call = RemoteCallCost::default();
         self.kv_cache.current_api_usage_recorded = false;
         self.streaming.streaming_usage_call_reset_pending = true;
     }

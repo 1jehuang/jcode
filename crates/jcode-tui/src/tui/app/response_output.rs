@@ -20,7 +20,8 @@ impl ResponseOutput {
 
     pub(super) fn estimated_output_cost(&self) -> f32 {
         let tokens = self.unreported_bytes / crate::util::APPROX_CHARS_PER_TOKEN;
-        tokens as f32 * self.output_price.unwrap_or_default() / 1_000_000.0
+        self.output_price
+            .map_or(0.0, |price| tokens as f32 * price / 1_000_000.0)
     }
 
     pub(super) fn text(&mut self, text: &str) {

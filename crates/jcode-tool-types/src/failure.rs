@@ -18,6 +18,14 @@ impl ToolFailureSummary {
     }
 }
 
+// An unparseable marker in printed output is not evidence of a process exit.
+fn parse_status(number: &str) -> Option<i32> {
+    let Ok(code) = number.parse() else {
+        return None;
+    };
+    Some(code)
+}
+
 fn exit_code(line: &str) -> Option<i32> {
     let lower = line.to_ascii_lowercase();
     let rest = [
@@ -34,7 +42,7 @@ fn exit_code(line: &str) -> Option<i32> {
         .trim_start()
         .split(|c: char| !c.is_ascii_digit() && c != '-')
         .next()?;
-    number.parse().ok()
+    parse_status(number)
 }
 
 /// The caller trims the line once. Removing a wrapper can introduce only
@@ -172,7 +180,7 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
         .then(|| strip_ansi_escape_sequences(content));
     let receipt = diagnostics::without_file_diff(stripped.as_deref().unwrap_or(content));
     let content = without_timing(&receipt);
-    let first = content.lines().next().unwrap_or_default();
+    let first = content.lines().next()?;
     let (header, _) = strip_wrappers(first);
     if !known_failed && diagnostics::is_success_receipt(content) {
         return None;
@@ -187,7 +195,7 @@ fn parse_failure(content: &str, known_failed: bool) -> Option<ToolFailureSummary
     if header.starts_with("[task ") && header.contains(" · status: failed") {
         code = header
             .split_once(" · exit: ")
-            .and_then(|(_, value)| value.split([' ', ']']).next()?.parse::<i32>().ok())
+            .and_then(|(_, value)| parse_status(value.split([' ', ']']).next()?))
             .filter(|&n| n != 0);
         let detail = header
             .split_once(" · error: ")

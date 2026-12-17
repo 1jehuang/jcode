@@ -117,14 +117,12 @@ impl ReplaySource {
         if start.is_none() || self.live_start != start {
             // Older gateways don't have /turns. Their status and onboarding
             // snapshots can still identify the most recent error.
-            if let Some(turns) = super::admin_get(
+            if let Ok(raw) = super::admin_get(
                 gateway_url,
                 admin_token,
                 &format!("/v1/admin/turns/{tenant}/{session}"),
                 5,
-            )
-            .ok()
-            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            ) && let Ok(turns) = serde_json::from_slice(&raw)
             {
                 self.turns = turns;
             }

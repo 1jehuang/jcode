@@ -345,12 +345,16 @@ async fn stream_response(
 
     // Use the resolved auth for this exact POST. Looking up the profile or
     // environment again could report a later edit or a different session.
-    let _ = tx
+    if tx
         .send(Ok(StreamEvent::ServingRoute {
             model: request["model"].as_str().unwrap_or(&model).to_owned(),
             auth_method: access_method(&auth, &api_base),
         }))
-        .await;
+        .await
+        .is_err()
+    {
+        return Ok(());
+    }
     let _ = tx
         .send(Ok(StreamEvent::ConnectionPhase {
             phase: ConnectionPhase::WaitingForResponse,
