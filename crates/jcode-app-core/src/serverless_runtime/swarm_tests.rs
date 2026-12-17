@@ -542,6 +542,8 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
     let tools = registry.definitions(None).await;
     let swarm = tools.iter().find(|t| t.name == "swarm").unwrap();
     let waits = &swarm.input_schema["properties"];
+    assert!(waits.get("working_dir").is_none());
+    assert!(waits.get("model").is_none());
     assert_eq!(waits["timeout_minutes"]["maximum"], 60);
     assert!(!waits.to_string().contains("todo.waiting_on"));
     let todo = tools.iter().find(|t| t.name == "todo").unwrap();
@@ -561,8 +563,33 @@ async fn swarm_real_registry_runs_and_stops_child() -> Result<()> {
             .is_err()
     );
     registry.execute("swarm", list, call(root)).await?;
+    // Even when another worker owns the lock, obsolete spawn arguments
+    // must fail without seeding a lane or poisoning the enclosing script.
+    {
+        let _busy = room.spawn_lock.lock().await;
+        let before = crate::todo::load_todos(root)?;
+        let script = r#"
+            return Promise.all([1,2,3,4,5].map(i => tools.swarm({
+                action:'spawn', intent:'test override', label:'invalid '+i,
+                working_dir:'/work/'+i, tasks:['do not seed '+i]
+            })));
+        "#;
+        let out = tokio::time::timeout(
+            Duration::from_secs(5),
+            registry.execute(
+                "codemode",
+                json!({"intent":"reject obsolete spawn arguments", "code":script}),
+                call(root),
+            ),
+        )
+        .await??;
+        assert!(out.output.contains(SPAWN_INHERITANCE), "{}", out.output);
+        assert_eq!(crate::todo::load_todos(root)?, before);
+        assert!(room.state.lock().unwrap().saved.members.is_empty());
+    }
     for (label, expected) in [("Todo hello", "completed"), ("block-worker", "stopped")] {
         let input = json!({"action":"spawn", "intent":"test worker", "label":label,
+            "working_dir":null, "model":null,
             "tasks":[format!("worker-test-task {label}")]});
         let out = registry.execute("swarm", input, call(root)).await?;
         let id = out.metadata.unwrap()["session_id"]

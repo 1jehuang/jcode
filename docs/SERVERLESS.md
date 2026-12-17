@@ -246,7 +246,15 @@ provider route, runs with a restricted tool set, and consumes the same tenant's
 session-hour allowance. At most eight workers per tenant per gateway run at once.
 Only the coordinator can spawn, stop and wait. List, status and direct messages
 are room-local. Cross-room targeting, model overrides and nested spawn are not
-supported. Todo lanes use the normal worker link and mirror.
+supported. A hosted spawn also inherits the attached workspace. Omit `model`
+and `working_dir` and give the worker explicit paths in its instructions when
+working in a subdirectory or separate worktree. The gateway rejects overrides
+before creating a todo lane. Todo lanes use the normal worker link and mirror.
+
+If `Promise.all` rejects in `codemode`, already dispatched calls can still
+finish. The sandbox waits for their receipts within the original script
+deadline. Check their effects before retrying a failed group. A genuinely
+missing receipt still stops the turn rather than replaying the work.
 
 While a coordinator turn is attached, the gateway checks `owner: "worker"`
 lanes on attachment, todo updates (including `codemode` and worker mirrors)
