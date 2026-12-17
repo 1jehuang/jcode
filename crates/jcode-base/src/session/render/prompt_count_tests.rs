@@ -146,6 +146,48 @@ fn todo_adoption_reminder_is_a_compact_system_row_on_resume() {
 }
 
 #[test]
+fn swarm_delivery_keeps_prompt_ordinals_last_input_and_wire_roles_in_sync() {
+    let mut chat = Session::create_with_id("same-roles".into(), None, None);
+    chat.add_message(Role::User, vec![text("Please verify")]);
+    for notice in [
+        "DM from worker: ready",
+        "Agent release checks completed their work.\n\nFinal response:\nVerified.",
+        "Agent fox stopped.\n\nNo recent assistant output was captured. Try again.",
+        "Swarm wait 12345678-1234-1234-1234-123456789abc satisfied",
+        "[Scheduled task]\nkeep going",
+        crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE,
+    ] {
+        chat.add_message(Role::User, vec![text(notice)]);
+    }
+    chat.add_message_with_display_role(
+        Role::User,
+        vec![text("A typed delivery")],
+        Some(StoredDisplayRole::BackgroundTask),
+    );
+    chat.add_message(Role::Assistant, vec![text("DM from fox: example")]);
+    assert_eq!(last_user_prompt(&chat.messages), Some("Please verify"));
+    assert_eq!(
+        chat.messages
+            .iter()
+            .filter(|m| response_stats::is_user_prompt(m))
+            .count(),
+        1
+    );
+    let history = render_messages(&chat);
+    assert_eq!(history.iter().filter(|m| m.role == "user").count(), 1);
+    assert_eq!(history.last().unwrap().role, "assistant");
+    let wire = crate::mobile_sync::wire_messages(&chat, 0);
+    assert_eq!(wire[0].role, "user");
+    assert!(wire[1..wire.len() - 1].iter().all(|m| m.role == "system"));
+    assert_eq!(wire.last().unwrap().role, "assistant");
+    assert_eq!(
+        chat.messages[1].role,
+        Role::User,
+        "do not change provider traffic"
+    );
+}
+
+#[test]
 fn swarm_parallelism_reminder_is_a_compact_system_row_on_resume() {
     assert_compact_reminder_on_resume(crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE);
 }

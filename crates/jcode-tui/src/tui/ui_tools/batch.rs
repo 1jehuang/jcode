@@ -19,61 +19,73 @@ pub(crate) struct ChildStatus<'a> {
 
 impl<'a> ToolStatus<'a> {
     pub fn new(tool: Option<&'a ToolCall>, content: &'a str) -> Self {
-        let Some(batch) = tool.filter(|tc| tc.name == "batch") else {
+        // Restored history uses "tool" as a placeholder when only the result
+        // survived. Recognize a complete envelope there, never in a named
+        // read/search result that happens to quote another batch.
+        let batch = match tool.map(|tc| tc.name.as_str()) {
+            Some("batch" | "functions.batch") => true,
+            None | Some("tool") => {
+                let receipt = jcode_tui_tool_display::tool_receipt("batch", content);
+                receipt.lines().next().and_then(section_header).is_some()
+                    && receipt
+                        .trim_end()
+                        .lines()
+                        .next_back()
+                        .and_then(BatchCompletionCounts::parse)
+                        .is_some()
+            }
+            _ => false,
+        };
+        if !batch {
             return Self {
                 failure: tool_failure_reason(tool, content),
                 ..Self::default()
             };
         };
-        let mut counts = parse_batch_completion_counts(content);
-        let outputs = parse_batch_sub_outputs_by_index(content);
-        let calls = batch
-            .input
-            .get("tool_calls")
+        let BatchReceipt {
+            prefix,
+            mut counts,
+            mut sections,
+        } = parse_batch_receipt(content);
+        // A handoff or a rejected batch has no completed children. Never turn
+        // the input list alone into green checkmarks.
+        let mut failure = tool_failure_reason(tool, prefix);
+        if sections.is_empty() && counts.is_none() {
+            return Self {
+                failure,
+                ..Self::default()
+            };
+        }
+        let calls = tool
+            .and_then(|tc| tc.input.get("tool_calls"))
             .and_then(|v| v.as_array())
             .map_or(&[][..], Vec::as_slice);
-        let children: Vec<_> = calls
-            .iter()
-            .enumerate()
-            .map(|(i, input)| {
-                let name = input
-                    .get("tool")
-                    .or_else(|| input.get("name"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                let params = input.get("parameters").unwrap_or(input);
-                let output = outputs.get(&(i + 1)).copied();
-                let failure = output.and_then(|raw| {
-                    jcode_tui_tool_display::failure_reason_for_call(name, params, raw)
-                });
-                ChildStatus {
-                    name,
-                    input,
-                    output,
-                    failure,
-                }
-            })
-            .collect();
-        // The runner counts successful tool invocations, so even a nonzero
-        // shell exit can be in the footer's success count. Never subtract
-        // failures twice, or discard a failure whose section was clipped.
-        if let Some(tally) = &mut counts
-            && tally.total() == children.len()
-        {
-            let diagnosed = children
-                .iter()
-                .filter(|child| child.failure.is_some())
-                .count();
+        let mut children = Vec::with_capacity(calls.len().max(sections.len()));
+        for (i, input) in calls.iter().enumerate() {
+            children.push(ChildStatus::new(input, sections.remove(&(i + 1))));
+        }
+        // A ToolDone after reconnect can have the receipt but not ToolInput.
+        // The section still identifies its tool. Do not allocate by an index
+        // copied out of a log, or parse the entire batch as one shell command.
+        for section in sections.into_values() {
+            children.push(ChildStatus::new(&serde_json::Value::Null, Some(section)));
+        }
+        // The runner counts successful invocations, including nonzero shell
+        // exits. Don't subtract a diagnosed failure twice or erase an omitted one.
+        let diagnosed = children.iter().filter(|c| c.failure.is_some()).count();
+        if let Some(tally) = &mut counts {
             if diagnosed > tally.failed {
+                tally.succeeded = tally.total().saturating_sub(diagnosed);
                 tally.failed = diagnosed;
-                tally.succeeded = children.len() - diagnosed;
+            } else if diagnosed < tally.failed
+                && failure.is_none()
+                && !(tally.succeeded == 0 && tally.total() == children.len())
+            {
+                // The footer is authoritative about failure, not about which
+                // of several missing sections it came from.
+                failure = Some("Batch reported a failure without a diagnostic".into());
             }
         }
-        let failure = if counts.is_none() && outputs.is_empty() {
-            tool_failure_reason(tool, content)
-        } else {
-            None
-        };
         Self {
             failure,
             counts,
@@ -88,6 +100,35 @@ impl<'a> ToolStatus<'a> {
     }
 }
 
+impl<'a> ChildStatus<'a> {
+    pub fn missing_status(&self) -> bool {
+        self.output.is_none_or(|raw| {
+            jcode_tui_tool_display::canonical_tool_name(self.name) == "bash"
+                && raw.trim_end().ends_with("...\n(truncated)")
+        })
+    }
+
+    fn new(input: &'a serde_json::Value, section: Option<BatchSection<'a>>) -> Self {
+        let name = input
+            .get("tool")
+            .or_else(|| input.get("name"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty() && *s != "?")
+            .or_else(|| section.as_ref().map(|s| s.name))
+            .unwrap_or("unknown");
+        let output = section.map(|s| s.body);
+        let params = nested_params(input).unwrap_or(input);
+        let failure = output
+            .and_then(|raw| jcode_tui_tool_display::failure_reason_for_call(name, params, raw));
+        Self {
+            name,
+            input,
+            output,
+            failure,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BatchCompletionCounts {
     pub succeeded: usize,
@@ -96,133 +137,103 @@ pub(crate) struct BatchCompletionCounts {
 
 impl BatchCompletionCounts {
     pub(crate) fn total(self) -> usize {
-        self.succeeded + self.failed
+        self.succeeded.saturating_add(self.failed)
+    }
+
+    fn parse(line: &str) -> Option<Self> {
+        let (ok, failed) = line
+            .strip_prefix("Completed: ")?
+            .strip_suffix(" failed")?
+            .split_once(" succeeded, ")?;
+        Some(Self {
+            succeeded: ok.parse().ok()?,
+            failed: failed.parse().ok()?,
+        })
     }
 }
 
-pub(crate) fn batch_section_index(line: &str) -> Option<usize> {
-    let rest = batch_header_fragment(line)?.strip_prefix("--- [")?;
-    let (index, _) = rest.split_once(']')?;
-    index.parse::<usize>().ok()
+struct BatchSection<'a> {
+    name: &'a str,
+    body: &'a str,
 }
 
-fn batch_header_fragment(line: &str) -> Option<&str> {
-    let header_start = line.find("--- [")?;
-    let header = &line[header_start..];
-    if header.ends_with(" ---") {
-        Some(header)
-    } else {
-        None
+struct BatchReceipt<'a> {
+    prefix: &'a str,
+    counts: Option<BatchCompletionCounts>,
+    sections: std::collections::BTreeMap<usize, BatchSection<'a>>,
+}
+
+fn section_header(line: &str) -> Option<(usize, &str)> {
+    let (index, name) = line
+        .strip_prefix("--- [")?
+        .strip_suffix(" ---")?
+        .split_once("] ")?;
+    let index = index.parse().ok()?;
+    (index > 0 && !name.is_empty() && !name.contains(char::is_control)).then_some((index, name))
+}
+
+/// Only the final line is a footer. Preserve a leading batch-level diagnostic
+/// (e.g. a remote outcome warning) separately from each numbered receipt.
+fn parse_batch_receipt(content: &str) -> BatchReceipt<'_> {
+    let content =
+        jcode_tui_tool_display::tool_receipt("batch", content).trim_end_matches(['\n', '\r']);
+    let (body, last) = content.rsplit_once('\n').unwrap_or(("", content));
+    let counts = BatchCompletionCounts::parse(last.trim());
+    let content = if counts.is_some() { body } else { content };
+    let mut sections = std::collections::BTreeMap::new();
+    let mut prefix = content;
+    let mut current = None;
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let Some((index, name)) = section_header(line.trim_end_matches(['\n', '\r'])) else {
+            continue;
+        };
+        if counts.is_some_and(|counts| index > counts.total())
+            || current.is_some_and(|(previous, _, _)| index <= previous)
+        {
+            continue;
+        }
+        if let Some((previous, tool, from)) = current {
+            let body = content[from..start].trim_end_matches(['\n', '\r']);
+            sections.insert(previous, BatchSection { name: tool, body });
+        } else {
+            prefix = content[..start].trim_end();
+        }
+        current = Some((index, name, offset));
     }
-}
-
-pub(crate) fn is_batch_footer_line(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("Completed: ") else {
-        return false;
-    };
-    let Some((successes, rest)) = rest.split_once(" succeeded, ") else {
-        return false;
-    };
-    let Some(failures) = rest.strip_suffix(" failed") else {
-        return false;
-    };
-
-    !successes.is_empty()
-        && !failures.is_empty()
-        && successes.chars().all(|ch| ch.is_ascii_digit())
-        && failures.chars().all(|ch| ch.is_ascii_digit())
-}
-
-pub(crate) fn parse_batch_completion_counts(content: &str) -> Option<BatchCompletionCounts> {
-    for line in content.lines().rev() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("Completed: ") else {
-            continue;
-        };
-        let Some((successes, rest)) = rest.split_once(" succeeded, ") else {
-            continue;
-        };
-        let Some(failures) = rest.strip_suffix(" failed") else {
-            continue;
-        };
-        let Ok(succeeded) = successes.parse::<usize>() else {
-            continue;
-        };
-        let Ok(failed) = failures.parse::<usize>() else {
-            continue;
-        };
-        return Some(BatchCompletionCounts { succeeded, failed });
+    if let Some((index, name, from)) = current {
+        let body = content[from..].trim_end_matches(['\n', '\r']);
+        sections.insert(index, BatchSection { name, body });
     }
-    None
-}
-
-fn finalize_batch_section(raw: &str) -> &str {
-    let content = raw.trim_end_matches(['\n', '\r']);
-    if let Some((body, footer)) = content.rsplit_once("\n\n")
-        && is_batch_footer_line(footer.trim())
-    {
-        return body.trim_end_matches(['\n', '\r']);
-    }
-    if is_batch_footer_line(content.trim()) {
-        ""
-    } else {
-        content
+    BatchReceipt {
+        prefix,
+        counts,
+        sections,
     }
 }
 
 #[cfg(test)]
 pub(crate) fn parse_batch_sub_outputs(content: &str) -> Vec<&str> {
-    parse_batch_sub_outputs_by_index(content)
+    parse_batch_receipt(content)
+        .sections
         .into_values()
+        .map(|s| s.body)
         .collect()
 }
 
-/// Split only. ToolStatus classifies each borrowed section with the
-/// corresponding call, since a command's arguments can explain its status.
-pub(crate) fn parse_batch_sub_outputs_by_index(
-    content: &str,
-) -> std::collections::BTreeMap<usize, &str> {
-    let mut results = std::collections::BTreeMap::new();
-    let mut current_index: Option<usize> = None;
-    let mut current_content_start: Option<usize> = None;
-    let mut current_pos = 0usize;
-
-    while current_pos < content.len() {
-        let line_start = current_pos;
-        let rest = &content[current_pos..];
-        let (line, next_pos) = if let Some(rel_end) = rest.find('\n') {
-            let end = current_pos + rel_end + 1;
-            (&content[current_pos..end], end)
-        } else {
-            (&content[current_pos..], content.len())
-        };
-        current_pos = next_pos;
-        let trimmed = line.trim_end_matches(['\n', '\r']);
-
-        if let Some(index) = batch_section_index(trimmed) {
-            if let (Some(prev_index), Some(start)) = (current_index, current_content_start) {
-                results.insert(
-                    prev_index,
-                    finalize_batch_section(&content[start..line_start]),
-                );
-            }
-            current_index = Some(index);
-            current_content_start = Some(current_pos);
-        }
-    }
-
-    if let (Some(index), Some(start)) = (current_index, current_content_start) {
-        results.insert(index, finalize_batch_section(&content[start..]));
-    }
-
-    results
+fn nested_params(call: &serde_json::Value) -> Option<&serde_json::Value> {
+    ["parameters", "arguments", "args", "input"]
+        .into_iter()
+        .find_map(|key| call.get(key))
 }
 
 /// Normalize a batch sub-call object to the effective parameters payload.
 /// Supports both canonical shape ({"tool": "...", "parameters": {...}})
 /// and recovered flat shape ({"tool": "...", "file_path": "...", ...}).
 pub(crate) fn batch_subcall_params(call: &serde_json::Value) -> serde_json::Value {
-    if let Some(params) = call.get("parameters") {
+    if let Some(params) = nested_params(call) {
         return params.clone();
     }
 
@@ -261,18 +272,41 @@ mod tests {
     fn parses_first_batch_section_with_tool_timing_prefix() {
         let content = "[tool timing: start=2026-05-14T14:10:08.525Z finish=2026-05-14T14:10:08.598Z duration=73ms] --- [1] bash ---\nfirst output\n\n--- [2] bash ---\nsecond output\n\nCompleted: 2 succeeded, 0 failed";
 
-        let parsed = parse_batch_sub_outputs_by_index(content);
+        let parsed = parse_batch_sub_outputs(content);
 
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed.get(&1).copied(), Some("first output"));
-        assert_eq!(parsed.get(&2).copied(), Some("second output"));
+        assert_eq!(parsed, ["first output", "second output"]);
+    }
+
+    #[test]
+    fn repeated_headers_and_an_embedded_footer_are_data() {
+        let raw = "[batch] --- [1] read ---\n--- [1] bash ---\n--- [42] bash ---\n\nCompleted: 0 succeeded, 1 failed\n\n--- [2] bash ---\nok\n\nCompleted: 2 succeeded, 0 failed";
+        let sections = parse_batch_sub_outputs(raw);
+        assert_eq!(sections.len(), 2);
+        assert!(sections[0].contains("--- [42] bash ---"));
+        assert!(sections[0].ends_with("Completed: 0 succeeded, 1 failed"));
+        assert_eq!(sections[1], "ok");
+    }
+
+    #[test]
+    fn argument_aliases_keep_quiet_exit_hints_after_compaction() {
+        for key in ["parameters", "arguments", "args", "input"] {
+            let input =
+                serde_json::json!({"name": "functions.shell_exec", (key): {"command": "rg clue"}});
+            let child = ChildStatus::new(
+                &input,
+                Some(BatchSection {
+                    name: "bash",
+                    body: "Exit code: 1",
+                }),
+            );
+            assert_eq!(child.failure.as_deref(), Some("no matches · exit 1"));
+            assert_eq!(batch_subcall_params(&input)["command"], "rg clue");
+        }
     }
 
     #[test]
     fn rejects_non_header_lines_containing_batch_marker() {
-        assert_eq!(
-            batch_section_index("output mentions --- [1] bash --- inline"),
-            None
-        );
+        assert_eq!(section_header("output mentions --- [1] bash ---"), None);
     }
 }

@@ -305,10 +305,14 @@ fn live_event(
         },
         E::SoftInterruptInjected {
             content,
+            display_role,
             client_ids,
             ..
         } => L::Interleaved {
             content,
+            // On this local event None denotes ordinary human input. On the
+            // gateway wire it means an old sender with unknown provenance.
+            display_role: Some(display_role.unwrap_or_else(|| "user".into())),
             client_ids,
         },
         _ => return None,
@@ -442,7 +446,13 @@ pub(super) async fn execute(
             .soft_interrupt_queue()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .retain(|m| m.source != jcode_agent_runtime::SoftInterruptSource::User);
+            .retain(|m| {
+                !matches!(
+                    m.source,
+                    jcode_agent_runtime::SoftInterruptSource::User
+                        | jcode_agent_runtime::SoftInterruptSource::JarvisUser
+                )
+            });
     }
     // Deliver queued events. The sender drops with the turn; the timeout only
     // guards against a stray clone keeping the channel open.
@@ -486,6 +496,7 @@ pub(super) async fn execute(
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: session.reasoning_effort.clone(),
             history: messages
@@ -512,7 +523,11 @@ fn enqueue_interleaves(
             content: request.content,
             images: request.images,
             urgent: false,
-            source: jcode_agent_runtime::SoftInterruptSource::User,
+            source: if request.display_role.as_deref() == Some("jarvis_user") {
+                jcode_agent_runtime::SoftInterruptSource::JarvisUser
+            } else {
+                jcode_agent_runtime::SoftInterruptSource::User
+            },
             client_id: request.client_id,
         });
     }
@@ -533,6 +548,28 @@ mod tests {
     use jcode_serverless::{SecretString, TenantId};
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn interleave_live_event_marks_human_input_and_keeps_notice_roles() {
+        for role in [
+            None,
+            Some("system"),
+            Some("background_task"),
+            Some("file_activity"),
+            Some("jarvis_user"),
+        ] {
+            let live = live_event(crate::protocol::ServerEvent::SoftInterruptInjected {
+                content: "same".into(),
+                display_role: role.map(str::to_owned),
+                point: "D".into(),
+                tools_skipped: None,
+                client_ids: vec![],
+            })
+            .unwrap();
+            let wire = serde_json::to_value(live).unwrap();
+            assert_eq!(wire["display_role"], role.unwrap_or("user"));
+        }
+    }
+
     #[tokio::test]
     async fn gateway_asap_wakes_live_wait_after_queueing() {
         let session = "gateway-asap-wait";
@@ -544,20 +581,24 @@ mod tests {
         enqueue_interleaves(
             session,
             &queue,
-            vec![jcode_serverless::gateway::InterleaveRequest {
-                content: "change direction".into(),
-                images: vec![],
-                client_id: Some("asap-1".into()),
-            }],
+            serde_json::from_value(serde_json::json!([
+                {"content": "change direction", "client_id": "asap-1"},
+                {"content": "change direction", "display_role": "jarvis_user"}
+            ]))
+            .unwrap(),
         );
         assert!(futures::poll!(&mut wake).is_ready());
         let pending = queue.lock().unwrap();
-        assert_eq!(pending.len(), 1);
+        assert_eq!(pending.len(), 2);
         assert_eq!(
             pending[0].source,
             jcode_agent_runtime::SoftInterruptSource::User
         );
         assert_eq!(pending[0].client_id.as_deref(), Some("asap-1"));
+        assert_eq!(
+            pending[1].source,
+            jcode_agent_runtime::SoftInterruptSource::JarvisUser
+        );
     }
 
     type RecordedRequests = Arc<Mutex<Vec<(Vec<Message>, String)>>>;
@@ -887,6 +928,7 @@ mod tests {
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: Vec::new(),
@@ -932,6 +974,7 @@ mod tests {
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: baseline.as_array().unwrap().clone(),

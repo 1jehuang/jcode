@@ -96,6 +96,15 @@ fault witnesses.
 | Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
 
+The [auth proxy test](../../crates/jcode-serverless/src/auth_proxy/credential_tests.rs)
+uses two tenants with distinct credentials in the same slots. For both reads
+and refreshes, it checks that each `anthropic` grant returns its tenant's
+primary or `anthropic#2` credential. It checks **403** for OpenAI slots,
+malformed slots, duplicate grant or provider headers, and an `anthropic#2`
+grant requesting the primary. The absent `anthropic#3` returns **404**.
+This is a native HTTP regression test, not a proof of isolation or a test of
+live OAuth rotation.
+
 Gateway root agents and swarm children opt out of the host session save path.
 The flag is not serialized. It is set again after verifying a handoff, before
 constructing the agent. A temporary-home regression exercises ordinary, forced,

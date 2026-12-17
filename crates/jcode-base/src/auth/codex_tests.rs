@@ -120,6 +120,123 @@ fn jwt_with_exp(exp_secs: i64) -> String {
     format!("header.{}.signature", payload_b64)
 }
 
+#[tokio::test]
+async fn import_checks_only_the_approved_source_without_rotating_or_billing() -> Result<()> {
+    use crate::external_auth::{
+        pending_external_auth_review_candidates, run_external_auth_auto_import_candidates,
+    };
+    for shared in [false, true] {
+        for (refresh, expiry, usable) in [
+            ("already-used", 1, false),
+            ("replacement", 1, true),
+            ("already-used", 4_102_444_800, true),
+        ] {
+            let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+            let _api = EnvVarGuard::set("OPENAI_API_KEY", "unrelated-key");
+            let _legacy = jcode_env::EnvVarGuard::remove(ALLOW_LEGACY_AUTH_ENV);
+            let _trust = jcode_env::EnvVarGuard::remove("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");
+            crate::auth::refresh_state::record_permanent_rejection(
+                "openai",
+                "already-used",
+                "refresh_token_reused",
+            )?;
+            let (path, data) = if shared {
+                // An unrelated working login must not validate the shared file.
+                upsert_account_from_tokens(
+                    "openai-1",
+                    "unrelated-access",
+                    "saved",
+                    None,
+                    Some(4_102_444_800_000),
+                )?;
+                (
+                    crate::auth::external::ExternalAuthSource::Pi.path()?,
+                    serde_json::json!({
+                        "openai-codex": {"type":"oauth", "access":"shared-access", "refresh":refresh, "expires":expiry * 1000}
+                    }),
+                )
+            } else {
+                (
+                    legacy_auth_file_path()?,
+                    serde_json::json!({
+                        "OPENAI_API_KEY":"metered-key",
+                        "tokens": {"access_token":jwt_with_exp(expiry), "refresh_token":refresh}
+                    }),
+                )
+            };
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, data.to_string())?;
+            let candidates = pending_external_auth_review_candidates()?;
+            let index = candidates.iter().position(|c| c.path() == path).unwrap();
+            let outcome = run_external_auth_auto_import_candidates(&candidates, &[index]).await?;
+            assert_eq!(outcome.imported, usize::from(usable), "{outcome:?}");
+            assert_eq!(
+                outcome.imported_auth_labels.contains(&("openai", "import")),
+                usable
+            );
+            assert_eq!(
+                pending_external_auth_review_candidates()?
+                    .iter()
+                    .any(|c| c.path() == path),
+                !usable
+            );
+            assert_eq!(std::fs::read_to_string(&path)?, data.to_string());
+            if !usable {
+                assert!(outcome.messages[0].contains("/login openai"));
+                assert!(!outcome.messages[0].contains(refresh));
+            } else if !shared {
+                assert_eq!(load_credentials()?.refresh_token, refresh);
+                assert_eq!(load_api_key_credentials()?.access_token, "unrelated-key");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn import_requires_consent_and_can_still_select_an_api_key_only_file() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _allow = jcode_env::EnvVarGuard::remove(ALLOW_LEGACY_AUTH_ENV);
+    let _trust = jcode_env::EnvVarGuard::remove("JCODE_TRUSTED_EXTERNAL_AUTH_SOURCES");
+    let path = legacy_auth_file_path()?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(&path, r#"{"OPENAI_API_KEY":"explicit-key"}"#)?;
+    assert!(credentials_for_import(None).is_err());
+    trust_legacy_auth_for_future_use()?;
+    let imported = credentials_for_import(None)?;
+    assert!(imported.refresh_token.is_empty());
+    assert_eq!(imported.access_token, "explicit-key");
+    Ok(())
+}
+
+#[test]
+fn unreadable_subscription_store_cannot_silently_enable_metered_access() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _api = EnvVarGuard::set("OPENAI_API_KEY", "explicit-only");
+    std::fs::write(jcode_auth_path()?, "not json")?;
+    assert!(load_credentials().is_err());
+    assert_eq!(load_api_key_credentials()?.access_token, "explicit-only");
+    Ok(())
+}
+
+#[test]
+fn a_rejected_saved_login_does_not_select_a_metered_key_or_bind_an_external_refresh() -> Result<()>
+{
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _api = EnvVarGuard::set("OPENAI_API_KEY", "explicit-only");
+    let label = upsert_account_from_tokens("openai-1", "expired", "used", None, Some(1))?;
+    crate::auth::refresh_state::record_permanent_rejection(
+        "openai",
+        "used",
+        "refresh_token_reused",
+    )?;
+    assert_eq!(load_credentials()?.refresh_token, "used");
+    assert_eq!(load_api_key_credentials()?.access_token, "explicit-only");
+    assert_eq!(label_for_refresh_token("used")?, Some(label));
+    assert_eq!(label_for_refresh_token("different")?, None);
+    Ok(())
+}
+
 #[test]
 fn expires_at_from_access_token_reads_exp_claim_as_millis() {
     // The Codex `auth.json` stores no `expires_at`; we recover it from the

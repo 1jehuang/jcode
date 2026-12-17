@@ -2,6 +2,10 @@
 //! provider and account records: none of those are safe to serialize here.
 use jcode_provider_core::ResolvedCredential;
 use serde::Serialize;
+use std::path::Path;
+
+#[path = "mobile_runner_git.rs"]
+mod git;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +22,8 @@ pub struct LiveSessionContext {
     execution_machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     repo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git: Option<git::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,6 +78,7 @@ impl LiveSessionContext {
             runtime,
             execution_machine: execution_machine.filter(|v| basename(v)),
             repo: repo.filter(|v| basename(v)),
+            git: None,
             // Model IDs may include a vendor prefix, but never the gateway
             // display placeholder, an account-qualified route or a URL.
             model: model.filter(|v| {
@@ -88,5 +95,24 @@ impl LiveSessionContext {
             account_usage: Default::default(),
         };
         (context != Self::default()).then_some(context)
+    }
+
+    /// Local runner only. Never publish Git without its validated worktree
+    /// basename or for a different execution machine, even on a cache hit.
+    pub fn include_local_git(&mut self, machine: &str, root: &Path, session: &str) {
+        if self.execution_machine.as_deref() == Some(machine)
+            && self.repo.is_some()
+            && self.repo.as_deref() == root.file_name().and_then(|n| n.to_str())
+        {
+            self.git = git::cached(root);
+            if let Some(summary) = &mut self.git {
+                let receipts = crate::mobile_sync::commits::receipts(session);
+                summary.mark_session(|hash| {
+                    receipts
+                        .iter()
+                        .any(|r| jcode_core::git_receipt::matches(r, hash))
+                });
+            }
+        }
     }
 }

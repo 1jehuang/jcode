@@ -346,6 +346,19 @@ the gateway does not replay a stream after exposing text or tool calls. If the
 runtime reports `hosted inference retries exhausted`, the client pauses rather
 than resubmitting the whole turn. Check any completed tools before resending.
 
+### Vault grants and model switches
+
+The auth proxy binds credential reads and refreshes to the tenant and provider
+in the signed grant. An `anthropic` grant covers that tenant's primary account
+and numbered slots (`anthropic#2`, `anthropic#3`, etc.), not `openai`. A grant
+for `anthropic#2` covers only that slot. The proxy returns **403** for a
+provider mismatch and **404** for a missing slot within scope.
+
+When `/model` changes providers, the native client uses a cached grant for the
+new provider or requests one through a read-only exchange without uploading
+logins. If an older client reuses the previous provider's grant, update the
+client or reconnect with a fresh grant for the new provider.
+
 ### Signing in while a native turn is running (`vault.live_routes.v1`)
 
 An upload replaces the account snapshot for the whole tenant. After checking

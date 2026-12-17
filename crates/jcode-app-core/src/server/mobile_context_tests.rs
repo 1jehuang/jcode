@@ -149,15 +149,70 @@ fn hosted_receipt_beats_pin_and_never_uses_unrelated_active_login() -> Result<()
 }
 
 #[test]
-fn repo_is_the_nearest_worktree_basename_only() -> Result<()> {
+fn repo_root_is_the_nearest_worktree() -> Result<()> {
     let root = tempfile::tempdir()?;
     let checkout = root.path().join("outer");
     let nested = checkout.join("nested");
     std::fs::create_dir_all(nested.join("src"))?;
-    assert!(repo(Path::new("relative")).is_none());
+    assert!(repo_root(Path::new("relative")).is_none());
     std::fs::create_dir(checkout.join(".git"))?;
-    assert_eq!(repo(&nested.join("src")).as_deref(), Some("outer"));
+    assert_eq!(repo_root(&nested.join("src")), Some(checkout.as_path()));
     std::fs::write(nested.join(".git"), "gitdir: /private/worktrees/nested")?;
-    assert_eq!(repo(&nested.join("src")).as_deref(), Some("nested"));
+    assert_eq!(repo_root(&nested.join("src")), Some(nested.as_path()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn git_only_follows_this_computers_worktree_even_on_cache_hits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let checkout = root.path().join("project");
+    let cwd = checkout.join("private/subdir");
+    std::fs::create_dir_all(&cwd)?;
+    assert!(
+        jcode_env::command("git")
+            .current_dir(&checkout)
+            .env_clear()
+            .env("PATH", jcode_env::var_os("PATH").unwrap())
+            .args(["init", "-q", "-b", "topic/mobile"])
+            .status()?
+            .success()
+    );
+    std::fs::write(cwd.join("never-on-wire.txt"), "private text")?;
+    let report = |route: Route| {
+        let source = Source {
+            id: "git-context-fixture".into(),
+            provider: Some(Arc::new(route)),
+            cwd: Some(cwd.clone()),
+            member_model: None,
+            member_provider: None,
+        };
+        serde_json::to_value(source.context("laptop")).unwrap()
+    };
+    // The first heartbeat never waits for a subprocess. Subsequent ones
+    // can reuse the result, including the local reverse worker.
+    assert!(report(Route::default()).get("git").is_none());
+    let local = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let value = report(Route::default());
+            if value.get("git").is_some() {
+                break value;
+            }
+        }
+    })
+    .await?;
+    assert_eq!(
+        local,
+        json!({"runtime":"local", "execution_machine":"laptop",
+        "model":"gpt-future", "repo":"project", "git": {"branch":"topic/mobile",
+        "changed":0, "untracked":1, "ahead":0, "behind":0}})
+    );
+    let mut hosted = Route {
+        hosted: true,
+        ..Default::default()
+    };
+    assert_eq!(report(hosted.clone())["git"], local["git"]);
+    hosted.executor = Some("jcode-cloud");
+    assert!(report(hosted).get("git").is_none());
     Ok(())
 }

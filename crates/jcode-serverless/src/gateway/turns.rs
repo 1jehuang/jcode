@@ -858,13 +858,20 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     if jcode_provider_core::recovery::turn_stop(&detail).is_some() {
         return "502 Bad Gateway";
     }
+    if error.to_string() == jcode_provider_core::models::ChatGptModelUnavailable.to_string() {
+        return "400 Bad Request";
+    }
+    if jcode_provider_core::parse_failover_prompt_message(&error.to_string()).is_some() {
+        return "409 Conflict";
+    }
     if let Some(route) = VaultRouteError::from_error(error) {
         return match route {
             VaultRouteError::Exhausted => "429 Too Many Requests",
             _ => "409 Conflict",
         };
     }
-    if detail.ends_with("selected serverless account is not in the uploaded vault")
+    if login_conflict(&detail).is_some()
+        || detail.ends_with("selected serverless account is not in the uploaded vault")
         || detail.ends_with("selected serverless account is cooling down")
     {
         return "409 Conflict";
@@ -897,6 +904,26 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     }
 }
 
+/// Older workers forward raw OAuth errors. A terminal rejection is a login
+/// conflict, not a retryable gateway outage or an expired Jcode account.
+fn login_conflict(lower: &str) -> Option<&'static str> {
+    if lower.starts_with("auth proxy routing unavailable (403") {
+        return Some(
+            "Jcode could not access this session's logins. Reconnect to refresh the session, or use /login to sign in to Jcode again.",
+        );
+    }
+    if lower.contains("openai refresh token was previously rejected")
+        || (lower.contains("openai token refresh failed")
+            && (jcode_provider_core::transport::has_rejected_oauth_grant(lower)
+                || lower.contains("your session has ended")))
+    {
+        return Some(
+            "OpenAI refresh token was previously rejected. Sign in again with /login openai, or choose another login with /model.",
+        );
+    }
+    None
+}
+
 /// Build a client-facing error body that carries the upstream cause, with
 /// credential-looking tokens redacted and length bounded.
 fn client_error_body(detail: &str) -> String {
@@ -923,6 +950,25 @@ fn client_error_body(detail: &str) -> String {
         return prompt.to_error_message();
     }
 
+    // Keep the exact missing-account marker for the relay's one-time vault
+    // repair. These other failures require user action, not another retry.
+    let detail = if detail == VaultRouteError::PoolUnavailable.message() {
+        "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model."
+    } else if detail.starts_with("Anthropic API error (403")
+        && detail.contains("OAuth authentication is currently not allowed")
+    {
+        "This organization blocks Claude OAuth sign-in. Ask your administrator to allow it, or choose another login with /model."
+    } else if detail.starts_with("auth proxy did not replace rejected credential")
+        || detail.starts_with("auth proxy OAuth renewal unavailable")
+    {
+        if detail.contains("API keys are not supported") {
+            "A platform API key cannot sign in to ChatGPT. Update Jcode and use /login to select ChatGPT or explicitly choose the separately billed OpenAI API key option."
+        } else {
+            "The provider rejected this login and Jcode could not refresh it. Sign in again with /login, or choose another account with /model."
+        }
+    } else {
+        detail
+    };
     format!(
         "turn execution or persistence failed: {}",
         sanitized_error_detail(detail)
@@ -930,6 +976,12 @@ fn client_error_body(detail: &str) -> String {
 }
 
 fn sanitized_error_detail(detail: &str) -> String {
+    if let Some(reason) = login_conflict(&detail.to_ascii_lowercase()) {
+        return match jcode_provider_core::recovery::turn_stop(detail) {
+            Some(stop) => format!("{} {reason}", stop.marker()),
+            None => reason.to_owned(),
+        };
+    }
     const MAX: usize = 600;
     let redacted: Vec<String> = detail
         .split_whitespace()
@@ -965,6 +1017,70 @@ fn sanitized_error_detail(detail: &str) -> String {
 #[cfg(test)]
 mod client_error_body_tests {
     use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn rejected_worker_logins_are_conflicts_without_raw_errors_or_turn_replays() {
+        for (error, hint) in [
+            (
+                r#"OpenAI token refresh failed: {"error":{"code":"refresh_token_reused","message":"private"}}"#,
+                "/login openai",
+            ),
+            (
+                "OpenAI token refresh failed: Your session has ended. private",
+                "/login openai",
+            ),
+            (
+                "auth proxy routing unavailable (403 Forbidden) private",
+                "Reconnect",
+            ),
+        ] {
+            assert_eq!(
+                upstream_failure_status(&anyhow::anyhow!("{error}")),
+                "409 Conflict"
+            );
+            let body = client_error_body(error);
+            assert!(body.contains(hint) && !body.contains("private"), "{body}");
+        }
+        let stop =
+            "hosted turn not replayable: OpenAI token refresh failed: refresh_token_reused private";
+        let body = client_error_body(stop);
+        assert!(body.contains("hosted turn not replayable:") && !body.contains("private"));
+        let transient = "OpenAI token refresh failed: 503 Service Unavailable";
+        assert_eq!(
+            upstream_failure_status(&anyhow::anyhow!(transient)),
+            "502 Bad Gateway"
+        );
+        assert!(!client_error_body(transient).contains("/login"));
+    }
+
+    #[test]
+    fn first_login_errors_explain_the_required_action_without_upstream_payloads() {
+        for (error, hint) in [
+            ("no BYOK pool account currently available", "/account"),
+            (
+                "auth proxy did not replace rejected credential: 401 Unauthorized sk-secret",
+                "/login",
+            ),
+            (
+                "auth proxy OAuth renewal unavailable: 401 Unauthorized sk-secret",
+                "/login",
+            ),
+            (
+                "auth proxy did not replace rejected credential: API keys are not supported by this endpoint sk-secret",
+                "separately billed",
+            ),
+            (
+                "Anthropic API error (403 Forbidden): OAuth authentication is currently not allowed for this organization. sk-secret",
+                "administrator",
+            ),
+        ] {
+            let body = client_error_body(error);
+            assert!(body.contains(hint), "{body}");
+            assert!(!body.contains("sk-secret"));
+            let stop = format!("hosted turn not replayable: {error}");
+            assert!(client_error_body(&stop).contains("hosted turn not replayable"));
+        }
+    }
 
     #[test]
     fn hard_plan_limit_after_work_does_not_authorize_a_turn_retry() {

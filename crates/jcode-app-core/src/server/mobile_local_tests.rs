@@ -98,6 +98,22 @@ async fn idle_session_is_reported_live_and_a_phone_message_starts_a_turn() {
     let transcript = transcript(&f.agent).await;
     assert!(transcript.contains("phone: run the tests"), "{transcript}");
     assert!(transcript.contains("on it"), "{transcript}");
+    let agent = f.agent.lock().await;
+    let stored = agent
+        .messages()
+        .iter()
+        .find(|message| {
+            message.content.iter().any(|block| matches!(
+            block,
+            crate::message::ContentBlock::Text { text, .. } if text == "phone: run the tests"
+        ))
+        })
+        .expect("persisted phone prompt");
+    assert_eq!(stored.role, crate::message::Role::User);
+    assert_eq!(
+        stored.display_role, None,
+        "phone prompts must sync as user, not system"
+    );
 }
 
 #[tokio::test]
@@ -170,6 +186,10 @@ async fn message_for_a_session_mid_turn_is_queued_behind_that_turn() {
     let queued = queue.lock().unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].content, "phone: also update the docs");
+    assert_eq!(
+        queued[0].source,
+        jcode_agent_runtime::SoftInterruptSource::User
+    );
     assert!(!queued[0].urgent);
     drop(running_turn);
 }

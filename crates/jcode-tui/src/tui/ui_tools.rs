@@ -1361,6 +1361,37 @@ pub(super) fn tool_usage_suffix(
     ])
 }
 
+/// Tool rows start with a padded status span and the tool name. Timing and
+/// usage should displace optional details, never the identity of the call.
+pub(super) fn tool_header(
+    prefix: &Line<'static>,
+    suffix: &Line<'static>,
+    width: usize,
+) -> Line<'static> {
+    let identity = prefix.spans.iter().take(2);
+    let identity_width = identity.clone().map(Span::width).sum::<usize>();
+    if width < identity_width {
+        // Even a one-cell row can show the status instead of indent or `…`.
+        let mut compact = Line::from(identity.cloned().collect::<Vec<_>>());
+        if let Some(status) = compact.spans.first_mut() {
+            status.content = status.content.trim_start().to_owned().into();
+        }
+        return jcode_tui_render::truncate_line_to_width(&compact, width);
+    }
+
+    let remaining = width - identity_width;
+    let suffix = if suffix.width() <= remaining {
+        suffix
+    } else {
+        &Line::default()
+    };
+    if remaining == suffix.width() {
+        // No room for the ellipsis without losing the last cell of the name.
+        return Line::from(identity.chain(&suffix.spans).cloned().collect::<Vec<_>>());
+    }
+    truncate_line_preserving_suffix_to_width(prefix, suffix, width)
+}
+
 pub(super) fn render_batch_subcall_line(
     tool: &ToolCall,
     icon: &str,
@@ -1430,12 +1461,8 @@ pub(super) fn render_batch_subcall_line(
         ));
     }
 
-    if let (Some(max_width), Some(token_suffix)) = (max_width, token_suffix.as_ref()) {
-        return truncate_line_preserving_suffix_to_width(
-            &Line::from(spans),
-            token_suffix,
-            max_width,
-        );
+    if let Some(width) = max_width {
+        return tool_header(&Line::from(spans), &token_suffix.unwrap_or_default(), width);
     }
 
     if let Some(token_suffix) = token_suffix {

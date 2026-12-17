@@ -3162,7 +3162,7 @@ impl App {
                         }
                         let applied = exact_route.as_ref().map_or_else(
                             || provider.set_model(&model_request),
-                            |selection| provider.set_route_selection(selection),
+                            |selection| provider.set_onboarding_route(selection),
                         );
                         if applied.is_ok() {
                             *auto_selection_baseline
@@ -3202,7 +3202,7 @@ impl App {
                     {
                         let selection = crate::provider::RouteSelection::from_model_route(&route);
                         let model_request = selection.routed_model_spec();
-                        if provider.set_route_selection(&selection).is_ok() {
+                        if provider.set_onboarding_route(&selection).is_ok() {
                             self.finalize_model_switch(&model_request);
                         }
                     }
@@ -3251,7 +3251,7 @@ impl App {
         };
         let selection = crate::provider::RouteSelection::from_model_route(&route);
         let model_request = selection.routed_model_spec();
-        if self.provider.set_route_selection(&selection).is_err() {
+        if self.provider.set_onboarding_route(&selection).is_err() {
             return;
         }
         let model = self.finalize_model_switch(&model_request);

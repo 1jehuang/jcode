@@ -23,7 +23,7 @@ pub(crate) fn render_tool_message_with_status(
     status: &tools_ui::ToolStatus<'_>,
 ) -> Vec<Line<'static>> {
     let output_failed = status.failed();
-    if let Some(lines) = render_scheduled_tool_message(msg, width) {
+    if !output_failed && let Some(lines) = render_scheduled_tool_message(msg, width) {
         return lines;
     }
 
@@ -72,8 +72,19 @@ pub(crate) fn render_tool_message_with_status(
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let Some(ref tc) = msg.tool_data else {
-        return lines;
+    // A restored error is still actionable even if its ToolCall was lost.
+    // Give it a real row (and copy target) without inventing any arguments.
+    let fallback;
+    let tc = match &msg.tool_data {
+        Some(tc) => tc,
+        None if output_failed || status.counts.is_some() => {
+            fallback = ToolCall {
+                name: "tool".into(),
+                ..Default::default()
+            };
+            &fallback
+        }
+        None => return lines,
     };
 
     let token_badge = tool_output_token_badge(&msg.content);
@@ -164,19 +175,15 @@ pub(crate) fn render_tool_message_with_status(
     }
 
     let batch_counts = status.counts;
-    let is_error = if let Some(counts) = batch_counts {
-        counts.failed > 0 && counts.succeeded == 0
-    } else {
-        output_failed
-    };
-    let is_partial_batch = batch_counts
-        .map(|counts| counts.failed > 0 && counts.succeeded > 0)
-        .unwrap_or(false);
+    let is_partial_batch = output_failed && batch_counts.is_some_and(|counts| counts.succeeded > 0);
+    let is_error = output_failed && !is_partial_batch;
 
     let (icon, icon_color) = if is_partial_batch {
         ("⚠", rgb(214, 184, 92))
     } else if is_error {
         ("✗", rgb(220, 100, 100))
+    } else if status.children.iter().any(|child| child.missing_status()) {
+        ("?", dim_color())
     } else {
         ("✓", rgb(100, 180, 100))
     };
@@ -206,7 +213,11 @@ pub(crate) fn render_tool_message_with_status(
         msg.duration_secs,
         &msg.content,
     );
-    let display_name = tools_ui::resolve_display_tool_name(&tc.name).to_string();
+    let display_name = if batch_counts.is_some() {
+        "batch".to_string()
+    } else {
+        tools_ui::resolve_display_tool_name(&tc.name).to_string()
+    };
     let intent = tc
         .intent
         .as_deref()
@@ -296,11 +307,8 @@ pub(crate) fn render_tool_message_with_status(
         ));
         tool_line.push(Span::styled(")", Style::default().fg(dim_color())));
     }
-    let rendered_tool_line = super::super::truncate_line_preserving_suffix_to_width(
-        &Line::from(tool_line),
-        &token_suffix,
-        row_width,
-    );
+    let rendered_tool_line =
+        tools_ui::tool_header(&Line::from(tool_line), &token_suffix, row_width);
     lines.push(rendered_tool_line);
     // This is the requested speech, not confirmation that the player ran.
     if tools_ui::canonical_tool_name(&tc.name) == "speak"
@@ -319,10 +327,13 @@ pub(crate) fn render_tool_message_with_status(
     }
     if let Some(reason) = status.failure.as_deref() {
         lines.push(compact_failure_line(reason, row_width, 2));
-        if centered {
-            super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
+        // A partial batch has both an outer warning and usable child receipts.
+        if status.children.is_empty() {
+            if centered {
+                super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
+            }
+            return lines;
         }
-        return lines;
     }
     if let Some(draft_lines) = render_gmail_draft_card(tc, &msg.content, is_error, row_width) {
         lines.extend(draft_lines);
@@ -392,7 +403,7 @@ pub(crate) fn render_tool_message_with_status(
         }
     }
 
-    if tc.name == "batch" {
+    if !status.children.is_empty() {
         let all_failed = batch_counts.is_some_and(|counts| {
             counts.failed > 0 && counts.succeeded == 0 && counts.total() == status.children.len()
         });
@@ -413,6 +424,8 @@ pub(crate) fn render_tool_message_with_status(
             let sub_errored = failure.is_some() || all_failed;
             let (sub_icon, sub_icon_color) = if sub_errored {
                 ("✗", rgb(220, 100, 100))
+            } else if child.missing_status() {
+                ("?", dim_color())
             } else {
                 ("✓", rgb(100, 180, 100))
             };

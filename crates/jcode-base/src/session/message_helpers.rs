@@ -24,10 +24,32 @@ pub(super) fn is_internal_system_reminder_message(message: &StoredMessage) -> bo
         .is_some_and(|text| text.starts_with("<system-reminder>"))
 }
 
+/// Single projection for sync, terminal history, prompt ordinals and turn
+/// accounting. Never reinterpret model prose or labels attached to tool results.
+pub(crate) fn display_role(message: &StoredMessage) -> &'static str {
+    if let Some(role) = message.display_role {
+        return role.as_str();
+    }
+    if message.role == Role::Assistant {
+        return "assistant";
+    }
+    if let Some(text) = message.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    }) && let Some(role) = crate::message::legacy_display_role(text)
+    {
+        return role.as_str();
+    }
+    if is_scheduled_task_message(message) {
+        "system"
+    } else {
+        "user"
+    }
+}
+
 pub(super) fn is_visible_conversation_message(message: &StoredMessage) -> bool {
-    !message.has_context_display_role()
+    matches!(display_role(message), "user" | "jarvis_user" | "assistant")
         && !is_internal_system_reminder_message(message)
-        && !is_scheduled_task_message(message)
 }
 
 /// Recognize scheduler prompts persisted before they received an explicit

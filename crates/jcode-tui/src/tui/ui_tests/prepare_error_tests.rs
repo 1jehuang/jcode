@@ -138,3 +138,107 @@ fn prepared_tool_rows_and_copy_targets_agree_on_printed_and_real_errors() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn restored_failure_without_call_metadata_stays_visible_and_copyable() {
+    let _lock = viewport_snapshot_test_lock();
+    let raw = "Error: [read] permission denied\nfull diagnostic";
+    let state = TestState {
+        display_messages: vec![DisplayMessage::tool_text(raw)],
+        ..Default::default()
+    };
+    let body = prepare::prepare_body(&state, 90, false);
+    let rows = &body.wrapped_plain_lines;
+    assert!(rows.iter().any(|r| r.contains('✗')), "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.contains("╰─permission denied")),
+        "{rows:?}"
+    );
+    assert_eq!(body.copy_targets.len(), 1);
+    assert_eq!(body.copy_targets[0].content, raw);
+}
+
+#[test]
+fn restored_batch_without_input_recovers_child_causes_and_copy_badge() {
+    let _lock = viewport_snapshot_test_lock();
+    let raw = "[batch] [tool timing: duration=20ms] --- [1] bash ---\r\ncat: f: Permission denied\r\nExit code: 1\r\n\r\n--- [2] bash ---\r\nerror: printed\r\nExit code: 0\r\n\r\nCompleted: 2 succeeded, 0 failed";
+    let state = TestState {
+        display_messages: vec![DisplayMessage::tool(
+            raw,
+            ToolCall {
+                name: "batch".into(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let body = prepare::prepare_body(&state, 90, false);
+    let rows = &body.wrapped_plain_lines;
+    assert!(
+        rows.iter().any(|r| r.contains("⚠ batch 1/2 succeeded")),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|r| r.contains("✗ bash")), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("╰─cat: f: Permission denied")),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|r| r.contains("✓ bash")), "{rows:?}");
+    assert_eq!(body.copy_targets.len(), 1);
+    assert_eq!(body.copy_targets[0].content, raw);
+}
+
+#[test]
+fn restored_batch_placeholder_does_not_turn_clipped_shell_output_green() {
+    let _lock = viewport_snapshot_test_lock();
+    let raw = "--- [1] bash ---\nsetup...\n(truncated)\n\n--- [2] read ---\nError: file not found\n\nCompleted: 1 succeeded, 1 failed";
+    let state = TestState {
+        display_messages: vec![DisplayMessage::tool(
+            raw,
+            ToolCall {
+                name: "tool".into(),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let body = prepare::prepare_body(&state, 90, false);
+    let rows = body.wrapped_plain_lines.join("\n");
+    assert!(
+        rows.contains("⚠ batch") && rows.contains("? bash"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("✗ read") && rows.contains("╰─file not found"),
+        "{rows}"
+    );
+    assert_eq!(body.copy_targets[0].content, raw);
+}
+
+#[test]
+fn partial_batch_shows_the_outer_error_and_known_sibling_receipts() {
+    let _lock = viewport_snapshot_test_lock();
+    let raw = "Error: [batch] Tool outcome unknown: Missing batch receipts. Do not repeat the batch.\n\n--- [1] read ---\nok\n\n--- [2] edit ---\nError: Tool outcome unknown: disconnected\n\nCompleted: 1 succeeded, 1 failed";
+    let state = TestState {
+        display_messages: vec![DisplayMessage::tool(
+            raw,
+            ToolCall {
+                name: "batch".into(),
+                input: serde_json::json!({"tool_calls":[{"tool":"read"},{"tool":"edit"}]}),
+                ..Default::default()
+            },
+        )],
+        ..Default::default()
+    };
+    let body = prepare::prepare_body(&state, 110, false);
+    let rows = body.wrapped_plain_lines.join("\n");
+    assert!(rows.contains("Do not repeat the batch"), "{rows}");
+    assert!(rows.contains("✓ read") && rows.contains("✗ edit"), "{rows}");
+    assert!(
+        rows.contains("╰─Tool outcome unknown: disconnected"),
+        "{rows}"
+    );
+    assert_eq!(body.copy_targets.len(), 1);
+    assert_eq!(body.copy_targets[0].content, raw);
+}

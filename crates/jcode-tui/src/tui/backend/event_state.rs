@@ -28,6 +28,10 @@ impl RemoteEventState for RemoteConnection {
         Self::handle_tool_done(self, id, name, output)
     }
 
+    fn discard_tool(&mut self, id: &str) {
+        self.tool_diff.take_pending_diff(id);
+    }
+
     fn take_tool_duration(&mut self, id: &str) -> Option<f32> {
         self.tool_diff.take_tool_duration(id)
     }
@@ -76,6 +80,10 @@ impl RemoteEventState for ReplayRemoteState {
 
     fn handle_tool_done(&mut self, id: &str, name: &str, output: &str) -> String {
         self.tool_diff.finish_tool(id, name, output)
+    }
+
+    fn discard_tool(&mut self, id: &str) {
+        self.tool_diff.take_pending_diff(id);
     }
 
     fn clear_pending(&mut self) {

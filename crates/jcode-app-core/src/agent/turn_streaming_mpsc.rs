@@ -1008,9 +1008,11 @@ impl Agent {
                     }
                     StreamEvent::SoftInterruptRelayed {
                         content,
+                        display_role,
                         client_ids,
                     } => {
-                        let event = self.record_relayed_soft_interrupt(content, client_ids);
+                        let event =
+                            self.record_relayed_soft_interrupt(content, display_role, client_ids);
                         let _ = event_tx.send(event);
                     }
                     StreamEvent::ConnectionPhase { phase } => {

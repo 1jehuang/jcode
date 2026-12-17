@@ -10,6 +10,7 @@ pub(super) struct ExactRoute {
     pub model: String,
     pub label: Option<String>,
     pub oauth: Option<bool>,
+    pub allow_model_fallback: Option<bool>,
 }
 
 impl ExactRoute {
@@ -66,8 +67,13 @@ impl ExactRoute {
             _ => anyhow::bail!("exact route method is incompatible with provider `{provider}`"),
         };
         anyhow::ensure!(!model.is_empty(), "empty exact upstream model");
+        anyhow::ensure!(
+            !jcode_provider_core::is_model_picker_placeholder(model),
+            "Model list still loading. Open /model and choose an available model before resending."
+        );
         Ok(Self {
             model: model.to_string(),
+            allow_model_fallback: Some(false),
             label: method
                 .and_then(jcode_provider_core::oauth_account_label)
                 .map(str::to_string),
@@ -172,6 +178,14 @@ impl ExactRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_status_is_not_a_model_even_on_a_named_route() {
+        for model in ["Loading models…", "openai-oauth@a:Loading models..."] {
+            let error = ExactRoute::parse("openai", model, None).unwrap_err();
+            assert!(error.to_string().contains("/model"));
+        }
+    }
 
     fn manifest() -> VaultRoutingManifest {
         VaultRoutingManifest {

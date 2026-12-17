@@ -234,12 +234,16 @@ pub(super) async fn openai_access_token(
             anyhow::bail!("OpenAI access token is empty");
         }
 
-        let should_refresh = if let Some(expires_at) = tokens.expires_at {
-            expires_at < chrono::Utc::now().timestamp_millis() + 300_000
+        let now = chrono::Utc::now().timestamp_millis();
+        let should_refresh = tokens.expires_at.is_some_and(|expiry| {
+            expiry < now + 300_000
                 && !tokens.refresh_token.is_empty()
-        } else {
-            false
-        };
+                // A rejected refresh grant is not a rejection of the bearer.
+                // Keep using it until expiry or an actual 401/403 response.
+                && (expiry <= now || !jcode_base::auth::refresh_state::refresh_token_is_known_rejected(
+                    "openai", &tokens.refresh_token,
+                ))
+        });
 
         (
             tokens.access_token.clone(),

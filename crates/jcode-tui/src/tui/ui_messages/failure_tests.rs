@@ -1,6 +1,135 @@
 use super::*;
 
 #[test]
+fn batch_headers_keep_status_and_fit_with_or_without_output() {
+    let tool = crate::message::ToolCall {
+        id: "child".into(),
+        name: "read".into(),
+        input: serde_json::json!({}),
+        intent: Some("Inspect 文件 e\u{301} and configuration".into()),
+        thought_signature: None,
+    };
+    let output = "[tool timing: duration=73ms] Error: denied";
+    let usage = format!(" · 73ms, {}", tool_output_token_badge(output).label);
+    let usage_threshold = "    ✗ read".width() + usage.width();
+    let color = rgb(220, 100, 100);
+    for (icon, content) in [("✗", Some(output)), ("◌", None)] {
+        for width in 0..=40 {
+            let line =
+                tools_ui::render_batch_subcall_line(&tool, icon, color, 50, Some(width), content);
+            let text = extract_line_text(&line);
+            assert!(line.width() <= width, "width={width}: {text}");
+            if width > 0 {
+                assert!(text.trim_start().starts_with(icon), "width={width}: {text}");
+                assert_eq!(line.spans[0].style.fg, Some(color));
+            }
+            if width >= "✗ read".width() {
+                assert!(text.contains(" read"), "width={width}: {text}");
+            }
+            if content.is_some() && width >= usage_threshold {
+                assert!(text.ends_with(&usage), "width={width}: {text}");
+            } else {
+                assert!(!text.contains("73ms") && !text.contains("tok"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn background_completion_headers_keep_status_before_timing() {
+    for (status, icon, exit) in [("✓ completed", '✓', 0), ("✗ failed", '✗', 1)] {
+        let msg = DisplayMessage::background_task(format!(
+            "**Background task** `bg` · `Check 文件` (`bash`) · {status} · 12.3s · exit {exit}\n\n_No output captured._\n\n_Full output:_ `bg action=\"output\" task_id=\"bg\"`"
+        ));
+        for width in 0..=36 {
+            let lines =
+                render_background_task_message(&msg, width, crate::config::DiffDisplayMode::Off);
+            let budget = width.saturating_sub(1) as usize;
+            let text = extract_line_text(&lines[0]);
+            assert!(
+                lines.iter().all(|line| line.width() <= budget),
+                "width={width}: {text}"
+            );
+            if budget > 0 {
+                assert!(text.trim_start().starts_with(icon), "width={width}: {text}");
+            }
+            if budget >= "✓ bash".width() {
+                assert!(text.contains(" bash"), "width={width}: {text}");
+            }
+            assert_eq!(
+                text.contains("took 12.3s"),
+                budget >= "  ✓ bash · took 12.3s".width(),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn failure_preview_strips_controls_and_redacts_before_clipping_without_changing_raw() {
+    let raw = "Error: \x1b[31mdenied\x1b[0m\x07\t\u{061c}DB_PASS\0WORD=fakevalue \u{202e}ghp_syn\u{200f}thetic999\u{2069}";
+    let msg = DisplayMessage::tool(
+        raw,
+        crate::message::ToolCall {
+            id: "failed".into(),
+            name: "bash".into(),
+            input: serde_json::json!({}),
+            intent: None,
+            thought_signature: None,
+        },
+    );
+    for width in [24, 40, 100] {
+        let lines = render_tool_message(&msg, width, crate::config::DiffDisplayMode::Off);
+        let reason = extract_line_text(&lines[1]);
+        assert!(!reason.chars().any(char::is_control));
+        assert!(
+            !reason.contains("fake") && !reason.contains("999"),
+            "{reason}"
+        );
+        if width == 100 {
+            assert_eq!(
+                reason.trim(),
+                "╰─denied DB_PASSWORD=[REDACTED_SECRET] [REDACTED_SECRET]"
+            );
+        }
+    }
+    assert_eq!(msg.content, raw);
+}
+
+#[test]
+fn adopted_shell_receipts_require_a_terminal_exit_not_just_printed_diagnostics() {
+    for (tool, preview, failure) in [
+        (
+            "bash",
+            "cat: notes: Permission denied\n\nExit code: 1",
+            Some("exit 1 · cat: notes: Permission denied"),
+        ),
+        ("bash", "\n\nExit code: 17", Some("exit 17")),
+        (
+            "bash",
+            "Error: logged by a test\n--- Command finished with exit code: 0 ---",
+            None,
+        ),
+        ("bash", "Exit code: 1\nmore output", None),
+        ("read", "old log\n\nExit code: 1", None),
+    ] {
+        let raw = format!(
+            "**Background task** `adopted` · `{tool}` · ✓ completed · 2.0s · exit 0\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"adopted\"`"
+        );
+        let msg = DisplayMessage::background_task(raw.clone());
+        let rows = render_background_task_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+        if let Some(reason) = failure {
+            assert!(extract_line_text(&rows[0]).contains("✗ bash"), "{rows:?}");
+            assert_eq!(extract_line_text(&rows[1]).trim(), format!("╰─{reason}"));
+        } else {
+            assert!(extract_line_text(&rows[0]).contains('✓'), "{rows:?}");
+            assert_eq!(rows.len(), 1);
+        }
+        assert_eq!(msg.content, raw);
+    }
+}
+
+#[test]
 fn background_errors_share_cause_selection_and_deduplicate_exit_codes() {
     for (preview, expected) in [
         (

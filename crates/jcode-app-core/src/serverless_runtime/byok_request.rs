@@ -1,6 +1,38 @@
 //! Request-local authentication, renewal and account health at the native boundary.
 use super::*;
 
+/// Pre-policy clients sent an exact model even for a cold start. A named,
+/// pool-approved source can offer the same login via the existing client
+/// consent protocol. Never change credentials or replay the turn here.
+pub(super) fn legacy_plan_offer(
+    route: &jcode_provider_core::VaultAccountRoute,
+    messages: &[crate::message::Message],
+) -> anyhow::Error {
+    use jcode_provider_core::models::{CHATGPT_PLAN_ALTERNATIVE, DEFAULT_OPENAI_MODEL};
+    let Some(label) = route.account_key.strip_prefix("openai:") else {
+        return jcode_provider_core::models::ChatGptModelUnavailable.into();
+    };
+    let estimated_input_chars = messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .filter_map(|part| match part {
+            crate::message::ContentBlock::Text { text, .. } => Some(text.chars().count()),
+            _ => None,
+        })
+        .sum::<usize>();
+    let prompt = jcode_provider_core::ProviderFailoverPrompt {
+        from_provider: "openai".into(),
+        from_label: DEFAULT_OPENAI_MODEL.into(),
+        to_provider: "openai".into(),
+        to_label: format!("{CHATGPT_PLAN_ALTERNATIVE} on this ChatGPT account"),
+        target_route: Some(format!("openai-oauth@{label}:{CHATGPT_PLAN_ALTERNATIVE}")),
+        reason: "This ChatGPT account doesn't include the default model.".into(),
+        estimated_input_chars,
+        estimated_input_tokens: estimated_input_chars.div_ceil(4),
+    };
+    anyhow::Error::msg(prompt.to_error_message())
+}
+
 /// The prompt and requested model stay fixed across account and credential retries.
 pub(super) struct Completion<'a> {
     pub(super) model: &'a str,
@@ -147,7 +179,13 @@ impl ByokTenantProvider {
             );
         }
         let result = self
-            .complete_with_secret(&secret, exact.is_none(), request)
+            .complete_with_secret(
+                &secret,
+                exact
+                    .as_ref()
+                    .is_none_or(|r| r.allow_model_fallback == Some(true)),
+                request,
+            )
             .await;
         match &result {
             Ok(_) => self.record_success(route, request_started_at)?,

@@ -25,6 +25,49 @@ fn parse_frontier_model(model: &str, families: &[FrontierFamily]) -> Option<Fron
 }
 
 #[test]
+fn onboarding_ranking_never_upgrades_a_subscription_to_metered_access() {
+    for (login, api, default, included) in [
+        (
+            "openai-oauth@work",
+            "openai-api-key",
+            jcode_provider_core::DEFAULT_OPENAI_MODEL,
+            "gpt-6-luna",
+        ),
+        (
+            "claude-oauth",
+            "anthropic-api-key",
+            jcode_provider_core::DEFAULT_CLAUDE_MODEL,
+            "claude-sonnet-4-6",
+        ),
+    ] {
+        let mut routes = [
+            route(default, "api", api, true),
+            route(included, "login", login, true),
+        ];
+        assert_eq!(
+            globally_preferred_default_route(&routes)
+                .unwrap()
+                .api_method,
+            login
+        );
+        routes[1].available = false;
+        assert!(globally_preferred_default_route(&routes).is_none());
+        assert_eq!(
+            globally_preferred_default_route(&routes[..1])
+                .unwrap()
+                .api_method,
+            api
+        );
+    }
+    assert_eq!(
+        onboarding_default_selection(&["openai-api", "openai"])
+            .unwrap()
+            .0,
+        "openai"
+    );
+}
+
+#[test]
 fn global_default_route_prefers_gpt_5_6_over_fable_and_preserves_route() {
     let routes = vec![
         route("gpt-5.5", "OpenAI", "openai-api-key", true),

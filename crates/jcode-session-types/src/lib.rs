@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 mod title;
+pub mod transcript;
 mod transcription;
 pub use title::prompt_title;
 pub use transcription::{

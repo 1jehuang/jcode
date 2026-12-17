@@ -9,7 +9,7 @@ fn starts_with_any(text: &str, prefixes: &[&str]) -> bool {
 
 /// A program can print an entire failed run. Only the last runner footer
 /// (possibly inside a `bg wait` output fence) settles the shell outcome.
-pub(crate) fn final_exit(content: &str) -> Option<i32> {
+pub fn final_exit(content: &str) -> Option<i32> {
     let mut lines = content
         .lines()
         .rev()

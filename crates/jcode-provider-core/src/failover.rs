@@ -248,6 +248,7 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+        || crate::transport::has_rejected_oauth_grant(&lower)
         || contains_independent_status_code(&lower, "401")
         || contains_independent_status_code(&lower, "403");
     if auth_or_access {
@@ -365,6 +366,7 @@ mod tests {
             "Claude OAuth refresh token was previously rejected by Anthropic and cannot be refreshed. Run `jcode login --provider claude` to mint a fresh token.",
             "claude refresh token was previously rejected by the provider and cannot be refreshed. Run `jcode login`.",
             "Failed to load credentials: REFRESH TOKEN WAS PREVIOUSLY REJECTED by the provider",
+            "OpenAI token refresh failed: refresh_token_reused",
         ] {
             assert_eq!(
                 classify_failover_error_message(message),

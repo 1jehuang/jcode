@@ -7,6 +7,49 @@ use serde_json::json;
 
 const END: &str = "data: {\"type\":\"end\",\"status\":\"200 OK\",\"body\":\"done\"}\n\n";
 
+#[test]
+fn interleave_relay_preserves_roles_and_accepts_legacy_snapshots() {
+    let mut relay = LiveRelay::default();
+    let events = serde_json::from_value(json!([
+        {"kind":"interleaved", "content":"same", "display_role":"background_task"},
+        {"kind":"interleaved", "content":"same", "display_role":"user", "client_ids":["a"]},
+        {"kind":"interleaved", "content":"same"}
+    ]))
+    .unwrap();
+    let snapshot = LiveTurnProgress {
+        events,
+        ..Default::default()
+    };
+    let received = relay.progress(Progress::Snapshot(snapshot.clone()), "s");
+    let roles = received
+        .iter()
+        .map(|event| {
+            let S::SoftInterruptRelayed {
+                content,
+                display_role,
+                client_ids,
+            } = event
+            else {
+                panic!("not an interleave")
+            };
+            assert_eq!(content, "same");
+            (
+                display_role.as_deref(),
+                client_ids.first().map(String::as_str),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        [
+            (Some("background_task"), None),
+            (Some("user"), Some("a")),
+            (None, None)
+        ]
+    );
+    assert!(relay.progress(Progress::Snapshot(snapshot), "s").is_empty());
+}
+
 #[tokio::test]
 async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
     let mut relay = LiveRelay::default();

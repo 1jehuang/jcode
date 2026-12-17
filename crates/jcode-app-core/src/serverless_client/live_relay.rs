@@ -411,11 +411,13 @@ impl LiveRelay {
                 }
                 L::Interleaved {
                     content,
+                    display_role,
                     client_ids,
                 } => {
                     self.segment.clear();
                     out.push(StreamEvent::SoftInterruptRelayed {
                         content,
+                        display_role,
                         client_ids,
                     });
                 }

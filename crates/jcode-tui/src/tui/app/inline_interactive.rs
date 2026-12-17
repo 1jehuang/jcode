@@ -350,11 +350,12 @@ fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<
 }
 
 pub(crate) fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
-    picker.kind == PickerKind::Model
-        && picker
-            .entries
-            .iter()
-            .any(|entry| matches!(entry.action, PickerAction::Model))
+    picker.is_loading_model_picker()
+        || (picker.kind == PickerKind::Model
+            && picker
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.action, PickerAction::Model)))
 }
 
 /// Which `/agents` view is open, if any.
@@ -1124,46 +1125,6 @@ impl App {
         }
     }
 
-    fn open_loading_model_picker(&mut self, current_model: &str) {
-        let model_label = if current_model.trim().is_empty() || current_model == "unknown" {
-            "Loading models…".to_string()
-        } else {
-            current_model.to_string()
-        };
-        self.inline_view_state = None;
-        self.inline_interactive_state = Some(InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: vec![0],
-            entries: vec![PickerEntry {
-                name: model_label,
-                options: vec![PickerOption {
-                    provider: self.provider.display_name(),
-                    api_method: "current".to_string(),
-                    available: true,
-                    detail: "updating model list…".to_string(),
-                    estimated_reference_cost_micros: None,
-                }],
-                action: PickerAction::Model,
-                selected_option: 0,
-                is_current: true,
-                is_default: false,
-                is_favorite: false,
-                is_memory_model: false,
-                recommended: false,
-                recommendation_rank: usize::MAX,
-                usage_score: 0,
-                old: false,
-                created_date: None,
-                effort: None,
-            }],
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        });
-        self.set_status_notice("Updating model list…");
-    }
-
     fn start_model_picker_route_load(
         &mut self,
         signature: ModelPickerCacheSignature,
@@ -1464,6 +1425,8 @@ impl App {
             routes
         };
         let mut routes = crate::provider::dedupe_model_routes(routes);
+        // Older clients may have saved a loading label as the current model.
+        routes.retain(|route| jcode_provider_core::is_listable_model_name(&route.model));
         if !is_remote {
             crate::model_usage::enrich_routes(&mut routes);
         }
@@ -2270,7 +2233,12 @@ impl App {
             KeyCode::Enter => {
                 if let Some(ref mut picker) = self.inline_interactive_state {
                     if picker.filtered.is_empty() {
-                        self.inline_interactive_state = None;
+                        if picker.is_loading_model_picker() {
+                            // Focus the picker so the catalog can replace it in place.
+                            picker.preview = false;
+                        } else {
+                            self.inline_interactive_state = None;
+                        }
                         self.input.clear();
                         self.cursor_pos = 0;
                         return Ok(true);

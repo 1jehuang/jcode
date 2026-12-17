@@ -43,18 +43,34 @@ fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static 
     "Hint: check network connectivity, DNS/TLS, that the base URL includes the API version (usually /v1), and that the model exists on the provider."
 }
 
+const CREDIT_LIMIT_MESSAGE: &str = "this request requires more credits, or fewer max_tokens";
+
 /// Hint for a request the server answered with an error status. The network
 /// is working (a response came back), so connectivity advice would mislead:
 /// point at the key, the account balance, or the model instead.
-fn http_status_hint(status: u16, api_base: &str, model: &str) -> &'static str {
+fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'static str {
+    // Compatible endpoints disagree on the status for exhausted allowances.
+    // In particular, Qwen returns 403 even when authentication succeeded.
+    if matches!(status, 401 | 402 | 403 | 429) {
+        let lower = body.to_ascii_lowercase();
+        if is_exhausted_quota_error(&lower) {
+            return "Hint: the provider reports that your quota is exhausted. Check usage in the provider dashboard, wait for your quota to reset, or switch models or providers with /model.";
+        }
+        if status == 402 && lower.contains(CREDIT_LIMIT_MESSAGE) {
+            return "Hint: the requested output limit exceeds the available credits. Set JCODE_OPENROUTER_MAX_TOKENS to a smaller positive value, check the provider's credit balance, or switch models with /model.";
+        }
+    }
     let endpoint_hint = local_endpoint_troubleshooting_hint(api_base, model);
     let is_local = !endpoint_hint.starts_with("Hint: check network");
     match status {
-        401 | 403 => {
-            "Hint: the provider rejected the API key. Check that the key is valid and allowed to use this model, or switch to another provider with /model."
+        401 => {
+            "Hint: authentication failed. Check that the API key or sign-in for this endpoint is present and current, or switch providers with /model."
+        }
+        403 => {
+            "Hint: the provider denied access. Check whether your account or API key has permission to use this model and endpoint, or switch models with /model."
         }
         402 => {
-            "Hint: this is a billing limit, not a network problem. The key's balance or token allowance is used up: raise the limit or top up in the provider's dashboard, use another key, or switch to another provider with /model."
+            "Hint: the provider reported a billing limit. Check your credit balance and spending limits in the provider dashboard, or switch models or providers with /model."
         }
         // Local servers (Ollama, LM Studio) answer 404 for a model that is
         // not installed or loaded, which their own hint already explains.
@@ -100,6 +116,56 @@ fn format_rate_limit_headers(headers: &reqwest::header::HeaderMap) -> Option<Str
     Some(parts.join(", "))
 }
 
+// Only the official Chat Completions endpoint may replace its own implicit
+// output limit. Explicit limits from the environment or extra_body always win.
+fn can_adjust_default_limit(api_base: &str, request: &Value) -> bool {
+    api_base == DEFAULT_API_BASE
+        && request.get("stream").and_then(Value::as_bool) == Some(true)
+        && ["max_tokens", "max_completion_tokens", "max_output_tokens"]
+            .iter()
+            .all(|key| request.get(*key).is_none())
+}
+
+/// Parse only OpenRouter's rejection of an oversized output reservation, not
+/// arbitrary numbers in a billing error, echoed prompt, or streamed event.
+fn affordable_output_limit(body: &str) -> Option<u32> {
+    let Ok(response) = serde_json::from_str::<Value>(body) else {
+        return None;
+    };
+    let error = response.get("error")?;
+    if let Some(code) = error.get("code")
+        && code != 402
+        && code != "402"
+    {
+        return None;
+    }
+    let message = error.get("message")?.as_str()?.to_ascii_lowercase();
+    let (requested, rest) = message
+        .trim()
+        .strip_prefix(CREDIT_LIMIT_MESSAGE)?
+        .strip_prefix(". you requested up to ")?
+        .split_once(" tokens, but can only afford ")?;
+    let affordable = rest
+        .split_once(". ")
+        .map_or(rest, |(count, _)| count)
+        .trim_end_matches('.');
+    if !requested
+        .bytes()
+        .chain(affordable.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let (Ok(requested), Ok(affordable)) = (requested.parse::<u32>(), affordable.parse::<u32>())
+    else {
+        // Out-of-range reservations cannot authorize a retry.
+        return None;
+    };
+    // Do not spend a tiny remaining allowance on a likely truncated answer,
+    // or reserve a large fraction of a new account's balance on a first chat.
+    (affordable >= 512 && affordable < requested).then_some(affordable.min(4096))
+}
+
 // ============================================================================
 // SSE Stream Parser
 // ============================================================================
@@ -119,7 +185,7 @@ pub(super) async fn run_stream_with_retries(
         std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
     >,
     conversation_id: String,
-    request: Value,
+    mut request: Value,
     azure_responses: bool,
     tx: mpsc::Sender<Result<StreamEvent>>,
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
@@ -127,7 +193,6 @@ pub(super) async fn run_stream_with_retries(
     responses_api: bool,
     capability_scope_key: String,
 ) {
-    let mut request = request;
     // One modality retry: when the endpoint answers "this model cannot accept
     // image input" for a request that carried `image_url` parts, rewrite the
     // request with the images replaced by text markers and replay it once on
@@ -147,6 +212,10 @@ pub(super) async fn run_stream_with_retries(
     let mut next_retry_delay = None;
     let config = jcode_base::config::config();
     let max_retries = config.provider.max_retries.max(1);
+    let can_adjust_limit = max_retries > 1
+        && !azure_responses
+        && !responses_api
+        && can_adjust_default_limit(&api_base, &request);
     let retry_backoff_cap =
         std::time::Duration::from_secs(config.provider.retry_backoff_cap_secs.max(1));
 
@@ -229,7 +298,8 @@ pub(super) async fn run_stream_with_retries(
                 send_openrouter_headers,
                 attempt_headers,
                 &conversation_id,
-                &request,
+                &mut request,
+                can_adjust_limit && attempt == 0,
                 azure_responses,
                 attempt_tx,
                 Arc::clone(&provider_pin),
@@ -311,7 +381,12 @@ pub(super) async fn run_stream_with_retries(
         // rejection, or it came after partial output. Classify transient
         // vs deterministic here, on the last error observed.
         if let Some((e, saw_output, _)) = last_attempt_failure.take() {
-            if retryable_stream_failure(&e) && attempt + 1 < max_retries {
+            // A corrected POST is the last attempt, even if it encounters
+            // a transport error after the provider started producing output.
+            // The clamp inside `stream_response` sets `max_tokens` on the
+            // request, so its presence marks an adjusted-limit attempt.
+            let adjusted_limit = can_adjust_limit && request.get("max_tokens").is_some();
+            if !adjusted_limit && retryable_stream_failure(&e) && attempt + 1 < max_retries {
                 if saw_output {
                     // Partial output already reached the consumer; tell it
                     // to discard the partial attempt so the retried
@@ -361,7 +436,8 @@ async fn stream_response(
     send_openrouter_headers: bool,
     http_header_overrides: HeaderMap,
     conversation_id: &str,
-    request: &Value,
+    request: &mut Value,
+    can_adjust_limit: bool,
     azure_responses: bool,
     tx: mpsc::Sender<Result<StreamEvent>>,
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
@@ -414,39 +490,43 @@ async fn stream_response(
         req = req.headers(http_header_overrides);
     }
 
-    let send = jcode_provider_core::transport::send_with_initial_response_timeout(
-        req.json(request),
-        stream_idle_timeout,
-    );
-    // Auth above can persist rotated credentials. Cancel the network wait,
-    // not the credential commit, if the request owner goes away.
-    let Some(response) = while_consumer_open(&tx, send).await else {
-        return Ok(());
-    };
-    let response = response.with_context(|| {
-        let hint = if azure_responses {
-            "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
-        } else {
-            local_endpoint_troubleshooting_hint(&api_base, &model)
+    // Clone only headers and transport, before serializing the (possibly very
+    // large) conversation. Taking this builder makes the correction single-use.
+    let mut adjustment = can_adjust_limit.then(|| req.try_clone()).flatten();
+    let response = loop {
+        let send = jcode_provider_core::transport::send_with_initial_response_timeout(
+            req.json(request),
+            stream_idle_timeout,
+        );
+        // Auth above can persist rotated credentials. Cancel the network wait,
+        // not the credential commit, if the request owner goes away.
+        let Some(response) = while_consumer_open(&tx, send).await else {
+            return Ok(());
         };
-        format!(
-            "Failed to send {request_kind} request\n  endpoint: {}\n  model: {}\n  auth: {}\n{}",
-            url,
-            model,
-            auth.label(),
-            hint
-        )
-    })?;
+        let response = response.with_context(|| {
+            let hint = if azure_responses {
+                "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
+            } else {
+                local_endpoint_troubleshooting_hint(&api_base, &model)
+            };
+            format!(
+                "Failed to send {request_kind} request\n  endpoint: {url}\n  model: {model}\n  auth: {}\n{hint}",
+                auth.label()
+            )
+        })?;
 
-    let connect_ms = connect_start.elapsed().as_millis();
-    jcode_base::logging::info(&format!(
-        "HTTP connection established in {}ms (status={})",
-        connect_ms,
-        response.status()
-    ));
+        let connect_ms = connect_start.elapsed().as_millis();
+        jcode_base::logging::info(&format!(
+            "HTTP connection established in {}ms (status={})",
+            connect_ms,
+            response.status()
+        ));
 
-    if !response.status().is_success() {
+        if response.status().is_success() {
+            break response;
+        }
         let status = response.status();
+        let same_endpoint = response.url().as_str() == url;
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
         let rate_limit_headers = if status.as_u16() == 429 {
             format_rate_limit_headers(response.headers())
@@ -461,18 +541,25 @@ async fn stream_response(
         else {
             return Ok(());
         };
-        let hint = if azure_responses {
-            match status.as_u16() {
-                401 | 402 | 403 | 500..=599 => http_status_hint(status.as_u16(), &api_base, &model),
-                429 => {
-                    "Hint: Azure rate limited the request; jcode will retry before returning this error."
-                }
-                _ => {
-                    "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
-                }
-            }
+        if status == reqwest::StatusCode::PAYMENT_REQUIRED
+            && same_endpoint
+            && retry_after.is_none()
+            && let Some(retry) = adjustment.take()
+            && let Some(limit) = affordable_output_limit(&body)
+            && jcode_provider_core::recovery::turn_stop(&body).is_none()
+            && !tx.is_closed()
+        {
+            jcode_base::logging::info(&format!(
+                "OpenRouter declined the default output limit, retrying once with max_tokens={limit}"
+            ));
+            request["max_tokens"] = Value::from(limit);
+            req = retry;
+            continue;
+        }
+        let hint = if azure_responses && !matches!(status.as_u16(), 401..=403 | 429 | 500..=599) {
+            "Hint: check the Azure deployment and that the endpoint supports /openai/v1/responses."
         } else {
-            http_status_hint(status.as_u16(), &api_base, &model)
+            http_status_hint(status.as_u16(), &api_base, &model, &body)
         };
         let headers_line = match rate_limit_headers {
             Some(hdrs) => format!("\n  headers: {hdrs}"),
@@ -491,7 +578,7 @@ async fn stream_response(
             ),
             retry_after,
         ));
-    }
+    };
 
     // Use the resolved auth for this exact POST. Looking up the profile or
     // environment again could report a later edit or a different session.
@@ -711,6 +798,10 @@ fn azure_response_failure(message: &str, retry_after_secs: Option<u64>) -> anyho
 #[path = "azure_retry_tests.rs"]
 mod azure_retry_tests;
 
+#[cfg(test)]
+#[path = "quota_tests.rs"]
+mod quota_tests;
+
 /// Extract the HTTP status code reported in a formatted provider error string.
 ///
 /// Error strings produced in this module embed the status as `status: <code>`
@@ -728,7 +819,7 @@ fn parsed_http_status(error_str: &str) -> Option<u16> {
     }
 }
 
-/// Whether a (lowercased) 429 body says the account's allowance is used up,
+/// Whether a lowercased response says the account's allowance is used up,
 /// as opposed to asking the client to slow down.
 fn is_exhausted_quota_error(error_str: &str) -> bool {
     [
@@ -736,8 +827,10 @@ fn is_exhausted_quota_error(error_str: &str) -> bool {
         "free usage limit",
         "insufficient_quota",
         "insufficient quota",
+        "quota exhausted",
+        "quota has been exhausted",
         "exceeded your current quota",
-        "billing",
+        "billing_hard_limit_reached",
     ]
     .iter()
     .any(|marker| error_str.contains(marker))
@@ -757,11 +850,18 @@ fn is_retryable_error(error_str: &str) -> bool {
         // A 429 that reports an exhausted allowance is not a rate limit: the
         // same request fails identically until the plan changes. Retrying it
         // left `jcode run` silent for minutes on a free-tier limit.
-        Some(429) if is_exhausted_quota_error(error_str) => return false,
+        Some(429) if is_exhausted_quota_error(error_str) || error_str.contains("billing") => {
+            return false;
+        }
         Some(429 | 500..=599) => return true,
         _ => {}
     }
 
+    // A quota error embedded in a 200 SSE stream is never a cue to replay
+    // output, even though the surrounding context says "stream error".
+    if is_exhausted_quota_error(error_str) || error_str.contains(CREDIT_LIMIT_MESSAGE) {
+        return false;
+    }
     jcode_provider_core::is_transient_transport_error(error_str)
         || error_str.contains("stream error")
         || error_str.contains("eof")
@@ -816,7 +916,7 @@ mod tests {
 
     #[test]
     fn server_error_hint_points_at_provider_not_network() {
-        let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3");
+        let hint = http_status_hint(529, "https://compat.example.test/v1", "glm-5.3", "");
         assert!(hint.contains("overloaded"), "{hint}");
         assert!(!hint.contains("check network"), "{hint}");
     }
@@ -890,26 +990,28 @@ mod tests {
     /// not send the user to check their network.
     #[test]
     fn status_hint_names_billing_for_402_not_network() {
-        let hint = http_status_hint(402, "https://apiduck.servepics.com/v1", "glm-5.3");
+        let hint = http_status_hint(402, "https://apiduck.servepics.com/v1", "glm-5.3", "");
         assert!(hint.contains("billing limit"), "{hint}");
         assert!(hint.contains("/model"), "{hint}");
         assert!(!hint.contains("network connectivity"), "{hint}");
 
         for status in [401u16, 403] {
-            let hint = http_status_hint(status, "https://api.example.com/v1", "m");
+            let hint = http_status_hint(status, "https://api.example.com/v1", "m", "");
             assert!(hint.contains("API key"), "{status}: {hint}");
             assert!(!hint.contains("network connectivity"), "{status}: {hint}");
         }
-        assert!(http_status_hint(404, "https://api.example.com/v1", "m").contains("/v1"));
+        assert!(http_status_hint(404, "https://api.example.com/v1", "m", "").contains("/v1"));
         // Local servers keep their own advice (e.g. `ollama pull` for a 404).
         assert!(
-            http_status_hint(404, "http://localhost:11434/v1", "llama3.2").contains("ollama pull")
+            http_status_hint(404, "http://localhost:11434/v1", "llama3.2", "")
+                .contains("ollama pull")
         );
         // Server errors keep the endpoint-specific advice.
         assert!(
-            http_status_hint(503, "http://localhost:11434/v1", "llama3.2").contains("ollama serve")
+            http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "")
+                .contains("ollama serve")
         );
-        let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m");
+        let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m", "");
         assert!(rate_hint.contains("429"), "{rate_hint}");
         assert!(!rate_hint.contains("network connectivity"), "{rate_hint}");
     }

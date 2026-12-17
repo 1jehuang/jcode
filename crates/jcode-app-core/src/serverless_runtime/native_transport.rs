@@ -182,6 +182,13 @@ pub(super) fn sanitized_error(
     error: anyhow::Error,
     redact: &impl Fn(&str) -> String,
 ) -> anyhow::Error {
+    // This unit error contains no upstream detail or credentials. Preserve
+    // its type so a quoted SSE error can never become a model-switch offer.
+    if error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+        && error.chain().len() == 1
+    {
+        return error;
+    }
     let transport = is_transport_error(&error);
     let message = redact(&format!("{error:#}"));
     let retry = jcode_provider_core::retry_after::retry_after_from_error(&error)

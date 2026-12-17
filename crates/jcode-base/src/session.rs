@@ -68,6 +68,7 @@ pub use {jcode_session_types::prompt_title, persistence::drain_saves_for_shutdow
 
 #[path = "session/message_helpers.rs"]
 mod message_helpers;
+pub(crate) use message_helpers::display_role;
 pub use message_helpers::{derive_session_provider_key, is_scheduled_task_message};
 use message_helpers::{
     is_visible_conversation_message, message_has_tool_image, stored_messages_to_messages,
@@ -115,6 +116,9 @@ pub struct Session {
     /// A label alone (including in older snapshots) never grants permission.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_account_failover: bool,
+    /// A first-run model default, independent of consent to change accounts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_model_fallback: bool,
     /// Provider reasoning/thinking effort for this session (e.g., OpenAI low|medium|high|xhigh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -248,6 +252,8 @@ struct SessionStartupStub {
     #[serde(default)]
     allow_account_failover: bool,
     #[serde(default)]
+    allow_model_fallback: bool,
+    #[serde(default)]
     reasoning_effort: Option<String>,
     #[serde(default)]
     context_cap: Option<usize>,
@@ -354,6 +360,7 @@ impl Session {
         session.model = stub.model;
         session.route_api_method = stub.route_api_method;
         session.allow_account_failover = stub.allow_account_failover;
+        session.allow_model_fallback = stub.allow_model_fallback;
         session.reasoning_effort = stub.reasoning_effort;
         session.context_cap = stub.context_cap;
         session.subagent_model = stub.subagent_model;
@@ -400,6 +407,7 @@ impl Session {
         session.model = snapshot.model;
         session.route_api_method = snapshot.route_api_method;
         session.allow_account_failover = snapshot.allow_account_failover;
+        session.allow_model_fallback = snapshot.allow_model_fallback;
         session.reasoning_effort = snapshot.reasoning_effort;
         session.context_cap = snapshot.context_cap;
         session.subagent_model = snapshot.subagent_model;
@@ -611,6 +619,7 @@ impl Session {
             route_api_method: self.route_api_method.clone(),
             route_api_method_present: true,
             allow_account_failover: self.allow_account_failover,
+            allow_model_fallback: self.allow_model_fallback,
             model: self.model.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             context_cap: self.context_cap,
@@ -823,6 +832,7 @@ impl Session {
         if meta.route_api_method_present {
             self.route_api_method = meta.route_api_method;
             self.allow_account_failover = meta.allow_account_failover;
+            self.allow_model_fallback = meta.allow_model_fallback;
         }
         self.model = meta.model;
         self.reasoning_effort = meta.reasoning_effort;
@@ -882,6 +892,7 @@ impl Session {
             model: None,
             route_api_method: None,
             allow_account_failover: false,
+            allow_model_fallback: false,
             reasoning_effort: None,
             context_cap: None,
             subagent_model: None,

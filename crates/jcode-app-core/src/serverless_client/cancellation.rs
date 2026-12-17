@@ -173,6 +173,7 @@ mod tests {
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
+                    allow_model_fallback: None,
                     retry_recoverable_rate_limits: false,
                     reasoning_effort: None,
                     history: Vec::new(),

@@ -887,8 +887,7 @@ impl OpenAIProvider {
     }
 
     fn refresh_account_label(&self) -> Option<String> {
-        self.oauth_account_label()
-            .or_else(jcode_base::auth::codex::active_account_label)
+        self.serving_oauth_account_label()
     }
 
     pub(crate) fn reload_credentials_now(&self) {

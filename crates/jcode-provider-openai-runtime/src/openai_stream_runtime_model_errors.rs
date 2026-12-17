@@ -35,7 +35,8 @@ pub(super) fn classify_unavailable_model_error(status: StatusCode, body: &str) -
         || lower.contains("not found")
         || lower.contains("unknown model")
         || lower.contains("unsupported model")
-        || lower.contains("invalid model");
+        || lower.contains("invalid model")
+        || crate::tenant::is_chatgpt_plan_model_rejection(body);
 
     // A transient access check ("unable to verify model access right now,
     // please retry") is not a denial. Recording it would make the next turn

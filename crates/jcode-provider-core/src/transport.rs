@@ -12,6 +12,54 @@ use std::time::Duration;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const RETRY_BASE_DELAY_MS: u64 = 1000;
 
+const REJECTED_GRANTS: &[&str] = &[
+    "invalid_grant",
+    "invalid_refresh_token",
+    "refresh_token_invalidated",
+    "refresh_token_expired",
+    "refresh_token_reused",
+    "unauthorized_client",
+];
+
+/// Only return fixed labels, never provider text. A proxy or availability
+/// error is not evidence that the user's refresh token is unusable.
+pub fn oauth_refresh_rejection(status: u16, body: &[u8]) -> Option<&'static str> {
+    if !matches!(status, 400 | 401 | 403) {
+        return None;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
+        // Malformed gateway responses cannot establish a permanent rejection.
+        return None;
+    };
+    let error = &value["error"];
+    let code = error.as_str().or_else(|| error["code"].as_str());
+    if let Some(known) = REJECTED_GRANTS.iter().copied().find(|&c| Some(c) == code) {
+        return Some(known);
+    }
+    // Some endpoint variants return only the description, not a code.
+    let message = error["message"]
+        .as_str()
+        .or_else(|| value["error_description"].as_str())?
+        .to_ascii_lowercase();
+    if message.contains("refresh token has already been used") {
+        Some("refresh_token_reused")
+    } else if message.contains("your session has ended")
+        || message.contains("invalid refresh token")
+        || message.contains("refresh token not found")
+        || message.contains("token has been revoked")
+    {
+        Some("refresh_token_invalidated")
+    } else {
+        None
+    }
+}
+
+/// Used for older workers' errors as well as the fixed labels above.
+pub fn has_rejected_oauth_grant(lower: &str) -> bool {
+    REJECTED_GRANTS.iter().any(|code| lower.contains(code))
+        || lower.contains("refresh token has already been used")
+}
+
 /// Shared by local streams and tenant preflight. For native HTTP errors the
 /// status takes precedence over arbitrary text quoted in the response body.
 pub fn native_http_status(message: &str) -> Option<u16> {
@@ -171,6 +219,30 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn oauth_rejection_requires_a_grant_error_not_a_transient_or_quoted_code() {
+        use super::oauth_refresh_rejection;
+        let reused = br#"{"error":{"code":"refresh_token_reused","message":"private"}}"#;
+        assert_eq!(
+            oauth_refresh_rejection(401, reused),
+            Some("refresh_token_reused")
+        );
+        for status in [408, 429, 500, 502, 503] {
+            assert_eq!(oauth_refresh_rejection(status, reused), None);
+        }
+        for code in super::REJECTED_GRANTS {
+            let body = serde_json::json!({"error":code}).to_string();
+            assert_eq!(oauth_refresh_rejection(400, body.as_bytes()), Some(*code));
+            assert!(super::has_rejected_oauth_grant(code));
+        }
+        assert_eq!(oauth_refresh_rejection(400, br#"{"error":{"message":"Your refresh token has already been used to generate a new access token."}}"#), Some("refresh_token_reused"));
+        assert_eq!(
+            oauth_refresh_rejection(401, br#"{"error":{"message":"quoted invalid_grant"}}"#),
+            None
+        );
+        assert_eq!(oauth_refresh_rejection(400, b"malformed body"), None);
+    }
 
     #[tokio::test]
     async fn accepted_request_without_response_headers_times_out() {

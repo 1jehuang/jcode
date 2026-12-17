@@ -28,7 +28,15 @@ fn compact_tool_input_for_display(name: &str, input: &serde_json::Value) -> serd
             input
                 .get("command")
                 .and_then(|v| v.as_str())
-                .map(|s| serde_json::Value::String(crate::util::truncate_str(s, 160).to_string()))
+                .map(|s| {
+                    const LIMIT: usize = 160;
+                    let command = if s.len() > LIMIT {
+                        format!("{}…", crate::util::truncate_str(s, LIMIT - '…'.len_utf8()))
+                    } else {
+                        s.to_string()
+                    };
+                    serde_json::Value::String(command)
+                })
                 .unwrap_or(serde_json::Value::Null),
         )]),
         "read" => obj(vec![
@@ -550,6 +558,26 @@ mod tests {
         assert!(calls[2].get("relevant_files").is_none());
         assert_eq!(calls[3].get("replace_all"), Some(&json!(null)));
         assert!(calls[4].get("replace_all").is_none());
+    }
+
+    #[test]
+    fn compacted_shell_aliases_retain_hints_but_not_unfinished_commands() {
+        let input = serde_json::json!({"tool_calls":[
+            {"name":"functions.shell_exec", "args":{"command":"rg clue"}},
+            {"tool":"Bash", "command":format!("rg {} && false", "x".repeat(200))}
+        ]});
+        let compact = compact_tool_input_for_display("functions.batch", &input);
+        assert_eq!(
+            compact_tool_input_for_display("functions.batch", &compact),
+            compact
+        );
+        let calls = &compact["tool_calls"];
+        let hint = |i: usize| {
+            jcode_tui_tool_display::failure_reason_for_call("bash", &calls[i], "Exit code: 1")
+        };
+        assert_eq!(hint(0).as_deref(), Some("no matches · exit 1"));
+        assert_eq!(hint(1).as_deref(), Some("exit 1"));
+        assert!(calls[1]["command"].as_str().unwrap().len() <= 160);
     }
 
     #[test]

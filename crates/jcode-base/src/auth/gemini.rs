@@ -133,6 +133,22 @@ impl GeminiTokens {
         let now_ms = chrono::Utc::now().timestamp_millis();
         self.expires_at <= now_ms + 60_000
     }
+
+    /// Import labels can become the onboarding default. Match AuthStatus without
+    /// refreshing the source: a rejected refresh token matters only at renewal.
+    pub(crate) fn validate_for_import(&self) -> Result<()> {
+        if self.access_token.trim().is_empty() && self.refresh_token.trim().is_empty() {
+            anyhow::bail!("Gemini source did not expose a usable access or refresh token.");
+        }
+        if self.is_expired() {
+            super::refresh_state::ensure_refresh_allowed(
+                "gemini",
+                &self.refresh_token,
+                "Sign in again before importing Gemini credentials.",
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]

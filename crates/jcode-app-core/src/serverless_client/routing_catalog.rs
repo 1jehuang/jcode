@@ -15,7 +15,23 @@ pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
 /// login. A legacy/unlabelled OAuth key cannot identify an account, so leave
 /// that route unbound rather than silently choosing a different saved login.
 pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact_route::Selection {
-    let configured = crate::config::config().provider.default_model.clone();
+    let config = &crate::config::config().provider;
+    let configured =
+        config
+            .default_model
+            .as_deref()
+            .map(|model| match config.default_provider.as_deref() {
+                Some(prefix)
+                    if !model.contains(':')
+                        && jcode_provider_core::AuthRoute::parse_explicit_credential_prefix(
+                            prefix,
+                        )
+                        .is_some() =>
+                {
+                    format!("{prefix}:{model}")
+                }
+                _ => model.to_owned(),
+            });
     let catalog = |keys: &[String]| build(keys, models_for_key);
     // Resolve intent first. Simply hiding an unavailable account could move
     // a configured OAuth model to a paid API key or lose the configured model.
@@ -91,29 +107,60 @@ fn configured_default_selection(
     catalog: impl Fn(&[String]) -> Vec<ModelRoute>,
 ) -> Option<super::exact_route::Selection> {
     let configured = configured.map(str::trim).filter(|m| !m.is_empty())?;
+    // The picker saves qualified model specs. Keep an explicit pin even if
+    // the catalog is stale or the credential is missing: the gateway must
+    // reject a missing login, never substitute a different one.
+    if let Some((_, model)) = configured.split_once(':') {
+        if !provider::is_listable_model_name(model)
+            || crate::serverless_runtime::is_internal_codex_model(model)
+        {
+            return None;
+        }
+        return match super::exact_route::Selection::new(String::new()).select_spec(configured) {
+            Ok(selection) => Some(selection),
+            Err(_) => {
+                crate::logging::debug("Ignoring an invalid qualified default model");
+                None
+            }
+        };
+    }
     keys.iter().find_map(|key| {
-        let provider = match key.split(':').next() {
-            Some("claude" | "anthropic-api") => "anthropic",
-            Some("openai" | "openai-api") => "openai",
+        let (provider, family) = match key.split(':').next() {
+            Some("claude" | "anthropic-api") => ("anthropic", "claude"),
+            Some("openai" | "openai-api") => ("openai", "openai"),
             _ => return None,
         };
-        if matches!(key.as_str(), "claude" | "openai") {
+        // A bare model never authorizes replacing a subscription login
+        // with a metered key, even when only the API catalog lists it.
+        if matches!(key.as_str(), "openai-api" | "anthropic-api")
+            && keys.iter().any(|k| k.split(':').next() == Some(family))
+        {
             return None;
         }
         let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
         if key.contains(':') && jcode_provider_core::oauth_account_label(&method).is_none() {
             return None;
         }
-        let routes = catalog(std::slice::from_ref(key));
-        let route = routes
-            .iter()
-            .find(|route| route.model == configured && route.available)?;
+        if !super::exact_route::compatible(provider, Some(&method), configured)
+            || crate::serverless_runtime::is_internal_codex_model(configured)
+            || !provider::is_listable_model_name(configured)
+        {
+            return None;
+        }
+        if jcode_provider_core::core_provider_for_model(configured) != Some(family)
+            && !catalog(std::slice::from_ref(key))
+                .iter()
+                .any(|r| r.model == configured && r.available)
+        {
+            return None;
+        }
         Some(super::exact_route::Selection {
             provider: provider.to_owned(),
-            allow_account_failover: true,
+            allow_account_failover: jcode_provider_core::oauth_account_label(&method).is_some(),
+            allow_model_fallback: false,
             reasoning_effort: None,
             route: Some(jcode_serverless::gateway::TurnRoute {
-                model: route.model.clone(),
+                model: configured.to_owned(),
                 api_method: Some(method),
             }),
         })
@@ -148,21 +195,79 @@ fn initial_selection_with(
     } else {
         jcode_provider_core::DEFAULT_CLAUDE_MODEL
     };
-    let route = routes
-        .iter()
-        .find(|route| route.model == preferred && route.available)
-        .or_else(|| routes.iter().find(|route| route.available));
+    let available = routes.iter().filter(|route| route.available);
+    let route = available
+        .clone()
+        .find(|route| route.model == preferred)
+        .or_else(|| {
+            let ids: Vec<_> = available
+                .clone()
+                .map(|route| route.model.as_str())
+                .collect();
+            let best = crate::auth::lifecycle::ranked_flagship_for_provider(provider, &ids)?;
+            available.clone().find(|route| route.model == best)
+        })
+        .or_else(|| available.into_iter().next());
     let Some(route) = route else {
         return selection;
     };
     super::exact_route::Selection {
         provider: provider.to_owned(),
         allow_account_failover: true,
+        allow_model_fallback: true,
         reasoning_effort: None,
         route: Some(jcode_serverless::gateway::TurnRoute {
             model: route.model.clone(),
             api_method: Some(method),
         }),
+    }
+}
+
+/// Bootstrap happens before catalog prefetch. Reconcile the *model* of an
+/// automatic choice against this same login at submission, never the current
+/// global login, another uploaded key, or the first alphabetical catalog row.
+pub(super) async fn reconcile_openai_default(
+    selected: &mut super::exact_route::Selection,
+    first_turn: bool,
+) {
+    if !selected.allow_model_fallback
+        || selected.provider != "openai"
+        || super::mobile_relay::read_only()
+    {
+        return;
+    }
+    let Some(scope) = selected.account_label() else {
+        return;
+    };
+    let Some(route) = selected.route.as_mut() else {
+        return;
+    };
+    if first_turn && provider::cached_openai_model_ids_for_scope(&scope).is_none() {
+        let key = format!("openai:{scope}");
+        // Discovery is best effort. Don't hold up a first message if the
+        // catalog endpoint is offline. The gateway can still repair a denial.
+        if ServerlessGatewayProvider::vault_provider_keys().contains(&key)
+            && !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), refresh_key(&key, false))
+                    .await,
+                Ok(Ok(()))
+            )
+        {
+            crate::logging::debug(
+                "serverless: OpenAI default discovery unavailable before first turn",
+            );
+        }
+    }
+    if provider::model_availability_for_scope(&scope, &route.model).state
+        == provider::AccountModelAvailabilityState::Unavailable
+        && let Some(model) = provider::get_best_available_openai_model_for_scope(&scope)
+        && super::exact_route::compatible("openai", route.api_method.as_deref(), &model)
+        && selected.reasoning_effort.as_deref().is_none_or(|effort| {
+            jcode_provider_core::inferred_reasoning_efforts(Some("openai"), Some(&model))
+                .contains(&effort)
+        })
+    {
+        route.model = model;
     }
 }
 
@@ -262,11 +367,7 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                 }
                 .access_token
             } else {
-                crate::provider_catalog::load_api_key_from_env_or_config(
-                    "OPENAI_API_KEY",
-                    "openai.env",
-                )
-                .ok_or_else(|| anyhow::anyhow!("OpenAI API credential unavailable for discovery"))?
+                crate::auth::codex::load_api_key_credentials()?.access_token
             };
             let scope = oauth_scope
                 .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(false, &token));
@@ -322,21 +423,17 @@ pub(super) fn models_for_key(key: &str) -> Vec<String> {
                 .collect()
         }
         "openai-api" => {
-            let key = crate::provider_catalog::load_api_key_from_env_or_config(
-                "OPENAI_API_KEY",
-                "openai.env",
-            );
-            key.and_then(|key| {
-                provider::cached_openai_model_ids_for_scope(
-                    &provider::openai_catalog_scope_for_credential(false, &key),
+            if let Ok(key) = crate::auth::codex::load_api_key_credentials()
+                && let Some(models) = provider::cached_openai_model_ids_for_scope(
+                    &provider::openai_catalog_scope_for_credential(false, &key.access_token),
                 )
-            })
-            .unwrap_or_else(|| {
-                provider::ALL_OPENAI_MODELS
-                    .iter()
-                    .map(|m| (*m).to_owned())
-                    .collect()
-            })
+            {
+                return models;
+            }
+            provider::ALL_OPENAI_MODELS
+                .iter()
+                .map(|m| (*m).to_owned())
+                .collect()
         }
         // Do not fabricate a model from a provider name when its catalog is
         // unavailable. Other native catalogs can be projected here when wired.
@@ -370,6 +467,7 @@ fn build_with_health(
             })
         })
         .filter(|route| provider::is_listable_model_name(&route.model))
+        .filter(|route| !crate::serverless_runtime::is_internal_codex_model(&route.model))
         .filter(|route| {
             let provider = if route.api_method.starts_with("openai-") {
                 "openai"
@@ -483,6 +581,68 @@ mod tests {
             ]))
             .is_none()
         );
+    }
+
+    #[test]
+    fn configured_models_keep_their_billing_route_and_pin() {
+        for (oauth, api, model) in [
+            ("openai", "openai-api", "gpt-6.1-sol"),
+            ("claude", "anthropic-api", "claude-opus-5-5"),
+        ] {
+            for keys in [[oauth, api], [api, oauth]] {
+                let keys = keys.map(str::to_owned);
+                let select = |spec: &str| {
+                    configured_default_selection(Some(spec), &keys, |keys| {
+                        build(keys, |key| {
+                            if key == api {
+                                vec![model.to_owned()]
+                            } else {
+                                vec![]
+                            }
+                        })
+                    })
+                    .unwrap()
+                };
+                let bare = select(model);
+                assert_eq!(
+                    bare.explicit_credential(),
+                    Some(jcode_provider_core::ResolvedCredential::Oauth)
+                );
+                assert!(!bare.allow_account_failover && !bare.allow_model_fallback);
+                let named = select(&format!("{oauth}-oauth@work:{model}"));
+                assert_eq!(named.account_label().as_deref(), Some("work"));
+                assert!(!named.allow_account_failover && !named.allow_model_fallback);
+                let metered = select(&format!("{api}:{model}"));
+                assert_eq!(
+                    metered.explicit_credential(),
+                    Some(jcode_provider_core::ResolvedCredential::ApiKey)
+                );
+                assert!(!metered.allow_account_failover && !metered.allow_model_fallback);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn first_prompt_uses_only_the_automatic_logins_latest_catalog() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let keys = ["openai:cold-login", "openai:another-login", "openai-api"].map(str::to_owned);
+        let default = jcode_provider_core::DEFAULT_OPENAI_MODEL;
+        let mut selected = initial_selection_with("openai", &keys, |keys| {
+            build(keys, |_| vec![default.into()])
+        });
+        let mut manual = selected.select_spec(default).unwrap();
+        assert!(manual.allow_account_failover && !manual.allow_model_fallback);
+        provider::populate_account_models_for_scope("another-login", vec![default.into()]);
+        provider::populate_account_models_for_scope(
+            "cold-login",
+            vec!["codex-auto-review".into(), "gpt-6-luna".into()],
+        );
+        reconcile_openai_default(&mut selected, true).await;
+        reconcile_openai_default(&mut manual, true).await;
+        assert_eq!(selected.account_label(), manual.account_label());
+        assert_eq!(selected.account_label().as_deref(), Some("cold-login"));
+        assert_eq!(manual.route.unwrap().model, default);
+        assert_eq!(selected.route.unwrap().model, "gpt-6-luna");
     }
 
     #[test]

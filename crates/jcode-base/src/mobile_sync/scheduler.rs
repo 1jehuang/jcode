@@ -48,13 +48,17 @@ struct Job {
     path: PathBuf,
     revision: [u64; 4],
     progress: SessionProgress,
+    metadata_only: bool,
     cursor: Option<journal::Cursor>,
     accepted: Option<Accepted>,
 }
 
 enum Outcome {
-    Uploaded(SessionProgress, Option<journal::Cursor>),
-    Skipped(SessionProgress),
+    Uploaded {
+        transcript: Option<(SessionProgress, Option<journal::Cursor>)>,
+        sidecars: Option<todo_payload::Sidecars>,
+    },
+    Skipped(Option<SessionProgress>),
     Failed(Option<Accepted>),
     LoadError,
     Disabled,
@@ -73,7 +77,7 @@ impl Job {
         let mut sent = 0;
         let outcome = self.publish(target, &mut sent).await;
         timing.outcome = match outcome {
-            Outcome::Uploaded(..) => "success",
+            Outcome::Uploaded { .. } => "success",
             Outcome::Skipped(_) => "skipped_empty_or_debug",
             Outcome::Failed(_) => "error",
             Outcome::LoadError => "load_error",
@@ -102,20 +106,30 @@ impl Job {
             self.cursor.take(),
         ) {
             Ok(Some(prepared)) => prepared,
-            Ok(None) => return Outcome::Skipped(next),
+            Ok(None) => return Outcome::Skipped((!self.metadata_only).then_some(next)),
             Err(_) => return Outcome::LoadError,
         };
         let journal::Prepared {
             session,
-            messages,
+            mut messages,
             uploaded,
             fingerprint,
             cursor,
         } = prepared;
+        if self.metadata_only {
+            // Keep canonical title and visibility checks, but never replay an
+            // already ACKed transcript because another build hashed it differently.
+            if session.id != self.id || session_revision(&self.path) != self.revision {
+                return Outcome::Skipped(None);
+            }
+            messages = Vec::new();
+        } else if target.source == "local" && session.id == self.id {
+            commits::observe(&session, uploaded);
+        }
         next.uploaded = uploaded;
         next.fingerprint = Some(fingerprint);
-        let (todo_title, todos) = todo_payload::load(&session);
-        let title = synced_session_title(&session, todo_title.as_deref())
+        let todos = todo_payload::load(&session);
+        let title = synced_session_title(&session, todos.title.as_deref())
             .map(bounded_metadata)
             .map(str::to_owned);
         let cwd = session
@@ -141,7 +155,7 @@ impl Job {
                 _ => None,
             },
             edit_stats: local_edit_stats(&self.path, &self.id),
-            todos: todos.as_deref(),
+            todos: Some(&todos),
             messages: &[],
         };
         // Neither raw messages nor large replay/context vectors survive HTTP.
@@ -180,7 +194,12 @@ impl Job {
             }
             *sent += chunk.len();
         }
-        Outcome::Uploaded(next, cursor)
+        Outcome::Uploaded {
+            transcript: (!self.metadata_only).then_some((next, cursor)),
+            // A long chunked upload still only ACKs the snapshot it sent,
+            // not a newer sidecar written while the requests were in flight.
+            sidecars: todos.sidecars,
+        }
     }
 }
 
@@ -218,6 +237,7 @@ pub(super) async fn run(
     // A continuous stream of saves must not prevent pass completion or a
     // queued manual sync. Any unconsumed hint remains in the dirty set.
     let mut priority_budget = 16;
+    let mut todo_budget = todo_payload::WATCH_LIMIT;
     loop {
         let (id, path, fresh) = if requests.is_empty() {
             if yielding {
@@ -235,15 +255,22 @@ pub(super) async fn run(
                     running.remove(&id);
                     report.messages_uploaded += sent;
                     match outcome {
-                        Outcome::Uploaded(progress, cursor) => {
+                        Outcome::Uploaded { transcript, sidecars } => {
                             memory.failures.remove(&id);
-                            memory.journals.remember(&id, cursor);
-                            updates.insert(id, progress);
+                            if let Some(sent) = sidecars {
+                                memory.todos.remember(&id, sent);
+                            }
+                            if let Some((progress, cursor)) = transcript {
+                                memory.journals.remember(&id, cursor);
+                                updates.insert(id, progress);
+                            }
                             report.sessions_uploaded += 1;
                         }
                         Outcome::Skipped(progress) => {
                             memory.failures.remove(&id);
-                            updates.insert(id, progress);
+                            if let Some(progress) = progress {
+                                updates.insert(id, progress);
+                            }
                         }
                         Outcome::Failed(accepted) => {
                             report.errors += 1;
@@ -298,12 +325,22 @@ pub(super) async fn run(
             continue;
         }
         let revision = session_revision(&path);
+        // Candidates are newest first. Watch only a bounded active set, not
+        // every historical session in the reconciliation inventory.
+        let refresh = !fresh && todo_budget > 0 && {
+            todo_budget -= 1;
+            memory
+                .todos
+                .changed(&memory.scope.0, &id, memory.failures.contains_key(&id))
+        };
+        let matches =
+            |p: &SessionProgress| p.wire_version == WIRE_VERSION && p.revision == Some(revision);
         let unchanged = |state: &MobileSyncState| {
             !fresh
                 && state
                     .sessions
                     .get(&id)
-                    .is_some_and(|p| p.wire_version == WIRE_VERSION && p.revision == Some(revision))
+                    .is_some_and(|p| matches(p) && (!refresh || p.uploaded == 0))
         };
         let accepted = memory.failures.get(&id).and_then(|f| f.accepted.clone());
         if memory.deferred(&id, revision, fresh, Instant::now()) || unchanged(&state) {
@@ -327,7 +364,12 @@ pub(super) async fn run(
             .get(&id)
             .or_else(|| state.sessions.get(&id))
             .map_or_else(SessionProgress::default, Clone::clone);
-        let cursor = memory.journals.take(&id).filter(|_| fresh);
+        let metadata_only = !fresh && matches(&progress);
+        let cursor = if metadata_only {
+            None
+        } else {
+            memory.journals.take(&id).filter(|_| fresh)
+        };
         running.insert(id.clone());
         requests.push(
             Job {
@@ -335,6 +377,7 @@ pub(super) async fn run(
                 path,
                 revision,
                 progress,
+                metadata_only,
                 cursor,
                 accepted,
             }
