@@ -232,7 +232,6 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
             std::fs::write(release_path, "wedged").unwrap();
         }
     });
-    let started = Instant::now();
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(5));
     let mut browser_calls = Vec::new();
     let mut bash_calls = Vec::new();
@@ -253,11 +252,12 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         }));
     }
     barrier.wait().await;
+    let poll_started = Instant::now();
     while !fixture
         .starts()
         .iter()
         .any(|(name, _)| name.contains("blocked"))
-        && started.elapsed() < Duration::from_secs(2)
+        && poll_started.elapsed() < Duration::from_secs(2)
     {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -285,8 +285,12 @@ async fn browser_session_stalled_startup_keeps_healthy_calls_and_workers_respons
         call.await.unwrap().unwrap();
     }
     healthy_result.unwrap();
+    // The bound must stay below the 3s watchdog release: a healthy call
+    // actually blocked behind the stalled daemon startups waits for that
+    // release, while a warm call under parallel load only pays process-spawn
+    // jitter (observed at ~1.1s in a full-suite run).
     assert!(
-        elapsed < Duration::from_secs(1),
+        elapsed < Duration::from_millis(2500),
         "healthy calls and unrelated tasks stalled for {elapsed:?}"
     );
     assert_eq!(fixture.starts().len(), 3, "one daemon per session/browser");

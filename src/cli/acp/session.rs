@@ -4,6 +4,8 @@ use super::{AcpProfile, EventMapper, SessionUiState};
 use crate::protocol::{Request, ServerEvent};
 use crate::transport::{ReadHalf, WriteHalf};
 use anyhow::Result;
+use serde_json::Value;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -35,6 +37,8 @@ pub(super) fn is_daemon_disconnect(err: &anyhow::Error) -> bool {
 
 pub(super) type PumpedEvent = Result<ServerEvent, String>;
 
+pub(super) const POKE_QUEUE_CAP: usize = 8;
+
 /// Start the read pump for a fresh daemon connection, returning the event
 /// receiver its session (or a reattach) will consume.
 pub(super) fn spawn_pump(reader: ReadHalf) -> mpsc::Receiver<PumpedEvent> {
@@ -52,6 +56,9 @@ pub(super) struct DaemonSession {
     next_request_id: AtomicU64,
     pub(super) active_prompt_id: Mutex<Option<u64>>,
     pub(super) prompt_running: AtomicBool,
+    /// Poke controls received while a prompt owns the reader; replayed when
+    /// the running turn finishes.
+    pub(super) queued_poke_commands: Mutex<VecDeque<(Value, Option<String>)>>,
     /// Set by `session/cancel` while a prompt is running; scoped to that prompt.
     pub(super) cancel_requested: AtomicBool,
     pub(super) ui_state: Mutex<SessionUiState>,
@@ -89,6 +96,7 @@ impl DaemonSession {
             next_request_id: AtomicU64::new(next_request_id),
             active_prompt_id: Mutex::new(None),
             prompt_running: AtomicBool::new(false),
+            queued_poke_commands: Mutex::new(VecDeque::new()),
             cancel_requested: AtomicBool::new(false),
             ui_state: Mutex::new(SessionUiState::default()),
             working_dir: None,

@@ -111,7 +111,7 @@ impl JsonRpcMessage {
 mod session;
 
 use session::{
-    DaemonSession, cleanup_prompt_state, is_daemon_disconnect, read_stdin_lines,
+    DaemonSession, POKE_QUEUE_CAP, cleanup_prompt_state, is_daemon_disconnect, read_stdin_lines,
     wait_for_effort_changed, wait_for_model_changed,
 };
 
@@ -755,6 +755,37 @@ impl AcpRuntime {
         .await
     }
 
+    async fn enqueue_poke_control(
+        &self,
+        session: &DaemonSession,
+        id: Value,
+        arg: Option<String>,
+    ) -> Result<bool> {
+        let mut queue = session.queued_poke_commands.lock().await;
+        if !session.prompt_running.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        if let Some(position) = queue.iter().position(|(_, queued)| *queued == arg) {
+            if let Some((old_id, _)) = queue.remove(position) {
+                queue.push_back((id, arg));
+                drop(queue);
+                self.write_error_value(
+                    old_id,
+                    JSONRPC_SERVER_ERROR,
+                    "poke superseded by a newer queued poke".to_string(),
+                )
+                .await?;
+            }
+        } else if queue.len() >= POKE_QUEUE_CAP {
+            drop(queue);
+            self.write_error_value(id, JSONRPC_SERVER_ERROR, "poke queue full".to_string())
+                .await?;
+        } else {
+            queue.push_back((id, arg));
+        }
+        Ok(true)
+    }
+
     async fn handle_session_prompt(&self, message: JsonRpcMessage) -> Result<()> {
         let Some(id) = message.id else {
             return Ok(());
@@ -784,6 +815,12 @@ impl AcpRuntime {
             self.write_unknown_session_error(id, &session_id).await?;
             return Ok(());
         };
+
+        if let Some(Ok(AcpSlashCommand::Poke(arg))) = parse_acp_slash_command(&text)
+            && self.enqueue_poke_control(&session, id.clone(), arg).await?
+        {
+            return Ok(());
+        }
 
         if session
             .prompt_running
@@ -1676,12 +1713,21 @@ impl AcpRuntime {
         explicit_skill: Option<String>,
     ) -> Result<()> {
         if let Some(command) = parse_acp_slash_command(&text) {
+            if let Ok(AcpSlashCommand::Poke(arg)) = &command {
+                return self.run_poke_command(rpc_id, session, arg.clone()).await;
+            }
             let response = match command {
                 Ok(command) => self.run_session_command(&session, command).await,
                 Err(err) => Err(err),
             };
             cleanup_prompt_state(&session).await;
-            let response = response?;
+            let response = match response {
+                Ok(response) => response,
+                Err(err) => {
+                    self.log_poke_drain_failure(self.drain_queued_poke_commands(&session).await);
+                    return Err(err);
+                }
+            };
             self.write_notification(
                 "session/update",
                 json!({
@@ -1692,6 +1738,7 @@ impl AcpRuntime {
             .await?;
             self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                 .await?;
+            self.log_poke_drain_failure(self.drain_queued_poke_commands(&session).await);
             return Ok(());
         }
 
@@ -1720,6 +1767,7 @@ impl AcpRuntime {
                     format!("Unknown skill: {name}"),
                 )
                 .await?;
+                self.log_poke_drain_failure(self.drain_queued_poke_commands(&session).await);
                 return Ok(());
             };
             let notice = format!("Activated skill: {} - {}", skill.name, skill.description);
@@ -1737,6 +1785,7 @@ impl AcpRuntime {
                 cleanup_prompt_state(&session).await;
                 self.write_result(rpc_id, prompt_response("end_turn", &TurnUsage::default()))
                     .await?;
+                self.log_poke_drain_failure(self.drain_queued_poke_commands(&session).await);
                 return Ok(());
             }
         }
@@ -1785,15 +1834,28 @@ impl AcpRuntime {
                 cleanup_prompt_state(&session).await;
                 self.write_result(rpc_id, prompt_response("cancelled", &TurnUsage::default()))
                     .await?;
+                self.log_poke_drain_failure(self.drain_queued_poke_commands(&session).await);
                 return Ok(());
             }
             Err(err) => {
                 let _ = self.finish_turn(&session, true).await;
                 cleanup_prompt_state(&session).await;
+                self.log_poke_drain_failure(self.drain_queued_poke_commands(&session).await);
                 return Err(err);
             }
         }
 
+        self.stream_turn_until_done(&session, rpc_id, prompt_id)
+            .await?;
+        Ok(())
+    }
+
+    async fn stream_turn_until_done(
+        &self,
+        session: &DaemonSession,
+        rpc_id: Value,
+        prompt_id: u64,
+    ) -> Result<()> {
         let mut outcome = TurnOutcome::default();
         let mut turn_usage = TurnUsage::default();
         loop {
@@ -1804,9 +1866,12 @@ impl AcpRuntime {
                     // turn ran or its user message was persisted is unknown,
                     // so never resend it. Reattach so the session keeps
                     // working, and let the client decide whether to resend.
-                    let reattach = self.reconnect_session(&session).await;
-                    let _ = self.finish_turn(&session, true).await;
-                    cleanup_prompt_state(&session).await;
+                    let reattach = self.reconnect_session(session).await;
+                    let _ = self.finish_turn(session, true).await;
+                    cleanup_prompt_state(session).await;
+                    self.log_poke_drain_failure(
+                        Box::pin(self.drain_queued_poke_commands(session)).await,
+                    );
                     return Err(match reattach {
                         Ok(()) => err.context(
                             "Jcode daemon restarted during this turn; the session was \
@@ -1819,8 +1884,11 @@ impl AcpRuntime {
                     });
                 }
                 Err(err) => {
-                    let _ = self.finish_turn(&session, true).await;
-                    cleanup_prompt_state(&session).await;
+                    let _ = self.finish_turn(session, true).await;
+                    cleanup_prompt_state(session).await;
+                    self.log_poke_drain_failure(
+                        Box::pin(self.drain_queued_poke_commands(session)).await,
+                    );
                     return Err(err);
                 }
             };
@@ -1840,16 +1908,22 @@ impl AcpRuntime {
                         // Cancellation-induced failures still complete as cancelled.
                         // The client pre-marked its tools on session/cancel, so
                         // only buffer cleanup runs here.
-                        self.finish_turn(&session, false).await?;
-                        cleanup_prompt_state(&session).await;
+                        self.finish_turn(session, false).await?;
+                        cleanup_prompt_state(session).await;
                         self.write_result(rpc_id, prompt_response("cancelled", &turn_usage))
                             .await?;
+                        self.log_poke_drain_failure(
+                            Box::pin(self.drain_queued_poke_commands(session)).await,
+                        );
                         return Ok(());
                     }
-                    self.finish_turn(&session, true).await?;
-                    cleanup_prompt_state(&session).await;
+                    self.finish_turn(session, true).await?;
+                    cleanup_prompt_state(session).await;
                     self.write_error_value(rpc_id, JSONRPC_SERVER_ERROR, message)
                         .await?;
+                    self.log_poke_drain_failure(
+                        Box::pin(self.drain_queued_poke_commands(session)).await,
+                    );
                     return Ok(());
                 }
                 ServerEvent::KvCacheRequest { .. } | ServerEvent::RetryRollback { .. } => {
@@ -1943,7 +2017,7 @@ impl AcpRuntime {
                     }
                 }
                 other => {
-                    self.forward_mapped_event(&session, other).await?;
+                    self.forward_mapped_event(session, other).await?;
                 }
             }
         }
@@ -1952,10 +2026,11 @@ impl AcpRuntime {
         let stop_reason = outcome.stop_reason(cancel_requested);
         // The client pre-marks its own tools on session/cancel; any other
         // open tool here is a daemon-side straggler needing a terminal update.
-        self.finish_turn(&session, !cancel_requested).await?;
-        cleanup_prompt_state(&session).await;
+        self.finish_turn(session, !cancel_requested).await?;
+        cleanup_prompt_state(session).await;
         self.write_result(rpc_id, prompt_response(stop_reason, &turn_usage))
             .await?;
+        self.log_poke_drain_failure(Box::pin(self.drain_queued_poke_commands(session)).await);
         Ok(())
     }
 
@@ -2137,6 +2212,7 @@ impl AcpRuntime {
                     .unwrap_or(effort);
                 Ok(format!("Set reasoning effort to `{selected}`."))
             }
+            AcpSlashCommand::Poke(_) => anyhow::bail!("/poke uses the dedicated command path"),
         }
     }
 
@@ -2356,6 +2432,7 @@ struct EventMapper {
 }
 
 mod event_mapper;
+mod poke;
 mod session_list;
 
 fn parse_json_object(input: &str) -> Option<Value> {
@@ -2420,7 +2497,7 @@ fn resolve_acp_skill_invocation(
 /// contain whitespace or shadow built-in commands are not advertised (they can
 /// still be invoked by typing the slash command).
 fn acp_skill_commands(skills: &crate::skill::SkillRegistry) -> Vec<Value> {
-    const BUILTIN: [&str; 3] = ["model", "models", "effort"];
+    const BUILTIN: [&str; 4] = ["model", "models", "effort", "poke"];
     skills
         .list()
         .into_iter()
@@ -2444,6 +2521,7 @@ enum AcpSlashCommand {
     Model(Option<String>),
     Models,
     Effort(Option<String>),
+    Poke(Option<String>),
 }
 
 fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashCommand>> {
@@ -2463,6 +2541,7 @@ fn parse_acp_slash_command(text: &str) -> Option<Result<AcpSlashCommand>> {
         "models" if argument.is_none() => Some(Ok(AcpSlashCommand::Models)),
         "models" => Some(Err(anyhow::anyhow!("/models does not accept an argument"))),
         "effort" => Some(Ok(AcpSlashCommand::Effort(argument))),
+        "poke" => Some(Ok(AcpSlashCommand::Poke(argument))),
         _ => None,
     }
 }
