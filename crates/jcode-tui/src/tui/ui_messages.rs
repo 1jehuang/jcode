@@ -2824,9 +2824,23 @@ pub(crate) fn render_background_task_message(
         return render_background_task_progress_message(&progress, width);
     }
 
-    let Some(parsed) = parse_background_task_notification_markdown(&msg.content) else {
+    let Some(mut parsed) = parse_background_task_notification_markdown(&msg.content) else {
         return render_system_message(msg, width, diff_mode);
     };
+    // A promoted foreground Bash call may return Ok(ToolOutput) even though
+    // the command exited nonzero. As in `bg wait`, only trust its final
+    // footer, never an arbitrary diagnostic printed by a successful command.
+    if parsed.status.starts_with('✓')
+        && tools_ui::canonical_tool_name(&parsed.tool_name) == "bash"
+        && let Some(code) = parsed
+            .preview
+            .as_deref()
+            .and_then(jcode_tui_tool_display::final_exit)
+        && code != 0
+    {
+        parsed.status = "✗ failed".into();
+        parsed.exit_label = format!("exit {code}");
+    }
 
     let centered = markdown::center_code_blocks();
     let task_label = crate::message::background_task_display_label(

@@ -97,6 +97,39 @@ fn failure_preview_strips_controls_and_redacts_before_clipping_without_changing_
 }
 
 #[test]
+fn adopted_shell_receipts_require_a_terminal_exit_not_just_printed_diagnostics() {
+    for (tool, preview, failure) in [
+        (
+            "bash",
+            "cat: notes: Permission denied\n\nExit code: 1",
+            Some("exit 1 · cat: notes: Permission denied"),
+        ),
+        ("bash", "\n\nExit code: 17", Some("exit 17")),
+        (
+            "bash",
+            "Error: logged by a test\n--- Command finished with exit code: 0 ---",
+            None,
+        ),
+        ("bash", "Exit code: 1\nmore output", None),
+        ("read", "old log\n\nExit code: 1", None),
+    ] {
+        let raw = format!(
+            "**Background task** `adopted` · `{tool}` · ✓ completed · 2.0s · exit 0\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"adopted\"`"
+        );
+        let msg = DisplayMessage::background_task(raw.clone());
+        let rows = render_background_task_message(&msg, 100, crate::config::DiffDisplayMode::Off);
+        if let Some(reason) = failure {
+            assert!(extract_line_text(&rows[0]).contains("✗ bash"), "{rows:?}");
+            assert_eq!(extract_line_text(&rows[1]).trim(), format!("╰─{reason}"));
+        } else {
+            assert!(extract_line_text(&rows[0]).contains('✓'), "{rows:?}");
+            assert_eq!(rows.len(), 1);
+        }
+        assert_eq!(msg.content, raw);
+    }
+}
+
+#[test]
 fn background_errors_share_cause_selection_and_deduplicate_exit_codes() {
     for (preview, expected) in [
         (
