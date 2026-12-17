@@ -140,10 +140,18 @@ fn clipboard_text_before_remote_attach_is_client_specific() {
     let mut app = App::new_for_remote(None);
     let other = App::new_for_remote(None);
 
+    app.set_status_notice(super::READING_CLIPBOARD);
     assert!(!app.handle_clipboard_paste_completed(clipboard_text(&other, "other client")));
     assert!(app.input.is_empty());
+    assert!(app.status_notice.is_some());
     assert!(app.handle_clipboard_paste_completed(clipboard_text(&app, "own text")));
     assert_eq!(app.input, "own text");
+    assert!(app.status_notice.is_none());
+
+    let pending = clipboard_text(&app, " more");
+    app.set_status_notice("Newer notice");
+    assert!(app.handle_clipboard_paste_completed(pending));
+    assert_eq!(app.status_notice.unwrap().0, "Newer notice");
 }
 
 #[test]

@@ -100,8 +100,10 @@ impl PreparedInput {
 // low enough to avoid multi-megabyte submit-path hangs while allowing very large logs.
 pub(super) const MAX_SUBMITTED_TEXT_BYTES: usize = 3 * 1024 * 1024;
 
+const READING_CLIPBOARD: &str = "Reading clipboard...";
+
 pub(super) fn paste_from_clipboard(app: &mut App) {
-    app.set_status_notice("Reading clipboard...");
+    app.set_status_notice(READING_CLIPBOARD);
     spawn_clipboard_paste(app, ClipboardPasteKind::Smart);
 }
 
@@ -133,16 +135,15 @@ fn publish_clipboard_result(
 
 fn spawn_clipboard_paste(app: &App, kind: ClipboardPasteKind) {
     let session_id = active_clipboard_session_id(app);
-    let task_kind = kind.clone();
     spawn_blocking_or_thread(move || {
         let started = std::time::Instant::now();
-        let content = read_clipboard_for_paste(&task_kind);
+        let content = read_clipboard_for_paste(&kind);
         crate::logging::info(&format!(
             "clipboard_paste: read {:?} in {}ms",
             std::mem::discriminant(&content),
             started.elapsed().as_millis()
         ));
-        publish_clipboard_result(session_id, task_kind, content);
+        publish_clipboard_result(session_id, kind, content);
     });
 }
 
@@ -530,47 +531,41 @@ impl App {
                 base64_data,
             } => {
                 attach_image(self, media_type, base64_data);
-                true
             }
             ClipboardPasteContent::Text(text) => {
+                if matches!(&self.status_notice, Some((notice, _)) if notice == READING_CLIPBOARD) {
+                    self.status_notice = None;
+                }
                 if let Some(drop) = DroppedFiles::parse(&text, self.pending_images.len()) {
                     drop.insert(self);
                 } else {
                     handle_text_paste(self, text);
                 }
-                true
             }
-            ClipboardPasteContent::Empty => {
-                match result.kind {
-                    ClipboardPasteKind::Smart => {
-                        self.set_status_notice("No text or image in clipboard");
-                    }
-                    ClipboardPasteKind::ImageOnly => {
-                        self.set_status_notice("No image in clipboard")
-                    }
-                    ClipboardPasteKind::ImageUrl { fallback_text } => {
-                        if let Some(text) = fallback_text {
-                            handle_text_paste(self, text);
-                        } else {
-                            self.set_status_notice("Failed to download image");
-                        }
+            ClipboardPasteContent::Empty => match result.kind {
+                ClipboardPasteKind::Smart => {
+                    self.set_status_notice("No text or image in clipboard");
+                }
+                ClipboardPasteKind::ImageOnly => self.set_status_notice("No image in clipboard"),
+                ClipboardPasteKind::ImageUrl { fallback_text } => {
+                    if let Some(text) = fallback_text {
+                        handle_text_paste(self, text);
+                    } else {
+                        self.set_status_notice("Failed to download image");
                     }
                 }
-                true
-            }
+            },
             ClipboardPasteContent::Error(message) => {
+                self.set_status_notice(message);
                 if let ClipboardPasteKind::ImageUrl {
                     fallback_text: Some(text),
                 } = result.kind
                 {
-                    self.set_status_notice(message);
                     handle_text_paste(self, text);
-                } else {
-                    self.set_status_notice(message);
                 }
-                true
             }
         }
+        true
     }
 }
 
