@@ -51,7 +51,9 @@ impl Provider for Sdk {
             .context("repeated SDK inference")?;
         let duplicate = self.duplicate;
         Ok(Box::pin(async_stream::try_stream! {
+            yield StreamEvent::ServingRoute { model: "sdk-test".into(), auth_method: jcode_provider_core::ServingAuth::ApiKey };
             yield StreamEvent::ResolvedModel { model: "sdk-actual".into() };
+            yield StreamEvent::UpstreamProvider { provider: "Compute".into() };
             yield StreamEvent::NativeToolCall {
                 request_id:"one".into(), tool_name:"write".into(),
                 input:serde_json::json!({"file_path":"callback.txt","content":"first"}),
@@ -127,10 +129,19 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
     assert_eq!(provider.serving_account_key(), None);
 
     let (mut stale, late) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
-    late.send("previous-call".into()).unwrap();
+    late.send(WorkerRoute {
+        resolved: Some("previous-call".into()),
+        ..Default::default()
+    })
+    .unwrap();
     let (mut current, local) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
     assert!(stale.next().await.is_none());
-    local.send("previous-workspace".into()).unwrap();
+    local
+        .send(WorkerRoute {
+            resolved: Some("previous-workspace".into()),
+            ..Default::default()
+        })
+        .unwrap();
     provider.set_working_dir(std::path::Path::new("elsewhere"));
     assert!(current.next().await.is_none());
     assert_eq!(provider.serving_model(), None);
@@ -178,6 +189,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         assert_eq!(provider.serving_model(), None);
         assert_eq!(provider.model(), "sdk-test");
         let mut observed = Vec::new();
+        let mut upstream = None;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut stream = provider
                 .complete(&[Message::user("write once")], &[], "", None)
@@ -185,8 +197,13 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             let mut text = String::new();
             while let Some(event) = stream.next().await {
                 match event? {
+                    StreamEvent::UpstreamProvider { provider } => upstream = Some(provider),
                     StreamEvent::ResolvedModel { model } => {
                         assert_eq!(provider.serving_model().as_ref(), Some(&model));
+                        assert_eq!(
+                            provider.serving_auth_method(),
+                            Some(jcode_provider_core::ServingAuth::ApiKey)
+                        );
                         observed.push(model);
                     }
                     StreamEvent::TextDelta(delta) => text.push_str(&delta),
@@ -209,6 +226,8 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         } else {
             assert_eq!(result?, "both receipts verified");
             assert_eq!(observed, ["sdk-actual"]);
+            assert_eq!(upstream.as_deref(), Some("Compute"));
+            assert_eq!(provider.fork().serving_auth_method(), None);
             assert_eq!(provider.serving_model().as_deref(), Some("sdk-actual"));
             assert_eq!(provider.model(), "sdk-test");
             assert_eq!(provider.fork().serving_model(), None);

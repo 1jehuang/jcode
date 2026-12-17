@@ -718,6 +718,7 @@ fn handle_server_event_inner(
         }
         ServerEvent::RetryRollback { attempt, max } => {
             app.serving_route = None;
+            app.upstream_provider = None;
             // A transient transport fault interrupted the provider mid-response
             // and the server is retrying the request from the top. The retry is
             // a fresh sample, not a deterministic replay, so all partial output
@@ -737,9 +738,13 @@ fn handle_server_event_inner(
             });
             true
         }
-        ServerEvent::UpstreamProvider { provider, model } => {
+        ServerEvent::UpstreamProvider {
+            provider,
+            model,
+            auth_method,
+        } => {
             if let Some(model) = model {
-                return app.observe_serving_route(provider, &model);
+                return app.observe_serving_route(provider, &model, auth_method);
             }
             app.upstream_provider = Some(provider);
             true

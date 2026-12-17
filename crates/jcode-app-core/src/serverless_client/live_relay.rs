@@ -1,4 +1,5 @@
 use super::ServerlessGatewayProvider;
+use super::inference::WorkerRoute;
 use crate::message::StreamEvent;
 use jcode_serverless::gateway::LiveTurnProgress;
 use tokio::sync::{mpsc, watch};
@@ -13,6 +14,7 @@ pub(super) type ProgressSender = mpsc::Sender<Progress>;
 pub(super) struct ServingState {
     pub account: Option<String>,
     pub model: Option<String>,
+    pub auth_method: Option<jcode_provider_core::ServingAuth>,
     // A route change (including away and back) or another call in this same
     // session invalidates queued receipts without changing the worker.
     epoch: u64,
@@ -23,6 +25,7 @@ impl ServingState {
         self.epoch = self.epoch.wrapping_add(1);
         // Never attribute a legacy gateway's new response to the prior model.
         self.model = None;
+        self.auth_method = None;
         self.epoch
     }
 
@@ -64,18 +67,34 @@ pub(super) fn served_oauth_label(account_key: &str) -> Option<String> {
 pub(super) fn worker_stream(
     provider: &ServerlessGatewayProvider,
     mut rx: mpsc::Receiver<anyhow::Result<StreamEvent>>,
-) -> (crate::provider::EventStream, watch::Sender<String>) {
-    let (tx, mut models) = watch::channel(String::new());
+) -> (crate::provider::EventStream, watch::Sender<WorkerRoute>) {
+    let (tx, mut routes) = watch::channel(WorkerRoute::default());
     let events = async_stream::stream! {
+        let mut last = WorkerRoute::default();
         loop {
             let event = tokio::select! {
                 biased;
-                Ok(()) = models.changed() => {
-                    let model = models.borrow_and_update().clone();
-                    Ok(StreamEvent::ResolvedModel { model })
+                Ok(()) = routes.changed() => {
+                    let route = routes.borrow_and_update().clone();
+                    let new_call = route.call != last.call;
+                    if (new_call || route.accepted != last.accepted)
+                        && let Some((model, auth_method)) = route.accepted.clone() {
+                        yield Ok(StreamEvent::ServingRoute { model, auth_method });
+                    }
+                    if (new_call || route.resolved != last.resolved)
+                        && let Some(model) = route.resolved.clone() {
+                        yield Ok(StreamEvent::ResolvedModel { model });
+                    }
+                    if (new_call || route.upstream != last.upstream)
+                        && let Some(provider) = route.upstream.clone() {
+                        yield Ok(StreamEvent::UpstreamProvider { provider });
+                    }
+                    last = route;
+                    continue;
                 }
                 event = rx.recv() => match event {
-                    Some(Ok(StreamEvent::ResolvedModel { .. } | StreamEvent::ServingAccount { .. })) => {
+                    Some(Ok(StreamEvent::ResolvedModel { .. } | StreamEvent::ServingAccount { .. }
+                        | StreamEvent::UpstreamProvider { .. } | StreamEvent::ServingRoute { .. })) => {
                         continue;
                     }
                     Some(event) => event,
@@ -114,6 +133,7 @@ fn serving_events(
     let epoch = provider.lock_serving().begin_call();
     let byok = provider.inference.is_none() && matches!(family.as_str(), "openai" | "anthropic");
     let mut confirmed_account = false;
+    let mut confirmed_model = false;
     Box::pin(
         // Apply identity at consumption, not in the producer task: a queued later
         // switch (including the terminal receipt) must not overtake an earlier one.
@@ -123,6 +143,13 @@ fn serving_events(
                 (state.epoch == epoch && execution.generation() == generation).then_some(state)
             };
             match &item {
+                Ok(StreamEvent::ServingRoute { model, auth_method }) if local => {
+                    let mut state = current()?;
+                    state.model = Some(model.clone());
+                    state.auth_method = Some(*auth_method);
+                    confirmed_model = false;
+                }
+                Ok(StreamEvent::UpstreamProvider { .. }) if local => drop(current()?),
                 Ok(StreamEvent::ServingAccount { account_key }) => {
                     if !byok
                         || jcode_serverless::gateway::account_oauth_mode(&family, account_key)
@@ -149,7 +176,7 @@ fn serving_events(
                         return None;
                     }
                     let mut state = current()?;
-                    if state.model.as_ref() == Some(model) {
+                    if confirmed_model && state.model.as_ref() == Some(model) {
                         return None;
                     }
                     if !confirmed_account {
@@ -158,6 +185,7 @@ fn serving_events(
                         state.account = None;
                     }
                     state.model = Some(model.clone());
+                    confirmed_model = true;
                 }
                 Ok(StreamEvent::MessageEnd { .. }) if byok && !confirmed_account => {
                     // A legacy vault may return a model without an account.

@@ -1047,7 +1047,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
     }
     let data = app.info_widget_data();
 
-    let (provider, model) = app.serving_route().map_or_else(
+    let (mut provider, model, method) = app.serving_route().map_or_else(
         || {
             let provider = data
                 .provider_name
@@ -1059,10 +1059,19 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
                 .clone()
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| app.provider_model());
-            (provider, model)
+            (provider, model, None)
         },
-        |(provider, model)| (provider.to_owned(), model.to_owned()),
+        |(provider, model, method)| (provider.to_owned(), model.to_owned(), method),
     );
+    if provider.eq_ignore_ascii_case("openrouter")
+        && let Some(upstream) = app.upstream_provider()
+        && !upstream.trim().is_empty()
+        && upstream.len() <= 96
+        && !upstream.chars().any(char::is_control)
+        && !provider.eq_ignore_ascii_case(&upstream)
+    {
+        provider = format!("OpenRouter/{upstream}");
+    }
     let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
         machine,
@@ -1075,7 +1084,9 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
         context: overscroll_context_usage(&data),
         cost: overscroll_cost(&data),
         account_remaining: overscroll_account_remaining(&data),
-        auth: overscroll_auth_label(data.auth_method),
+        auth: method
+            .map(overscroll_serving_auth)
+            .or_else(|| overscroll_auth_label(data.auth_method)),
         provider: overscroll_provider(&provider, &model),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
             .then(|| session_facts::pretty_model(&model)),
@@ -1609,6 +1620,21 @@ fn overscroll_provider_display(provider: &str) -> String {
         "bedrock" => "AWS Bedrock".to_string(),
         "antigravity" => "Antigravity".to_string(),
         _ => provider.to_string(),
+    }
+}
+
+fn overscroll_serving_auth(method: jcode_provider_core::ServingAuth) -> (&'static str, Color) {
+    use jcode_provider_core::ServingAuth;
+    let neutral = rgb(180, 180, 190);
+    match method {
+        ServingAuth::Oauth => ("OAuth", rgb(100, 200, 180)),
+        ServingAuth::ApiKey => ("API key", neutral),
+        ServingAuth::NoAuth => ("No auth", neutral),
+        ServingAuth::Subscription => ("Subscription", neutral),
+        ServingAuth::EntraId => ("Entra ID", neutral),
+        ServingAuth::Oidc => ("OIDC", neutral),
+        ServingAuth::AwsSdk => ("AWS SDK", neutral),
+        ServingAuth::Unknown => ("Auth unknown", neutral),
     }
 }
 

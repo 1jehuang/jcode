@@ -2,11 +2,12 @@
 
 use super::{App, DisplayMessage};
 use crate::tui::TuiState;
-use jcode_provider_core::ResolvedCredential;
+use jcode_provider_core::{ResolvedCredential, ServingAuth};
 
 pub(super) struct ServingRoute {
     pub provider: String,
     pub model: String,
+    pub auth_method: Option<ServingAuth>,
 }
 
 /// An initially unknown account becoming known is not a switch. In particular,
@@ -42,7 +43,12 @@ impl App {
         }
     }
 
-    pub(super) fn observe_serving_route(&mut self, provider: String, model: &str) -> bool {
+    pub(super) fn observe_serving_route(
+        &mut self,
+        provider: String,
+        model: &str,
+        auth_method: Option<ServingAuth>,
+    ) -> bool {
         let Some(model) = jcode_provider_core::display_response_model(model) else {
             return false;
         };
@@ -50,16 +56,18 @@ impl App {
             || provider.trim().is_empty()
             || provider.len() > 128
             || provider.chars().any(char::is_control)
-            || self
-                .serving_route
-                .as_ref()
-                .is_some_and(|route| route.provider == provider && route.model == model)
+            || self.serving_route.as_ref().is_some_and(|route| {
+                route.provider == provider
+                    && route.model == model
+                    && route.auth_method == auth_method
+            })
         {
             return false;
         }
         self.serving_route = Some(ServingRoute {
             provider,
             model: model.to_owned(),
+            auth_method,
         });
         if self.is_serverless_session() {
             crate::tui::ui::prepare::invalidate_header_prep_cache();
@@ -78,13 +86,15 @@ impl App {
         let local = (!self.is_remote && family.is_none())
             .then(|| self.provider.serving_provider())
             .flatten();
-        match family
-            .or(local.as_deref())
-            .and_then(jcode_provider_core::parse_provider_hint)
-        {
+        let Some(family) = family.or(local.as_deref()) else {
+            return model.and_then(crate::provider::provider_for_model);
+        };
+        match jcode_provider_core::parse_provider_hint(family) {
             Some(jcode_provider_core::ActiveProvider::OpenAI) => Some("openai"),
             Some(jcode_provider_core::ActiveProvider::Claude) => Some("claude"),
-            _ => model.and_then(crate::provider::provider_for_model),
+            // A delegated provider can serve another company's model. Its
+            // name is not a vault login for the model's creator.
+            _ => None,
         }
     }
 

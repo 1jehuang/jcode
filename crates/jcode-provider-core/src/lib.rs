@@ -26,6 +26,7 @@ pub use account_routing::{
     oauth_account_label, order_account_candidates, rotate_account_candidates,
 };
 
+pub use jcode_message_types::ServingAuth;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -191,6 +192,13 @@ pub trait Provider: Send + Sync {
     /// Actual upstream family behind a runtime wrapper, not the transport's
     /// name and not an inference from the model's spelling.
     fn serving_provider(&self) -> Option<String> {
+        None
+    }
+
+    /// Non-billing method observed by the executing transport. No credential
+    /// probes here: this can be read on the display path. Dual-auth providers
+    /// already report their authoritative credential via ModelChanged.
+    fn serving_auth_method(&self) -> Option<ServingAuth> {
         None
     }
 

@@ -4,6 +4,27 @@ use jcode_provider_core::attempt_tracker::while_consumer_open;
 use jcode_provider_openrouter::stream::OpenRouterStream;
 use std::pin::Pin;
 
+fn access_method(auth: &ProviderAuth, api_base: &str) -> jcode_provider_core::ServingAuth {
+    use jcode_base::subscription_catalog::{DEFAULT_JCODE_API_BASE, JCODE_API_KEY_ENV};
+    use jcode_provider_core::ServingAuth;
+    match auth {
+        ProviderAuth::None { .. } => ServingAuth::NoAuth,
+        ProviderAuth::GrokCli { .. } => ServingAuth::Oidc,
+        ProviderAuth::AzureEntra { .. } => ServingAuth::EntraId,
+        ProviderAuth::AuthorizationBearer { label, .. }
+        | ProviderAuth::HeaderValue { label, .. }
+            if label == jcode_base::auth::muse::API_KEY_ENV
+                || (label.eq_ignore_ascii_case(JCODE_API_KEY_ENV)
+                    && api_base.trim_end_matches('/') == DEFAULT_JCODE_API_BASE) =>
+        {
+            ServingAuth::Subscription
+        }
+        ProviderAuth::AuthorizationBearer { .. } | ProviderAuth::HeaderValue { .. } => {
+            ServingAuth::ApiKey
+        }
+    }
+}
+
 fn local_endpoint_troubleshooting_hint(api_base: &str, model: &str) -> &'static str {
     let lower = api_base.to_ascii_lowercase();
     if lower.contains("localhost:11434") || lower.contains("127.0.0.1:11434") {
@@ -322,6 +343,14 @@ async fn stream_response(
         ));
     }
 
+    // Use the resolved auth for this exact POST. Looking up the profile or
+    // environment again could report a later edit or a different session.
+    let _ = tx
+        .send(Ok(StreamEvent::ServingRoute {
+            model: request["model"].as_str().unwrap_or(&model).to_owned(),
+            auth_method: access_method(&auth, &api_base),
+        }))
+        .await;
     let _ = tx
         .send(Ok(StreamEvent::ConnectionPhase {
             phase: ConnectionPhase::WaitingForResponse,

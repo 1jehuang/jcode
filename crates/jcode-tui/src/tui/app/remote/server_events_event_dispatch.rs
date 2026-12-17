@@ -80,6 +80,7 @@ pub(in crate::tui::app) fn handle_server_event(
             }
             if !same_turn {
                 app.serving_route = None;
+                app.upstream_provider = None;
                 app.deferred_stream_done_id = None;
                 app.deferred_stream_done_identity = None;
             }

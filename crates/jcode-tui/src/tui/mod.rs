@@ -898,7 +898,7 @@ pub trait TuiState {
     }
 
     /// Display-only provider and response model, independent of route selection.
-    fn serving_route(&self) -> Option<(&str, &str)> {
+    fn serving_route(&self) -> Option<(&str, &str, Option<jcode_provider_core::ServingAuth>)> {
         None
     }
 

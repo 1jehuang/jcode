@@ -583,6 +583,7 @@ fn serverless_live_identity_displays_the_response_not_the_model_pin() {
             event: Box::new(ServerEvent::UpstreamProvider {
                 provider: "openai".into(),
                 model: Some(model.into()),
+                auth_method: None,
             }),
         };
         app.handle_server_event(ServerEvent::TurnStarted { identity: turn(3) }, &mut remote);
@@ -612,6 +613,71 @@ fn serverless_live_identity_displays_the_response_not_the_model_pin() {
         }
         assert!(app.handle_server_event(serverless_identity_event(75, None), &mut remote));
         assert!(app.serving_route().is_none());
+    });
+}
+
+#[test]
+fn serverless_worker_overscroll_uses_the_transport_not_model_family_or_login_hint() {
+    use crate::protocol::{ServerEvent, TurnIdentity};
+    use jcode_provider_core::ServingAuth;
+    with_temp_jcode_home(|| {
+        let _render = scroll_render_test_lock();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut app = provisional_facts_app("gpt-6.3-astra");
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_session_facts_provisional = false;
+        app.remote_resolved_credential = None;
+        app.clear_remote_startup_phase();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let identity = TurnIdentity {
+            runtime_generation: "worker".into(),
+            turn_id: 1,
+        };
+        app.handle_server_event(
+            ServerEvent::TurnStarted {
+                identity: identity.clone(),
+            },
+            &mut remote,
+        );
+        let report = |provider: &str, model: Option<&str>, auth_method| ServerEvent::TurnEvent {
+            identity: identity.clone(),
+            event: Box::new(ServerEvent::UpstreamProvider {
+                provider: provider.into(),
+                model: model.map(str::to_string),
+                auth_method,
+            }),
+        };
+        for (provider, method, expected) in [
+            ("gemini", ServingAuth::ApiKey, "API key Gemini"),
+            ("gemini", ServingAuth::Oauth, "OAuth Gemini"),
+            ("Local", ServingAuth::NoAuth, "No auth Local"),
+            (
+                "openrouter",
+                ServingAuth::ApiKey,
+                "API key OpenRouter/Compute",
+            ),
+        ] {
+            assert!(app.handle_server_event(
+                report(provider, Some("gpt-7.1-echo"), Some(method)),
+                &mut remote
+            ));
+            if provider == "openrouter" {
+                assert!(app.handle_server_event(report("Compute", None, None), &mut remote));
+            }
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 32)).unwrap();
+            let frame = render_and_snap(&app, &mut terminal);
+            let footer = frame.lines().last().unwrap();
+            assert!(
+                footer.contains(&format!("{expected} GPT-7.1 Echo")),
+                "{footer}"
+            );
+            assert_eq!(app.remote_resolved_credential, None);
+            assert_eq!(app.remote_provider_model.as_deref(), Some("gpt-6.3-astra"));
+            assert_eq!(app.confirmed_serverless_account_key(), None);
+            assert!(app.display_messages.is_empty());
+        }
     });
 }
 

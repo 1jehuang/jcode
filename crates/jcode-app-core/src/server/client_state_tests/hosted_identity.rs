@@ -200,7 +200,7 @@ async fn busy_hosted_history_confirms_live_fallback_after_snapshot() -> Result<(
     assert_live_credential(history);
     assert_eq!(route_turn, &turn);
     assert!(
-        matches!(route.as_ref(), ServerEvent::UpstreamProvider { provider, model: Some(model) }
+        matches!(route.as_ref(), ServerEvent::UpstreamProvider { provider, model: Some(model), auth_method: None }
         if provider == "openai" && model == "gpt-6.3-astra-verified")
     );
     assert_eq!(identity, &turn);

@@ -722,6 +722,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         self.lock_serving().model.clone()
     }
 
+    fn serving_auth_method(&self) -> Option<jcode_provider_core::ServingAuth> {
+        self.lock_serving().auth_method
+    }
+
     fn serving_provider(&self) -> Option<String> {
         if let Some(local) = &self.inference {
             return Some(local.display_name());

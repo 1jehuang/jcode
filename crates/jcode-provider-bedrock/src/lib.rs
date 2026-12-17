@@ -173,16 +173,21 @@ impl BedrockProvider {
     }
 
     #[cfg(feature = "aws-sdk")]
-    async fn runtime_client() -> BedrockRuntimeClient {
+    async fn runtime_client() -> (BedrockRuntimeClient, jcode_provider_core::ServingAuth) {
+        use jcode_provider_core::ServingAuth;
         let sdk_config = Self::sdk_config().await;
         let mut config = aws_sdk_bedrockruntime::config::Builder::from(&sdk_config);
-        if let Some(token) = Self::configured_bearer_token_for_runtime() {
+        let method = if let Some(token) = Self::configured_bearer_token_for_runtime() {
             // Configure bearer authentication on this client only. Mutating the
             // process environment races with concurrent provider construction
             // and can leak one account's credential choice into another route.
             config = config.bearer_token(Token::new(token, None));
-        }
-        BedrockRuntimeClient::from_conf(config.build())
+            ServingAuth::ApiKey
+        } else {
+            // The SDK owns the chain (profile, SSO, role, etc.). Don't guess a key.
+            ServingAuth::AwsSdk
+        };
+        (BedrockRuntimeClient::from_conf(config.build()), method)
     }
 
     #[cfg(feature = "aws-sdk")]
@@ -1148,7 +1153,7 @@ impl Provider for BedrockProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         Self::validate_credentials_if_requested().await?;
-        let client = Self::runtime_client().await;
+        let (client, auth_method) = Self::runtime_client().await;
         let model = Self::opus_default_route(
             &self.model(),
             client.config().region().map(|region| region.as_ref()),
@@ -1231,6 +1236,9 @@ impl Provider for BedrockProvider {
                     return;
                 }
             };
+            let _ = tx
+                .send(Ok(StreamEvent::ServingRoute { model, auth_method }))
+                .await;
             let mut stream = resp.stream;
             let mut current_tool: Option<(String, String, String)> = None;
             loop {

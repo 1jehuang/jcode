@@ -55,9 +55,12 @@ impl ReturnPaths {
         let mut ended = false;
         while let Some(event) = stream.next().await {
             let event = event?;
-            // Local input hashes are neither gateway events nor part of the
-            // negotiated worker protocol. Keep the following stream intact.
-            if matches!(event, StreamEvent::CacheObservation(_)) {
+            // Input hashes and local authentication observations are not part
+            // of the negotiated worker protocol. Keep the rest of the stream.
+            if matches!(
+                event,
+                StreamEvent::CacheObservation(_) | StreamEvent::ServingRoute { .. }
+            ) {
                 continue;
             }
             if let StreamEvent::NativeToolCall {

@@ -120,11 +120,18 @@ pub(super) fn emit_ndjson_event(
             stdout,
             &serde_json::json!({ "type": "message_end", "stop_reason": stop_reason }),
         ),
-        ServerEvent::UpstreamProvider { provider, model } => {
+        ServerEvent::UpstreamProvider {
+            provider,
+            model,
+            auth_method,
+        } => {
             let mut event =
                 serde_json::json!({ "type": "upstream_provider", "provider": provider });
             if let Some(model) = model {
                 event["model"] = serde_json::json!(model);
+                if let Some(method) = auth_method {
+                    event["auth_method"] = serde_json::json!(method);
+                }
             } else {
                 state.upstream_provider = Some(provider.clone());
             }

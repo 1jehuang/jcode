@@ -389,6 +389,8 @@ pub enum ServerEvent {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_method: Option<jcode_provider_core::ServingAuth>,
     },
 
     /// Swarm status update (subagent/session lifecycle info)

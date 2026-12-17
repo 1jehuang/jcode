@@ -57,6 +57,7 @@ pub(super) async fn write_history_snapshot(
                 event: Box::new(ServerEvent::UpstreamProvider {
                     provider: family,
                     model: Some(model),
+                    auth_method: provider.serving_auth_method(),
                 }),
             };
             writer.write_all(encode_event(&route).as_bytes()).await?;

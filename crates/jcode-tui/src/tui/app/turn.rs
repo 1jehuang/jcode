@@ -50,6 +50,7 @@ impl App {
         let mut executed = HashSet::new();
         let mut serving_account = self.serving_account();
         self.serving_route = None;
+        self.upstream_provider = None;
 
         'turn_loop: loop {
             if self.cancel_requested {
@@ -207,6 +208,7 @@ impl App {
             let mut call_output_tokens_seen: u64 = 0;
             // Latest provider-reported usage for this API call, for usage_report.
             let mut call_usage = jcode_provider_core::SimpleCompletionUsage::default();
+            let mut serving_auth = None;
             let model_at_request_start = provider.model();
             let mut sdk_tool_results = receipts::Receipts::new();
             let provider_name = provider.name().to_string();
@@ -574,15 +576,22 @@ impl App {
                                     view.draw(self)?;
                                 }
                             }
-                            StreamEvent::ResolvedModel { model } => {
+                            StreamEvent::ServingRoute { ref model, .. } | StreamEvent::ResolvedModel { ref model } => {
+                                if let StreamEvent::ServingRoute { auth_method, .. } = event {
+                                    serving_auth = Some(auth_method);
+                                }
                                 let family = self.provider.serving_provider().unwrap_or_else(|| self.provider.display_name());
-                                if self.observe_serving_route(family, &model) {
+                                if self.observe_serving_route(family, model, serving_auth) {
                                     view.draw(self)?;
                                 }
-                                call_usage.resolved_model = jcode_provider_core::nonempty_response_model(Some(&model)).map(str::to_string);
+                                if matches!(event, StreamEvent::ResolvedModel { .. }) {
+                                    call_usage.resolved_model = jcode_provider_core::nonempty_response_model(Some(model)).map(str::to_string);
+                                }
                             }
                             StreamEvent::RetryRollback { attempt, max } => {
+                                serving_auth = None;
                                 self.serving_route = None;
+                                self.upstream_provider = None;
                                 // Account for any observed failed-attempt usage, then
                                 // clear its response model before the next attempt.
                                 crate::telemetry::record_simple_completion_usage(

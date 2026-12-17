@@ -391,6 +391,7 @@ fn developer_api_streams_thoughts_live_over_sse() {
             let mut events = provider.complete(&messages, &[], "test", None).await.unwrap();
 
             let mut release_tx = Some(release_chunk2_tx);
+            let mut saw_route = false;
             let mut thoughts = Vec::new();
             let mut texts = Vec::new();
             let mut saw_thinking_start = false;
@@ -400,6 +401,11 @@ fn developer_api_streams_thoughts_live_over_sse() {
 
             while let Some(ev) = events.next().await {
                 match ev.unwrap() {
+                    StreamEvent::ServingRoute { model, auth_method } => {
+                        assert_eq!(model, "gemini-2.5-pro");
+                        assert_eq!(auth_method, jcode_provider_core::ServingAuth::ApiKey);
+                        saw_route = true;
+                    }
                     StreamEvent::ThinkingStart => saw_thinking_start = true,
                     StreamEvent::ThinkingDelta(delta) => {
                         thoughts.push(delta);
@@ -419,6 +425,7 @@ fn developer_api_streams_thoughts_live_over_sse() {
                 }
             }
 
+            assert!(saw_route);
             assert!(saw_thinking_start);
             assert!(saw_thinking_end);
             assert!(saw_thinking_done);

@@ -823,6 +823,22 @@ impl std::fmt::Display for ConnectionPhase {
     }
 }
 
+/// Display-only access method. It carries no credential material or billing
+/// policy, and is never a request to change the next route.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ServingAuth {
+    Oauth,
+    ApiKey,
+    NoAuth,
+    EntraId,
+    Oidc,
+    Subscription,
+    AwsSdk,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
@@ -905,6 +921,14 @@ pub enum StreamEvent {
     /// Only the compared CacheEvidence may be sent to another process.
     #[serde(skip)]
     CacheObservation(cache::CacheObservation),
+    /// The executor's accepted request, before any response alias refinement.
+    /// Local only, so another worker cannot supply our authentication method.
+    /// Unlike ResolvedModel this is not input to usage accounting.
+    #[serde(skip)]
+    ServingRoute {
+        model: String,
+        auth_method: ServingAuth,
+    },
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },
     /// Connection phase update (for status bar transparency)

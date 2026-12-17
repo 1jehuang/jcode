@@ -373,6 +373,7 @@ impl Agent {
             let mut usage_cache_read: Option<u64> = None;
             let mut usage_cache_creation: Option<u64> = None;
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
+            let mut serving_auth = None;
             let mut saw_message_end = false;
             let mut executed_native_tool = false;
             let mut retry_after_network_recovery = false;
@@ -1022,6 +1023,7 @@ impl Agent {
                         {
                             let _ = event_tx.send(ServerEvent::UpstreamProvider {
                                 provider: family,
+                                auth_method: None,
                                 model: Some(
                                     provider.serving_model().unwrap_or_else(|| selected.clone()),
                                 ),
@@ -1030,20 +1032,28 @@ impl Agent {
                         reported_identity = serving_identity();
                         publish_identity(selected, reported_identity.clone());
                     }
-                    StreamEvent::ResolvedModel { model } => {
-                        // The response snapshot can differ from the requested
-                        // alias. Never turn that observation into a model pin.
-                        if let Some(model) = jcode_provider_core::display_response_model(&model) {
+                    StreamEvent::ServingRoute { ref model, .. }
+                    | StreamEvent::ResolvedModel { ref model } => {
+                        if let StreamEvent::ServingRoute { auth_method, .. } = event {
+                            serving_auth = Some(auth_method);
+                        }
+                        // Only a provider's response model can refine usage.
+                        // The accepted request is for display, never a pin.
+                        if let Some(model) = jcode_provider_core::display_response_model(model) {
                             let _ = event_tx.send(ServerEvent::UpstreamProvider {
                                 provider: provider
                                     .serving_provider()
                                     .unwrap_or_else(|| provider.display_name()),
                                 model: Some(model.to_owned()),
+                                auth_method: serving_auth,
                             });
                         }
-                        usage_recorder.resolve_model(model);
+                        if let StreamEvent::ResolvedModel { model } = event {
+                            usage_recorder.resolve_model(model);
+                        }
                     }
                     StreamEvent::RetryRollback { attempt, max } => {
+                        serving_auth = None;
                         // Preserve reported usage from the failed attempt, but
                         // never let its model or counters bleed into the retry.
                         usage_recorder.finish();
@@ -1194,6 +1204,7 @@ impl Agent {
                         let _ = event_tx.send(ServerEvent::UpstreamProvider {
                             provider,
                             model: None,
+                            auth_method: None,
                         });
                     }
                     // prepare_stream_item normalizes both error representations.

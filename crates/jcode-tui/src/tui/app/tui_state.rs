@@ -1893,9 +1893,9 @@ impl crate::tui::TuiState for App {
         .map(str::to_owned)
     }
 
-    fn serving_route(&self) -> Option<(&str, &str)> {
+    fn serving_route(&self) -> Option<(&str, &str, Option<jcode_provider_core::ServingAuth>)> {
         let route = self.serving_route.as_ref()?;
-        Some((&route.provider, &route.model))
+        Some((&route.provider, &route.model, route.auth_method))
     }
 
     fn confirmed_serverless_account_key(&self) -> Option<String> {
