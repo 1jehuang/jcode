@@ -215,10 +215,14 @@ pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiS
 /// against suggestion command tokens for highlighting purposes.
 fn command_suggestion_needle(input: &str) -> Option<String> {
     let trimmed = input.trim_start();
-    if !trimmed.starts_with('/') {
-        return None;
+    if trimmed.starts_with('/') {
+        return Some(trimmed.to_string());
     }
-    Some(trimmed.to_string())
+    trimmed
+        .split_whitespace()
+        .rev()
+        .find(|token| token.starts_with('@'))
+        .map(str::to_string)
 }
 
 /// Blend a palette color toward white to emphasize a matched character while
