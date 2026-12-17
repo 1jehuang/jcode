@@ -75,7 +75,6 @@ pub const OPENROUTER_SELECTABLE_EFFORTS: &[&str] =
 /// Direct DeepSeek effort levels, followed by Jcode's swarm mode.
 pub const DEEPSEEK_SELECTABLE_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max", "swarm"];
 
-<<<<<<< HEAD
 /// Effort a provider runs with when the caller has not selected one.
 ///
 /// Clients that must display a concrete effort (for example the ACP
@@ -106,6 +105,7 @@ pub fn default_reasoning_effort(
         return Some("persistent");
     }
 
+
     // Platform-API-only GPT Pro models only accept `high`.
     if crate::is_openai_api_only_pro_model(bare_model) {
         return Some("high");
@@ -123,8 +123,6 @@ pub fn default_reasoning_effort(
     None
 }
 
-=======
->>>>>>> a97050334c (cursor-acp delegation follows active_external, own process group for yolo-mode shutdown, per-model effort ladder, raw id stays in named-profile route model, persist header fingerprint on namespace-less saves, shared UA resolver for anthropic fallback, empty effort list disables remote controls, responses path keeps mapped none effort, accept saved cursor-acp model before discovery)
 /// Ordered Antigravity effort suffixes encoded on sibling model IDs
 /// (for example `gemini-4-neon-low`, `gemini-4-neon-medium`, `gemini-4-neon-high`,
 /// `gemini-4-neon-xhigh`).
