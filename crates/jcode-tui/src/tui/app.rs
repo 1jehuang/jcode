@@ -70,6 +70,7 @@ mod char_bag;
 mod commands;
 mod commit_log;
 pub(crate) use commit_log::CommitLogOverlay;
+mod auto_retry_config;
 mod cloud_environment;
 mod commands_cloud;
 mod commands_colors;
@@ -2079,8 +2080,6 @@ pub(crate) struct InputUndoEntry {
 }
 
 impl App {
-    const AUTO_RETRY_BASE_DELAY_SECS: u64 = 2;
-    const AUTO_RETRY_MAX_ATTEMPTS: u8 = 3;
     /// Budget for completion-confidence gate nudges per auto-poke cycle.
     /// Observed live: a session that stopped updating its todos was re-nudged
     /// with the same hidden continuation every ~5 seconds indefinitely, one

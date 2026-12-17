@@ -192,6 +192,9 @@ pub(crate) fn configure_provider_profile(
         extra_body: None,
         supports_reasoning_effort: None,
         disable_reasoning_heuristics: false,
+        auto_retry_base_delay_secs: None,
+        auto_retry_enabled: None,
+        auto_retry_max_attempts: None,
         display_name: None,
     };
 

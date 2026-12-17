@@ -42,23 +42,6 @@ pub(in crate::tui::app) async fn wait_for_held_network_with(
 }
 
 impl App {
-    pub(in crate::tui::app) fn schedule_pending_remote_retry(&mut self, reason: &str) -> bool {
-        // A transport backoff can supersede an existing connectivity hold.
-        // It also owns both retry timestamps but must never wake on a hint.
-        if self.held_network_deadline().is_some() {
-            self.status = ProcessingStatus::Idle;
-            self.status_detail = None;
-        }
-        self.schedule_pending_remote_retry_with_limit(reason, Self::AUTO_RETRY_MAX_ATTEMPTS)
-    }
-
-    pub(in crate::tui::app) fn schedule_pending_remote_network_wait(
-        &mut self,
-        reason: &str,
-    ) -> bool {
-        self.schedule_pending_remote_network_wait_with_force(reason, false)
-    }
-
     /// The server can report WaitingForNetwork for its own active request.
     /// Only a locally held turn owns both halves of this retry deadline.
     pub(in crate::tui::app) fn held_network_deadline(&self) -> Option<Instant> {

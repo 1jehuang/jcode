@@ -27,6 +27,8 @@ mod openers;
 mod preview;
 #[path = "inline_interactive/preview_request.rs"]
 mod preview_request;
+#[path = "inline_interactive/sidecar_hotkey.rs"]
+mod sidecar_hotkey;
 #[path = "inline_interactive/target.rs"]
 mod target;
 use helpers::{
@@ -2204,7 +2206,9 @@ impl App {
                 == Some('m');
         let is_cycle_target =
             modifiers.contains(KeyModifiers::CONTROL) && key_char_eq_ignore_ascii_case(code, 't');
-        if is_default || is_favorite || is_memory || is_cycle_target {
+        let is_sidecar =
+            modifiers.contains(KeyModifiers::ALT) && key_char_eq_ignore_ascii_case(code, 's');
+        if is_default || is_favorite || is_memory || is_cycle_target || is_sidecar {
             self.handle_inline_interactive_key(code, modifiers)?;
             return Ok(true);
         }
@@ -3592,6 +3596,11 @@ impl App {
                 // macOS default Option behavior inserts `µ` (no ALT modifier);
                 // the fallback maps it back, matching the global toggle.
                 self.toggle_selected_model_memory();
+            }
+            code if modifiers.contains(KeyModifiers::ALT)
+                && key_char_eq_ignore_ascii_case(code, 's') =>
+            {
+                self.set_selected_model_as_sidecar();
             }
             KeyCode::Enter => {
                 // Snapshot the selection and drop the picker borrow first: the

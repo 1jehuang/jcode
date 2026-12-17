@@ -62,6 +62,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/debug-visual"
             | "/screenshot-mode"
             | "/screenshot"
+            | "/settings"
             | "/record"
             | "/feedback"
             | "/support"
@@ -85,6 +86,15 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
     }
     if super::commands_overview::handle_overview_command(app, input) {
         return true;
+    }
+    // `/settings` reads laptop config, so it works read-only over SSH; the
+    // toggle still writes the laptop's config.toml and stays laptop-mode.
+    if let Some("/settings") = input.split_whitespace().next() {
+        let arg = input.split_whitespace().nth(1).unwrap_or("");
+        if arg.is_empty() || matches!(arg, "show" | "status") {
+            return super::commands::handle_config_command(app, input);
+        }
+        return ssh_local_action_blocked(app, "Toggling /settings");
     }
     if matches!(
         input.split_whitespace().next(),
