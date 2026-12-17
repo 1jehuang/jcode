@@ -16,6 +16,134 @@ fn user(command: &str) -> Value {
     json!({"role":"user", "content":[{"type":"text", "text":command}]})
 }
 
+fn answer(text: &str) -> Value {
+    json!({"role":"assistant", "content":[{"type":"text", "text":text}]})
+}
+
+#[test]
+fn compacted_replay_joins_the_relay_prefix_to_native_tools_and_times_errors_by_turn() {
+    let mut snap = snapshot();
+    snap.onboarding.clear();
+    snap.session_usage.clear();
+    let summary = user(
+        "## Previous Conversation Summary\n\n**[Emergency compaction]**: 3825 messages were dropped to recover from context overflow.\n\n---\n\n",
+    );
+    let wake = user("<system-reminder>\nReview elapsed runtime.\n</system-reminder>");
+    let call =
+        json!({"role":"assistant","content":[{"type":"tool_use","id":"c","name":"bg","input":{}}]});
+    let result = json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"done"}]});
+    let mut echoed = answer("running");
+    echoed["timestamp"] = json!("2026-12-17T00:32:08Z");
+    let saved = json!({
+        "turns":[{"prompt":"start", "response":"started"},
+            {"prompt":wake["content"][0]["text"], "response":"running"},
+            {"prompt":"continue", "response":"finished"}],
+        "relay_history":[user("start"),
+            {"role":"assistant", "content":[{"type":"tool_use","id":"earlier","name":"read","input":{}}]},
+            {"role":"user", "content":[{"type":"tool_result","tool_use_id":"earlier","content":"sk-proj-abcdefgh12345678"}]},
+            answer("started"),wake,echoed,user("continue"),answer("finished")],
+        "context":{"history":[summary,wake,answer("running"),user("continue"),call,result,answer("finished")]}
+    });
+    let out = replay(
+        saved,
+        vec![
+            turn(1, "200 OK", ""),
+            turn(2, "409 Conflict", "before wake"),
+            turn(3, "200 OK", ""),
+            turn(4, "429 Too Many Requests", "before continue"),
+            turn(5, "200 OK", ""),
+        ],
+        &snap,
+    );
+    let messages = out["messages"].as_array().unwrap();
+    assert_eq!(out["replay_facts"]["snapshot"], true);
+    assert_eq!(
+        messages.iter().filter_map(input).collect::<Vec<_>>(),
+        ["start", "continue"]
+    );
+    assert_eq!(messages.len(), 9);
+    assert_eq!(messages[1]["content"][0]["id"], "earlier");
+    assert_eq!(messages[2]["content"][0]["content"], "sk-proj-[redacted]");
+    assert_eq!(messages[6]["content"][0]["id"], "c");
+    assert_eq!(messages[7]["content"][0]["tool_use_id"], "c");
+    assert_eq!(messages[8]["content"][0]["text"], "finished");
+    let events = out["replay_events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["role"], "system");
+    assert!(events[0]["content"].as_str().unwrap().contains("3825"));
+    assert_eq!(events[1]["role"], "error");
+    assert_eq!(events[2]["content"], "Review elapsed runtime.");
+    assert_eq!(events[3]["role"], "error");
+    assert!(stamp(&events[1]) < stamp(&messages[4]));
+    assert!(stamp(&events[3]) < stamp(&messages[5]));
+    assert!(!out.to_string().contains("## Previous Conversation Summary"));
+}
+
+#[test]
+fn cut_inside_turn_recovers_its_input_but_not_an_unrelated_relay() {
+    let saved = json!({
+        "turns":[{"prompt":"plan", "response":"ready"}, {"prompt":"run", "response":"done"}],
+        "context":{"history":[
+            user("## Previous Conversation Summary\n\nnormal checkpoint\n\n---\n\n"),
+            {"role":"assistant","content":[{"type":"tool_use","id":"retained","name":"read","input":{}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"retained","content":"ok"}]},
+            answer("done")
+        ]},
+        "relay_history":[user("not shared"),answer("done")]
+    });
+    let out = ReplaySource::new("t".into(), "s".into())
+        .to_session(&saved, "test", &SessionInfo::default())
+        .unwrap();
+    let messages = out["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 6);
+    assert_eq!(
+        messages.iter().filter_map(input).collect::<Vec<_>>(),
+        ["plan", "run"]
+    );
+    assert_eq!(messages[3]["content"][0]["id"], "retained");
+    assert_eq!(out["replay_events"][0]["content"], "Context compacted");
+    assert!(!out.to_string().contains("not shared"));
+}
+
+#[test]
+fn compacted_live_checkpoint_backfills_only_missing_turns_and_keeps_repeats() {
+    let summary = json!({"role":"user", "content":[{"type":"open_a_i_compaction","encrypted_content":"opaque"}]});
+    let saved = json!({
+        "turns":[{"prompt":"sk-proj-abcdefgh12345678", "response":"done"},
+            {"prompt":"again", "response":"done"},{"prompt":"again", "response":"done"}],
+        "relay_history":[summary,user("again"),answer("done"),user("pending")],
+        "live_progress":{"seq":2}
+    });
+    let out = ReplaySource::new("t".into(), "s".into())
+        .to_session(&saved, "test", &SessionInfo::default())
+        .unwrap();
+    let messages = out["messages"].as_array().unwrap();
+    assert_eq!(
+        messages.iter().filter_map(input).collect::<Vec<_>>(),
+        ["sk-proj-[redacted]", "again", "again", "pending"]
+    );
+    assert_eq!(messages.len(), 7);
+    assert_eq!(out["replay_facts"]["live_progress"]["seq"], 2);
+    assert_eq!(out["replay_events"][0]["role"], "system");
+    assert!(!out.to_string().contains("opaque"));
+}
+
+#[test]
+fn genuine_summary_heading_and_mixed_reminder_are_not_synthetic() {
+    let mut typed = user("## Previous Conversation Summary\n\nmy own notes\n\n---\n\n");
+    typed["timestamp"] = json!("2026-12-17T01:00:00Z");
+    let saved = json!({"context":{"history":[typed,answer("ok"),
+        user("<system-reminder>\nnotice\n</system-reminder>\nmy question")]},
+        "relay_history":[user("unrelated"),answer("other")]});
+    let out = ReplaySource::new("t".into(), "s".into())
+        .to_session(&saved, "test", &SessionInfo::default())
+        .unwrap();
+    assert_eq!(out["messages"].as_array().unwrap().len(), 3);
+    assert!(out.to_string().contains("my own notes"));
+    assert!(out.to_string().contains("my question"));
+    assert!(!out.to_string().contains("unrelated"));
+}
+
 fn event(at: u64, kind: &str, detail: &str) -> OnboardingEvent {
     OnboardingEvent {
         at_unix_s: at,

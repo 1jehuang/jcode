@@ -2,6 +2,7 @@
 //! admin diagnostics, never assistant messages or executable shell commands.
 use super::*;
 use chrono::{DateTime, Duration, Utc};
+use std::ops::Range;
 use unicode_width::UnicodeWidthStr;
 
 #[cfg(test)]
@@ -23,7 +24,7 @@ struct Gap {
 }
 
 fn input(message: &Value) -> Option<String> {
-    if message["role"] != "user" {
+    if message["role"] != "user" || system_notice(message).is_some() {
         return None;
     }
     let blocks = message["content"].as_array()?;
@@ -35,16 +36,33 @@ fn input(message: &Value) -> Option<String> {
         .filter_map(|b| b["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    (!text.is_empty() && !text.starts_with("<system-reminder>")).then_some(text)
+    (!text.is_empty()).then_some(text)
 }
 
-fn gaps(history: &[Value], live: bool) -> Vec<Gap> {
+fn gaps(history: &[Value], completed: &[Range<usize>], live: bool) -> Vec<Gap> {
     let mut gaps = vec![];
     let mut gap = Gap::default();
+    let mut turns = completed.iter().peekable();
     for (index, message) in history.iter().enumerate() {
+        // A reminder can own a whole successful turn, and a single turn can
+        // have many tool rounds. Count the saved boundary once, even when
+        // its initiating message won't be rendered as a numbered prompt.
+        if let Some(turn) = turns.peek()
+            && turn.contains(&index)
+        {
+            if index == turn.start {
+                gap.end = index;
+                gaps.push(std::mem::take(&mut gap));
+            }
+            if index + 1 == turn.end {
+                turns.next();
+            }
+            continue;
+        }
         if input(message).is_some() {
             gap.inputs.push(index);
-        } else if message["role"] == "assistant"
+        } else if completed.is_empty()
+            && message["role"] == "assistant"
             && let Some(answered) = gap.inputs.pop()
         {
             gap.end = answered;
@@ -198,9 +216,12 @@ pub(super) fn stamp(m: &Value) -> Option<DateTime<Utc>> {
     m["timestamp"].as_str()?.parse().ok()
 }
 
-// The initial machine context travels in a user envelope but was never typed.
-// Preserve the information without shifting every real command's number by one.
-fn session_context(message: &Value) -> Option<&str> {
+// Machine context, background wakes and model checkpoints were never typed.
+// Only unwrap a standalone notice, not a reminder followed by actual input.
+fn system_notice(message: &Value) -> Option<&str> {
+    if message["role"] == "system" {
+        return message["content"].as_str();
+    }
     let [block] = message["content"].as_array()?.as_slice() else {
         return None;
     };
@@ -211,8 +232,7 @@ fn session_context(message: &Value) -> Option<&str> {
         .as_str()?
         .strip_prefix("<system-reminder>\n")?
         .strip_suffix("\n</system-reminder>")?;
-    (body.starts_with("# Session Context\n") && !body.contains("</system-reminder>"))
-        .then_some(body)
+    (!body.is_empty() && !body.contains("</system-reminder>")).then_some(body)
 }
 
 /// `export_timeline` paces untimed text and tool rounds before sorting display
@@ -231,11 +251,12 @@ fn playback_budget(message: &Value) -> Duration {
 
 pub(super) fn merge(
     history: &mut Vec<Value>,
+    completed: &[Range<usize>],
     turns: &[TurnLogEntry],
     info: &SessionInfo,
     live: bool,
 ) -> Vec<Value> {
-    let mut gaps = gaps(history, live);
+    let mut gaps = gaps(history, completed, live);
     collect(&mut gaps, turns, info, live);
     // Match from the end: a checkpoint may retain only the last of N retries.
     let mut insertions = vec![];
@@ -260,23 +281,21 @@ pub(super) fn merge(
             }
         }
     }
-    let context = history.first().and_then(session_context).map(str::to_owned);
-    if insertions.is_empty() && context.is_none() {
+    if insertions.is_empty() && !history.iter().any(|m| system_notice(m).is_some()) {
         return vec![];
     }
     let mut clock = history
-        .first()
-        .and_then(stamp)
+        .iter()
+        .find_map(stamp)
         .or_else(|| insertions.last().and_then(|(_, first)| instant(first.at)))
         .unwrap_or_else(Utc::now);
     let width = crossterm::terminal::size()
         .map_or(90, |(w, _)| usize::from(w).saturating_sub(8).clamp(20, 90));
     let mut events = vec![];
     let mut messages = std::mem::take(history).into_iter();
+    let mut inserted = false;
     for i in 0..=messages.len() {
-        let mut inserted = false;
-        while insertions.last().is_some_and(|(index, _)| *index == i) {
-            let (_, failure) = insertions.pop().unwrap();
+        while let Some((_, failure)) = insertions.pop_if(|(index, _)| *index == i) {
             if let Some(prompt) = &failure.prompt {
                 history.push(json!({"role":"user", "content":[{"type":"text", "text":prompt}], "timestamp":clock}));
                 clock += Duration::seconds(1);
@@ -289,17 +308,17 @@ pub(super) fn merge(
             inserted = true;
         }
         if let Some(mut message) = messages.next() {
-            if i == 0
-                && let Some(body) = &context
-            {
+            clock = clock.max(stamp(&message).unwrap_or(clock));
+            if let Some(body) = system_notice(&message) {
                 events.push(json!({"event":"display_message", "role":"system", "timestamp":clock, "content":body}));
                 clock += Duration::milliseconds(1);
+                inserted = true;
                 continue;
             }
-            clock = clock.max(stamp(&message).unwrap_or(clock));
             if inserted || history.is_empty() {
                 message["timestamp"] = json!(clock);
             }
+            inserted = false;
             clock += playback_budget(&message);
             history.push(message);
         }

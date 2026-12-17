@@ -8,6 +8,7 @@ use jcode_serverless::gateway::{
 use serde_json::{Value, json};
 
 mod attempts;
+mod history;
 
 /// Prefixes of credentials users commonly paste. Matching tokens are masked
 /// before the transcript touches local disk or the screen.
@@ -139,15 +140,6 @@ impl ReplaySource {
         title: &str,
         info: &SessionInfo,
     ) -> Result<Value> {
-        let history = ["context", "relay_history"]
-            .iter()
-            .filter_map(|key| match *key {
-                "context" => saved["context"]["history"].as_array(),
-                _ => saved["relay_history"].as_array(),
-            })
-            .find(|h| !h.is_empty())
-            .cloned()
-            .unwrap_or_else(|| turns_as_messages(saved));
         let mut out = json!({
             "id": self.session,
             "parent_id": null,
@@ -155,6 +147,7 @@ impl ReplaySource {
             "runtime": "serverless",
         });
         out["replay_facts"] = json!({
+            "snapshot": true,
             "live_progress": saved["live_progress"],
             "turn_started_at": saved["turn_started_at"],
         });
@@ -165,8 +158,11 @@ impl ReplaySource {
         }
         apply_live_metadata(&mut out, info);
         let live = out["replay_facts"]["live_progress"].is_object();
-        let mut messages = history;
-        let events = attempts::merge(&mut messages, &self.turns, info, live);
+        let history::History {
+            mut messages,
+            completed,
+        } = history::for_replay(saved);
+        let events = attempts::merge(&mut messages, &completed, &self.turns, info, live);
         anyhow::ensure!(
             !messages.is_empty() || !events.is_empty(),
             "transcript has no messages or recorded errors"
@@ -234,23 +230,6 @@ fn apply_live_metadata(file: &mut Value, info: &SessionInfo) {
     facts["cost_usd"] = json!(usage.and_then(|u| u.api_cost_usd));
     facts["input_tokens"] = json!(usage.and_then(|u| u.input_tokens));
     facts["output_tokens"] = json!(usage.and_then(|u| u.output_tokens));
-}
-
-/// Older records only kept prompt/response text per turn.
-fn turns_as_messages(saved: &Value) -> Vec<Value> {
-    let text =
-        |role: &str, t: &str| json!({"role": role, "content": [{"type": "text", "text": t}]});
-    saved["turns"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .flat_map(|turn| {
-            [("user", "prompt"), ("assistant", "response")]
-                .into_iter()
-                .filter_map(|(role, key)| turn[key].as_str().map(|t| text(role, t)))
-                .collect::<Vec<_>>()
-        })
-        .collect()
 }
 
 fn merge_deltas(events: &mut Vec<Value>) {
