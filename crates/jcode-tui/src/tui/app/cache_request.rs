@@ -4,8 +4,9 @@ impl PendingKvCacheRequest {
     pub(super) fn wire(&self) -> crate::kv_cache_monitor::WireDiagnostics {
         self.signature
             .as_ref()
-            .map(|s| s.wire.diagnostics)
-            .unwrap_or_default()
+            .map_or_else(crate::kv_cache_monitor::WireDiagnostics::default, |s| {
+                s.wire.diagnostics
+            })
     }
 }
 

@@ -101,11 +101,11 @@ pub(super) fn observe_call_usage(
     if input.unwrap_or(0) == 0 && output.unwrap_or(0) == 0 && read.is_none() && write.is_none() {
         return false;
     }
-    let old_input = usage.input_tokens.unwrap_or_default();
-    let old_output = usage.output_tokens.unwrap_or_default();
+    let old_input = usage.input_tokens.unwrap_or(0);
+    let old_output = usage.output_tokens.unwrap_or(0);
     let regressed = |n: Option<u64>, old| n.is_some_and(|n| n != 0 && n < old);
-    if input.unwrap_or_default() <= old_input
-        && output.unwrap_or_default() <= old_output
+    if input.unwrap_or(0) <= old_input
+        && output.unwrap_or(0) <= old_output
         && (regressed(input, old_input) || regressed(output, old_output))
     {
         return false;
@@ -145,7 +145,9 @@ impl Drop for CostState {
     fn drop(&mut self) {
         // /quit, terminal errors and session switches may have no Done event.
         for write in self.spend_writes.drain(..) {
-            let _ = write.join();
+            if write.join().is_err() {
+                crate::logging::warn("API spend writer stopped unexpectedly");
+            }
         }
         if let Some(key) = self.remote_call.spend_key.take() {
             crate::provider_activity::record_spend(&key, f64::from(self.remote_call.amount));
@@ -566,7 +568,7 @@ impl App {
         // The same model id can be served by different transports and tiers.
         let price_key = format!(
             "{source_key}|{model}|{}",
-            service_tier.as_deref().unwrap_or_default()
+            service_tier.as_deref().unwrap_or("")
         );
         if self.cost.cached_price_model.as_deref() == Some(price_key.as_str()) {
             return;

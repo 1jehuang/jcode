@@ -165,6 +165,8 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     assert_eq!(app.streaming.streaming_total_output_tokens, 55);
     assert_eq!(app.streaming.streaming_tps_observed_output_tokens, 55);
+    assert_eq!(app.token_accounting.total_input_tokens, 220);
+    assert_eq!(app.token_accounting.total_output_tokens, 55);
 }
 
 #[test]

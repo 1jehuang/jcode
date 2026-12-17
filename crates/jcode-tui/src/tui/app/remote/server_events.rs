@@ -441,8 +441,8 @@ fn handle_server_event_inner(
             let was_recorded = app.kv_cache.current_api_usage_recorded;
             let call = &mut app.cost.remote_call;
             let previous = &call.usage;
-            let previous_input = previous.input_tokens.unwrap_or_default();
-            let previous_output = previous.output_tokens.unwrap_or_default();
+            let previous_input = previous.input_tokens.unwrap_or(0);
+            let previous_output = previous.output_tokens.unwrap_or(0);
             let previous_cache_read = previous.cache_read_input_tokens;
             let previous_cache_creation = previous.cache_creation_input_tokens;
             if call.closed
@@ -456,8 +456,8 @@ fn handle_server_event_inner(
             {
                 return false;
             }
-            let input = call.usage.input_tokens.unwrap_or_default();
-            let output = call.usage.output_tokens.unwrap_or_default();
+            let input = call.usage.input_tokens.unwrap_or(0);
+            let output = call.usage.output_tokens.unwrap_or(0);
             let cache_read_input = call.usage.cache_read_input_tokens;
             let cache_creation_input = call.usage.cache_creation_input_tokens;
             app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
@@ -482,6 +482,14 @@ fn handle_server_event_inner(
                 .total_output_tokens
                 .saturating_add(output_delta);
             app.reprice_remote_call();
+            let effective_prompt = |app: &App| {
+                crate::tui::info_widget::effective_prompt_tokens(
+                    &app.kv_cache_provider_name(),
+                    input,
+                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
+                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
+                )
+            };
             if app.record_completed_stream_cache_usage() {
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
@@ -489,12 +497,7 @@ fn handle_server_event_inner(
                 // Effective prompt (input + read + creation), matching the
                 // local push_turn_footer path: this feeds the cache
                 // countdown/cold indicators as "what gets resent".
-                let effective = crate::tui::info_widget::effective_prompt_tokens(
-                    &app.kv_cache_provider_name(),
-                    input,
-                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
+                let effective = effective_prompt(app);
                 app.last_turn_input_tokens = (effective > 0).then_some(effective);
             } else if was_recorded && app.kv_cache.current_api_usage_recorded {
                 let had_cache_telemetry =
@@ -502,12 +505,7 @@ fn handle_server_event_inner(
                 let has_cache_telemetry = app.streaming.streaming_cache_read_tokens.is_some()
                     || app.streaming.streaming_cache_creation_tokens.is_some();
                 if has_cache_telemetry {
-                    let prompt = crate::tui::info_widget::effective_prompt_tokens(
-                        &app.kv_cache_provider_name(),
-                        input,
-                        app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                        app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                    );
+                    let prompt = effective_prompt(app);
                     let previous_prompt = if had_cache_telemetry {
                         app.token_accounting.last_cache_prompt_tokens.unwrap_or(0)
                     } else {
