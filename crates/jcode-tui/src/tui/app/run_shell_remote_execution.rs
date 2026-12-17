@@ -2,6 +2,38 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "remote_tests/redraw_deadline.rs"]
+mod redraw_deadline_tests;
+
+/// A dirty idle pane still needs a wakeup at the end of its throttle. Loading
+/// an old transcript can switch the tick period straight from 1s to 5s, with
+/// no more events arriving. Never pace the first attached frame at either rate.
+fn remote_redraw_deadline(
+    app: &App,
+    last_full_frame_at: Option<Instant>,
+    last_unfocused_draw: Option<Instant>,
+    input_redraw: bool,
+    history_redraw: bool,
+    now: Instant,
+) -> Option<tokio::time::Instant> {
+    const UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL: Duration = Duration::from_secs(1);
+    let idle_until =
+        (!history_redraw && !app.client_focused() && !app.unfocused_redraw_warranted())
+            .then_some(last_unfocused_draw)
+            .flatten()
+            .map(|at| at + UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL);
+    // Coalesce event bursts, including the attach, but never delay typing.
+    let coalesce_until = (!input_redraw && !app.force_full_redraw && !app.force_full_repaint)
+        .then_some(last_full_frame_at)
+        .flatten()
+        .map(|at| at + EVENT_REDRAW_MIN_INTERVAL);
+    idle_until
+        .max(coalesce_until)
+        .filter(|deadline| *deadline > now)
+        .map(tokio::time::Instant::from_std)
+}
+
 impl App {
     /// Run the TUI in remote mode, connecting to a server
     pub async fn run_remote(
@@ -23,8 +55,6 @@ impl App {
         // While unfocused and idle, redraws are throttled to this interval so a
         // backgrounded session does not repaint at full rate on shared-server bus
         // chatter. `None` means "no throttled frame drawn yet since losing focus".
-        const UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL: std::time::Duration =
-            std::time::Duration::from_millis(1000);
         let mut last_unfocused_draw: Option<std::time::Instant> = None;
         let mut handterm_native_scroll =
             super::super::handterm_native_scroll::HandtermNativeScrollClient::connect_from_env();
@@ -119,6 +149,7 @@ impl App {
             }
 
             let mut input_redraw = true;
+            let mut history_redraw = false;
             let mut deferred_redraw_at: Option<tokio::time::Instant> = None;
             // See `spinner_drives_deadlines`.
             let mut deadlines_were_on_spinner = false;
@@ -156,36 +187,20 @@ impl App {
                 }
 
                 if needs_redraw {
-                    // Throttle idle full-frame renders while the terminal is
-                    // backgrounded (FocusLost). An unfocused, idle session has
-                    // nothing changing worth a 60fps repaint, so it should not
-                    // repaint at full rate just because other sessions on the
-                    // shared server broadcast bus updates -- that is what made a
-                    // swarm of background windows saturate the CPU. We keep full-
-                    // rate redraws while streaming/processing so visible-but-
-                    // unfocused windows in a tiling WM still show live progress,
-                    // and set_client_focused(true) forces a full repaint on refocus.
-                    let allow_redraw = self.client_focused()
-                        || self.unfocused_redraw_warranted()
-                        || last_unfocused_draw
-                            .map(|t| t.elapsed() >= UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL)
-                            .unwrap_or(true);
-                    // Coalesce event-driven bursts: server events can land a
-                    // few ms apart and each used to trigger a full draw that
-                    // changed nothing. Input-driven and forced redraws still
-                    // paint immediately so typing latency is unaffected.
-                    let coalesce_until =
-                        (!input_redraw && !self.force_full_redraw && !self.force_full_repaint)
-                            .then_some(status_spinner_renderer.last_full_frame_at)
-                            .flatten()
-                            .map(|at| at + EVENT_REDRAW_MIN_INTERVAL)
-                            .filter(|deadline| *deadline > Instant::now());
-                    deferred_redraw_at = coalesce_until.map(tokio::time::Instant::from_std);
-                    if allow_redraw && deferred_redraw_at.is_none() {
+                    deferred_redraw_at = remote_redraw_deadline(
+                        &self,
+                        status_spinner_renderer.last_full_frame_at,
+                        last_unfocused_draw,
+                        input_redraw,
+                        history_redraw,
+                        Instant::now(),
+                    );
+                    if deferred_redraw_at.is_none() {
                         input_redraw = false;
                         // Idle animated screen: repaint only the animation rows
                         // when nothing else is due (see the local loop).
-                        if status_spinner_renderer.idle_animation_only_available(&self)
+                        if !history_redraw
+                            && status_spinner_renderer.idle_animation_only_available(&self)
                             && status_spinner_renderer
                                 .draw_idle_animation_only(&self, &mut terminal)?
                         {
@@ -198,6 +213,7 @@ impl App {
                             }
                             last_unfocused_draw =
                                 (!self.client_focused()).then(std::time::Instant::now);
+                            history_redraw = false;
                             needs_redraw = false;
                         }
                     }
@@ -323,6 +339,7 @@ impl App {
                                 crate::tui::backend::RemoteRead::Event(event) => super::super::wake_stats::note_debug("server", event),
                                 crate::tui::backend::RemoteRead::Disconnected(_) => super::super::wake_stats::note("server:closed"),
                             }
+                            let waiting_for_history = !remote_conn.has_loaded_history();
                             let (outcome, event_redraw) = remote::handle_remote_event(
                                 &mut self,
                                 &mut terminal,
@@ -332,6 +349,11 @@ impl App {
                             )
                             .await?;
                             needs_redraw |= event_redraw;
+                            // Catalog refreshes also use History. Only a real
+                            // bootstrap/resume completion bypasses idle pacing.
+                            history_redraw |= event_redraw
+                                && waiting_for_history
+                                && remote_conn.has_loaded_history();
                             match outcome {
                                 remote::RemoteEventOutcome::Continue => {}
                                 remote::RemoteEventOutcome::Reconnect => continue 'outer,
