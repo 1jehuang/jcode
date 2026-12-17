@@ -1097,48 +1097,6 @@ impl App {
         }
     }
 
-    fn open_loading_model_picker(&mut self, current_model: &str) {
-        // A model entry can be selected, saved as a default or converted to an
-        // agent override. Render the loading message without creating one.
-        let mut entries = Vec::new();
-        if current_model.trim() != "unknown"
-            && jcode_provider_core::is_listable_model_name(current_model)
-        {
-            entries.push(PickerEntry {
-                name: current_model.to_string(),
-                options: vec![PickerOption {
-                    provider: self.provider.name().to_string(),
-                    api_method: "current".to_string(),
-                    available: true,
-                    detail: "updating model list…".to_string(),
-                    estimated_reference_cost_micros: None,
-                }],
-                action: PickerAction::Model,
-                selected_option: 0,
-                is_current: true,
-                is_default: false,
-                is_favorite: false,
-                recommended: false,
-                recommendation_rank: usize::MAX,
-                usage_score: 0,
-                old: false,
-                created_date: None,
-                effort: None,
-            });
-        }
-        self.inline_view_state = None;
-        self.inline_interactive_state = Some(InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: (0..entries.len()).collect(),
-            entries,
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        });
-        self.set_status_notice("Updating model list…");
-    }
-
     fn start_model_picker_route_load(
         &mut self,
         signature: ModelPickerCacheSignature,
