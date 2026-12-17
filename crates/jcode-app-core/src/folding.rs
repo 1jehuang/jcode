@@ -209,7 +209,7 @@ fn store_original(base: &Path, output: &str) -> Option<String> {
         std::fs::write(&path, output).ok()?;
     }
     let count = STORES_SINCE_PRUNE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if count % LEDGER_PRUNE_INTERVAL == 0 {
+    if count.is_multiple_of(LEDGER_PRUNE_INTERVAL) {
         prune_ledger(base);
     }
     Some(ref_id)

@@ -100,7 +100,8 @@ fn samples() -> Vec<Sample> {
 }
 
 fn measure(sample: &Sample) -> FoldedOutput {
-    let _env = crate::storage::lock_test_env();
+    // Callers already hold the shared test-env lock; re-locking here would
+    // self-deadlock now that the guard is a plain non-reentrant mutex.
     let dir = std::env::temp_dir().join(format!("jcode-fold-sim-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     // fold_with_ledger is private; use the public entry with a real ledger via
@@ -169,6 +170,7 @@ fn fold_ratio_simulation_reports_compression() {
 
 #[test]
 fn repetitive_outputs_fold_and_unique_outputs_do_not() {
+    let _env = crate::storage::lock_test_env();
     let service = samples().remove(0);
     let folded = measure(&service);
     assert!(folded.folded, "service log must fold");
