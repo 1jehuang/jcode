@@ -272,11 +272,13 @@ async fn hosted_todo_auto_dispatches_once_and_unlocks_from_worker_mirror() -> Re
         async move {
             tokio::time::timeout(Duration::from_secs(15), async {
                 loop {
-                    let state = room.state.lock().unwrap();
-                    if state.saved.members.len() >= n && (n == 1 || state.active.len() == 1) {
+                    let ready = {
+                        let state = room.state.lock().unwrap();
+                        state.saved.members.len() >= n && (n == 1 || state.active.len() == 1)
+                    };
+                    if ready {
                         break;
                     }
-                    drop(state);
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             })

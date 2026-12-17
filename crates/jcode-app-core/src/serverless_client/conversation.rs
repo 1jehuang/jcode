@@ -222,6 +222,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "test serializes access to process environment"
+    )]
     async fn provider_complete_forwards_native_context() {
         let _lock = crate::storage::lock_test_env();
         for (automatic, enabled) in [(false, true), (true, true), (true, false)] {

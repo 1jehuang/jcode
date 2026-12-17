@@ -788,6 +788,9 @@ struct RuntimeTheme {
     unfocused: bool,
     /// When the last user event was delivered. Color reports never count.
     last_input: Option<Instant>,
+    /// `/theme system` (or a custom theme) asked for a fresh background
+    /// query; the next poll must send it at once, even off the timer cadence.
+    requery_requested: bool,
 }
 
 impl RuntimeTheme {
@@ -859,6 +862,9 @@ impl RuntimeTheme {
         }
         if let Some(cache_query_at) = self.cache_query_at {
             at = at.min(cache_query_at);
+        }
+        if self.requery_requested {
+            return now;
         }
         if self.queries_enabled {
             at = at.min(
@@ -956,7 +962,12 @@ pub(super) fn request_initial_theme() {
 fn query_if_due(state: &mut RuntimeTheme, now: Instant, focused: bool) {
     state.queries_enabled = super::theme_detect::runtime_queries_enabled();
     if !state.queries_enabled {
+        state.requery_requested = false;
         return;
+    }
+    if state.requery_requested {
+        state.requery_requested = false;
+        state.last_query = None;
     }
     if state.cache_query_at.is_some_and(|at| now >= at) {
         state.cache_query_at = None;
@@ -995,6 +1006,16 @@ fn write_background_query(state: &mut RuntimeTheme, now: Instant, passthrough: b
     {
         state.reports.expecting_until = Some(now + REPORT_TIMEOUT);
     }
+}
+
+/// Ask the event reader to re-query the terminal background on its next poll.
+/// The query and its reply then go through the one stdin reader that exists,
+/// never a second colorsaurus reader competing for keystrokes.
+pub(super) fn request_theme_requery() {
+    let mut state = runtime().lock().unwrap_or_else(|error| error.into_inner());
+    state.last_query = None;
+    state.cache_query_at = None;
+    state.requery_requested = true;
 }
 
 fn take_event(state: &mut RuntimeTheme) -> Option<Event> {
@@ -1903,6 +1924,30 @@ mod tests {
         ] {
             assert_eq!(parse_background_report(body), None, "{body}");
         }
+    }
+
+    #[test]
+    fn background_reports_apply_after_a_runtime_theme_pin_is_cleared() {
+        // `/theme dark` pins the mode; while pinned, a light report must not
+        // flip the theme (the user's explicit choice wins over detection).
+        crate::tui::theme_detect::set_runtime_theme_mode(ThemeMode::Dark);
+        let mut state = RuntimeTheme::default();
+        state.reports.mode = Some(ThemeMode::Light);
+        assert!(!state.apply_background());
+        assert_eq!(jcode_tui_style::theme_mode(), ThemeMode::Dark);
+
+        // `/theme system` clears the pin and re-enables detection; the
+        // report that lands after the requery must apply again.
+        crate::tui::theme_detect::refresh_theme_mode_now();
+        assert!(crate::tui::theme_detect::auto_theme_enabled());
+        state.reports.mode = Some(ThemeMode::Light);
+        assert!(state.apply_background());
+        assert_eq!(jcode_tui_style::theme_mode(), ThemeMode::Light);
+        assert!(state.reports.mode.is_none(), "report must be consumed");
+
+        // Restore a pinned dark mode so this test does not leak a Light mode
+        // into theme-sensitive tests that run later in the same binary.
+        crate::tui::theme_detect::set_runtime_theme_mode(ThemeMode::Dark);
     }
 }
 

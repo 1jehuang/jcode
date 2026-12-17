@@ -14,7 +14,7 @@ struct TestHomeGuard {
 
 impl TestHomeGuard {
     fn new(path: &std::path::Path) -> Self {
-        let previous = std::env::var_os("JCODE_HOME");
+        let previous = crate::env::var_os("JCODE_HOME");
         crate::env::set_var("JCODE_HOME", path);
         Self { previous }
     }

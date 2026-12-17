@@ -66,6 +66,10 @@ impl BodyCacheState {
 }
 
 pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
+    // Pin the theme snapshot for the whole pass so every accessor in this
+    // frame reads the same theme even if `/theme` switches mid-render.
+    let _theme_pin = jcode_tui_style::theme::pin_theme_for_frame();
+
     if !secondary_render_active() {
         record_idle_animation_area(None);
     }
@@ -124,11 +128,9 @@ pub fn draw(frame: &mut Frame, app: &dyn TuiState) {
         Ok(()) => layout_support::draw_side_panel_restore(frame, app),
         Err(payload) => render_recovered_panic_frame(frame, &payload),
     }
-    // Adapt the finished frame at buffer level so every widget and overlay
-    // follows the same policy. User-configured colors remain exact.
-    // Attribute explicit palette overrides before light-theme contrast repair
-    // can make distinct muted source grays converge to the same rendered ink.
-    jcode_tui_style::adapt_buffer_for_display(frame.buffer_mut());
+    // Shared explicit-background + adapter pass (see
+    // jcode_tui_style::finish_frame).
+    jcode_tui_style::finish_frame(frame.buffer_mut());
     adapt_buffer_for_emoji_preference(frame.buffer_mut());
     // Classic Kitty placements must follow all text writes. Unlike Unicode
     // placeholders they survive scrolling, so finalize even an image-free frame.

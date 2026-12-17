@@ -415,7 +415,6 @@ use runtime_memory_sampling::{
     capture_runtime_memory_attribution_sample, capture_runtime_memory_process_sample,
 };
 
-mod soft_interrupt_queue;
 mod state;
 mod subscribe_working_dir;
 

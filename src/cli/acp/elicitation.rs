@@ -174,7 +174,7 @@ impl AcpRuntime {
             let occurrence = label_counts.entry(option.label.as_str()).or_insert(0);
             *occurrence += 1;
             let mut entry = json!({
-                "const": disambiguated_label(&option, *occurrence),
+                "const": disambiguated_label(option, *occurrence),
                 "title": option.label,
             });
             if let Some(detail) = &option.detail {

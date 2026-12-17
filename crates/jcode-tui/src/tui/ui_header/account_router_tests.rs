@@ -387,7 +387,6 @@ fn router_inventory_follows_pool_order_within_priority_without_promoting_active(
             ],
             excluded: vec![],
             priorities: [("openai-api".into(), 1)].into_iter().collect(),
-            ..Default::default()
         },
         ..Default::default()
     };

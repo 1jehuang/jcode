@@ -709,12 +709,12 @@ fn parallel_spawn_lanes_preserve_siblings_and_bidirectional_progress() {
     let mut plan = load_todos(COORD).unwrap();
     assert_eq!(plan.len(), 2 * N);
     let mut ids = std::collections::HashSet::new();
-    for i in 0..N {
+    for (i, expected_lane) in lanes.iter().enumerate() {
         for (j, name) in tasks(i).into_iter().enumerate() {
             let item = plan.iter_mut().find(|t| t.content == name).unwrap();
             assert!(ids.insert(item.id.clone()));
             assert_eq!(item.assigned_to.as_deref(), Some(worker(i).as_str()));
-            assert_eq!(crate::todo::stages::lane_id(item), lanes[i]);
+            assert_eq!(crate::todo::stages::lane_id(item), expected_lane.as_str());
             assert_eq!(item.status, if j == 0 { "completed" } else { "pending" });
             if j == 1 {
                 assert_eq!(item.details.as_deref(), Some(label(i).as_str()));

@@ -165,6 +165,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "test serializes access to process environment"
+    )]
     async fn execute_returns_ledger_content_for_valid_ref() {
         let _env = crate::storage::lock_test_env();
         let (_tmp, _guard) = isolated_home();
@@ -181,6 +185,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "test serializes access to process environment"
+    )]
     async fn execute_rejects_unknown_ref() {
         let _env = crate::storage::lock_test_env();
         let (_tmp, _guard) = isolated_home();
@@ -192,6 +200,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "test serializes access to process environment"
+    )]
     async fn execute_rejects_malformed_input() {
         let _env = crate::storage::lock_test_env();
         let (_tmp, _guard) = isolated_home();

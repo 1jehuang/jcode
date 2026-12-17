@@ -7,6 +7,14 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 
+fn attach_child_to_tty() -> std::io::Result<()> {
+    // SAFETY: pre_exec invokes this in the child with the slave PTY on stdin.
+    if unsafe { libc::login_tty(libc::STDIN_FILENO) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 async fn next_event(events: &mut EventStream) -> Event {
     use futures::StreamExt;
     tokio::time::timeout(Duration::from_secs(10), events.next())
@@ -81,7 +89,7 @@ fn pty_child() {
 
 #[test]
 fn pty_csi_guard_child() {
-    if std::env::var_os("JCODE_TEST_CSI_GUARD_PTY").is_none() {
+    if jcode_env::var_os("JCODE_TEST_CSI_GUARD_PTY").is_none() {
         return;
     }
     crossterm::terminal::enable_raw_mode().unwrap();
@@ -190,16 +198,8 @@ fn run_theme_pty(scenario: &str) {
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
-    // SAFETY: child-only controlling-terminal setup immediately before exec.
-    // No allocation, locks, or runtime activity occurs in this closure.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::login_tty(libc::STDIN_FILENO) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    // SAFETY: this hook performs only child-side terminal setup before exec.
+    unsafe { command.pre_exec(attach_child_to_tty) };
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut output = Vec::new();
@@ -320,20 +320,19 @@ fn split_csi_reports_never_reach_the_composer_through_crossterm() {
         ws_ypixel: 0,
     };
     // SAFETY: openpty initializes both descriptors, with no name or termios.
-    assert_eq!(
-        unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            )
-        },
-        0
-    );
-    // SAFETY: these descriptors are newly allocated and exclusively owned.
+    let result = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    assert_eq!(result, 0);
+    // SAFETY: this newly allocated descriptor is exclusively owned here.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    // SAFETY: this newly allocated descriptor is exclusively owned here.
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
@@ -348,15 +347,8 @@ fn split_csi_reports_never_reach_the_composer_through_crossterm() {
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
-    // SAFETY: child-only controlling-terminal setup immediately before exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::login_tty(libc::STDIN_FILENO) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    // SAFETY: this hook performs only child-side terminal setup before exec.
+    unsafe { command.pre_exec(attach_child_to_tty) };
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut output = Vec::new();

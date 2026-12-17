@@ -480,6 +480,10 @@ async fn test_unknown_action() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes access to process environment"
+)]
 async fn test_toggle_enable_missing_server() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp jcode home");
@@ -499,6 +503,10 @@ async fn test_toggle_enable_missing_server() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes access to process environment"
+)]
 async fn test_toggle_disable_missing_server() {
     let _env = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("temp jcode home");
@@ -565,7 +573,7 @@ struct EnvVarGuard {
 
 impl EnvVarGuard {
     fn set_path(key: &'static str, value: &std::path::Path) -> Self {
-        let prev = std::env::var_os(key);
+        let prev = crate::env::var_os(key);
         crate::env::set_var(key, value);
         Self { key, prev }
     }

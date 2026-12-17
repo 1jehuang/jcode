@@ -148,7 +148,6 @@ fn next_prompt_number(session: &SessionInfo, extras: Option<&PreviewExtras>) -> 
 
 /// Draw only the image rows intersecting the scrolling transcript. Raster
 /// images retain their original fit box when partially scrolled off screen.
-#[expect(dead_code)]
 #[cfg(test)]
 #[allow(dead_code)]
 pub(super) fn draw_images(

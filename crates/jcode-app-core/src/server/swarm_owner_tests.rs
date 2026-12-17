@@ -1132,6 +1132,10 @@ async fn staleness_sweep_grants_grace_to_recently_crashed_member() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes access to process environment"
+)]
 async fn staleness_sweep_records_status_change_events_and_persisted_state() {
     // The sweep must feed the same event sinks as every other status
     // writer (await_members watchers only wake on those) and persist its

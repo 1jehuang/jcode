@@ -2475,10 +2475,10 @@ impl SessionPicker {
             // Keep live working/ready badges current while the picker idles.
             self.maybe_refresh_live_presence();
             terminal.draw(|frame| {
+                // Pin the theme; this loop also skips ui::draw's shared pass.
+                let _theme_pin = jcode_tui_style::theme::pin_theme_for_frame();
                 self.render(frame);
-                // Standalone picker loop bypasses `ui::draw`; adapt for light
-                // terminal themes here (no-op on dark).
-                jcode_tui_style::adapt_buffer_for_display(frame.buffer_mut());
+                jcode_tui_style::finish_frame(frame.buffer_mut());
                 crate::tui::ui::adapt_buffer_for_emoji_preference(frame.buffer_mut());
             })?;
             // Always paint before polling, including on a cold cache. Neither

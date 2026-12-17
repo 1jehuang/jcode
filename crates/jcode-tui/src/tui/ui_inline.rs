@@ -151,7 +151,6 @@ fn wrap_paragraph_into_rows(paragraph: &str, width: usize, rows: &mut Vec<String
         }
         if row_width > 0 {
             rows.push(std::mem::take(&mut row));
-            row_width = 0;
         }
         // Fresh row. Pending spaces the split consumed belong here, clamped
         // by the row budget so a huge indent cannot push the tail out. A word

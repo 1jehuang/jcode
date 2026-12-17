@@ -211,6 +211,7 @@ impl GrantLifecycle {
         .await
     }
 
+    #[cfg(test)]
     async fn grant_with<F, Fut>(&self, renew: F) -> Result<String>
     where
         F: Fn() -> Fut,

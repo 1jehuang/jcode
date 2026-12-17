@@ -84,6 +84,7 @@ A blocked command must not silently execute against the laptop.
 | `/settings` | UI | Read-only in SSH mode: `/settings` (or `show`/`status`) displays the laptop's risk-gate state, saved default and `JCODE_RISK_GATE_ENABLED` override. Toggling (`/settings risk-gate on|off`) is blocked with a notice; in SSH mode use `!` shell passthrough or edit laptop config directly. The gate runs server-side inside the bash tool on the host that executes commands. |
 | `/terminal-setup` | UI | Configure the terminal displaying the client. This intentionally changes client terminal settings, not VM settings. |
 | `/mcp` | UI + Wire | Status reads the attached host's MCP config locally. Enable and disable are daemon-routed: they save to the attached host's MCP config, connect or disconnect its live servers, and add or remove their tools. |
+| `/theme` | Blocked | Theme changes are unavailable in SSH mode. Neither laptop config nor VM storage is changed. |
 | `/commit`, `/merge`, `/commit-push`, `/commit-and-push` | Prompt | Agent executes git operations on the VM. These are not client-side git invocations. |
 | `/fast-release`, `/fast-macos-release`, `/merge-remote-release`, `/remote-release`, `/cut-release`, `/commit-push-release` | Prompt | Release instructions run through the VM agent. Host tools, credentials and platform builds must exist there. |
 | `/triage` | Prompt | Remote agent triage instruction. Requires the VM's GitHub access. |

@@ -4,9 +4,9 @@ mod opencode;
 use opencode::load_opencode_session_info;
 #[path = "loading_walk.rs"]
 mod walk;
-use walk::{
-    collect_files_recursive, collect_recent_files_recursive, collect_recent_files_with_truncation,
-};
+#[cfg(test)]
+use walk::collect_recent_files_with_truncation;
+use walk::{collect_files_recursive, collect_recent_files_recursive};
 
 use crate::message::Role;
 use crate::registry::{self, ServerInfo};
@@ -2839,14 +2839,6 @@ fn load_external_opencode_sessions(scan_limit: usize) -> Vec<SessionInfo> {
     .into_iter()
     .flatten()
     .collect()
-}
-
-pub(super) fn load_opencode_external_preview(path: &Path) -> Option<ExternalPreview> {
-    let (session, search) = load_opencode_session_info(path).ok().flatten()?;
-    Some(ExternalPreview {
-        messages: session.messages_preview,
-        search,
-    })
 }
 
 /// Preview plus the metadata the stub pass could not see: the model and

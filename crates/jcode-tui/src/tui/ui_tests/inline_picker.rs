@@ -249,7 +249,7 @@ fn model_suggestions_full_frame_keeps_composer_position() {
             }
         }
     }
-    let previous_ssh = std::env::var_os("JCODE_SSH_REMOTE");
+    let previous_ssh = jcode_env::var_os("JCODE_SSH_REMOTE");
     crate::env::remove_var("JCODE_SSH_REMOTE");
     let _restore_ssh = RestoreSshRemote(previous_ssh);
     let _lock = viewport_snapshot_test_lock();
