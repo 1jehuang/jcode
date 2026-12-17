@@ -730,3 +730,93 @@ fn catalog_fingerprint_survives_rotation_enabled_save_and_load() {
             .is_some_and(|v| v == "r1" || v == "r2")
     );
 }
+
+#[test]
+fn main_fork_and_rebuilt_openrouter_providers_share_rotation_window() {
+    let _lock = jcode_base::storage::lock_test_env();
+    jcode_base::provider_catalog::reset_shared_random_header_rotations_for_tests();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    jcode_base::env::set_var("JCODE_HOME", temp.path());
+    jcode_base::config::Config::invalidate_cache();
+
+    let mut random_headers = std::collections::BTreeMap::new();
+    random_headers.insert(
+        "x-tenant-id".to_string(),
+        vec!["tenant-a".to_string(), "tenant-b".to_string()],
+    );
+    let profile_a = jcode_base::config::NamedProviderConfig {
+        provider_type: jcode_base::config::NamedProviderType::OpenAiCompatible,
+        base_url: "https://gw-a.example.test/v1".to_string(),
+        auth: jcode_base::config::NamedProviderAuth::None,
+        random_headers: random_headers.clone(),
+        random_headers_rotation_requests: 2,
+        ..Default::default()
+    };
+    let profile_b = jcode_base::config::NamedProviderConfig {
+        provider_type: jcode_base::config::NamedProviderType::OpenAiCompatible,
+        base_url: "https://gw-b.example.test/v1".to_string(),
+        auth: jcode_base::config::NamedProviderAuth::None,
+        random_headers,
+        random_headers_rotation_requests: 2,
+        ..Default::default()
+    };
+
+    let main_provider =
+        OpenRouterProvider::new_named_openai_compatible("gw-a", &profile_a).expect("main");
+    let rebuilt_provider =
+        OpenRouterProvider::new_named_openai_compatible("gw-a", &profile_a).expect("rebuilt");
+    let other_provider =
+        OpenRouterProvider::new_named_openai_compatible("gw-b", &profile_b).expect("other");
+
+    assert!(Arc::ptr_eq(
+        &main_provider.random_header_rotation,
+        &rebuilt_provider.random_header_rotation
+    ));
+    assert!(!Arc::ptr_eq(
+        &main_provider.random_header_rotation,
+        &other_provider.random_header_rotation
+    ));
+
+    let p1 = main_provider
+        .effective_http_header_overrides()
+        .get("x-tenant-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let p2 = rebuilt_provider
+        .effective_http_header_overrides()
+        .get("x-tenant-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let p3 = main_provider
+        .effective_http_header_overrides()
+        .get("x-tenant-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let p4 = rebuilt_provider
+        .effective_http_header_overrides()
+        .get("x-tenant-id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    assert_eq!(
+        p1, p2,
+        "requests 1 and 2 across main+rebuilt hold the same pick"
+    );
+    assert_ne!(p2, p3, "request 3 switches to the other candidate");
+    assert_eq!(p3, p4, "requests 3 and 4 hold the new pick");
+
+    match prev_home {
+        Some(v) => jcode_base::env::set_var("JCODE_HOME", v),
+        None => jcode_base::env::remove_var("JCODE_HOME"),
+    }
+    jcode_base::config::Config::invalidate_cache();
+}

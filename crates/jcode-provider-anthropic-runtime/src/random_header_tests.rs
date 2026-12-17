@@ -1,0 +1,223 @@
+use super::*;
+use std::io::{Read, Write};
+
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let prev = jcode_env::var_os(key);
+        jcode_base::env::set_var(key, value);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(value) => jcode_base::env::set_var(self.key, value),
+            None => jcode_base::env::remove_var(self.key),
+        }
+    }
+}
+
+#[tokio::test]
+async fn anthropic_random_headers_beat_builtin_headers_on_the_wire() {
+    let _guard = jcode_base::storage::lock_test_env();
+    jcode_base::provider_catalog::reset_shared_random_header_rotations_for_tests();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _api_key = EnvVarGuard::set("ANTHROPIC_API_KEY", "test-anthropic-api-key");
+    let _runtime = EnvVarGuard::set("JCODE_RUNTIME_PROVIDER", "anthropic-api");
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (request_tx, request_rx) = std::sync::mpsc::channel::<String>();
+    tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .expect("read timeout");
+            let mut buf = vec![0u8; 65536];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let _ = request_tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let body = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        })
+        .await;
+    });
+
+    let _base = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_API_BASE",
+        format!("http://127.0.0.1:{}/v1", addr.port()),
+    );
+    let _random = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"anthropic-beta":["custom-beta-a","custom-beta-b"],"anthropic-version":["2099-01-01","2099-01-02"]}"#,
+    );
+    let _rotation = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "1");
+
+    jcode_base::config::Config::invalidate_cache();
+    let provider = AnthropicProvider::new();
+    let messages = vec![jcode_message_types::Message {
+        role: jcode_message_types::Role::User,
+        content: vec![jcode_message_types::ContentBlock::Text {
+            text: "hello".to_string(),
+            cache_control: None,
+        }]
+        .into(),
+        timestamp: None,
+        tool_duration_ms: None,
+    }];
+    let mut stream = provider
+        .complete(&messages, &[], "", None)
+        .await
+        .expect("complete should start");
+    while let Some(event) = stream.next().await {
+        event.expect("stream event should parse");
+    }
+
+    let raw = request_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("capture server saw request");
+    let beta_lines: Vec<&str> = raw
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("anthropic-beta:"))
+        .collect();
+    assert_eq!(
+        beta_lines.len(),
+        1,
+        "must not duplicate anthropic-beta:\n{raw}"
+    );
+    let beta_val = beta_lines[0].split_once(':').unwrap().1.trim();
+    assert!(
+        beta_val == "custom-beta-a" || beta_val == "custom-beta-b",
+        "random anthropic-beta must override built-in beta:\n{raw}"
+    );
+    let version_lines: Vec<&str> = raw
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("anthropic-version:"))
+        .collect();
+    assert_eq!(
+        version_lines.len(),
+        1,
+        "must not duplicate anthropic-version:\n{raw}"
+    );
+    let version_val = version_lines[0].split_once(':').unwrap().1.trim();
+    assert!(
+        version_val == "2099-01-01" || version_val == "2099-01-02",
+        "random anthropic-version must override built-in version:\n{raw}"
+    );
+    jcode_base::config::Config::invalidate_cache();
+}
+
+#[test]
+fn anthropic_named_profile_fork_and_rebuilt_share_rotation_and_preserve_profile_id() {
+    let _guard = jcode_base::storage::lock_test_env();
+    jcode_base::provider_catalog::reset_shared_random_header_rotations_for_tests();
+    let temp = tempfile::TempDir::new().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+    let _profile = EnvVarGuard::set("JCODE_NAMED_PROVIDER_PROFILE", "corp-claude");
+    let _base = EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://corp-a.example/v1");
+    let _random = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"x-tenant":["a","b"]}"#,
+    );
+    let _rotation = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "2");
+
+    std::fs::write(
+        temp.path().join("config.toml"),
+        r#"
+[providers.corp-claude]
+type = "anthropic-compatible"
+base_url = "https://corp-a.example/v1"
+auth = "none"
+default_model = "claude-sonnet-4-6"
+
+[providers.other-claude]
+type = "anthropic-compatible"
+base_url = "https://corp-b.example/v1"
+auth = "none"
+default_model = "claude-sonnet-4-6"
+"#,
+    )
+    .expect("write config");
+    jcode_base::config::Config::invalidate_cache();
+
+    let main = AnthropicProvider::new();
+    let rebuilt = AnthropicProvider::new();
+    assert_eq!(
+        main.named_provider_profile_id().as_deref(),
+        Some("corp-claude")
+    );
+    assert!(Arc::ptr_eq(
+        &main.direct_transport.random_headers_rotation_state,
+        &rebuilt.direct_transport.random_headers_rotation_state
+    ));
+
+    // Clearing env after construction must not lose profile identity on forks.
+    jcode_base::provider_catalog::clear_anthropic_profile_env();
+    jcode_base::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    let forked = main.fork();
+    assert_eq!(
+        forked.named_provider_profile_id().as_deref(),
+        Some("corp-claude")
+    );
+
+    let p1 = main
+        .direct_transport
+        .effective_headers()
+        .unwrap()
+        .get("x-tenant")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let p2 = rebuilt
+        .direct_transport
+        .effective_headers()
+        .unwrap()
+        .get("x-tenant")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let p3 = main
+        .direct_transport
+        .effective_headers()
+        .unwrap()
+        .get("x-tenant")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(p1, p2);
+    assert_ne!(p2, p3);
+
+    // Distinct profile gets an isolated rotation handle.
+    let _other_profile = EnvVarGuard::set("JCODE_NAMED_PROVIDER_PROFILE", "other-claude");
+    let _other_base = EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://corp-b.example/v1");
+    let _other_random = EnvVarGuard::set(
+        "JCODE_ANTHROPIC_RANDOM_HEADERS",
+        r#"{"x-tenant":["a","b"]}"#,
+    );
+    let _other_rot = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "2");
+    let other = AnthropicProvider::new();
+    assert_eq!(
+        other.named_provider_profile_id().as_deref(),
+        Some("other-claude")
+    );
+    assert!(!Arc::ptr_eq(
+        &main.direct_transport.random_headers_rotation_state,
+        &other.direct_transport.random_headers_rotation_state
+    ));
+    jcode_base::config::Config::invalidate_cache();
+}
