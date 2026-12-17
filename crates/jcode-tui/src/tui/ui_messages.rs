@@ -20,8 +20,11 @@ pub(super) use tool_rendering::render_tool_message_with_status;
 
 #[path = "ui_messages/mcp_announcement.rs"]
 mod mcp_announcement;
+#[path = "ui_messages/pinned_card.rs"]
+mod pinned_card;
 #[path = "ui_messages/todo_completion.rs"]
 pub(crate) mod todo_completion;
+pub(super) use pinned_card::project_pinned_todo_card;
 #[cfg(test)]
 #[path = "ui_messages/todo_payload_cache_tests.rs"]
 mod todo_payload_cache_tests;
@@ -29,7 +32,7 @@ mod todo_payload_cache_tests;
 mod todo_stages;
 pub(crate) use todo_stages::TodoCardAgent;
 pub(crate) use todo_stages::animate_lane_spinners;
-use todo_stages::{agent_roster_spans, push_stage_pips, render_todo_item_line};
+use todo_stages::{agent_roster_spans, render_todo_item_line};
 
 use super::*;
 #[path = "ui_messages_cache.rs"]
@@ -39,8 +42,8 @@ use crate::message::{
     hosted_swarm_wait_outcome, parse_background_task_notification_markdown,
     parse_background_task_progress_notification_markdown, strip_ansi_escape_sequences,
 };
+pub(super) use cache_support::get_cached_message_lines;
 use cache_support::{centered_wrap_width, left_pad_lines_for_centered_mode};
-pub(super) use cache_support::{get_cached_message_lines, project_cached_message_lines};
 use jcode_tui_style::theme::{error_color, warning_color};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
@@ -961,14 +964,14 @@ fn todo_confidence_color() -> Color {
     rgb(135, 155, 180)
 }
 
-// Cache data only: time-sensitive blocker policy and width/style rendering
-// remain live on every draw. One bounded entry retains no transcript history.
+// One bounded snapshot. Blocker policy and spinner animation remain live.
 // Long-lived plans can exceed 4 MiB. The entry is released on hibernation.
 const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct TodoPayloadCache {
     entry: Option<(String, Option<std::sync::Arc<TodoCardPayload>>)>,
+    pinned: Option<pinned_card::PinnedCard>,
 }
 
 impl TodoPayloadCache {
@@ -978,6 +981,7 @@ impl TodoPayloadCache {
         {
             return parsed.clone();
         }
+        self.pinned = None;
         let parsed = TodoCardPayload::parse(content).map(std::sync::Arc::new);
         self.entry = (content.len() <= MAX_CACHED_TODO_PAYLOAD_BYTES)
             .then(|| (content.to_owned(), parsed.clone()));
@@ -1126,7 +1130,11 @@ pub(crate) fn render_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, true, false)
+    // Historical transcript cards must not evict the pinned snapshot.
+    match TodoCardPayload::parse(&msg.content) {
+        Some(payload) => render_todo_card(&payload, width, true, false),
+        None => render_system_message(msg, width, diff_mode),
+    }
 }
 
 /// Dedicated composer chrome, one non-wrapping row per todo awaiting the
@@ -1228,38 +1236,11 @@ pub(crate) fn render_pinned_todos_message(
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
 ) -> Vec<Line<'static>> {
-    pinned_todo_rows(msg, width, diff_mode, false)
-}
-
-pub(super) fn pinned_todo_rows(
-    msg: &DisplayMessage,
-    width: u16,
-    diff_mode: crate::config::DiffDisplayMode,
-    active_first: bool,
-) -> Vec<Line<'static>> {
-    render_todos_message_with_cap(msg, width, diff_mode, false, active_first)
-        .into_iter()
-        .map(|line| super::truncate_line_with_ellipsis_to_width(&line, usize::from(width)))
-        .collect()
-}
-
-fn render_todos_message_with_cap(
-    msg: &DisplayMessage,
-    width: u16,
-    diff_mode: crate::config::DiffDisplayMode,
-    cap_width: bool,
-    active_first: bool,
-) -> Vec<Line<'static>> {
-    let payload = if cap_width {
-        // Historical transcript cards must not evict the pinned snapshot.
-        TodoCardPayload::parse(&msg.content).map(std::sync::Arc::new)
-    } else {
-        cached_todo_payload(&msg.content)
+    let lines = match TodoCardPayload::parse(&msg.content) {
+        Some(payload) => render_todo_card(&payload, width, false, false),
+        None => render_system_message(msg, width, diff_mode),
     };
-    let Some(payload) = payload else {
-        return render_system_message(msg, width, diff_mode);
-    };
-    render_todo_card(&payload, width, cap_width, active_first)
+    pinned_card::fit_rows(lines, width)
 }
 
 fn render_todo_card(
@@ -1353,15 +1334,19 @@ fn render_todo_card(
         };
         let has_groups = todos.iter().any(|t| group_of(t).is_some());
         let mut all_refs: Vec<&crate::todo::TodoItem> = todos.iter().collect();
-        if crate::todo::stages::has_stages(todos.iter()) {
+        // Compute the execution layout once. The header, phase pips, and
+        // lane rows all refer to the same ordered task indices.
+        let stages = todo_stages::ordered_layout(&all_refs);
+        lines.push(render_todo_stage_status_header(
+            &all_refs,
+            &agents,
+            &stages,
+            base_indent,
+            inner_width,
+        ));
+        if !stages.is_empty() {
             // Stage grid: groups become lanes inside each stage, so they are
             // drawn as column headers instead of goal sections.
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
             let goal = todo_card_goal_for_group(goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             todo_stages::push_ordered_stage_lines(
@@ -1371,15 +1356,9 @@ fn render_todo_card(
                 background_tasks,
                 base_indent,
                 inner_width,
-                active_first,
+                (&stages, active_first),
             );
         } else if has_groups {
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
             let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
             for todo in todos {
                 let key = group_of(todo);
@@ -1428,12 +1407,6 @@ fn render_todo_card(
             }
         } else {
             let goal = todo_card_goal_for_group(goals, None);
-            lines.push(render_todo_stage_status_header(
-                &all_refs,
-                &agents,
-                base_indent,
-                inner_width,
-            ));
             if goal.is_some() {
                 push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             }
@@ -1661,18 +1634,19 @@ fn push_todo_count_pips(
 fn render_todo_stage_status_header(
     todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
+    stages: &[crate::todo::stages::TodoStage],
     base_indent: &str,
     inner_width: usize,
 ) -> Line<'static> {
     let mut spans = Vec::new();
     let roster = agent_roster_spans(todos, agents);
-    let blocked = todo_stages::blocked_phase_spans(todos, agents);
+    let blocked = todo_stages::blocked_layout_spans(todos, agents, stages);
     let side: usize = roster
         .iter()
         .chain(blocked.iter())
         .map(|span| span.content.width())
         .sum();
-    push_stage_pips(&mut spans, todos, inner_width.saturating_sub(side));
+    todo_stages::push_layout_pips(&mut spans, todos, stages, inner_width.saturating_sub(side));
     spans.extend(blocked);
     spans.extend(roster);
     todo_card_line(spans, base_indent, inner_width)

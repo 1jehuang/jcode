@@ -228,6 +228,10 @@ pub(crate) fn agent_roster_spans(
     todos: &[&crate::todo::TodoItem],
     agents: &[TodoCardAgent],
 ) -> Vec<Span<'static>> {
+    if crate::todo::stages::has_stages(todos.iter().copied()) {
+        // The lane headings already identify all owners.
+        return Vec::new();
+    }
     let mut order: Vec<(String, String)> = Vec::new();
     for todo in todos {
         let Some(assigned) = todo.assigned_to.as_deref() else {
@@ -238,21 +242,19 @@ pub(crate) fn agent_roster_spans(
         }
         // Lane headings carry ownership. Plain lists retain only owners not
         // already represented by an active task row.
-        if todos.iter().any(|item| item.stage.is_some())
-            || todos.iter().any(|item| {
-                (item.status == "in_progress"
-                    || item
-                        .group
-                        .as_deref()
-                        .is_some_and(|group| !group.trim().is_empty()))
-                    && item.assigned_to.as_deref().is_some_and(|owner| {
-                        owner == assigned
-                            || agents
-                                .iter()
-                                .any(|agent| agent.matches(assigned) && agent.matches(owner))
-                    })
-            })
-        {
+        if todos.iter().any(|item| {
+            (item.status == "in_progress"
+                || item
+                    .group
+                    .as_deref()
+                    .is_some_and(|group| !group.trim().is_empty()))
+                && item.assigned_to.as_deref().is_some_and(|owner| {
+                    owner == assigned
+                        || agents
+                            .iter()
+                            .any(|agent| agent.matches(assigned) && agent.matches(owner))
+                })
+        }) {
             continue;
         }
         let agent = agents.iter().find(|agent| agent.matches(assigned));
@@ -334,21 +336,25 @@ fn width_of(spans: &[Span<'static>]) -> usize {
 
 /// Lay out todos with stage lanes ordered consistently: a group keeps the same
 /// relative column order in every stage it appears in.
-fn ordered_layout(todos: &[&crate::todo::TodoItem]) -> Vec<crate::todo::stages::TodoStage> {
+pub(super) fn ordered_layout(
+    todos: &[&crate::todo::TodoItem],
+) -> Vec<crate::todo::stages::TodoStage> {
+    if !crate::todo::stages::has_stages(todos.iter().copied()) {
+        return Vec::new();
+    }
     let mut stages = crate::todo::stages::stage_layout(todos);
-    let mut order: Vec<Option<String>> = Vec::new();
-    for stage in &stages {
+    let mut order = std::collections::HashMap::new();
+    for stage in &mut stages {
         for lane in &stage.lanes {
-            if lane.group.is_some() && !order.contains(&lane.group) {
-                order.push(lane.group.clone());
+            if let Some(group) = &lane.group {
+                let next = order.len();
+                order.entry(group.clone()).or_insert(next);
             }
         }
-    }
-    for stage in &mut stages {
-        stage.lanes.sort_by_key(|lane| {
-            order
-                .iter()
-                .position(|group| lane.group.is_some() && *group == lane.group)
+        stage.lanes.sort_by_cached_key(|lane| {
+            lane.group
+                .as_ref()
+                .and_then(|group| order.get(group).copied())
                 .unwrap_or(usize::MAX)
         });
     }
@@ -435,12 +441,20 @@ pub(crate) fn push_stage_pips(
     todos: &[&crate::todo::TodoItem],
     max_width: usize,
 ) {
-    if !crate::todo::stages::has_stages(todos.iter().copied()) {
+    push_layout_pips(spans, todos, &ordered_layout(todos), max_width);
+}
+
+pub(super) fn push_layout_pips(
+    spans: &mut Vec<Span<'static>>,
+    todos: &[&crate::todo::TodoItem],
+    stages: &[crate::todo::stages::TodoStage],
+    max_width: usize,
+) {
+    if stages.is_empty() {
         push_todo_status_pips(spans, todos.iter().copied(), max_width);
         return;
     }
-    let stages = ordered_layout(todos);
-    let current = current_stage(&stages, todos);
+    let current = current_stage(stages, todos);
     let label_style = |index: usize| phase_style(index, current);
     let exact_variant = |prefix: &str| -> Vec<Span<'static>> {
         let mut out = Vec::new();
@@ -459,10 +473,14 @@ pub(crate) fn push_stage_pips(
         }
         out
     };
-    for candidate in [exact_variant("phase "), exact_variant("")] {
-        if width_of(&candidate) <= max_width {
-            spans.extend(candidate);
-            return;
+    // Each pip takes at least one cell. Huge plans always use compression.
+    if todos.len() <= max_width {
+        for prefix in ["phase ", ""] {
+            let candidate = exact_variant(prefix);
+            if width_of(&candidate) <= max_width {
+                spans.extend(candidate);
+                return;
+            }
         }
     }
 
@@ -1166,4 +1184,6 @@ mod tests;
 /// later phases cannot start until it is retried or reassigned.
 #[path = "ui_todo_stages_blocked.rs"]
 mod blocked;
-pub(crate) use blocked::blocked_phase_spans;
+pub(super) use blocked::blocked_layout_spans;
+#[cfg(test)]
+use blocked::blocked_phase_spans;

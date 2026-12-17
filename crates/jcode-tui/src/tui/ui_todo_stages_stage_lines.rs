@@ -1,6 +1,81 @@
 //! Todo stage line rendering.
 
 use super::*;
+use std::collections::HashMap;
+use std::ops::Range;
+
+/// Bound agent scans to the owners of one lane. Keep the original slice order
+/// and all matches, including duplicate short names: several helpers care about
+/// the first match, but others test whether *any* matching worker is live.
+fn owner_ranges(agents: &[TodoCardAgent]) -> HashMap<&str, Range<usize>> {
+    let mut ranges = HashMap::new();
+    for (index, agent) in agents.iter().enumerate() {
+        for key in [
+            Some(agent.session_id.as_str()),
+            agent.name.as_deref(),
+            crate::id::extract_session_name(&agent.session_id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ranges.entry(key).or_insert(index..index + 1).end = index + 1;
+        }
+    }
+    ranges
+}
+
+fn lane_agents<'a>(
+    items: &[&crate::todo::TodoItem],
+    agents: &'a [TodoCardAgent],
+    ranges: &HashMap<&str, Range<usize>>,
+) -> &'a [TodoCardAgent] {
+    let mut start = agents.len();
+    let mut end = 0;
+    for item in items {
+        if let Some(owner) = item.assigned_to.as_deref()
+            && let Some(range) = ranges.get(owner.trim())
+        {
+            start = start.min(range.start);
+            end = end.max(range.end);
+        }
+    }
+    &agents[start.min(end)..end]
+}
+
+#[cfg(test)]
+#[test]
+fn todo_lane_owner_index_preserves_matches_and_priority() {
+    let agents: Vec<_> = ["fox", "owl", "fox", "emu", "stag"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| TodoCardAgent {
+            session_id: format!("session_{name}_{index}"),
+            name: Some(format!("worker {index}")),
+            ..Default::default()
+        })
+        .collect();
+    let ranges = owner_ranges(&agents);
+    for owners in [
+        ["missing", ""],
+        [" fox ", "worker 3"],
+        ["session_owl_1", "stag"],
+    ] {
+        let items = owners.map(|owner| crate::todo::TodoItem {
+            assigned_to: Some(owner.into()),
+            ..Default::default()
+        });
+        let selected = lane_agents(&[&items[0], &items[1]], &agents, &ranges);
+        for owner in owners {
+            let matching = |agent: &&TodoCardAgent| agent.matches(owner);
+            assert!(
+                selected
+                    .iter()
+                    .filter(matching)
+                    .eq(agents.iter().filter(matching))
+            );
+        }
+    }
+}
 
 /// Render staged todos with a bounded row per lane and optional prerequisite
 /// progress. Later lanes retain phase dimming unless explicit prerequisites
@@ -21,7 +96,7 @@ pub(crate) fn push_stage_lines(
         background_tasks,
         base_indent,
         inner_width,
-        false,
+        (&ordered_layout(todos), false),
     );
 }
 
@@ -32,29 +107,33 @@ pub(crate) fn push_ordered_stage_lines(
     background_tasks: &[TodoCardBackgroundTask],
     base_indent: &str,
     inner_width: usize,
-    active_first: bool,
+    (stages, active_first): (&[crate::todo::stages::TodoStage], bool),
 ) {
-    let stages = ordered_layout(todos);
-    let current = current_stage(&stages, todos);
-    let mut lanes: Vec<(usize, &crate::todo::stages::TodoLane)> = stages
+    let current = current_stage(stages, todos);
+    let ranges = owner_ranges(agents);
+    let mut lanes: Vec<_> = stages
         .iter()
         .enumerate()
         .flat_map(|(index, stage)| stage.lanes.iter().map(move |lane| (index, lane)))
+        .map(|(index, lane)| {
+            let items: Vec<_> = lane.items.iter().map(|&i| todos[i]).collect();
+            let agents = lane_agents(&items, agents, &ranges);
+            (index, lane, items, agents)
+        })
         .collect();
-    let items_of = |lane: &crate::todo::stages::TodoLane| -> Vec<&crate::todo::TodoItem> {
-        lane.items.iter().map(|&i| todos[i]).collect()
-    };
     // A name shared by every lane (typically a placeholder such as "main" on
     // a plan with no parallel work) distinguishes nothing, so it is not drawn.
-    let uniform_name =
-        lanes.len() > 1 && lanes.iter().all(|(_, lane)| lane.group == lanes[0].1.group);
+    let uniform_name = lanes.len() > 1
+        && lanes
+            .iter()
+            .all(|(_, lane, ..)| lane.group == lanes[0].1.group);
     let shown_group = |lane: &crate::todo::stages::TodoLane| -> Option<String> {
         (!uniform_name).then(|| lane.group.clone()).flatten()
     };
     let strip_width = lanes
         .iter()
-        .map(|(_, lane)| {
-            lane_item_statuses(&items_of(lane), agents)
+        .map(|(_, _, items, agents)| {
+            lane_item_statuses(items, agents)
                 .iter()
                 .map(|(status, _)| status_pip_span(status).content.width())
                 .sum::<usize>()
@@ -64,11 +143,11 @@ pub(crate) fn push_ordered_stage_lines(
         .min((inner_width / 3).max(1));
     let name_width = lanes
         .iter()
-        .map(|(_, lane)| {
+        .map(|(_, lane, items, agents)| {
             width_of(&lane_name_spans(
                 shown_group(lane).as_deref(),
                 Style::default(),
-                &items_of(lane),
+                items,
                 agents,
             ))
         })
@@ -77,12 +156,11 @@ pub(crate) fn push_ordered_stage_lines(
         .min(inner_width / 3);
 
     if active_first {
-        lanes.sort_by_cached_key(|(_, lane)| work_rank(&items_of(lane), agents));
+        lanes.sort_by_cached_key(|(_, _, items, agents)| work_rank(items, agents));
     }
-    for (phase, lane) in lanes {
+    for (phase, lane, items, agents) in lanes {
         // A lane wears its phase's colour: bold while its phase is active,
         // dimmed (with its titles and dots) while the phase has not started.
-        let items = items_of(lane);
         let prerequisites = lane_prerequisite_progress(&items, todos);
         let later = prerequisites.map_or_else(
             || current.is_some_and(|current| phase > current),
