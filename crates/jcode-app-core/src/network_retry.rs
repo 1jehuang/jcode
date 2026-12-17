@@ -176,6 +176,34 @@ pub fn hosted_turn_stop(message: &str) -> Option<HostedTurnStop> {
     })
 }
 
+/// OpenAI's stream formatter emits `type (code): message` or `code: message`.
+/// Match the code, not the provider's prose or an error quoted in another failure.
+pub fn is_cyber_policy_error(message: &str) -> bool {
+    let message = message.trim();
+    let message = message
+        .strip_prefix("turn failed (")
+        .and_then(|rest| rest.split_once("): turn execution or persistence failed: "))
+        .filter(|(status, _)| matches!(*status, "502 Bad Gateway" | "400 Bad Request"))
+        .map_or(message, |(_, cause)| cause);
+    let message = message.strip_prefix("Stream error: ").unwrap_or(message);
+    if matches!(
+        message.split(':').next(),
+        Some(
+            "invalid_request (cyber_policy)"
+                | "invalid_request_error (cyber_policy)"
+                | "cyber_policy"
+        )
+    ) {
+        return true;
+    }
+    let body = message
+        .strip_prefix("OpenAI API error 400 Bad Request: ")
+        .unwrap_or(message);
+    body.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|frame| frame["error"]["code"] == "cyber_policy")
+}
+
 /// A receipt belongs to exactly one tool call. Check the batch before any
 /// local execution or removal of provider receipts.
 pub fn validate_tool_call_ids(calls: &[crate::message::ToolCall]) -> anyhow::Result<()> {
@@ -230,6 +258,7 @@ fn classify_text(text: &str) -> Option<String> {
         "usage_limit_reached",
         "insufficient_quota",
         "invalid_request_error",
+        "cyber_policy",
         "context_length_exceeded",
         "context length exceeded",
         "content_policy_violation",
@@ -675,6 +704,30 @@ async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cyber_policy_requires_a_provider_code_not_prose() {
+        for message in [
+            "invalid_request (cyber_policy): This content was flagged for possible cybersecurity risk.",
+            "Stream error: invalid_request_error (cyber_policy): rejected",
+            "cyber_policy: rejected",
+            r#"OpenAI API error 400 Bad Request: {"error":{"code":"cyber_policy","message":"rejected"}}"#,
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: invalid_request (cyber_policy): rejected",
+        ] {
+            assert!(is_cyber_policy_error(message), "{message}");
+        }
+        for message in [
+            "invalid_request (content_policy_violation): rejected",
+            "invalid_request (cyber_policy_other): rejected",
+            "invalid_request_error: This content was flagged for possible cybersecurity risk.",
+            "tool error: invalid_request (cyber_policy): rejected",
+            r#"{"error":{"code":"other","message":"invalid_request (cyber_policy): rejected"}}"#,
+            "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted turn not replayable: invalid_request (cyber_policy): rejected",
+        ] {
+            assert!(!is_cyber_policy_error(message), "{message}");
+        }
+        assert!(classify_message("invalid_request (cyber_policy): connection reset").is_none());
+    }
 
     #[tokio::test]
     async fn restoration_needs_an_offline_probe_then_a_verified_change() {
