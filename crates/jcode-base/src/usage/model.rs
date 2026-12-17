@@ -217,6 +217,7 @@ pub struct OpenAIUsageData {
     pub seven_day: Option<OpenAIUsageWindow>,
     pub spark: Option<OpenAIUsageWindow>,
     pub hard_limit_reached: bool,
+    pub openai_credits: Option<jcode_usage_types::OpenAiCredits>,
     pub openai_reset_credits: Option<jcode_usage_types::OpenAiResetCredits>,
     pub fetched_at: Option<Instant>,
     pub last_error: Option<String>,
