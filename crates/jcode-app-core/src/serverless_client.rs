@@ -20,6 +20,8 @@ pub mod conversation;
 mod credential_lifecycle;
 use credential_lifecycle::reupload_local_vault;
 mod exact_route;
+mod mobile_relay;
+pub use mobile_relay::bootstrap_mobile_relay;
 mod routing_capability;
 mod routing_catalog;
 mod routing_consent;
@@ -89,6 +91,7 @@ pub const SERVERLESS_SESSION_ENV: &[&str] = &[
     SERVERLESS_TENANT_ENV,
     SERVERLESS_STORED_PROVIDERS_ENV,
     SERVERLESS_VAULT_KEYS_ENV,
+    mobile_relay::READ_ONLY,
     SERVERLESS_URL_ENV,
 ];
 
@@ -107,6 +110,7 @@ pub async fn bootstrap_serverless_tui_env(
     gateway_url: &str,
     provider_arg: &str,
 ) -> Result<GrantExchange> {
+    crate::env::remove_var(mobile_relay::READ_ONLY);
     let account_token = crate::subscription_catalog::configured_api_key().ok_or_else(|| {
         anyhow::anyhow!(
             "No Jcode account token found. Sign in with `jcode login jcode` (or set JCODE_API_KEY) first."
@@ -423,6 +427,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     /// A login added or replaced a local account: push the new snapshot to the
     /// cloud vault now so the next turn does not hit a stale vault.
     fn on_auth_changed(&self) {
+        if mobile_relay::read_only() {
+            return;
+        }
         if let Some(local) = &self.inference {
             return local.on_auth_changed();
         }
@@ -553,6 +560,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     // instead of asking the user to restart `jcode --serverless`.
                     Err(error)
                         if context.inference_binding.is_none()
+                            && !mobile_relay::read_only()
                             && is_missing_vault_account(&error) =>
                     {
                         let _ = tx.send(Ok(StreamEvent::StatusDetail {
@@ -830,6 +838,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     fn model_routes(&self) -> Vec<crate::provider::ModelRoute> {
         if let Some(local) = &self.inference {
             return local.model_routes();
+        }
+        if mobile_relay::read_only() {
+            return mobile_relay::routes();
         }
         routing_catalog::routes(&Self::vault_provider_keys())
     }

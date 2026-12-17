@@ -495,7 +495,8 @@ async fn run_turn(command: &MobileCommand, session_id: Option<&str>) -> Result<S
     let mut cmd = jcode_env::tokio_command(exe);
     // Inference belongs to the shared runtime even when the service itself is
     // a legacy local daemon. Gateway/auth failures must fail the command.
-    cmd.args(cloud_turn_args(std::env::args()));
+    cmd.args(cloud_turn_args(std::env::args()))
+        .env("JCODE_SERVERLESS_VAULT_READ_ONLY", "1");
     if matches!(command.kind.as_str(), "message" | "transfer") {
         let id = session_id.context("continuation without session")?;
         cmd.arg("--resume").arg(id);

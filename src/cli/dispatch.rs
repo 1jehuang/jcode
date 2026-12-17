@@ -187,15 +187,34 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             let provider = args.provider;
             let model = args.model.clone();
             let provider_profile = args.provider_profile.clone();
+            #[cfg(unix)]
+            let mobile_relay = matches!(
+                &args.command,
+                Some(Command::ApiBridge {
+                    require_serverless_context: true,
+                    ..
+                })
+            );
+            #[cfg(not(unix))]
+            let mobile_relay = false;
+            let mobile_relay = mobile_relay
+                || (headless_serverless_run
+                    && optional_env("JCODE_SERVERLESS_VAULT_READ_ONLY").as_deref() == Some("1"));
             let startup = async move {
                 let started = std::time::Instant::now();
-                let exchange = tokio::time::timeout(
-                    SERVERLESS_EXCHANGE_TIMEOUT,
-                    crate::serverless_client::bootstrap_serverless_tui_env(
-                        &gateway_url,
-                        provider.as_arg_value(),
-                    ),
-                )
+                let exchange = tokio::time::timeout(SERVERLESS_EXCHANGE_TIMEOUT, async {
+                    let provider = provider.as_arg_value();
+                    if mobile_relay {
+                        crate::serverless_client::bootstrap_mobile_relay(&gateway_url, provider)
+                            .await
+                    } else {
+                        crate::serverless_client::bootstrap_serverless_tui_env(
+                            &gateway_url,
+                            provider,
+                        )
+                        .await
+                    }
+                })
                 .await
                 .map_err(|_| anyhow::anyhow!("timed out reaching {gateway_url}"))
                 .and_then(|result| result)

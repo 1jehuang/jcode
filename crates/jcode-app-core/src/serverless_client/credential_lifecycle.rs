@@ -11,6 +11,10 @@ pub(super) async fn reupload_local_vault(
     provider: &str,
     repair: Option<(&jcode_serverless::gateway::TurnContext, &str)>,
 ) -> Result<()> {
+    anyhow::ensure!(
+        !mobile_relay::read_only(),
+        "The mobile relay cannot replace hosted logins. Sync logins from your computer."
+    );
     let account_token = crate::subscription_catalog::configured_api_key()
         .context("Local account sign-in required to re-upload credentials")?;
     if let Some((_, grant)) = repair {

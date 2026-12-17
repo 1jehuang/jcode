@@ -292,7 +292,7 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn models_for_key(key: &str) -> Vec<String> {
+pub(super) fn models_for_key(key: &str) -> Vec<String> {
     let (base, label) = key
         .split_once(':')
         .map_or((key, None), |(b, l)| (b, Some(l)));
