@@ -929,6 +929,25 @@ fn client_error_body(detail: &str) -> String {
         return prompt.to_error_message();
     }
 
+    // Keep the exact missing-account marker for the relay's one-time vault
+    // repair. These other failures require user action, not another retry.
+    let detail = if detail == VaultRouteError::PoolUnavailable.message() {
+        "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model."
+    } else if detail.starts_with("Anthropic API error (403")
+        && detail.contains("OAuth authentication is currently not allowed")
+    {
+        "This organization blocks Claude OAuth sign-in. Ask your administrator to allow it, or choose another login with /model."
+    } else if detail.starts_with("auth proxy did not replace rejected credential")
+        || detail.starts_with("auth proxy OAuth renewal unavailable")
+    {
+        if detail.contains("API keys are not supported") {
+            "A platform API key cannot sign in to ChatGPT. Update Jcode and use /login to select ChatGPT or explicitly choose the separately billed OpenAI API key option."
+        } else {
+            "The provider rejected this login and Jcode could not refresh it. Sign in again with /login, or choose another account with /model."
+        }
+    } else {
+        detail
+    };
     format!(
         "turn execution or persistence failed: {}",
         sanitized_error_detail(detail)
@@ -971,6 +990,35 @@ fn sanitized_error_detail(detail: &str) -> String {
 #[cfg(test)]
 mod client_error_body_tests {
     use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn first_login_errors_explain_the_required_action_without_upstream_payloads() {
+        for (error, hint) in [
+            ("no BYOK pool account currently available", "/account"),
+            (
+                "auth proxy did not replace rejected credential: 401 Unauthorized sk-secret",
+                "/login",
+            ),
+            (
+                "auth proxy OAuth renewal unavailable: 401 Unauthorized sk-secret",
+                "/login",
+            ),
+            (
+                "auth proxy did not replace rejected credential: API keys are not supported by this endpoint sk-secret",
+                "separately billed",
+            ),
+            (
+                "Anthropic API error (403 Forbidden): OAuth authentication is currently not allowed for this organization. sk-secret",
+                "administrator",
+            ),
+        ] {
+            let body = client_error_body(error);
+            assert!(body.contains(hint), "{body}");
+            assert!(!body.contains("sk-secret"));
+            let stop = format!("hosted turn not replayable: {error}");
+            assert!(client_error_body(&stop).contains("hosted turn not replayable"));
+        }
+    }
 
     #[test]
     fn hard_plan_limit_after_work_does_not_authorize_a_turn_retry() {
