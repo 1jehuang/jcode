@@ -110,7 +110,9 @@ fn starts_with(messages: &[Message], prefix: &[Message]) -> Result<bool> {
 // calls into one assistant/user pair per receipt. Only the first gets the text.
 fn split_receipts_len(reply: &[Message], rounds: &[Message]) -> Result<Option<usize>> {
     let mut native = rounds.iter();
-    let mut echoed = reply.chunks_exact(2);
+    // An odd trailing message is not a receipt pair and stays in the new input.
+    let (pairs, _) = reply.as_chunks::<2>();
+    let mut echoed = pairs.iter();
     let mut consumed = 0;
     while let Some(assistant) = native.next() {
         let blocks = assistant.content.as_slice();
