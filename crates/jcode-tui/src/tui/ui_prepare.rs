@@ -4,6 +4,8 @@ use logical_lines::{map_display_lines_to_logical_lines, semantic_swarm_line_text
 
 #[path = "ui_prepare/assistant_aux.rs"]
 mod assistant_aux;
+#[path = "ui_prepare/live_rows.rs"]
+mod live_rows;
 use assistant_aux::*;
 #[path = "ui_prepare_message_rendering.rs"]
 mod message_rendering;
@@ -315,7 +317,7 @@ pub(super) fn active_batch_progress_hash(app: &dyn TuiState) -> u64 {
 
 fn swarm_members_signature(members: &[crate::protocol::SwarmMemberStatus]) -> u64 {
     // Chat only renders a stable one-line identity/status summary. Excluding
-    // elapsed time, age, output tails, todos, tool progress, and runtime details
+    // elapsed time, age, output tails, todos and tool progress
     // prevents high-frequency live swarm updates from invalidating the entire
     // transcript preparation cache.
     let mut ordered: Vec<_> = members.iter().collect();
@@ -326,6 +328,10 @@ fn swarm_members_signature(members: &[crate::protocol::SwarmMemberStatus]) -> u6
         member.friendly_name.hash(&mut hasher);
         member.status.hash(&mut hasher);
         member.task_label.hash(&mut hasher);
+        member.runtime.wait_reason.is_some().hash(&mut hasher);
+        member.runtime.model.hash(&mut hasher);
+        member.runtime.provider.hash(&mut hasher);
+        member.runtime.auth_method.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -1074,15 +1080,21 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
 
     drop(cache);
 
-    if let Some((base, _, _)) = incremental_base.as_ref() {
-        super::release_frame_refs_to_body(base);
+    if let Some(base) = incremental_base.as_ref() {
+        super::release_frame_refs_to_body(&base.prepared);
     }
 
     let build_start = Instant::now();
     let (prepared, build_path) = match incremental_base {
-        Some((prev, prev_count, prev_prompt_offset)) => {
-            build_body_from_base(app, width, prev, prev_count, prev_prompt_offset, msg_count)
-        }
+        Some(base) if key.live_rows_changed(&base.key) => live_rows::refresh(app, &key, base),
+        Some(base) => build_body_from_base(
+            app,
+            width,
+            base.prepared,
+            base.msg_count,
+            base.prompt_offset,
+            msg_count,
+        ),
         None => (Arc::new(prepare_body(app, width, false)), "full"),
     };
 
@@ -1100,6 +1112,7 @@ fn prepare_body_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> 
         prepared_bytes,
         msg_count,
         app.compacted_hidden_user_prompts(),
+        app.display_user_message_count() + input_ui::pending_prompt_count(app),
     );
     prepared
 }
@@ -1222,6 +1235,24 @@ struct BodyRenderCtx<'a> {
     swarm_members: Vec<crate::protocol::SwarmMemberStatus>,
 }
 
+impl<'a> BodyRenderCtx<'a> {
+    fn live(app: &'a dyn TuiState, width: u16) -> Self {
+        Self {
+            app: Some(app),
+            diff_mode: app.diff_mode(),
+            width,
+            centered: app.centered_mode(),
+            prompt_number_offset: app.compacted_hidden_user_prompts(),
+            total_prompts: app.display_user_message_count(),
+            pending_count: input_ui::pending_prompt_count(app),
+            anchored_images: super::inline_image_ui::resolve_anchored_items_cached(app),
+            inline_images_visible: app.inline_images_visible(),
+            messages: app.display_messages(),
+            swarm_members: app.swarm_members_for_transcript(),
+        }
+    }
+}
+
 /// Render saved history through the live dispatcher and wrapping pipeline.
 /// No active App is borrowed: expansion state, images and in-flight swarm work
 /// from the session behind the picker must never leak into this transcript.
@@ -1307,18 +1338,7 @@ fn prepare_history_preview_bounded(
                 return None;
             }
         }
-        Some(wrap_lines_with_map(
-            acc.lines,
-            &acc.raw_plain_lines,
-            &acc.line_raw_overrides,
-            &acc.line_copy_offsets,
-            &acc.user_line_indices,
-            &acc.user_prompt_texts,
-            width,
-            &acc.edit_tool_line_ranges,
-            &acc.copy_targets,
-            &acc.segments,
-        ))
+        Some(acc.wrap(width))
     })
 }
 
@@ -1359,6 +1379,21 @@ struct BodyAcc {
 }
 
 impl BodyAcc {
+    fn wrap(self, width: u16) -> PreparedMessages {
+        wrap_lines_with_map(
+            self.lines,
+            &self.raw_plain_lines,
+            &self.line_raw_overrides,
+            &self.line_copy_offsets,
+            &self.user_line_indices,
+            &self.user_prompt_texts,
+            width,
+            &self.edit_tool_line_ranges,
+            &self.copy_targets,
+            &self.segments,
+        )
+    }
+
     /// Push a fully-rendered display line whose raw selection text is the line
     /// itself (no logical-line mapping). Seeds a contiguous raw entry and an
     /// explicit full-width override so the body's `raw_plain_lines` stays
@@ -1455,18 +1490,7 @@ pub(super) fn prepare_body_incremental(
         render_message_into(&ctx, &mut acc, msg, prev_msg_count + new_msg_offset);
     }
 
-    let new_wrapped = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let new_wrapped = acc.wrap(width);
 
     let prepared = Arc::make_mut(&mut prev);
     let new_tail_pending = new_wrapped
@@ -1772,19 +1796,7 @@ pub(super) fn prepare_body_prepended(
     let centered = app.centered_mode();
     markdown::set_center_code_blocks(centered);
 
-    let ctx = BodyRenderCtx {
-        app: Some(app),
-        diff_mode: app.diff_mode(),
-        width,
-        centered,
-        prompt_number_offset: app.compacted_hidden_user_prompts(),
-        total_prompts: app.display_user_message_count(),
-        pending_count: input_ui::pending_prompt_count(app),
-        anchored_images: super::inline_image_ui::resolve_anchored_items_cached(app),
-        inline_images_visible: app.inline_images_visible(),
-        messages,
-        swarm_members: app.swarm_members_for_transcript(),
-    };
+    let ctx = BodyRenderCtx::live(app, width);
 
     // The head sits at the very top of the transcript, so it starts with the
     // same blank-separator state as a full rebuild (no content above it).
@@ -1793,18 +1805,7 @@ pub(super) fn prepare_body_prepended(
         render_message_into(&ctx, &mut acc, msg, idx);
     }
 
-    let head = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let head = acc.wrap(width);
 
     // Blank-separator continuity at the seam: the suffix's first message baked
     // a leading blank iff the dropped prefix rendered content; a full rebuild
@@ -2225,18 +2226,7 @@ pub(super) fn prepare_body(
 
     let render_ms = render_start.elapsed().as_millis();
     let wrap_start = Instant::now();
-    let mut prepared = wrap_lines_with_map(
-        acc.lines,
-        &acc.raw_plain_lines,
-        &acc.line_raw_overrides,
-        &acc.line_copy_offsets,
-        &acc.user_line_indices,
-        &acc.user_prompt_texts,
-        width,
-        &acc.edit_tool_line_ranges,
-        &acc.copy_targets,
-        &acc.segments,
-    );
+    let mut prepared = acc.wrap(width);
     let wrap_ms = wrap_start.elapsed().as_millis();
     if images_ms + ctx_ms + render_ms + wrap_ms >= 100 {
         crate::logging::info(&format!(

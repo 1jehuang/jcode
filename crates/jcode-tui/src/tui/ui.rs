@@ -913,7 +913,7 @@ struct BodyCacheKey {
     /// body exactly like an image-set change does.
     expanded_images_version: u64,
     /// Live swarm-member data renders beneath the tool call that spawned each
-    /// member, so status/todo/tool-intent updates must invalidate the body.
+    /// member. A change needs to refresh those rows, not the entire body.
     swarm_members_signature: u64,
     latex_rendering: crate::config::LatexRenderingMode,
     show_link_urls: bool,
@@ -931,6 +931,8 @@ struct BodyCacheEntry {
     /// stitches older history above a cached suffix must verify numbering
     /// continuity against the offset the base was built with.
     prompt_offset: usize,
+    /// Includes queued prompts, which also affect baked-in prompt colors.
+    prompt_color_count: usize,
 }
 
 const BODY_CACHE_MAX_ENTRIES: usize = 8;
@@ -989,76 +991,6 @@ impl BodyCacheState {
     }
 
     #[cfg(test)]
-    fn best_incremental_base(
-        &self,
-        key: &BodyCacheKey,
-        _msg_count: usize,
-    ) -> Option<(Arc<PreparedMessages>, usize)> {
-        let regular = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.msg_count > 0
-                    && entry.key.width == key.width
-                    && entry.key.diff_mode == key.diff_mode
-                    && entry.key.diagram_mode == key.diagram_mode
-                    && entry.key.centered == key.centered
-                    && entry.key.compact_thinking == key.compact_thinking
-                    && entry.key.mermaid_aspect_bucket == key.mermaid_aspect_bucket
-                    // Anchored inline images render inside the body, and a
-                    // late-arriving image may target an already-prepared
-                    // message; only reuse bases built with the same image set.
-                    && entry.key.pin_images == key.pin_images
-                    && entry.key.inline_images_visible == key.inline_images_visible
-                    && entry.key.images_signature == key.images_signature
-                    && entry.key.expanded_images_version == key.expanded_images_version
-                    && entry.key.swarm_members_signature == key.swarm_members_signature
-                    && entry.key.latex_rendering == key.latex_rendering
-                    && entry.key.show_link_urls == key.show_link_urls
-                    && entry.key.last_response_age_label == key.last_response_age_label
-            })
-            .max_by_key(|entry| entry.msg_count)
-            .map(|entry| (entry.prepared.clone(), entry.msg_count));
-        let oversized = self
-            .oversized_entries
-            .iter()
-            .filter(|entry| {
-                entry.msg_count > 0
-                    && entry.key.width == key.width
-                    && entry.key.diff_mode == key.diff_mode
-                    && entry.key.diagram_mode == key.diagram_mode
-                    && entry.key.centered == key.centered
-                    && entry.key.compact_thinking == key.compact_thinking
-                    && entry.key.mermaid_aspect_bucket == key.mermaid_aspect_bucket
-                    // Anchored inline images render inside the body, and a
-                    // late-arriving image may target an already-prepared
-                    // message; only reuse bases built with the same image set.
-                    && entry.key.pin_images == key.pin_images
-                    && entry.key.inline_images_visible == key.inline_images_visible
-                    && entry.key.images_signature == key.images_signature
-                    && entry.key.expanded_images_version == key.expanded_images_version
-                    && entry.key.swarm_members_signature == key.swarm_members_signature
-                    && entry.key.latex_rendering == key.latex_rendering
-                    && entry.key.show_link_urls == key.show_link_urls
-                    && entry.key.last_response_age_label == key.last_response_age_label
-            })
-            .max_by_key(|entry| entry.msg_count)
-            .map(|entry| (entry.prepared.clone(), entry.msg_count));
-
-        match (regular, oversized) {
-            (Some(left), Some(right)) => {
-                if left.1 >= right.1 {
-                    Some(left)
-                } else {
-                    Some(right)
-                }
-            }
-            (Some(entry), None) | (None, Some(entry)) => Some(entry),
-            (None, None) => None,
-        }
-    }
-
-    #[cfg(test)]
     fn insert(
         &mut self,
         key: BodyCacheKey,
@@ -1067,7 +999,7 @@ impl BodyCacheState {
         prompt_offset: usize,
     ) {
         let prepared_bytes = estimate_prepared_messages_bytes(&prepared);
-        self.insert_with_bytes(key, prepared, prepared_bytes, msg_count, prompt_offset);
+        self.insert_with_bytes(key, prepared, prepared_bytes, msg_count, prompt_offset, 0);
     }
 
     fn insert_with_bytes(
@@ -1077,6 +1009,7 @@ impl BodyCacheState {
         prepared_bytes: usize,
         msg_count: usize,
         prompt_offset: usize,
+        prompt_color_count: usize,
     ) {
         if prepared_bytes > BODY_CACHE_MAX_BYTES {
             if let Some(pos) = self
@@ -1092,6 +1025,7 @@ impl BodyCacheState {
                 prepared_bytes,
                 msg_count,
                 prompt_offset,
+                prompt_color_count,
             });
             while self.oversized_entries.len() > BODY_OVERSIZED_CACHE_MAX_ENTRIES {
                 self.oversized_entries.pop_back();
@@ -1124,6 +1058,7 @@ impl BodyCacheState {
             prepared_bytes,
             msg_count,
             prompt_offset,
+            prompt_color_count,
         });
         while self.entries.len() > BODY_CACHE_MAX_ENTRIES
             || self.total_bytes() > BODY_CACHE_MAX_BYTES

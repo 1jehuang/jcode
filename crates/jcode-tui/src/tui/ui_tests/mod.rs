@@ -147,6 +147,7 @@ struct TestState {
     anim_elapsed: f32,
     now_ms: u64,
     time_since_activity: Option<Duration>,
+    time_since_last_response: Option<Duration>,
     /// `Some(pending)` overrides the trait's conservative default.
     stream_reveal_pending: Option<bool>,
     remote_startup_phase_active: bool,
@@ -303,6 +304,9 @@ impl crate::tui::TuiState for TestState {
     }
     fn time_since_activity(&self) -> Option<Duration> {
         self.time_since_activity
+    }
+    fn time_since_last_response(&self) -> Option<Duration> {
+        self.time_since_last_response
     }
     fn stream_reveal_pending(&self) -> bool {
         self.stream_reveal_pending.unwrap_or(true)

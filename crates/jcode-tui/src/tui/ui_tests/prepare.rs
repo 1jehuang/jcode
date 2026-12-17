@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "dynamic_body.rs"]
+mod dynamic_body;
+
 fn chat_swarm_member(session_id: &str) -> crate::protocol::SwarmMemberStatus {
     crate::protocol::SwarmMemberStatus {
         session_id: session_id.to_string(),
@@ -105,20 +108,16 @@ fn test_prepare_messages_keeps_transcript_card_stable_with_nested_descendants() 
         "Must not appear here",
     );
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: format!("Spawned new agent: {root_id}"),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            format!("Spawned new agent: {root_id}"),
+            ToolCall {
                 id: "call-nested-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
                 intent: Some("Spawn an authentication reviewer".to_string()),
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         transcript_swarm_members: Some(vec![
             chat_swarm_member(root_id),
             child_a,
@@ -163,20 +162,16 @@ fn test_prepare_messages_keeps_transcript_card_stable_with_nested_descendants() 
 fn test_prepare_messages_uses_exact_spawn_member_outside_gallery_subtree() {
     let session_id = "spawned-session-outside-filter";
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: format!("Spawned new agent: {session_id}"),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            format!("Spawned new agent: {session_id}"),
+            ToolCall {
                 id: "call-spawn-filter-race".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
                 intent: Some("Spawn an authentication reviewer".to_string()),
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         // Simulate a stale/missing ownership edge excluding the member from the
         // persistent gallery while the authoritative spawn result still names it.
         swarm_members: Vec::new(),
@@ -200,20 +195,16 @@ fn test_prepare_messages_uses_exact_spawn_member_outside_gallery_subtree() {
 fn test_prepare_messages_matches_real_prefixed_spawn_result_without_input_metadata() {
     let session_id = "spawned-session-123";
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: format!("[swarm] Spawned new agent: {session_id}"),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            format!("[swarm] Spawned new agent: {session_id}"),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::Value::Null,
                 intent: None,
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![chat_swarm_member(session_id)],
         ..Default::default()
     };
@@ -233,20 +224,16 @@ fn test_prepare_messages_matches_real_prefixed_spawn_result_without_input_metada
 #[test]
 fn test_prepare_messages_does_not_attach_member_to_unmatched_spawn_result() {
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: "Spawned new agent: another-session".to_string(),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            "Spawned new agent: another-session".to_string(),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "reviewer"}),
                 intent: None,
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![chat_swarm_member("spawned-session-123")],
         ..Default::default()
     };
@@ -268,20 +255,16 @@ fn test_prepare_messages_matches_spawn_member_by_unique_label_when_result_is_ref
     let mut member = chat_swarm_member("spawned-session-123");
     member.task_label = Some("API reviewer".to_string());
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: "Agent created successfully".to_string(),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            "Agent created successfully".to_string(),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "API reviewer"}),
                 intent: Some("Spawn an authentication reviewer".to_string()),
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![member],
         ..Default::default()
     };
@@ -305,20 +288,16 @@ fn test_prepare_messages_does_not_guess_when_spawn_label_is_ambiguous() {
     let mut second = chat_swarm_member("spawned-session-456");
     second.task_label = Some("reviewer".to_string());
     let state = TestState {
-        display_messages: vec![DisplayMessage {
-            role: "tool".to_string(),
-            content: "Agent created successfully".to_string(),
-            tool_calls: Vec::new(),
-            duration_secs: None,
-            title: None,
-            tool_data: Some(ToolCall {
+        display_messages: vec![DisplayMessage::tool(
+            "Agent created successfully".to_string(),
+            ToolCall {
                 id: "call-spawn".to_string(),
                 name: "swarm".to_string(),
                 input: serde_json::json!({"action": "spawn", "label": "reviewer"}),
                 intent: None,
                 thought_signature: None,
-            }),
-        }],
+            },
+        )],
         swarm_members: vec![first, second],
         ..Default::default()
     };
