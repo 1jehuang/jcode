@@ -108,9 +108,7 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>;
 /// Provider trait for LLM backends.
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// Bind requests to a stable application session for provider-side affinity.
-    /// This is distinct from a provider response id used to resume a stream.
-    /// Backends without session-affinity support can retain the default no-op.
+    /// Bind stable application-session affinity, not a provider response ID.
     fn set_session_id(&self, _session_id: &str) {}
 
     /// Set the workspace for a provider-owned agent runtime (for example ACP).
@@ -1000,6 +998,7 @@ pub enum RuntimeKey {
     Copilot,
     Gemini,
     Cursor,
+    CursorAcp,
     Bedrock,
     Antigravity,
     CodeAssistOAuth,
@@ -1032,6 +1031,7 @@ impl RuntimeKey {
             },
             ModelRouteApiMethod::Copilot => Self::Copilot,
             ModelRouteApiMethod::Cursor => Self::Cursor,
+            ModelRouteApiMethod::CursorAcp => Self::CursorAcp,
             ModelRouteApiMethod::Bedrock => Self::Bedrock,
             ModelRouteApiMethod::CodeAssistOAuth => Self::CodeAssistOAuth,
             ModelRouteApiMethod::Antigravity => Self::Antigravity,
@@ -1064,6 +1064,7 @@ impl RuntimeKey {
             Self::Copilot => "copilot".to_string(),
             Self::Gemini => "gemini".to_string(),
             Self::Cursor => "cursor".to_string(),
+            Self::CursorAcp => "cursor-acp".to_string(),
             Self::Bedrock => "bedrock".to_string(),
             Self::Antigravity => "antigravity".to_string(),
             Self::CodeAssistOAuth => "code-assist-oauth".to_string(),
@@ -1152,14 +1153,15 @@ impl RouteSelection {
             }
             RuntimeKey::Copilot => format!("copilot:{model}"),
             RuntimeKey::Cursor => format!("cursor:{model}"),
+            RuntimeKey::CursorAcp => format!("cursor-acp:{model}"),
             RuntimeKey::Bedrock => format!("bedrock:{model}"),
             RuntimeKey::Antigravity => format!("antigravity:{model}"),
             RuntimeKey::GrokBuild => grok_build_model_spec(model),
-            RuntimeKey::Gemini
-            | RuntimeKey::CodeAssistOAuth
-            | RuntimeKey::RemoteCatalog
-            | RuntimeKey::Current
-            | RuntimeKey::Other { .. } => model.to_string(),
+            RuntimeKey::Gemini => format!("gemini:{model}"),
+            RuntimeKey::CodeAssistOAuth => format!("gemini:{model}"),
+            RuntimeKey::RemoteCatalog | RuntimeKey::Current | RuntimeKey::Other { .. } => {
+                model.to_string()
+            }
         }
     }
 }
@@ -1203,6 +1205,7 @@ pub enum ModelRouteApiMethod {
     },
     Copilot,
     Cursor,
+    CursorAcp,
     Bedrock,
     CodeAssistOAuth,
     /// Antigravity's own transport. Legacy catalogs spell it `https`; the
@@ -1248,6 +1251,7 @@ impl ModelRouteApiMethod {
             "openai-compatible" => Self::OpenAiCompatible { profile_id: None },
             "copilot" => Self::Copilot,
             "cursor" => Self::Cursor,
+            "cursor-acp" => Self::CursorAcp,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
             "https" => Self::Antigravity,
@@ -1336,6 +1340,7 @@ impl ModelRouteApiMethod {
             Self::OpenRouter => "openrouter".to_string(),
             Self::Copilot => "copilot".to_string(),
             Self::Cursor => "cursor".to_string(),
+            Self::CursorAcp => "cursor-acp".to_string(),
             Self::Bedrock => "bedrock".to_string(),
             Self::Antigravity => "https".to_string(),
             Self::RemoteCatalog => "remote-catalog".to_string(),

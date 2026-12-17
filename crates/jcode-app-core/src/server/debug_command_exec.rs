@@ -30,6 +30,7 @@ fn debug_provider_route(
             "openai" | "codex" => method.is_openai_credential_route(),
             "openrouter" => method == Method::OpenRouter,
             "cursor" => method == Method::Cursor,
+            "cursor-acp" => method == Method::CursorAcp,
             "copilot" => method == Method::Copilot,
             "gemini" => method == Method::CodeAssistOAuth,
             "antigravity" => method == Method::Antigravity,

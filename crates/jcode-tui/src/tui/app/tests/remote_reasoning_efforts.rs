@@ -37,7 +37,7 @@ impl Provider for EffortRecordingProvider {
 fn with_mapped_profile_env<T>(ssh_remote: Option<&str>, config: &str, f: impl FnOnce() -> T) -> T {
     let _env_guard = crate::storage::lock_test_env();
     let temp = tempfile::tempdir().expect("tempdir");
-    let saved_env = ["JCODE_HOME", "JCODE_SSH_REMOTE"].map(|key| (key, std::env::var_os(key)));
+    let saved_env = ["JCODE_HOME", "JCODE_SSH_REMOTE"].map(|key| (key, jcode_env::var_os(key)));
 
     crate::env::set_var("JCODE_HOME", temp.path());
     match ssh_remote {
