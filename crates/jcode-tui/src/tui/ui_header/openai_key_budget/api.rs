@@ -11,17 +11,24 @@ pub(super) async fn fetch(
 ) -> Option<f64> {
     let get = |path: String| async move {
         let url = format!("https://api.openai.com/v1/organization/{path}");
-        let response = crate::provider::shared_http_client()
+        let Ok(response) = crate::provider::shared_http_client()
             .get(&url)
             .bearer_auth(admin_key)
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .ok()?;
+        else {
+            crate::logging::debug("OpenAI key budget request unavailable");
+            return None;
+        };
         if response.status().as_u16() != 200 || response.url().as_str() != url {
             return None;
         }
-        response.json::<Value>().await.ok()
+        let Ok(value) = response.json::<Value>().await else {
+            crate::logging::debug("Invalid OpenAI key budget response");
+            return None;
+        };
+        Some(value)
     };
     let period = month_start..chrono::Utc::now().timestamp();
     fetch_with(project_id, key_id, api_key, period, get).await
