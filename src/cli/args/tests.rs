@@ -1059,6 +1059,10 @@ fn provider_current_subcommand_parses() {
 
 #[test]
 fn provider_add_subcommand_parses_agent_friendly_flags() {
+    on_cli_parser_stack(check_provider_add_subcommand_parses_agent_friendly_flags);
+}
+
+fn check_provider_add_subcommand_parses_agent_friendly_flags() {
     let args = Args::try_parse_from([
         "jcode",
         "provider",
