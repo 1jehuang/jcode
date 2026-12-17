@@ -117,12 +117,10 @@ pub fn error_looks_like_credential_failure(error: &str) -> bool {
     }
     let markers = [
         "token refresh failed",
-        "refresh_token_invalidated",
         "refresh token was previously rejected",
         "re-authenticate",
         "session has ended",
         "authentication_error",
-        "invalid_grant",
         "invalid x-api-key",
         "invalid api key",
         "incorrect api key",
@@ -141,7 +139,8 @@ pub fn error_looks_like_credential_failure(error: &str) -> bool {
         "selected serverless account is not in the uploaded vault",
         "selected serverless account is cooling down",
     ];
-    markers.iter().any(|marker| lower.contains(marker))
+    crate::transport::has_rejected_oauth_grant(&lower)
+        || markers.iter().any(|marker| lower.contains(marker))
 }
 
 /// Pick the index of the best alternative route to fall back to, given the

@@ -164,14 +164,12 @@ impl TenantSecretVault {
             let response = request.send().await.map_err(|_| false)?;
             let status = response.status();
             if !status.is_success() {
-                let body: serde_json::Value = response.json().await.map_err(|_| false)?;
-                let code = body["error"]
-                    .as_str()
-                    .or_else(|| body["error"]["code"].as_str());
-                return Err(matches!(
-                    code,
-                    Some("invalid_grant" | "refresh_token_invalidated" | "invalid_refresh_token")
-                ));
+                let body = response.bytes().await.map_err(|_| false)?;
+                return Err(jcode_provider_core::transport::oauth_refresh_rejection(
+                    status.as_u16(),
+                    &body,
+                )
+                .is_some());
             }
             let tokens: RefreshResponse = response.json().await.map_err(|_| false)?;
             if tokens.access_token.trim().is_empty()
