@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn apply_cycle_model(
     id: u64,
     direction: i8,
+    persist_default: bool,
     agent: &mut Agent,
     client_event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) {
@@ -60,5 +61,14 @@ pub(super) fn apply_cycle_model(
             )
         })
     };
+    let confirmed = persist_default && result.is_ok();
     send_model_changed_result(id, result, current, agent, client_event_tx);
+    if confirmed {
+        let provider_key = crate::provider::MultiProvider::session_provider_key_after_model_switch(
+            &next_model,
+            &agent.provider_name(),
+            None,
+        );
+        super::provider_control::persist_confirmed_model_default(&next_model, provider_key.as_deref());
+    }
 }
