@@ -36,30 +36,9 @@ impl OpenAIProvider {
         {
             return;
         }
-        // A tool result is a user-role message, not a new turn.
-        let start = messages
-            .iter()
-            .rev()
-            .find(|m| {
-                m.role == jcode_message_types::Role::User
-                    && !m
-                        .content
-                        .iter()
-                        .any(|b| matches!(b, jcode_message_types::ContentBlock::ToolResult { .. }))
-            })
-            .and_then(|m| m.timestamp)
-            .unwrap_or_else(chrono::Utc::now);
-        let deadline = start + chrono::Duration::hours(24);
-        let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
-            return;
-        };
-        let pos = input
-            .iter()
-            .rposition(|item| item["role"] == "user")
-            .unwrap_or(0);
-        input.insert(pos, serde_json::json!({"role":"developer", "content":format!(
-            "<persistent_mode>\nKeep working on the requested task until complete. Verify the result and follow through on useful in-scope next steps. Respect user boundaries. The task deadline is {}. Use the clock if available to check time. Finish promptly once done, without waiting out the budget.\n</persistent_mode>", deadline.to_rfc3339()
-        )}));
+        if let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) {
+            persistent_reasoning::insert_client_budgets(input, messages);
+        }
     }
 
     /// Shared request settings keep speculative warmup and foreground generation

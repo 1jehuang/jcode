@@ -781,6 +781,78 @@ fn persistent_compacted_api_failover_keeps_tool_results_and_client_deadline() {
 }
 
 #[test]
+fn persistent_client_budget_keeps_the_wire_prefix_across_notifications() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let provider = OpenAIProvider::new(api_key_creds("sk-test-notifications"));
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    // The original user prompt is inside the compacted context. The first
+    // visible round is a tool call and a reminder, not a new user turn.
+    let mut history = vec![
+        ChatMessage {
+            role: Role::User,
+            content: vec![ContentBlock::OpenAICompaction {
+                encrypted_content: "opaque".into(),
+            }]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        },
+        assistant_tool_use("old", "read", serde_json::json!({})),
+        ChatMessage::tool_result("old", "done", false),
+        ChatMessage::user(jcode_base::todo::SWARM_PARALLELISM_NUDGE_MESSAGE),
+    ];
+    for oauth in [false, true] {
+        let input = |history: &[ChatMessage]| {
+            let stamped = ChatMessage::with_timestamps(history);
+            let mut request =
+                provider.response_request_for_model(model, &stamped, &[], "sys", oauth);
+            assert_eq!(
+                request["reasoning"]["effort"],
+                if oauth { "disabled" } else { "max" }
+            );
+            std::mem::take(request["input"].as_array_mut().unwrap())
+        };
+        history.truncate(4);
+        let first = input(&history);
+        assert_eq!(
+            first,
+            input(&history),
+            "a retry must not read the wall clock"
+        );
+        assert_eq!(first.len(), 6);
+        assert!(first[2]["content"].as_str().unwrap().contains("24 hours"));
+        assert_eq!(first[3]["type"], "function_call");
+        assert_eq!(first[4]["type"], "function_call_output");
+        let mut result = ChatMessage::tool_result("shot", "captured", false);
+        result.content.push(ContentBlock::Image {
+            media_type: "image/png".into(),
+            data: "YXNk".into(),
+        });
+        history.extend([
+            assistant_tool_use("shot", "read", serde_json::json!({})),
+            result,
+            ChatMessage::user("DM from maple: ready"),
+            ChatMessage::user("<system-reminder>check progress</system-reminder>"),
+            ChatMessage::user("[System reminder: your previous response ended before completion]"),
+        ]);
+        let next = input(&history);
+        assert!(next.starts_with(&first));
+        assert_eq!(
+            next.len(),
+            first.len() + 6,
+            "tool media and context must not renew a deadline"
+        );
+        history.push(user_text("legacy prompt with no timestamp"));
+        let legacy = input(&history);
+        assert!(legacy.starts_with(&next));
+        assert_eq!(legacy.len(), next.len() + 2);
+        assert_eq!(legacy, input(&history));
+    }
+}
+
+#[test]
 fn persistent_astra_requests_replace_effort_with_clock_and_deadline() {
     let _guard = jcode_base::storage::lock_test_env();
     let model = "gpt-6.3-astra";
