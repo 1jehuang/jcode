@@ -1,12 +1,40 @@
 //! Turn-token cancellation, separate from transport connection lifetime.
 use super::*;
 use std::collections::BTreeMap;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
+
+/// Process-local state. Snapshots sent to clients never own a listener.
+/// Each turn has one SSE writer and one inbox drain. notify_one retains a
+/// permit across startup and coalesces bursts while either is busy.
+#[derive(Default)]
+pub(super) struct LiveProgress {
+    data: StdMutex<LiveTurnProgress>,
+    pub(super) changed: Notify,
+    inbox_ready: Notify,
+}
+
+impl LiveProgress {
+    pub(super) fn snapshot(&self) -> std::sync::MutexGuard<'_, LiveTurnProgress> {
+        self.data.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn update<T>(&self, edit: impl FnOnce(&mut LiveTurnProgress) -> T) -> T {
+        let mut p = self.snapshot();
+        let before = p.seq;
+        let result = edit(&mut p);
+        let changed = p.seq != before;
+        drop(p);
+        if changed {
+            self.changed.notify_one();
+        }
+        result
+    }
+}
 
 type Key = (String, String, String);
 #[derive(Default)]
 struct State {
-    active: HashMap<Key, (watch::Sender<bool>, Arc<StdMutex<LiveTurnProgress>>)>,
+    active: HashMap<Key, (watch::Sender<bool>, Arc<LiveProgress>)>,
     cancelled: HashMap<Key, Instant>,
 }
 #[derive(Default)]
@@ -15,11 +43,10 @@ pub(super) struct ActiveTurn {
     registry: Arc<TurnCancellations>,
     key: Key,
     pub(super) signal: watch::Receiver<bool>,
-    pub(super) progress: Arc<StdMutex<LiveTurnProgress>>,
+    pub(super) progress: Arc<LiveProgress>,
 }
 
-/// Live token counters for an in-flight turn, polled by the client while the
-/// single request/response turn POST is still open.
+/// Snapshot for streaming progress, reconnects and older polling clients.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LiveTurnProgress {
     /// Same non-secret vault identity as TurnResult, available after the
@@ -174,17 +201,17 @@ impl Eq for LiveTurnEvent {}
 /// Largest tool output relayed live. The model still sees the full output.
 const MAX_LIVE_TOOL_OUTPUT: usize = 64 * 1024;
 
-tokio::task_local! { static LIVE_PROGRESS: Arc<StdMutex<LiveTurnProgress>>; }
+tokio::task_local! { static LIVE_PROGRESS: Arc<LiveProgress>; }
 
 /// Outside a gateway turn the task-local is intentionally unbound.
-pub(super) fn current_progress() -> Option<Arc<StdMutex<LiveTurnProgress>>> {
+pub(super) fn current_progress() -> Option<Arc<LiveProgress>> {
     LIVE_PROGRESS.try_with(Arc::clone).ok()
 }
 
 /// Spawned workers do not inherit task locals. They can request a sync from
 /// their own coordinator, but must not keep its stream alive or write to it.
 #[derive(Clone, Default)]
-pub struct LiveVaultSync(std::sync::Weak<StdMutex<LiveTurnProgress>>);
+pub struct LiveVaultSync(std::sync::Weak<LiveProgress>);
 
 impl LiveVaultSync {
     pub fn capture() -> Self {
@@ -193,9 +220,10 @@ impl LiveVaultSync {
 
     pub fn worker_dispatched(&self) {
         if let Some(progress) = self.0.upgrade() {
-            let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-            p.committed = true;
-            p.seq += 1;
+            progress.update(|p| {
+                p.committed = true;
+                p.seq += 1;
+            });
         }
     }
 
@@ -203,21 +231,22 @@ impl LiveVaultSync {
         let Some(progress) = self.0.upgrade() else {
             return false;
         };
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if !p.observed_work() {
-            return false;
-        }
-        if !p.vault_sync_requested {
-            p.vault_sync_requested = true;
-            p.seq += 1;
-        }
-        true
+        progress.update(|p| {
+            if !p.observed_work() {
+                return false;
+            }
+            if !p.vault_sync_requested {
+                p.vault_sync_requested = true;
+                p.seq += 1;
+            }
+            true
+        })
     }
 }
 
 /// Run a turn executor with live progress reporting bound to `progress`.
 pub(super) async fn with_live_progress<T>(
-    progress: Arc<StdMutex<LiveTurnProgress>>,
+    progress: Arc<LiveProgress>,
     f: impl std::future::Future<Output = T>,
 ) -> T {
     LIVE_PROGRESS.scope(progress, f).await
@@ -244,11 +273,12 @@ pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
             })
             .unwrap_or_default();
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if p.execution_machine.as_deref().unwrap_or("") != machine {
-            p.execution_machine = Some(machine);
-            p.seq += 1;
-        }
+        progress.update(|p| {
+            if p.execution_machine.as_deref().unwrap_or("") != machine {
+                p.execution_machine = Some(machine);
+                p.seq += 1;
+            }
+        });
     })
 }
 
@@ -256,11 +286,12 @@ pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync
 pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
     let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
     Some(move || {
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if !p.silent_video_preview {
-            p.silent_video_preview = true;
-            p.seq += 1;
-        }
+        progress.update(|p| {
+            if !p.silent_video_preview {
+                p.silent_video_preview = true;
+                p.seq += 1;
+            }
+        });
     })
 }
 
@@ -270,11 +301,12 @@ pub fn live_worker_reporter()
 -> Option<impl Fn(BTreeMap<String, jcode_protocol::SwarmLiveStatus>) + Send + Sync + 'static> {
     let progress = current_progress()?;
     Some(move |workers| {
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if p.worker_live != workers {
-            p.worker_live = workers;
-            p.seq += 1;
-        }
+        progress.update(|p| {
+            if p.worker_live != workers {
+                p.worker_live = workers;
+                p.seq += 1;
+            }
+        });
     })
 }
 
@@ -284,13 +316,14 @@ pub fn live_usage_reporter() -> Option<impl Fn(Option<u64>, Option<u64>) + Send 
     let progress = current_progress()?;
     Some(
         move |input_tokens: Option<u64>, output_tokens: Option<u64>| {
-            let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-            if p.input_tokens == input_tokens && p.output_tokens == output_tokens {
-                return;
-            }
-            p.input_tokens = input_tokens;
-            p.output_tokens = output_tokens;
-            p.seq += 1;
+            progress.update(|p| {
+                if p.input_tokens == input_tokens && p.output_tokens == output_tokens {
+                    return;
+                }
+                p.input_tokens = input_tokens;
+                p.output_tokens = output_tokens;
+                p.seq += 1;
+            });
         },
     )
 }
@@ -302,9 +335,10 @@ pub fn live_text_reporter() -> Option<impl Fn(&str) + Send + Sync + 'static> {
         if delta.is_empty() {
             return;
         }
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        p.text.push_str(delta);
-        p.seq += 1;
+        progress.update(|p| {
+            p.text.push_str(delta);
+            p.seq += 1;
+        });
     })
 }
 /// Capture a sink that appends display events to the current turn's live
@@ -322,17 +356,18 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
             output.truncate(end);
             output.push_str("\n… [output truncated for live display]");
         }
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if !p.recovery_events
-            && matches!(
-                event,
-                LiveTurnEvent::Retrying { .. } | LiveTurnEvent::RetryRollback { .. }
-            )
-        {
-            return;
-        }
-        p.events.push(event);
-        p.seq += 1;
+        progress.update(|p| {
+            if !p.recovery_events
+                && matches!(
+                    event,
+                    LiveTurnEvent::Retrying { .. } | LiveTurnEvent::RetryRollback { .. }
+                )
+            {
+                return;
+            }
+            p.events.push(event);
+            p.seq += 1;
+        });
     })
 }
 
@@ -341,7 +376,27 @@ pub fn live_event_reporter() -> Option<impl Fn(LiveTurnEvent) + Send + Sync + 's
 pub fn live_interleave_taker() -> Option<impl Fn() -> Vec<InterleaveRequest> + Send + Sync + 'static>
 {
     let progress = current_progress()?;
-    Some(move || std::mem::take(&mut progress.lock().unwrap_or_else(|e| e.into_inner()).inbox))
+    Some(move || std::mem::take(&mut progress.snapshot().inbox))
+}
+
+/// Wait for an accepted message, draining every message queued so far.
+/// Like the synchronous taker, this is bound only to the caller's turn.
+pub fn live_interleave_receiver() -> Option<LiveInterleaves> {
+    current_progress().map(LiveInterleaves)
+}
+
+pub struct LiveInterleaves(Arc<LiveProgress>);
+
+impl LiveInterleaves {
+    pub async fn recv(&mut self) -> Vec<InterleaveRequest> {
+        loop {
+            self.0.inbox_ready.notified().await;
+            let batch = std::mem::take(&mut self.0.snapshot().inbox);
+            if !batch.is_empty() {
+                return batch;
+            }
+        }
+    }
 }
 
 impl TurnCancellations {
@@ -359,11 +414,13 @@ impl TurnCancellations {
         let Some((_, progress)) = state.active.get(&key) else {
             return false;
         };
-        let mut progress = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if progress.inbox.len() >= MAX_PENDING_INTERLEAVES {
+        let mut p = progress.snapshot();
+        if p.inbox.len() >= MAX_PENDING_INTERLEAVES {
             return false;
         }
-        progress.inbox.push(request);
+        p.inbox.push(request);
+        drop(p);
+        progress.inbox_ready.notify_one();
         true
     }
 
@@ -398,7 +455,7 @@ impl TurnCancellations {
         let key = crate::isolation::turn_key(tenant, session, token);
         let cancelled = state.cancelled.contains_key(&key);
         let (sender, signal) = watch::channel(cancelled);
-        let progress = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let progress = Arc::new(LiveProgress::default());
         state
             .active
             .insert(key.clone(), (sender, Arc::clone(&progress)));
@@ -420,22 +477,27 @@ impl TurnCancellations {
         session: &str,
         token: &str,
     ) -> Result<ActiveTurn> {
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             match self.register(tenant, session, token) {
                 Ok(active) => return Ok(active),
-                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
                 Err(_) => {}
             }
-            {
-                let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-                for ((t, s, _), (signal, _)) in &state.active {
-                    if t == tenant && s == session {
-                        signal.send_replace(true);
-                    }
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            // The registry owns the only sender. Subscribe under its lock
+            // so removal cannot race the wait. Repeated Stop is not removal.
+            let mut stale =
+                {
+                    let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+                    let Some((signal, _)) = state.active.iter().find_map(|((t, s, _), entry)| {
+                        (t == tenant && s == session).then_some(entry)
+                    }) else {
+                        continue;
+                    };
+                    signal.send_replace(true);
+                    signal.subscribe()
+                };
+            while let Ok(Ok(())) = tokio::time::timeout_at(deadline, stale.changed()).await {}
         }
     }
 
@@ -449,7 +511,7 @@ impl TurnCancellations {
             .iter()
             .find(|((t, s, _), _)| t == tenant && s == session)
             .map(|(_, (_, p))| Arc::clone(p))?;
-        let p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        let p = progress.snapshot();
         Some(LiveTurnProgress {
             served_account: None,
             served_model: None,
@@ -477,7 +539,7 @@ impl TurnCancellations {
         token: &str,
     ) -> Option<LiveTurnProgress> {
         let progress = self.live_progress(tenant, session, token)?;
-        Some(progress.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        Some(progress.snapshot().clone())
     }
 
     /// Unlike ordinary /progress polling, /result replaces the original
@@ -489,17 +551,12 @@ impl TurnCancellations {
         token: &str,
     ) -> Option<LiveTurnProgress> {
         let progress = self.live_progress(tenant, session, token)?;
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = progress.snapshot();
         p.delivery_lost = true;
         Some(p.clone())
     }
 
-    fn live_progress(
-        &self,
-        tenant: &str,
-        session: &str,
-        token: &str,
-    ) -> Option<Arc<StdMutex<LiveTurnProgress>>> {
+    fn live_progress(&self, tenant: &str, session: &str, token: &str) -> Option<Arc<LiveProgress>> {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let key = crate::isolation::turn_key(tenant, session, token);
         state
@@ -808,8 +865,8 @@ mod tests {
 
     #[tokio::test]
     async fn video_preview_is_optional_not_replay_or_assistant_progress() {
-        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
-        let old = serde_json::to_value(&*p.lock().unwrap()).unwrap();
+        let p = Arc::new(LiveProgress::default());
+        let old = serde_json::to_value(&*p.snapshot()).unwrap();
         assert!(old.get("silent_video_preview").is_none());
         assert!(
             !serde_json::from_value::<LiveTurnProgress>(old)
@@ -822,7 +879,7 @@ mod tests {
             report();
         })
         .await;
-        let p = p.lock().unwrap();
+        let p = p.snapshot();
         assert!(p.silent_video_preview && !p.observed_work());
         assert_eq!(p.seq, 1);
         assert!(p.text.is_empty() && p.events.is_empty());
@@ -831,10 +888,8 @@ mod tests {
     #[tokio::test]
     async fn retry_events_require_negotiation_and_are_not_tool_progress() {
         for enabled in [false, true] {
-            let p = Arc::new(StdMutex::new(LiveTurnProgress {
-                recovery_events: enabled,
-                ..Default::default()
-            }));
+            let p = Arc::new(LiveProgress::default());
+            p.snapshot().recovery_events = enabled;
             with_live_progress(p.clone(), async {
                 let report = live_event_reporter().unwrap();
                 report(LiveTurnEvent::Retrying {
@@ -843,13 +898,13 @@ mod tests {
                     delay_ms: 1250,
                 });
                 report(LiveTurnEvent::RetryRollback { attempt: 2, max: 3 });
-                assert!(!p.lock().unwrap().observed_work());
+                assert!(!p.snapshot().observed_work());
                 report(LiveTurnEvent::Text {
                     text: "done".into(),
                 });
             })
             .await;
-            let p = p.lock().unwrap();
+            let p = p.snapshot();
             assert_eq!(p.events.len(), if enabled { 3 } else { 1 });
             assert_eq!(p.seq as usize, p.events.len());
             assert!(p.observed_work());
@@ -858,8 +913,8 @@ mod tests {
 
     #[tokio::test]
     async fn detached_worker_can_only_signal_its_original_live_turn() {
-        let root = Arc::new(StdMutex::new(LiveTurnProgress::default()));
-        let other = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let root = Arc::new(LiveProgress::default());
+        let other = Arc::new(LiveProgress::default());
         let signal = with_live_progress(root.clone(), async { LiveVaultSync::capture() }).await;
         assert!(!signal.request());
         let worker = signal.clone();
@@ -870,7 +925,7 @@ mod tests {
         }))
         .await
         .unwrap();
-        let p = root.lock().unwrap().clone();
+        let p = root.snapshot().clone();
         assert!(p.observed_work() && p.vault_sync_requested);
         assert_eq!(p.seq, 2);
         assert!(
@@ -879,7 +934,7 @@ mod tests {
                 .get("vault_sync_requested")
                 .is_none()
         );
-        assert_eq!(*other.lock().unwrap(), LiveTurnProgress::default());
+        assert_eq!(*other.snapshot(), LiveTurnProgress::default());
         drop(root);
         assert!(!signal.request());
     }
@@ -908,7 +963,46 @@ mod tests {
         assert!(registry.progress("a", "s", "t").is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn inbox_wakes_only_its_turn_and_retains_messages_before_subscription() {
+        let registry = Arc::new(TurnCancellations::default());
+        let active = registry.register("a", "s", "t").unwrap();
+        let _other = registry.register("b", "s", "t").unwrap();
+        let message = |text: &str| InterleaveRequest {
+            content: text.into(),
+            images: vec![],
+            client_id: None,
+        };
+        for text in ["first", "second"] {
+            assert!(registry.interleave("a", "s", "t", message(text)));
+        }
+        let mut inbox = with_live_progress(active.progress.clone(), async {
+            live_interleave_receiver().unwrap()
+        })
+        .await;
+        assert_eq!(
+            tokio::time::timeout(Duration::ZERO, inbox.recv())
+                .await
+                .unwrap(),
+            [message("first"), message("second")]
+        );
+        assert!(registry.interleave("b", "s", "t", message("other")));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), inbox.recv())
+                .await
+                .is_err()
+        );
+        assert!(registry.interleave("a", "s", "t", message("third")));
+        assert_eq!(
+            tokio::time::timeout(Duration::ZERO, inbox.recv())
+                .await
+                .unwrap(),
+            [message("third")]
+        );
+        assert_eq!(active.progress.snapshot().seq, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn superseding_register_cancels_stale_turn_and_takes_over() {
         let registry = Arc::new(TurnCancellations::default());
         let mut stale = registry.register("a", "s", "old").unwrap();
@@ -917,12 +1011,21 @@ mod tests {
             stale.signal.wait_for(|cancelled| *cancelled).await.unwrap();
             drop(stale);
         });
+        let start = tokio::time::Instant::now();
         let next = registry
             .register_superseding("a", "s", "new")
             .await
             .unwrap();
         unwind.await.unwrap();
         assert!(!*next.signal.borrow());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(
+            registry
+                .register_superseding("a", "s", "later")
+                .await
+                .is_err()
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(15));
     }
 
     #[test]

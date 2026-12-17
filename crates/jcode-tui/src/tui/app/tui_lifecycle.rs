@@ -28,14 +28,6 @@ impl App {
         remote::begin_remote_send(self, remote, content, images, is_system, None, false, 0).await
     }
 
-    pub(super) fn schedule_pending_remote_retry(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_retry_with_limit(reason, Self::AUTO_RETRY_MAX_ATTEMPTS)
-    }
-
-    pub(super) fn schedule_pending_remote_network_wait(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_network_wait_with_force(reason, false)
-    }
-
     /// Hold the in-flight remote turn until the network recovers, then resume it.
     ///
     /// Connectivity failures (DNS, connection reset, no route, transient TLS,

@@ -7,20 +7,20 @@
 //!
 //! The terminal `end` event carries exactly what a non-streaming turn would
 //! have returned, so clients share one outcome parser for both transports.
-use super::LiveTurnProgress;
+use super::cancellation::LiveProgress;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
-/// How often the in-process progress snapshot is checked for new text.
-const TICK: Duration = Duration::from_millis(30);
+/// Only batch while progress is arriving. There is no idle frame timer.
+const FRAME_INTERVAL: Duration = Duration::from_millis(30);
 /// Comment frames keep idle proxies from closing a turn that is running tools.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 
 pub(super) struct Emitter {
-    progress: Arc<StdMutex<LiveTurnProgress>>,
+    progress: Arc<LiveProgress>,
     seq: u64,
     sent_text: usize,
     sent_events: usize,
@@ -35,12 +35,8 @@ pub(super) struct Emitter {
 }
 
 impl Emitter {
-    pub(super) fn new(progress: Arc<StdMutex<LiveTurnProgress>>) -> Self {
-        progress
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .serving_updates
-            .pending = Some(Default::default());
+    pub(super) fn new(progress: Arc<LiveProgress>) -> Self {
+        progress.snapshot().serving_updates.pending = Some(Default::default());
         Self {
             progress,
             seq: 0,
@@ -63,9 +59,10 @@ impl Emitter {
         turn: impl std::future::Future<Output = T>,
     ) -> T {
         tokio::pin!(turn);
-        let mut tick = tokio::time::interval(TICK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut last_write = tokio::time::Instant::now();
+        use tokio::time::{Instant, sleep_until};
+        let progress = self.progress.clone();
+        let mut next_frame = Instant::now();
+        let mut heartbeat = next_frame + KEEPALIVE;
         loop {
             tokio::select! {
                 biased;
@@ -73,13 +70,19 @@ impl Emitter {
                     self.flush_progress(stream).await;
                     return result;
                 }
-                _ = tick.tick() => {
+                _ = async {
+                    progress.changed.notified().await;
+                    if next_frame > Instant::now() { sleep_until(next_frame).await; }
+                }, if !self.dead => {
                     if self.flush_progress(stream).await {
-                        last_write = tokio::time::Instant::now();
-                    } else if last_write.elapsed() >= KEEPALIVE {
-                        self.write(stream, b": keepalive\n\n").await;
-                        last_write = tokio::time::Instant::now();
+                        let now = Instant::now();
+                        next_frame = now + FRAME_INTERVAL;
+                        heartbeat = now + KEEPALIVE;
                     }
+                }
+                _ = sleep_until(heartbeat), if !self.dead => {
+                    self.write(stream, b": keepalive\n\n").await;
+                    heartbeat = Instant::now() + KEEPALIVE;
                 }
             }
         }
@@ -112,7 +115,7 @@ impl Emitter {
             mut identities,
             machine_changed,
         ) = {
-            let mut p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = self.progress.snapshot();
             if p.seq == self.seq {
                 return false;
             }
@@ -222,10 +225,7 @@ impl Emitter {
         }
         if stream.write_all(bytes).await.is_err() || stream.flush().await.is_err() {
             self.dead = true;
-            self.progress
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .delivery_lost = true;
+            self.progress.snapshot().delivery_lost = true;
         }
     }
 }
@@ -238,6 +238,59 @@ mod tests {
     };
     use tokio::io::AsyncReadExt;
 
+    #[tokio::test(start_paused = true)]
+    async fn unchanged_counters_do_not_wake_stream_and_bursts_coalesce() {
+        let progress = Arc::new(LiveProgress::default());
+        with_live_progress(progress.clone(), async {
+            report_live_usage(Some(10), None);
+            report_live_usage(Some(10), Some(1));
+            report_live_usage(Some(10), Some(2));
+            let start = tokio::time::Instant::now();
+            tokio::time::timeout(Duration::ZERO, progress.changed.notified())
+                .await
+                .unwrap();
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            assert_eq!(progress.snapshot().seq, 3);
+            report_live_usage(Some(10), Some(2));
+            assert!(
+                tokio::time::timeout(KEEPALIVE, progress.changed.notified())
+                    .await
+                    .is_err()
+            );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn idle_stream_keeps_heartbeat_and_flushes_final_burst_before_end() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut reader = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let progress = Arc::new(LiveProgress::default());
+        let mut emitter = Emitter::new(progress.clone());
+        tokio::time::pause();
+        let turn = with_live_progress(progress, async {
+            let text = crate::gateway::live_text_reporter().unwrap();
+            tokio::time::sleep(KEEPALIVE + Duration::from_secs(1)).await;
+            text("immediate");
+            tokio::task::yield_now().await;
+            text("terminal");
+        });
+        emitter.drive(&mut stream, turn).await;
+        emitter.finish(&mut stream, "200 OK", "done").await.unwrap();
+        tokio::time::resume();
+        let mut body = String::new();
+        reader.read_to_string(&mut body).await.unwrap();
+        let lines: Vec<_> = body.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 4, "{body}");
+        assert_eq!(lines[0], ": keepalive");
+        assert!(lines[1].contains("immediate"));
+        assert!(lines[2].contains("terminal"));
+        assert!(lines[3].contains("\"end\""));
+    }
+
     #[tokio::test]
     async fn serving_account_streams_without_text_and_only_for_the_coordinator() {
         use crate::gateway::{live_serving_reporter, report_live_served_account};
@@ -246,7 +299,7 @@ mod tests {
             .await
             .unwrap();
         let (mut stream, _) = listener.accept().await.unwrap();
-        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let p = Arc::new(LiveProgress::default());
         let mut emitter = Emitter::new(p.clone());
         let route = |key: &str| jcode_provider_core::VaultAccountRoute {
             account_key: key.into(),
@@ -292,7 +345,7 @@ mod tests {
                 serde_json::json!({"type":"progress","served_account":"openai:work","served_model":"gpt-actual-a","seq":5}),
             ]
         );
-        let snapshot = p.lock().unwrap();
+        let snapshot = p.snapshot();
         assert_eq!(snapshot.served_account.as_deref(), Some("openai:work"));
         assert_eq!(snapshot.served_model.as_deref(), Some("gpt-actual-a"));
         assert!(!snapshot.observed_work());
@@ -306,11 +359,11 @@ mod tests {
             .await
             .unwrap();
         let (mut stream, _) = listener.accept().await.unwrap();
-        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let p = Arc::new(LiveProgress::default());
         let mut emitter = Emitter::new(p.clone());
         stream.shutdown().await.unwrap();
         emitter.write(&mut stream, b": keepalive\n\n").await;
-        let progress = p.lock().unwrap();
+        let progress = p.snapshot();
         assert!(progress.delivery_lost);
         assert!(!progress.observed_work());
         assert_eq!(
@@ -326,7 +379,7 @@ mod tests {
             .await
             .unwrap();
         let (mut stream, _) = listener.accept().await.unwrap();
-        let p = Arc::new(StdMutex::new(LiveTurnProgress::default()));
+        let p = Arc::new(LiveProgress::default());
         let mut emitter = Emitter::new(p.clone());
         with_live_progress(p.clone(), async {
             let report = live_worker_reporter().unwrap();
@@ -342,7 +395,7 @@ mod tests {
             assert!(emitter.flush_progress(&mut stream).await);
             report(live);
             assert!(!emitter.flush_progress(&mut stream).await);
-            assert!(!p.lock().unwrap().observed_work());
+            assert!(!p.snapshot().observed_work());
             report_live_usage(Some(10), Some(2));
             assert!(emitter.flush_progress(&mut stream).await);
             report(BTreeMap::new());
@@ -362,7 +415,7 @@ mod tests {
         assert!(frames[0].get("output_tokens").is_none());
         assert!(frames[1].get("worker_live").is_none());
         assert_eq!(frames[2]["worker_live"], serde_json::json!({}));
-        let p = p.lock().unwrap();
+        let p = p.snapshot();
         assert!(p.events.is_empty() && p.worker_live.is_empty());
         assert_eq!(p.seq, 3);
     }

@@ -947,12 +947,18 @@ pub(super) async fn handle_notify_auth_changed(
         let settle_started = Instant::now();
         let max_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut model_update_events = 0_u64;
-        while refresh_providers
-            .iter()
-            .any(|provider| provider.auth_model_refresh_pending())
-            && tokio::time::Instant::now() < max_deadline
-        {
+        loop {
+            let settled = crate::provider::catalog_scheduler::auth_refresh_settled();
+            if !refresh_providers
+                .iter()
+                .any(|p| p.auth_model_refresh_pending())
+            {
+                break;
+            }
             tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(max_deadline) => break,
+                _ = settled => continue,
                 event = bus_rx.recv() => {
                     if matches!(event, Ok(crate::bus::BusEvent::ModelsUpdated)) {
                         model_update_events = model_update_events.saturating_add(1);
@@ -960,14 +966,6 @@ pub(super) async fn handle_notify_auth_changed(
                         let _ = client_event_tx_clone.send(available_models_snapshot_into_event(latest_snapshot.clone()));
                     }
                 }
-                // ModelsUpdated is a catalog-change hint, not a completion wake:
-                // MultiProvider's PendingGuard clears pending without publishing
-                // on failure, and success publishes before the guard drops. An
-                // event-only wait could therefore stall until the 10 s ceiling,
-                // even after successful work. Keep polling until providers expose
-                // a completion notification ordered after clearing pending on
-                // every exit path (including failures and cancellation).
-                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
             }
         }
         let refresh_timed_out = refresh_providers

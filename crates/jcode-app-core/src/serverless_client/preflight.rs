@@ -2,7 +2,7 @@
 //! handoff, or provider retry belongs in this loop.
 use super::{NativeTurn, Progress, conversation};
 use crate::message::ConnectionPhase;
-use crate::network_retry::SERVERLESS_RECONNECT_EXHAUSTED;
+use crate::network_retry::{NetworkChanges, SERVERLESS_RECONNECT_EXHAUSTED};
 use crate::turn_cancel_registry;
 use anyhow::{Result, ensure};
 use jcode_serverless::gateway::TurnRequest;
@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
+const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(20);
 
 pub(super) fn transient_http(error: &reqwest::Error) -> bool {
@@ -53,7 +54,7 @@ impl NativeTurn<'_> {
         session: &str,
         fallback_grant: &str,
         request: &TurnRequest,
-    ) -> Result<String> {
+    ) -> Result<(String, conversation::ProgressMode)> {
         // Stop must interrupt even a stalled upgrade. There is nothing to
         // cancel on the gateway until handoff::submit creates a turn ID.
         let stop = CancellationToken::new();
@@ -80,14 +81,12 @@ impl NativeTurn<'_> {
                 request.provider == "worker",
             )
         };
-        let connect = async |retry: bool| -> Result<String> {
+        let connect = async |retry: bool| -> Result<(String, conversation::ProgressMode)> {
             check_binding()?;
             // Keep the healthy path at one capability check. On recovery gate
             // both grant renewal and worker rotation on the *actual* gateway,
             // not a public internet probe that can succeed during an outage.
-            if retry {
-                health().await?;
-            }
+            let recovered = if retry { Some(health().await?) } else { None };
             let grant = match self.grant_lifecycle {
                 Some(lifecycle) => lifecycle.grant().await?,
                 None => fallback_grant.to_owned(),
@@ -101,17 +100,21 @@ impl NativeTurn<'_> {
                 sid == session,
                 "execution workspace changed before turn submission"
             );
-            if !retry {
-                health().await?;
+            let mode = if let Some(mode) = recovered {
+                mode
+            } else {
+                let mode = health().await?;
                 // A slow capability probe may have outlived the first worker.
                 check_binding()?;
                 self.execution.ensure_ready(gateway, &grant).await?;
-            }
+                mode
+            };
             check_binding()?;
-            Ok(grant)
+            Ok((grant, mode))
         };
         let reconnect = async {
-            let mut delay = Duration::from_secs(2);
+            let mut changes = NetworkChanges::new();
+            let mut delay = INITIAL_BACKOFF;
             let mut retry = false;
             loop {
                 match connect(retry).await {
@@ -124,7 +127,7 @@ impl NativeTurn<'_> {
                             "worker connection or grant renewal failed"
                         };
                         crate::logging::warn(&format!(
-                            "Serverless {reason} before submission for {session}. Checking gateway in {}s",
+                            "Serverless {reason} before submission for {session}. Checking gateway on network change or in {}s",
                             delay.as_secs()
                         ));
                         self.progress
@@ -133,18 +136,23 @@ impl NativeTurn<'_> {
                                 "Serverless unavailable. Reconnecting automatically…",
                             ))
                             .await?;
-                        tokio::time::sleep(delay).await;
-                        delay = (delay * 2).min(MAX_BACKOFF);
+                        // A link can come up before DHCP or DNS. Check /health
+                        // immediately, then allow a short settling retry.
+                        delay = if changes.wait(delay).await {
+                            INITIAL_BACKOFF
+                        } else {
+                            (delay * 2).min(MAX_BACKOFF)
+                        };
                         retry = true;
                     }
-                    Ok(grant) if retry => {
+                    Ok(ready) if retry => {
                         self.progress
                             .send(Progress::Connection(
                                 ConnectionPhase::SendingRequest,
                                 "Reconnected. Sending your message…",
                             ))
                             .await?;
-                        return Ok(grant);
+                        return Ok(ready);
                     }
                     result => return result,
                 }

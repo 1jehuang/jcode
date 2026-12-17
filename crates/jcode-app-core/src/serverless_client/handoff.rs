@@ -117,11 +117,11 @@ pub(super) async fn submit(
     // Only initial setup is repeatable. Neither /turn nor a handoff /resume
     // can be reached from the reconnect loop.
     let prepared;
-    let grant = if let Some(native) = native {
+    let (grant, progress_mode) = if let Some(native) = native {
         prepared = native
             .prepare(gateway_url, session_id, grant, &request)
             .await?;
-        prepared.as_str()
+        (prepared.0.as_str(), prepared.1)
     } else {
         if let Some(context) = &request.context {
             conversation::require_context_support(
@@ -131,7 +131,8 @@ pub(super) async fn submit(
             )
             .await?;
         }
-        grant
+        // Standalone turns have no live progress consumer.
+        (grant, conversation::ProgressMode::Stream)
     };
     let turn_id = uuid::Uuid::new_v4().to_string();
     // Stop always targets the same turn, even while the worker is reattaching.
@@ -151,6 +152,7 @@ pub(super) async fn submit(
         turn_id: &turn_id,
         request,
         native,
+        progress_mode,
         cancel,
         vault_sync: Default::default(),
         supersede_stale,
@@ -204,6 +206,7 @@ struct Submission<'a> {
     turn_id: &'a str,
     request: TurnRequest,
     native: Option<&'a NativeTurn<'a>>,
+    progress_mode: conversation::ProgressMode,
     cancel: cancellation::Registration,
     vault_sync: std::sync::OnceLock<()>,
     supersede_stale: bool,
@@ -299,7 +302,11 @@ impl Submission<'_> {
         let mut observed = resumed;
         let send = post.json(&self.request).send();
         tokio::pin!(send);
-        let resp = if let Some(progress) = progress {
+        // Streaming gateways send headers before executing the turn. Don't
+        // open a competing connection just to abandon it as headers arrive.
+        let resp = if let Some(progress) = progress
+            && self.progress_mode == conversation::ProgressMode::LegacyPoll
+        {
             let poll = poll_turn_progress(
                 client,
                 self.gateway_url,

@@ -220,13 +220,14 @@ impl GrantLifecycle {
         // network wake-up can outlast a single DNS lookup. Keep the lock so
         // concurrent callers share the recovery attempt.
         let mut result = renew().await;
+        let mut changes = crate::network_retry::NetworkChanges::new();
         for delay in [1, 2, 4] {
             if current.expires_at > now_unix_s()
                 || !matches!(&result, Err(e) if e.downcast_ref::<reqwest::Error>().is_some_and(|e| e.is_connect() && !e.is_timeout()))
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+            changes.wait(Duration::from_secs(delay)).await;
             result = renew().await;
         }
         let refreshed = match result {
