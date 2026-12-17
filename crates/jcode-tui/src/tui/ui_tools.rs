@@ -9,7 +9,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub(crate) use jcode_tui_tool_display::{
     canonical_tool_name, edit_render_name, is_edit_tool_name, resolve_display_tool_name,
-    tool_output_looks_failed,
 };
 
 pub(super) fn tool_failure_reason(tool: Option<&ToolCall>, content: &str) -> Option<String> {
@@ -130,10 +129,10 @@ fn infer_selfdev_action_from_display_text(text: Option<&str>) -> Option<&'static
 #[path = "ui_tools/batch.rs"]
 mod batch;
 
+pub(super) use batch::ToolStatus;
 #[cfg(test)]
 pub(super) use batch::parse_batch_sub_outputs;
 pub(crate) use batch::{batch_subcall_intent, batch_subcall_params};
-pub(super) use batch::{parse_batch_completion_counts, parse_batch_sub_outputs_by_index};
 
 #[path = "ui_tools/patch_summary.rs"]
 mod patch_summary;

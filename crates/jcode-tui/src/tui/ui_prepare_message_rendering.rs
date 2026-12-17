@@ -190,11 +190,12 @@ pub(super) fn render_message_into(
             let tool_start_line = acc.lines.len();
             // Both copy targets and the header need the raw output status. A
             // cache miss should not scan the entire result a second time.
-            let failure = tools_ui::tool_failure_reason(msg.tool_data.as_ref(), &msg.content);
+            let status = tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content);
+            let failed = status.failed();
             let cached = get_cached_message_lines(msg, width, diff_mode, |msg, width, mode| {
-                messages::render_tool_message_with_status(msg, width, mode, failure.as_deref())
+                messages::render_tool_message_with_status(msg, width, mode, &status)
             });
-            if let Some(target) = tool_message_copy_target(msg, cached.len(), failure.is_some()) {
+            if failed && let Some(target) = tool_message_copy_target(msg, cached.len()) {
                 acc.copy_targets
                     .push(offset_copy_target(target, tool_start_line));
             }
@@ -209,8 +210,10 @@ pub(super) fn render_message_into(
                     acc.push_auto(line.alignment(ratatui::layout::Alignment::Left));
                 }
             }
-            for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
-                acc.push_auto(align_if_unset(line, align));
+            if !failed {
+                for line in todo_change_lines(ctx.messages, msg_global_idx, msg, width) {
+                    acc.push_auto(align_if_unset(line, align));
+                }
             }
             if let Some(ref tc) = msg.tool_data {
                 let is_edit_tool = tools_ui::is_edit_tool_name(&tc.name);
