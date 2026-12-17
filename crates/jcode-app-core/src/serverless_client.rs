@@ -305,10 +305,11 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
         "Invalid feedback request"
     );
     let url = optional_serverless_env(SERVERLESS_URL_ENV).context("Missing gateway URL")?;
+    let provider = jcode_env::var(SERVERLESS_PROVIDER_ENV)?;
     let lifecycle = credential_lifecycle::GrantLifecycle::new(
         url.clone(),
         jcode_env::var(SERVERLESS_GRANT_ENV)?,
-        jcode_env::var(SERVERLESS_PROVIDER_ENV)?,
+        provider.clone(),
         jcode_env::var(SERVERLESS_TENANT_ENV)?,
     );
     let request = build_client(&url, None)?
@@ -317,7 +318,7 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
             url.trim_end_matches('/')
         ))
         .timeout(Duration::from_secs(10))
-        .header(GRANT_HEADER, lifecycle.grant().await?);
+        .header(GRANT_HEADER, lifecycle.grant(&provider).await?);
     Ok(request.send().await?.error_for_status()?.json().await?)
 }
 

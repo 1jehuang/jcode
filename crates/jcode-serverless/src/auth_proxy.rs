@@ -16,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
+#[cfg(test)]
+mod credential_tests;
 mod oauth;
 mod persistence;
 #[cfg(test)]
@@ -266,6 +268,19 @@ async fn write_error(stream: &mut TcpStream, status: &str, body: &str) -> Result
     Ok(())
 }
 
+/// A base-provider grant also covers its numbered accounts (`provider#2`, ...).
+/// A grant for a specific slot never authorizes its siblings or the primary.
+fn credential_slot<'a>(provider: &'a str, requested: Option<&'a str>) -> Option<&'a str> {
+    let Some(slot) = requested.filter(|&slot| slot != provider) else {
+        return Some(provider);
+    };
+    let (base, suffix) = slot.split_once('#')?;
+    (base == provider
+        && !suffix.starts_with(['0', '+'])
+        && suffix.parse::<usize>().is_ok_and(|n| n >= 2))
+    .then_some(slot)
+}
+
 async fn handle_connection(
     mut client: TcpStream,
     upstream_addr: SocketAddr,
@@ -293,11 +308,16 @@ async fn handle_connection(
             let key_lower = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key_lower == GRANT_HEADER {
-                grant_token = Some(val);
+                if grant_token.replace(val).is_some() {
+                    return write_error(&mut client, "403 Forbidden", "ambiguous tenant grant")
+                        .await;
+                }
                 continue;
             }
             if key_lower == PROVIDER_HEADER {
-                requested_provider = Some(val);
+                if requested_provider.replace(val).is_some() {
+                    return write_error(&mut client, "403 Forbidden", "ambiguous provider").await;
+                }
                 continue;
             }
             if key_lower == "authorization" {
@@ -396,7 +416,9 @@ async fn handle_connection(
     if request_line.starts_with("GET /v1/vault/credential ")
         || request_line.starts_with("POST /v1/vault/credential/refresh ")
     {
-        let lookup_provider = requested_provider.as_deref().unwrap_or(&provider);
+        let Some(slot) = credential_slot(&provider, requested_provider.as_deref()) else {
+            return write_error(&mut client, "403 Forbidden", "provider mismatch").await;
+        };
         let rejected: Option<serde_json::Value> = if request_line.starts_with("POST ") {
             match serde_json::from_slice(&body) {
                 Ok(value) => Some(value),
@@ -424,7 +446,7 @@ async fn handle_connection(
             .await;
         }
         let snapshot = match vault
-            .refreshed_credential(&tenant_key, lookup_provider, rejected_secret)
+            .refreshed_credential(&tenant_key, slot, rejected_secret)
             .await
         {
             Ok(snapshot) => snapshot,
