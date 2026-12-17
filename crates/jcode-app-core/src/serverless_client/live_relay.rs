@@ -1,7 +1,7 @@
 use super::ServerlessGatewayProvider;
 use crate::message::StreamEvent;
 use jcode_serverless::gateway::LiveTurnProgress;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 #[cfg(test)]
 #[path = "live_relay_tests.rs"]
@@ -59,16 +59,55 @@ pub(super) fn served_oauth_label(account_key: &str) -> Option<String> {
     jcode_provider_core::oauth_account_label(&method).map(str::to_owned)
 }
 
-/// Apply identity at consumption, not in the producer task: a queued later
-/// switch (including the terminal receipt) must not overtake an earlier one.
-/// A worker-bound provider owns its own identity, independent of the gateway.
+/// Only local model observations may enter a delegated turn. Drop both live
+/// and terminal gateway identity claims before merging the two sources.
+pub(super) fn worker_stream(
+    provider: &ServerlessGatewayProvider,
+    mut rx: mpsc::Receiver<anyhow::Result<StreamEvent>>,
+) -> (crate::provider::EventStream, watch::Sender<String>) {
+    let (tx, mut models) = watch::channel(String::new());
+    let events = async_stream::stream! {
+        loop {
+            let event = tokio::select! {
+                biased;
+                Ok(()) = models.changed() => {
+                    let model = models.borrow_and_update().clone();
+                    Ok(StreamEvent::ResolvedModel { model })
+                }
+                event = rx.recv() => match event {
+                    Some(Ok(StreamEvent::ResolvedModel { .. } | StreamEvent::ServingAccount { .. })) => {
+                        continue;
+                    }
+                    Some(event) => event,
+                    None => break,
+                },
+            };
+            yield event;
+        }
+    };
+    (serving_events(provider, None, events), tx)
+}
+
 pub(super) fn serving_stream(
     provider: &ServerlessGatewayProvider,
     family: &str,
     rx: mpsc::Receiver<anyhow::Result<StreamEvent>>,
 ) -> crate::provider::EventStream {
+    serving_events(
+        provider,
+        Some(family),
+        tokio_stream::wrappers::ReceiverStream::new(rx),
+    )
+}
+
+fn serving_events(
+    provider: &ServerlessGatewayProvider,
+    gateway_family: Option<&str>,
+    events: impl futures::Stream<Item = anyhow::Result<StreamEvent>> + Send + 'static,
+) -> crate::provider::EventStream {
     use tokio_stream::StreamExt;
-    let family = family.to_owned();
+    let local = gateway_family.is_none() && provider.inference.is_some();
+    let family = gateway_family.unwrap_or_default().to_owned();
     let slot = provider.serving.clone();
     let execution = provider.execution.clone();
     let generation = execution.generation();
@@ -76,7 +115,9 @@ pub(super) fn serving_stream(
     let byok = provider.inference.is_none() && matches!(family.as_str(), "openai" | "anthropic");
     let mut confirmed_account = false;
     Box::pin(
-        tokio_stream::wrappers::ReceiverStream::new(rx).filter_map(move |item| {
+        // Apply identity at consumption, not in the producer task: a queued later
+        // switch (including the terminal receipt) must not overtake an earlier one.
+        events.filter_map(move |item| {
             let current = || {
                 let state = slot.lock().unwrap_or_else(|e| e.into_inner());
                 (state.epoch == epoch && execution.generation() == generation).then_some(state)
@@ -101,9 +142,9 @@ pub(super) fn serving_stream(
                     confirmed_account = true;
                 }
                 Ok(StreamEvent::ResolvedModel { model }) => {
-                    if !byok
-                        || !jcode_serverless::gateway::valid_served_model(model)
-                        || !super::exact_route::compatible(&family, None, model)
+                    if !jcode_serverless::gateway::valid_served_model(model)
+                        || !(local
+                            || (byok && super::exact_route::compatible(&family, None, model)))
                     {
                         return None;
                     }

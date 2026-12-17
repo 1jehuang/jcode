@@ -51,6 +51,7 @@ impl Provider for Sdk {
             .context("repeated SDK inference")?;
         let duplicate = self.duplicate;
         Ok(Box::pin(async_stream::try_stream! {
+            yield StreamEvent::ResolvedModel { model: "sdk-actual".into() };
             yield StreamEvent::NativeToolCall {
                 request_id:"one".into(), tool_name:"write".into(),
                 input:serde_json::json!({"file_path":"callback.txt","content":"first"}),
@@ -78,6 +79,62 @@ impl Provider for Sdk {
             yield StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) };
         }))
     }
+}
+
+#[tokio::test]
+async fn delegated_model_requires_a_current_local_coordinator_observation() -> Result<()> {
+    let local: Arc<dyn Provider> = Arc::new(Sdk {
+        sender: mpsc::channel(1).0,
+        replies: Default::default(),
+        calls: Default::default(),
+        duplicate: false,
+    });
+    let provider = ServerlessGatewayProvider {
+        inference: Some(local.clone()),
+        gateway_url: String::new(),
+        grant: String::new(),
+        grant_lifecycle: None,
+        selection: Mutex::new(exact_route::Selection::new("worker".into())),
+        execution: exec_worker::ExecutionWorker::new(Default::default()),
+        serving: Default::default(),
+        interrupts: Default::default(),
+    };
+    provider.set_session_id("bound");
+    let (gateway, rx) = mpsc::channel(2);
+    let (mut stream, models) = live_relay::worker_stream(&provider, rx);
+    let binding = Binding::new("bound", &local, models);
+    assert!(bound_inference_provider(&binding.0, "other", true).is_err());
+    let (_, old) = bound_inference_provider(&binding.0, "bound", true)?;
+    let (_, root) = bound_inference_provider(&binding.0, "bound", true)?;
+    let (_, fork) = bound_inference_provider(&binding.0, "bound", false)?;
+    let model = |id: &str| Ok(StreamEvent::ResolvedModel { model: id.into() });
+    root(&model("sdk-real"));
+    old(&model("superseded"));
+    fork(&model("child"));
+    root(&model("https://invalid"));
+    drop(binding);
+    root(&model("expired"));
+    for event in live_relay::identity_events(Some("openai:fake".into()), Some("gpt-fake".into())) {
+        gateway.try_send(Ok(event)).unwrap();
+    }
+    drop(gateway);
+    assert_eq!(provider.serving_model(), None);
+    assert!(
+        matches!(stream.next().await.unwrap()?, StreamEvent::ResolvedModel { model } if model == "sdk-real")
+    );
+    assert!(stream.next().await.is_none());
+    assert_eq!(provider.serving_model().as_deref(), Some("sdk-real"));
+    assert_eq!(provider.serving_account_key(), None);
+
+    let (mut stale, late) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
+    late.send("previous-call".into()).unwrap();
+    let (mut current, local) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
+    assert!(stale.next().await.is_none());
+    local.send("previous-workspace".into()).unwrap();
+    provider.set_working_dir(std::path::Path::new("elsewhere"));
+    assert!(current.next().await.is_none());
+    assert_eq!(provider.serving_model(), None);
+    Ok(())
 }
 
 #[tokio::test]
@@ -120,6 +177,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         assert_eq!(provider.serving_provider().as_deref(), Some("SDK profile"));
         assert_eq!(provider.serving_model(), None);
         assert_eq!(provider.model(), "sdk-test");
+        let mut observed = Vec::new();
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut stream = provider
                 .complete(&[Message::user("write once")], &[], "", None)
@@ -127,6 +185,10 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             let mut text = String::new();
             while let Some(event) = stream.next().await {
                 match event? {
+                    StreamEvent::ResolvedModel { model } => {
+                        assert_eq!(provider.serving_model().as_ref(), Some(&model));
+                        observed.push(model);
+                    }
                     StreamEvent::TextDelta(delta) => text.push_str(&delta),
                     StreamEvent::Error { message, .. } => anyhow::bail!(message),
                     StreamEvent::NativeToolCall { .. } => {
@@ -146,6 +208,10 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             );
         } else {
             assert_eq!(result?, "both receipts verified");
+            assert_eq!(observed, ["sdk-actual"]);
+            assert_eq!(provider.serving_model().as_deref(), Some("sdk-actual"));
+            assert_eq!(provider.model(), "sdk-test");
+            assert_eq!(provider.fork().serving_model(), None);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(

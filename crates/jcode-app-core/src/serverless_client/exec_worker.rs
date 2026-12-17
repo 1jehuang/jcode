@@ -671,7 +671,8 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let provider: Arc<dyn Provider> = Arc::new(Callback(tx));
         let session = execution.state.lock().unwrap().session_id.clone();
-        let binding = super::super::inference::Binding::new(&session, &provider);
+        let (models, _) = tokio::sync::watch::channel(String::new());
+        let binding = super::super::inference::Binding::new(&session, &provider, models);
         worker_write_frame(
             peer,
             serde_json::json!({

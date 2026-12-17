@@ -462,10 +462,15 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // Bind the stream to the selected route before any await. A later call
         // or route switch can invalidate it even during grant/worker setup.
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(128);
-        let (selection, stream) = {
+        let (selection, stream, worker) = {
             let selected = self.lock_selection();
-            let stream = live_relay::serving_stream(self, &selected.provider, rx);
-            (selected.clone(), stream)
+            if let Some(local) = &self.inference {
+                let (stream, models) = live_relay::worker_stream(self, rx);
+                (selected.clone(), stream, Some((local, models)))
+            } else {
+                let stream = live_relay::serving_stream(self, &selected.provider, rx);
+                (selected.clone(), stream, None)
+            }
         };
         context.feedback_enabled = crate::telemetry::is_enabled();
         context.submitting_client_env = Some(self.execution.client_env.to_string());
@@ -505,10 +510,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         context.jarvis = crate::tool::sdk::config(&sid)
             .as_ref()
             .and_then(crate::jarvis_voice::mode);
-        let binding = self
-            .inference
-            .as_ref()
-            .map(|local| inference::Binding::new(&sid, local));
+        let binding = worker.map(|(local, models)| inference::Binding::new(&sid, local, models));
         context.inference_binding = binding.as_ref().map(|b| b.0.clone());
         // The gateway replies once the whole turn finishes. Stream live token
         // counters polled from the gateway meanwhile, then the final reply.
@@ -715,11 +717,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     }
 
     fn serving_model(&self) -> Option<String> {
-        if let Some(local) = &self.inference {
-            return local
-                .serving_model()
-                .filter(|model| jcode_serverless::gateway::valid_served_model(model));
-        }
+        // A bound provider may also be serving other sessions or swarm forks.
+        // Only this call's consumed observation can identify its response.
         self.lock_serving().model.clone()
     }
 
@@ -734,7 +733,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn set_model(&self, model: &str) -> anyhow::Result<()> {
         if let Some(local) = &self.inference {
-            return local.set_model(model);
+            local.set_model(model)?;
+            self.lock_serving().reset();
+            return Ok(());
         }
         let mut selection = self.lock_selection();
         let next = selection.select(model, &self.gateway_url)?;

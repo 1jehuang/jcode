@@ -43,7 +43,7 @@ impl WorkerInference {
             client_env: client_env.into(),
             owns_loop: context.worker_owns_loop,
             handles_tools: context.worker_handles_tools,
-            callbacks: remote_exec::Callbacks::new(
+            callbacks: remote_exec::Callbacks::for_coordinator(
                 context.worker_owns_loop,
                 context.worker_handles_tools,
             ),
@@ -184,7 +184,7 @@ mod tests {
             client_env: uuid::Uuid::new_v4().to_string(),
             owns_loop: false,
             handles_tools: false,
-            callbacks: Default::default(),
+            callbacks: remote_exec::Callbacks::for_coordinator(false, false),
             model: "fixture".into(),
         };
         let (local, remote) = duplex(8192);
@@ -206,9 +206,18 @@ mod tests {
             let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(frame["type"], "infer");
             assert_eq!(frame["binding"], worker.binding);
+            assert_eq!(frame["callback_v1"]["coordinator"], true);
+            let mut fork = worker.fork().complete(&[], &[], "", None).await.unwrap();
+            line.clear();
+            peer.read_line(&mut line).await.unwrap();
+            let child: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(child["binding"], worker.binding);
+            assert!(child["callback_v1"].get("coordinator").is_none());
             drop(peer);
-            assert_unknown(stream.next().await.unwrap().unwrap_err());
-            assert!(stream.next().await.is_none());
+            for stream in [&mut stream, &mut fork] {
+                assert_unknown(stream.next().await.unwrap().unwrap_err());
+                assert!(stream.next().await.is_none());
+            }
         })
         .await
         .unwrap();
