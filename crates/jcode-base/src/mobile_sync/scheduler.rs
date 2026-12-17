@@ -136,12 +136,10 @@ impl Job {
             model: model.as_deref(),
             created_at: session.created_at.to_rfc3339(),
             updated_at: session.updated_at.to_rfc3339(),
-            transcript_bytes: self
-                .path
-                .metadata()
-                .ok()
-                .map(|m| m.len())
-                .filter(|b| *b > 0),
+            transcript_bytes: match self.path.metadata() {
+                Ok(meta) if meta.len() > 0 => Some(meta.len()),
+                _ => None,
+            },
             edit_stats: local_edit_stats(&self.path, &self.id),
             todos: todos.as_deref(),
             messages: &[],
@@ -328,8 +326,7 @@ pub(super) async fn run(
         let progress = updates
             .get(&id)
             .or_else(|| state.sessions.get(&id))
-            .cloned()
-            .unwrap_or_default();
+            .map_or_else(SessionProgress::default, Clone::clone);
         let cursor = memory.journals.take(&id).filter(|_| fresh);
         running.insert(id.clone());
         requests.push(

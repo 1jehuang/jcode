@@ -16,7 +16,10 @@ fn encode(todos: &[TodoItem]) -> Option<Box<RawValue>> {
     if todos.len() > MAX_ITEMS {
         return None;
     }
-    let json = to_raw_value(todos).ok()?;
+    let Ok(json) = to_raw_value(todos) else {
+        crate::logging::debug("Omitting unserializable mobile todo list");
+        return None;
+    };
     let text = json.get();
     (text.len() <= MAX_JSON_UNITS || text.encode_utf16().count() <= MAX_JSON_UNITS).then_some(json)
 }
@@ -26,11 +29,14 @@ pub(super) fn load(session: &Session) -> (Option<String>, Option<Box<RawValue>>)
     if !valid_session_id(id) {
         return (None, None);
     }
-    let plan = load_plan(id).unwrap_or_default();
-    let oversized = storage::jcode_dir()
-        .ok()
-        .and_then(|home| std::fs::metadata(todo_file_path(&home, id, TodoFile::Todos)).ok())
-        .is_some_and(|meta| meta.len() > MAX_JSON_BYTES as u64);
+    let plan = load_plan(id).unwrap_or_else(|_| {
+        crate::logging::debug("Mobile plan unavailable, deriving title from todos");
+        Default::default()
+    });
+    let oversized = storage::jcode_dir().is_ok_and(|home| {
+        std::fs::metadata(todo_file_path(&home, id, TodoFile::Todos))
+            .is_ok_and(|meta| meta.len() > MAX_JSON_BYTES as u64)
+    });
     if oversized {
         // A plan title takes precedence over every todo, and an explicit
         // session title or saved label beats even the plan. In those cases

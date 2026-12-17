@@ -19,9 +19,10 @@ pub fn duration_label(secs: u64) -> String {
 
 /// Reserve the time suffix even if the session name needs to be shortened.
 pub fn title(name: &str, elapsed_secs: Option<u64>) -> String {
-    let suffix = elapsed_secs
-        .map(|secs| format!(" · {}", duration_label(secs)))
-        .unwrap_or_default();
+    let suffix = match elapsed_secs {
+        Some(secs) => format!(" · {}", duration_label(secs)),
+        None => String::new(),
+    };
     let name: String = name
         .graphemes(true)
         .filter(|g| !grapheme_is_emoji(g))

@@ -49,9 +49,10 @@ struct Window {
 
 fn timestamp(value: Option<&str>) -> Option<i64> {
     let value = value.filter(|s| s.len() <= 64)?;
-    let ms = chrono::DateTime::parse_from_rfc3339(value)
-        .ok()?
-        .timestamp_millis();
+    let Ok(time) = chrono::DateTime::parse_from_rfc3339(value) else {
+        return None;
+    };
+    let ms = time.timestamp_millis();
     (1..=253_402_300_799_999).contains(&ms).then_some(ms)
 }
 
@@ -167,18 +168,17 @@ impl LiveAccountUsage {
         anthropic: &[AccountUsageSnapshot],
         openai: &[AccountUsageSnapshot],
     ) -> Self {
-        let mut auth = AuthStatus::try_cached().unwrap_or_default();
+        let now = chrono::Utc::now().timestamp_millis();
+        let Some(mut auth) = AuthStatus::try_cached() else {
+            // An unavailable auth snapshot must not hide known OAuth windows.
+            return Self::from_snapshots(anthropic, openai, &AuthStatus::default(), now);
+        };
         // Match the header's Code Assist visibility rule. Personal Google
         // logins use Antigravity, never the unrelated Gmail integration.
         if jcode_env::var_os("GOOGLE_CLOUD_PROJECT").is_none() {
             auth.gemini = AuthState::NotConfigured;
         }
-        Self::from_snapshots(
-            anthropic,
-            openai,
-            &auth,
-            chrono::Utc::now().timestamp_millis(),
-        )
+        Self::from_snapshots(anthropic, openai, &auth, now)
     }
 
     pub(super) fn from_snapshots(
