@@ -2869,7 +2869,7 @@ pub(crate) fn render_background_task_message(
             ));
         }
         let timing = Line::from(Span::styled(format!(" · took {}", parsed.duration), muted));
-        let mut lines = vec![super::truncate_line_preserving_suffix_to_width(
+        let mut lines = vec![tools_ui::tool_header(
             &header,
             &timing,
             block_width.saturating_sub(1),
@@ -2956,7 +2956,7 @@ pub(crate) fn render_background_task_message(
             ));
         }
         let timing = Line::from(Span::styled(format!(" · {timing}"), muted));
-        header = super::truncate_line_preserving_suffix_to_width(&header, &timing, row_width);
+        header = tools_ui::tool_header(&header, &timing, row_width);
         let mut lines = vec![header, compact_failure_line(&detail, row_width, 2)];
         if centered {
             super::left_pad_lines_to_block_width(&mut lines, width, block_width);
@@ -4381,7 +4381,15 @@ fn expanded_diff_row(
 }
 
 fn compact_failure_line(summary: &str, width: usize, indent: usize) -> Line<'static> {
+    // Normalize only the preview. Strip controls before matching credentials
+    // and redact before clipping so neither half of a token can leak.
+    let mut summary = strip_ansi_escape_sequences(summary);
+    summary.retain(|ch| {
+        (ch.is_whitespace() || !ch.is_control())
+            && !matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    });
     let summary = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary = crate::message::redact_preview_secrets(&summary);
     // Preserve the cause after long paths, not just the directory prefix.
     let summary =
         jcode_tui_tool_display::truncate_middle_display(&summary, width.saturating_sub(indent + 2));
