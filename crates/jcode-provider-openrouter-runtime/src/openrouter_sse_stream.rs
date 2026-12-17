@@ -1100,7 +1100,7 @@ mod tests {
             http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "")
                 .contains("ollama serve")
         );
-        let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m");
+        let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m", "");
         assert!(rate_hint.contains("429"), "{rate_hint}");
         assert!(!rate_hint.contains("network connectivity"), "{rate_hint}");
     }
