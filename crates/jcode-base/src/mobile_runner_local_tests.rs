@@ -2,6 +2,7 @@
 
 use super::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 struct Request {
@@ -72,6 +73,8 @@ async fn api(
 struct FakeHost {
     live: Vec<LiveSession>,
     contexts: HashMap<String, LiveSessionContext>,
+    usage: LiveAccountUsage,
+    usage_reads: AtomicUsize,
     fail: Option<&'static str>,
     delivered: Mutex<Vec<(String, String)>>,
 }
@@ -87,6 +90,10 @@ impl LocalSessionHost for FakeHost {
     ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
         assert!(!sessions.is_empty() && sessions.len() <= MAX_REPORTED_SESSIONS);
         Box::pin(async { self.contexts.clone() })
+    }
+    fn cached_account_usage(&self) -> LiveAccountUsage {
+        self.usage_reads.fetch_add(1, Ordering::Relaxed);
+        self.usage.clone()
     }
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -295,6 +302,79 @@ fn context_drops_raw_or_malformed_identity_routes_and_paths() {
 }
 
 #[tokio::test]
+async fn machine_limits_are_read_once_on_the_first_reported_context_and_delivery_continues() {
+    use serde_json::json;
+    let (base, server) = api(vec![
+        (200, message("session_080", "hello")),
+        (200, json!({})),
+    ])
+    .await;
+    let machine = "🖥".repeat(200);
+    let context = LiveSessionContext::new(
+        Some(crate::mobile_runner::MobileRuntime::Local),
+        Some(machine.clone()),
+        Some(machine.clone()),
+        Some(machine.clone()),
+        Some(jcode_provider_core::ResolvedCredential::Oauth),
+        Some(format!("a***b@{}", "界".repeat(248))),
+    )
+    .unwrap();
+    let sessions: Vec<_> = (0..100)
+        .rev()
+        .map(|i| live(&format!("session_{i:03}"), i == 90 || i == 91))
+        .collect();
+    let account = serde_json::from_value(json!({
+        "label":"private-slot", "email":format!("private@{}", "界".repeat(248)),
+        "exhausted":false, "five_hour_ratio":0.25,
+    }))
+    .unwrap();
+    let host = FakeHost {
+        contexts: sessions
+            .iter()
+            .filter(|s| s.session_id != "session_090")
+            .map(|s| (s.session_id.clone(), context.clone()))
+            .collect(),
+        live: sessions,
+        usage: LiveAccountUsage::from_snapshots(&[], &vec![account; 100], &Default::default(), 1),
+        ..Default::default()
+    };
+    assert!(
+        run_local_once(
+            &reqwest::Client::new(),
+            &base,
+            "fixture-key",
+            &machine,
+            &host
+        )
+        .await
+        .unwrap()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(host.usage_reads.load(Ordering::Relaxed), 1);
+    assert_eq!(host.delivered.lock().unwrap().len(), 1);
+    assert!(requests[0].auth.ends_with("Bearer fixture-key"));
+    assert!(requests[0].body_bytes.len() < 4 * 1024 * 1024);
+    let sessions = requests[0].body["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), MAX_REPORTED_SESSIONS);
+    assert_eq!(sessions[0]["session_id"], "session_090");
+    assert!(sessions[0].get("context").is_none());
+    assert_eq!(sessions[1]["session_id"], "session_091");
+    let usage = &sessions[1]["context"]["account_usage"];
+    assert!(serde_json::to_vec(usage).unwrap().len() <= 8192);
+    assert_eq!(usage[0]["windows"], json!([{"label":"5h", "left_pct":75}]));
+    assert!(!usage.to_string().contains("private"));
+    assert!(
+        sessions[2..]
+            .iter()
+            .all(|s| s["context"].get("account_usage").is_none())
+    );
+    assert_eq!(
+        requests[1].body,
+        json!({"status":"done","session_id":"session_080"})
+    );
+}
+
+#[tokio::test]
 async fn reports_live_sessions_and_delivers_the_claimed_message_once() {
     let (base, server) = api(vec![
         (200, message("session_b", "run the tests")),
@@ -356,6 +436,7 @@ async fn idle_heartbeat_claims_nothing_and_no_live_sessions_means_no_request() {
     );
     assert_eq!(server.await.unwrap().len(), 1);
     assert!(host.delivered.lock().unwrap().is_empty());
+    assert_eq!(host.usage_reads.load(Ordering::Relaxed), 0);
 
     // An unroutable base proves no request is attempted without live sessions.
     let nothing = FakeHost::default();
@@ -364,6 +445,7 @@ async fn idle_heartbeat_claims_nothing_and_no_live_sessions_means_no_request() {
             .await
             .unwrap()
     );
+    assert_eq!(nothing.usage_reads.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

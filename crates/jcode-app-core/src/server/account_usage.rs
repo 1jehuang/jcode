@@ -1,5 +1,6 @@
 //! Daemon-owned OAuth usage polling, shared by every connected client.
 //! The agent/session lock and the socket reader are never held during probes.
+use crate::mobile_runner::LiveAccountUsage;
 use crate::protocol::{AccountUsageSnapshot, ServerEvent};
 use std::future::Future;
 use std::sync::OnceLock;
@@ -10,6 +11,9 @@ use tokio::sync::{Mutex, mpsc};
 // minute freshness and fifteen minute 429 backoff, independently per account.
 const REFRESH: Duration = Duration::from_secs(30);
 const WORKER_BACKOFF: Duration = Duration::from_secs(300);
+// The TUI polls every five minutes while unfocused. A headless daemon must
+// not keep publishing accounts indefinitely after the last client goes away.
+const MOBILE_MAX_AGE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Default)]
 struct Snapshot {
@@ -21,6 +25,7 @@ struct Snapshot {
 struct State {
     snapshot: Snapshot,
     next_fetch: Option<Instant>,
+    sample: Option<(Instant, u64)>,
 }
 
 impl State {
@@ -86,6 +91,32 @@ pub(super) async fn runtime_snapshot() -> (Vec<AccountUsageSnapshot>, Vec<Accoun
     (snapshot.anthropic, snapshot.openai)
 }
 
+/// Unlike runtime_snapshot, presence never starts a fetch or queues behind
+/// one. The worker holds its lock throughout OAuth refresh and network I/O.
+pub(super) fn cached_mobile_usage() -> LiveAccountUsage {
+    mobile_usage_from(STATE.get())
+}
+
+fn mobile_usage_from(state: Option<&Mutex<State>>) -> LiveAccountUsage {
+    let generation = crate::auth::auth_status_generation();
+    let guard = state.and_then(|s| s.try_lock().ok());
+    let snapshot = guard.as_ref().filter(|state| {
+        state
+            .sample
+            .is_some_and(|(when, auth)| auth == generation && when.elapsed() < MOBILE_MAX_AGE)
+    });
+    let usage = match snapshot {
+        Some(state) => {
+            LiveAccountUsage::from_cached(&state.snapshot.anthropic, &state.snapshot.openai)
+        }
+        None => LiveAccountUsage::from_cached(&[], &[]),
+    };
+    if generation != crate::auth::auth_status_generation() {
+        return LiveAccountUsage::default();
+    }
+    usage
+}
+
 fn request_with_refresh(id: u64, tx: mpsc::UnboundedSender<ServerEvent>, force: bool) {
     tokio::spawn(async move {
         let snapshot = snapshot_with(STATE.get_or_init(Mutex::default), fetch, force).await;
@@ -104,16 +135,21 @@ where
 {
     let mut state = state.lock().await;
     if force || state.due(Instant::now()) {
+        // A logout during the fetch invalidates the result for presence too.
+        let generation = crate::auth::auth_status_generation();
         match tokio::time::timeout(Duration::from_secs(120), fetch()).await {
             Ok(snapshot) => {
                 state.snapshot = snapshot;
-                state.next_fetch = Some(Instant::now() + REFRESH);
+                let now = Instant::now();
+                state.sample = Some((now, generation));
+                state.next_fetch = Some(now + REFRESH);
             }
             Err(error) => {
                 crate::logging::warn(&format!("Account usage worker failed: {error}"));
                 state.next_fetch = Some(Instant::now() + WORKER_BACKOFF);
                 // A worker failure is unknown usage, never an old quota presented as fresh.
                 state.snapshot = Snapshot::default();
+                state.sample = None;
             }
         }
         publish_startup_snapshot(&state.snapshot).await;
@@ -238,6 +274,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mobile_usage_never_waits_for_a_fetch_or_reuses_logged_out_or_stale_accounts() {
+        use serde_json::json;
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let state = Mutex::new(State::default());
+        let usage = || serde_json::to_value(mobile_usage_from(Some(&state))).unwrap();
+        assert_eq!(usage(), json!([]));
+        assert!(state.try_lock().unwrap().next_fetch.is_none());
+        let mut cached = account(None);
+        cached.email = Some("local@example.test".into());
+        let snapshot = Snapshot {
+            openai: vec![wire_snapshot(cached, false)],
+            anthropic: vec![wire_snapshot(account(Some("HTTP 429 private")), true)],
+        };
+        snapshot_with(&state, || async { snapshot }, false).await;
+        assert_eq!(
+            usage(),
+            json!([
+                {"provider":"openai", "auth_method":"oauth", "email":"l***l@example.test",
+                 "status":"exhausted", "windows":[{"label":"5h", "left_pct":0}]},
+                {"provider":"anthropic", "auth_method":"oauth", "status":"throttled"}
+            ])
+        );
+        let mut worker = state.try_lock().unwrap();
+        assert_eq!(usage(), json!([]));
+        let stamp = worker.sample;
+        worker.sample = Some((
+            Instant::now() - MOBILE_MAX_AGE,
+            crate::auth::auth_status_generation(),
+        ));
+        drop(worker);
+        assert_eq!(usage(), json!([]));
+        state.try_lock().unwrap().sample = stamp;
+        crate::auth::AuthStatus::invalidate_cached_status();
+        assert_eq!(usage(), json!([]));
+    }
+
     #[test]
     fn refresh_deadline_and_safe_error_statuses() {
         let now = Instant::now();
@@ -314,6 +387,7 @@ mod tests {
                 ..Default::default()
             },
             next_fetch: Some(Instant::now() + REFRESH),
+            sample: None,
         });
         let cached = snapshot_with(
             &state,

@@ -23,10 +23,19 @@ session normally runs workspace tools on the submitting computer. A compatible
 gateway reports the selected worker when tools switch to another machine, such
 as Jcode Cloud. This does not transfer the conversation or change delivery.
 
-The daemon only masks the effective local OAuth identity or an exact uploaded
-account matching the gateway's serving receipt or named route. It never infers
-an identity from the default login. The context contains no raw email, account
-label, key, token or workspace path. Missing context does not prevent delivery.
+A session's masked identity comes only from its effective local OAuth login or
+an exact uploaded account matching the gateway's serving receipt or named route.
+The daemon never infers a session's identity from the default login. The context
+contains no raw email, account label, key, token or workspace path. Missing
+context does not prevent delivery.
+
+Once per report, the first available context can also include `account_usage`
+for this computer. These are not necessarily the accounts serving that session.
+The daemon reuses the desktop's recent OpenAI and Anthropic OAuth usage and
+cached provider configuration. It can report masked email, remaining percentages,
+reset times, banked resets and a short status. Configured API keys are identified
+only by provider and method. Presence never fetches limits or waits for a usage
+refresh. The array is capped at 16 accounts, six limits per account and 8 KiB total.
 
 A message starts a normal user turn when the session is idle. During an active
 turn it enters the session's user soft-interrupt queue. The existing computer's

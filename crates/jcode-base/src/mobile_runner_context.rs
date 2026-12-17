@@ -24,6 +24,8 @@ pub struct LiveSessionContext {
     auth_method: Option<ResolvedCredential>,
     #[serde(skip_serializing_if = "Option::is_none")]
     account_masked_email: Option<String>,
+    #[serde(skip_serializing_if = "super::LiveAccountUsage::is_empty")]
+    pub(super) account_usage: super::LiveAccountUsage,
 }
 
 fn display_name(value: &str) -> bool {
@@ -40,7 +42,7 @@ fn basename(value: &str) -> bool {
 
 /// Only the account store's two masked forms, never a raw address, label,
 /// unknown-account placeholder or credential, even if a future host errs.
-fn valid_mask(value: &str) -> bool {
+pub(super) fn valid_mask(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else {
         return false;
     };
@@ -83,6 +85,7 @@ impl LiveSessionContext {
             auth_method,
             account_masked_email: account_masked_email
                 .filter(|v| auth_method == Some(ResolvedCredential::Oauth) && valid_mask(v)),
+            account_usage: Default::default(),
         };
         (context != Self::default()).then_some(context)
     }

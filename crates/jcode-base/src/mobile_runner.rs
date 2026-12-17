@@ -22,7 +22,10 @@ mod context;
 mod events;
 #[path = "mobile_runner_local.rs"]
 mod local;
+#[path = "mobile_runner_usage.rs"]
+mod usage;
 pub use context::{LiveSessionContext, MobileRuntime};
+pub use usage::LiveAccountUsage;
 #[cfg(test)]
 #[path = "mobile_runner_poll_tests.rs"]
 mod poll_tests;

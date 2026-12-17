@@ -11,7 +11,9 @@
 //! Nothing here runs unless the user enabled mobile sync on this computer,
 //! and `jcode mobile messages off` turns delivery off again.
 
-use super::{ClaimResponse, LiveSessionContext, MobileCommand, POLL_INTERVAL, events};
+use super::{
+    ClaimResponse, LiveAccountUsage, LiveSessionContext, MobileCommand, POLL_INTERVAL, events,
+};
 use crate::mobile_sync;
 use anyhow::Result;
 use serde::ser::SerializeSeq;
@@ -45,6 +47,10 @@ pub trait LocalSessionHost: Send + Sync + 'static {
         _machine: &'a str,
     ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
         Box::pin(async { HashMap::new() })
+    }
+    /// Machine-wide display data. Never wait for a provider or start a probe.
+    fn cached_account_usage(&self) -> LiveAccountUsage {
+        LiveAccountUsage::default()
     }
     /// Hand `text` to a live session as a user message. Returns once the
     /// message was accepted (turn started or queued), not when the turn ends.
@@ -176,7 +182,15 @@ pub async fn run_local_once(
         // Nothing can be live, so there is nothing to report or claim.
         return Ok(false);
     }
-    let contexts = host.live_contexts(&sessions, machine).await;
+    let mut contexts = host.live_contexts(&sessions, machine).await;
+    // The inventory belongs to this computer, not to each session. Use the
+    // first context actually going on the wire, never HashMap iteration order.
+    for session in &sessions {
+        if let Some(context) = contexts.get_mut(&session.session_id) {
+            context.account_usage = host.cached_account_usage();
+            break;
+        }
+    }
     let Some(command) = claim_local(client, base, key, machine, &sessions, &contexts).await? else {
         return Ok(false);
     };

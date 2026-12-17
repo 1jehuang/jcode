@@ -275,6 +275,16 @@ fn copilot_auth_state_from_credentials() -> (AuthState, bool) {
 }
 
 impl AuthStatus {
+    /// Presence may use a recent result, but must never start or wait for an
+    /// auth probe. Both full and fast probes populate the fast cache.
+    pub(crate) fn try_cached() -> Option<Self> {
+        let home = auth_cache_home_key();
+        let cache = AUTH_STATUS_FAST_CACHE.try_read().ok()?;
+        let (status, when, cached_home) = cache.as_ref()?;
+        (*cached_home == home && when.elapsed().as_secs() < AUTH_STATUS_FAST_CACHE_TTL_SECS)
+            .then(|| status.clone())
+    }
+
     /// Check all authentication sources and return their status.
     /// Results are cached for 30 seconds to avoid expensive PATH scanning on every frame.
     pub fn check() -> Self {
@@ -900,7 +910,8 @@ fn build_auth_status_uncached(mode: AuthProbeMode) -> (AuthStatus, Vec<(&'static
         // An official Gemini Developer API key is a static credential with no
         // expiry handshake, so treat its presence as immediately Available and
         // fall back to OAuth token state otherwise.
-        status.gemini = if gemini::uses_api_key() {
+        status.gemini_uses_api_key = gemini::uses_api_key();
+        status.gemini = if status.gemini_uses_api_key {
             AuthState::Available
         } else {
             refreshable_token_state(
@@ -964,7 +975,10 @@ fn apply_hidden_providers(status: &mut AuthStatus, hidden: &[String]) {
                 status.copilot_has_api_token = false;
             }
             "antigravity" => status.antigravity = AuthState::NotConfigured,
-            "gemini" => status.gemini = AuthState::NotConfigured,
+            "gemini" => {
+                status.gemini = AuthState::NotConfigured;
+                status.gemini_uses_api_key = false;
+            }
             "cursor" => status.cursor = AuthState::NotConfigured,
             "grok" | "grok-build" | "grok_build" => status.grok_build = AuthState::NotConfigured,
             "openai-compatible" | "openai_compatible" => {
