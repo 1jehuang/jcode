@@ -291,9 +291,15 @@ external side effects.
 
 If a native client's worker attachment, health check, or read-only grant
 renewal hits a transient connection failure, the client keeps the original
-turn locally for up to five minutes. It checks the configured gateway's
-`/health` and required capabilities after 2, 4, 8, then 16 seconds, capping
-subsequent delays at 20 seconds. A successful probe permits worker attachment
+turn locally for up to five minutes. A link or route change (`ip monitor` on
+Linux, `route -n monitor` on macOS) wakes the client to check the configured
+gateway's `/health` and required capabilities immediately. An event is a
+hint, not proof of recovery. Bursts are coalesced, and the next fallback
+starts at two seconds in case DNS is still settling.
+
+The gateway can recover without a local network change. If no event arrives,
+or the monitor is unavailable, the client checks after 2, 4, 8, then 16 seconds,
+capping subsequent delays at 20 seconds. A successful probe permits worker attachment
 for the same session and workspace. Stop interrupts the wait. A rejected
 login or incompatible gateway does not trigger this reconnect loop.
 

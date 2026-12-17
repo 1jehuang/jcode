@@ -119,6 +119,82 @@ async fn reject_health(mut socket: BufReader<TcpStream>, status: StatusCode) {
 }
 
 #[tokio::test]
+async fn network_hint_rechecks_gateway_before_backoff_and_is_not_proof_of_recovery() {
+    use crate::network_retry::test_hooks::{TestNetworkHooks, with_test_network_hooks};
+    use std::sync::Arc;
+    let home = AuthTestSandbox::new().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let session = "preflight-hint";
+    let worker = exec_worker::ExecutionWorker::new(home.root().to_owned());
+    worker.set_session_id(session);
+    let env = worker.client_env.to_string();
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let native = NativeTurn {
+        execution: &worker,
+        generation: worker.generation(),
+        progress: &tx,
+        grant_lifecycle: None,
+        interleaves: None,
+    };
+    let (armed, mut waits) = tokio::sync::mpsc::unbounded_channel();
+    let mut hooks = TestNetworkHooks::from_probe_sequence(vec![]);
+    hooks.probe = Arc::new(|| panic!("do not substitute a public internet probe"));
+    hooks.wait = Arc::new(move |delay| {
+        let (wake, event) = tokio::sync::oneshot::channel();
+        armed.send((delay, wake)).unwrap();
+        Box::pin(async move { event.await.unwrap() })
+    });
+    let server = async {
+        let _worker = accept_worker(&listener, session, &env).await;
+        for (seconds, hint) in [(2, false), (4, true), (2, true)] {
+            let (socket, headers) = next_request(&listener).await;
+            assert!(headers.starts_with("GET /health "));
+            reject_health(socket, StatusCode::SERVICE_UNAVAILABLE).await;
+            let (delay, wake) = waits.recv().await.unwrap();
+            assert_eq!(delay, Duration::from_secs(seconds));
+            wake.send(hint).unwrap();
+        }
+        let (mut socket, headers) = next_request(&listener).await;
+        assert!(headers.starts_with("GET /health "));
+        reply(
+            &mut socket,
+            "application/json",
+            r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#,
+        )
+        .await;
+        let _replacement = accept_worker(&listener, session, &env).await;
+        let (mut socket, headers) = next_request(&listener).await;
+        assert!(headers.starts_with(&format!("POST /v1/sessions/{session}/turn ")));
+        let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<TurnRequest>(&body).unwrap().prompt,
+            "hello"
+        );
+        reply(&mut socket, "application/json", r#"{"response":"ok"}"#).await;
+    };
+    let client = with_test_network_hooks(
+        hooks,
+        send_turn_detailed(
+            &url,
+            session,
+            "grant",
+            "anthropic",
+            "hello",
+            None,
+            Some(&native),
+        ),
+    );
+    let ((), result) = timeout(Duration::from_secs(2), async {
+        tokio::join!(server, client)
+    })
+    .await
+    .expect("probe waited for the fallback timer");
+    assert_eq!(result.unwrap().response, "ok");
+}
+
+#[tokio::test]
 async fn prolonged_gateway_outage_rechecks_health_before_one_native_submission() {
     let session = "preflight-recovery";
     let messages = [

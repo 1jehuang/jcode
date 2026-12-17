@@ -1,8 +1,9 @@
 use std::future::Future;
 use std::time::Duration;
 use tokio::time::sleep;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use tokio::time::timeout;
+
+mod changes;
+pub use changes::NetworkChanges;
 
 /// ConnectionPhase prefix emitted by the server/agent when paused waiting for
 /// network connectivity to return. Clients parse this via
@@ -444,40 +445,16 @@ impl NetworkRecoveryTracker {
             );
             keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+            let mut changes = NetworkChanges::new();
             loop {
-                let changed_early = {
-                    #[cfg(test)]
-                    {
-                        let wait_fut = async {
-                            tokio::task::yield_now().await;
-                            (test_hooks.wait)(delay).await
-                        };
-                        tokio::pin!(wait_fut);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancel_fut => return NetworkRecoveryOutcome::Cancelled,
-                                _ = keepalive.tick() => {
-                                    on_keepalive();
-                                }
-                                changed = &mut wait_fut => break changed,
-                            }
-                        }
-                    }
-                    #[cfg(not(test))]
-                    {
-                        let wait_fut = wait_for_platform_change_or_delay(delay);
-                        tokio::pin!(wait_fut);
-                        loop {
-                            tokio::select! {
-                                biased;
-                                _ = &mut cancel_fut => return NetworkRecoveryOutcome::Cancelled,
-                                _ = keepalive.tick() => {
-                                    on_keepalive();
-                                }
-                                changed = &mut wait_fut => break changed,
-                            }
-                        }
+                let wait_fut = changes.wait(delay);
+                tokio::pin!(wait_fut);
+                let changed_early = loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut cancel_fut => return NetworkRecoveryOutcome::Cancelled,
+                        _ = keepalive.tick() => on_keepalive(),
+                        changed = &mut wait_fut => break changed,
                     }
                 };
 
@@ -566,36 +543,29 @@ impl NetworkRecoveryTracker {
 }
 
 pub async fn wait_until_probably_online() {
-    wait_until_online_with(
-        false,
-        probe_connectivity,
-        wait_for_platform_change_or_delay_unit,
-    )
-    .await;
+    wait_until_online(false).await;
 }
 
 /// A reachable internet probe on the first attempt is not a restoration:
 /// a provider-only failure must keep its original backoff.
 pub async fn wait_for_connectivity_restoration() {
-    wait_until_online_with(
-        true,
-        probe_connectivity,
-        wait_for_platform_change_or_delay_unit,
-    )
+    wait_until_online(true).await;
+}
+
+async fn wait_until_online(require_transition: bool) {
+    let mut changes = NetworkChanges::new();
+    wait_until_online_with(require_transition, probe_connectivity, async |delay| {
+        changes.wait(delay).await
+    })
     .await;
 }
 
-async fn wait_for_platform_change_or_delay_unit(delay: Duration) {
-    let _changed = wait_for_platform_change_or_delay(delay).await;
-}
-
-async fn wait_until_online_with<P, W>(
+async fn wait_until_online_with<P>(
     require_transition: bool,
     mut probe: impl FnMut() -> P,
-    mut wait: impl FnMut(Duration) -> W,
+    mut wait: impl AsyncFnMut(Duration) -> bool,
 ) where
     P: std::future::Future<Output = bool>,
-    W: std::future::Future<Output = ()>,
 {
     let mut delay = Duration::from_secs(1);
     if probe().await {
@@ -605,11 +575,15 @@ async fn wait_until_online_with<P, W>(
         return;
     }
     loop {
-        wait(delay).await;
+        let changed = wait(delay).await;
         if probe().await {
             return;
         }
-        delay = (delay * 2).min(Duration::from_secs(30));
+        delay = if changed {
+            Duration::from_secs(1)
+        } else {
+            (delay * 2).min(Duration::from_secs(30))
+        };
     }
 }
 
@@ -633,72 +607,6 @@ async fn probe_connectivity() -> bool {
         }
     }
     false
-}
-
-async fn wait_for_platform_change_or_delay(delay: Duration) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if command_exists("ip").await {
-            let fut = wait_for_command_output("ip", &["monitor", "link", "address", "route"]);
-            return matches!(timeout(delay, fut).await, Ok(true));
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if command_exists("route").await {
-            let fut = wait_for_command_output("route", &["-n", "monitor"]);
-            return matches!(timeout(delay, fut).await, Ok(true));
-        }
-    }
-    sleep(delay).await;
-    false
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn command_exists(command: &str) -> bool {
-    jcode_env::tokio_command("sh")
-        .arg("-c")
-        .arg(format!(
-            "command -v {} >/dev/null 2>&1",
-            shell_escape(command)
-        ))
-        .status()
-        .await
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn shell_escape(value: &str) -> String {
-    value.replace('\'', "'\\''")
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn wait_for_command_output(command: &str, args: &[&str]) -> bool {
-    let mut command_builder = jcode_env::tokio_command(command);
-    command_builder
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let mut child = match command_builder.spawn() {
-        Ok(child) => child,
-        Err(_) => return false,
-    };
-    let mut saw_event = false;
-    if let Some(mut stdout) = child.stdout.take() {
-        use tokio::io::AsyncReadExt;
-        let mut buf = [0u8; 1];
-        if let Ok(bytes) = stdout.read(&mut buf).await {
-            saw_event = bytes > 0;
-        }
-    }
-    if let Err(err) = child.kill().await {
-        crate::logging::debug(&format!(
-            "Failed to kill network monitor child process: {err}"
-        ));
-    }
-    saw_event
 }
 
 #[cfg(test)]
@@ -735,7 +643,14 @@ mod tests {
         use std::task::Poll;
         let online = std::cell::Cell::new(false);
         let change = tokio::sync::Notify::new();
-        let wait = wait_until_online_with(true, || ready(online.get()), |_| change.notified());
+        let wait = wait_until_online_with(
+            true,
+            || ready(online.get()),
+            async |_| {
+                change.notified().await;
+                true
+            },
+        );
         tokio::pin!(wait);
         poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
         change.notify_one(); // Unrelated route event, still offline.
@@ -743,7 +658,7 @@ mod tests {
         online.set(true);
         change.notify_one();
         poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_ready()))).await;
-        let provider_only = wait_until_online_with(true, || ready(true), |_| ready(()));
+        let provider_only = wait_until_online_with(true, || ready(true), |_| ready(false));
         tokio::pin!(provider_only);
         poll_fn(|cx| Poll::Ready(assert!(provider_only.as_mut().poll(cx).is_pending()))).await;
     }
