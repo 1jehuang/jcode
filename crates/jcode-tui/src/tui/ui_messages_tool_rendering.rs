@@ -2,10 +2,25 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(crate) fn render_tool_message(
     msg: &DisplayMessage,
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
+) -> Vec<Line<'static>> {
+    render_tool_message_with_status(
+        msg,
+        width,
+        diff_mode,
+        tools_ui::tool_output_looks_failed(&msg.content),
+    )
+}
+
+pub(crate) fn render_tool_message_with_status(
+    msg: &DisplayMessage,
+    width: u16,
+    diff_mode: crate::config::DiffDisplayMode,
+    output_failed: bool,
 ) -> Vec<Line<'static>> {
     if let Some(lines) = render_scheduled_tool_message(msg, width) {
         return lines;
@@ -25,7 +40,7 @@ pub(crate) fn render_tool_message(
         .as_ref()
         .is_none_or(|tc| tools_ui::canonical_tool_name(&tc.name) == "todo");
     if is_todo_tool
-        && !tools_ui::tool_output_looks_failed(&msg.content)
+        && !output_failed
         && let Some(parsed) = parse_todo_tool_output(&msg.content)
     {
         if !parsed.goal_updates.is_empty() || parsed.plan_update.is_some() {
@@ -63,7 +78,7 @@ pub(crate) fn render_tool_message(
         return lines;
     };
 
-    if tools_ui::is_memory_store_tool(tc) && !tools_ui::tool_output_looks_failed(&msg.content) {
+    if tools_ui::is_memory_store_tool(tc) && !output_failed {
         let content = tc
             .input
             .get("content")
@@ -101,7 +116,7 @@ pub(crate) fn render_tool_message(
         return lines;
     }
 
-    if tools_ui::is_memory_recall_tool(tc) && !tools_ui::tool_output_looks_failed(&msg.content) {
+    if tools_ui::is_memory_recall_tool(tc) && !output_failed {
         let border_style = Style::default().fg(rgb(150, 180, 255));
         let text_style = Style::default().fg(dim_color());
 
@@ -154,7 +169,7 @@ pub(crate) fn render_tool_message(
     let is_error = if let Some(counts) = batch_counts {
         counts.failed > 0 && counts.succeeded == 0
     } else {
-        tools_ui::tool_output_looks_failed(&msg.content)
+        output_failed
     };
     let is_partial_batch = batch_counts
         .map(|counts| counts.failed > 0 && counts.succeeded > 0)

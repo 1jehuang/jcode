@@ -124,11 +124,12 @@ pub(crate) fn assistant_message_copy_targets(
 pub(crate) fn tool_message_copy_target(
     msg: &DisplayMessage,
     rendered_line_count: usize,
+    output_failed: bool,
 ) -> Option<RawCopyTarget> {
     if is_error_copy_content(&msg.content) {
         return error_copy_target(&msg.content, rendered_line_count);
     }
-    if tools_ui::tool_output_looks_failed(&msg.content) {
+    if output_failed {
         return tool_output_copy_target(&msg.content, rendered_line_count);
     }
     None
