@@ -38,6 +38,17 @@ static BACKGROUND_TOOL_SIGNALS: LazyLock<StdMutex<HashMap<String, InterruptSigna
 static SESSION_PROVIDERS: LazyLock<StdMutex<HashMap<String, Weak<dyn Provider>>>> =
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 
+pub(super) fn provider_for_session(session_id: &str) -> Option<Arc<dyn Provider>> {
+    SESSION_PROVIDERS
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            crate::logging::warn("Recovering poisoned session provider registry");
+            poisoned.into_inner()
+        })
+        .get(session_id)?
+        .upgrade()
+}
+
 /// Register (or replace) the background-tool signal for a session.
 pub(crate) fn register_background_tool_signal(session_id: &str, signal: InterruptSignal) {
     if let Ok(mut map) = BACKGROUND_TOOL_SIGNALS.lock() {
@@ -792,14 +803,7 @@ impl SessionControlHandle {
     }
 
     pub fn provider_handle(&self) -> Option<Arc<dyn Provider>> {
-        SESSION_PROVIDERS
-            .lock()
-            .unwrap_or_else(|poisoned| {
-                crate::logging::warn("Recovering poisoned session provider registry");
-                poisoned.into_inner()
-            })
-            .get(&self.session_id)?
-            .upgrade()
+        provider_for_session(&self.session_id)
     }
 
     pub fn new(

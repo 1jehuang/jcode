@@ -47,7 +47,9 @@ pub(super) fn history_provider_name_from_session(
 
 /// The provider name a `History` payload reports.
 ///
-/// The persisted session key wins when there is one. Otherwise ask for the
+/// A confirmed hosted route must keep the serverless wrapper identity even
+/// when a resumed session was originally saved under its upstream provider.
+/// Otherwise the persisted session key wins when there is one. Ask for the
 /// profile-aware label: `Provider::name()` is the stable machine id for the
 /// provider *class* (`OpenRouter` for the multiplexing slot, `openrouter` for
 /// a concrete runtime instance), and that slot also serves every direct
@@ -57,5 +59,8 @@ pub(super) fn history_provider_name(
     session: &crate::session::Session,
     provider: &dyn Provider,
 ) -> Option<String> {
+    if provider.name() == "serverless" && provider.serving_account_key().is_some() {
+        return Some(provider.display_name());
+    }
     history_provider_name_from_session(session).or_else(|| Some(provider.display_name()))
 }
