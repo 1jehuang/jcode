@@ -1146,3 +1146,26 @@ fn peer_user_prompt_renders_as_user_message() {
         );
     });
 }
+
+/// A reload while drafting must carry accepted file chips across the client
+/// restart: the restored draft shows the paths and re-attaches the same
+/// files on send (greptile: reload drops file attachments).
+#[test]
+fn test_save_input_for_reload_persists_file_chips() {
+    let mut app = create_test_app();
+    let session_id = format!("test-file-chips-reload-{}", std::process::id());
+
+    app.input = "review src/main.rs".to_string();
+    app.cursor_pos = app.input.len();
+    app.file_chips.push(std::path::PathBuf::from("src/main.rs"));
+
+    app.save_input_for_reload(&session_id);
+
+    let restored = App::restore_input_for_reload(&session_id).expect("reload state should exist");
+    assert_eq!(restored.input, "review src/main.rs");
+    assert_eq!(
+        restored.file_chips,
+        vec![std::path::PathBuf::from("src/main.rs")],
+        "accepted chips must survive the reload"
+    );
+}

@@ -474,6 +474,7 @@ fn video_failover_remaps_markers_without_crossing_types() {
     app.restore_failover_payload(FallbackResendPayload {
         content: "compare [image 1] with [video 2]".into(),
         images: vec![image, clip()],
+        file_chips: Vec::new(),
         is_system: false,
         system_reminder: None,
         auto_retry: false,

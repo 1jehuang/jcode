@@ -19,7 +19,7 @@ use shell_commands::*;
 mod key_dispatch;
 
 use super::{
-    App, DisplayMessage, Message, ProcessingStatus, Role, SendAction, commands,
+    App, DisplayMessage, InputUndoEntry, Message, ProcessingStatus, Role, SendAction, commands,
     ctrl_bracket_fallback_to_esc, is_context_limit_error, is_request_payload_too_large_error,
     remote,
 };
@@ -33,7 +33,7 @@ use anyhow::Result;
 use base64::Engine;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::DefaultTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,34 @@ pub(super) struct PreparedInput {
     pub raw_input: String,
     pub expanded: String,
     pub images: Vec<(String, String)>,
+    /// File chips consumed from the composer. Kept so failure-restore paths
+    /// (new-session launch, split request) can put them back alongside the
+    /// raw input instead of silently dropping the attachment.
+    pub file_chips: Vec<PathBuf>,
+}
+
+/// Expand @file references: read file contents into the prompt. Takes the
+/// composer's chips (caller stores or drops them) and resolves relative
+/// paths against the workspace root so file reads work regardless of the
+/// process current directory.
+pub(super) fn expand_file_chips(app: &App, input: String, file_chips: &[PathBuf]) -> String {
+    if file_chips.is_empty() {
+        return input;
+    }
+    // Over SSH remotes the chips would expand from the client's local
+    // filesystem while the prompt goes to the server; leave the input as
+    // typed text instead (greptile A2). The accept paths are gated too, so
+    // this only catches chips that predate an SSH reconnect.
+    if crate::tui::is_ssh_remote() {
+        return input;
+    }
+    let cwd: PathBuf = app
+        .session
+        .working_dir
+        .as_deref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    crate::tui::app::file_mention::build_prompt_with_files(&input, file_chips, &cwd)
 }
 
 impl PreparedInput {
@@ -948,8 +976,17 @@ pub(super) fn handle_prompt_history_navigation(
                     .last()
                     .map(|prompt| {
                         app.remember_input_undo_state();
-                        app.history_draft =
-                            Some((app.input.clone(), app.cursor_pos.min(app.input.len())));
+                        // The replaced draft rides with its chips so walking
+                        // back down restores the attachments (greptile A3).
+                        // Read the cursor before the mem::take: the saved
+                        // input is drained first, so clamping after would
+                        // always yield 0.
+                        let draft_cursor = app.cursor_pos.min(app.input.len());
+                        app.history_draft = Some(InputUndoEntry {
+                            input: std::mem::take(&mut app.input),
+                            cursor_pos: draft_cursor,
+                            file_chips: std::mem::take(&mut app.file_chips),
+                        });
                         app.input = prompt.clone();
                         app.cursor_pos = app.input.len();
                         app.reset_tab_completion();
@@ -963,9 +1000,13 @@ pub(super) fn handle_prompt_history_navigation(
             KeyCode::Up => Some(current_index.saturating_sub(1)),
             KeyCode::Down if current_index + 1 < history.len() => Some(current_index + 1),
             KeyCode::Down => {
-                if let Some((draft, cursor_pos)) = app.history_draft.take() {
-                    app.input = draft;
-                    app.cursor_pos = cursor_pos;
+                if let Some(draft) = app.history_draft.take() {
+                    app.input = draft.input;
+                    app.cursor_pos = draft.cursor_pos;
+                    // Prune against the restored text first, then re-attach
+                    // the draft's chips (voice-stash ordering, greptile A3).
+                    app.reset_tab_completion();
+                    app.file_chips = draft.file_chips;
                 } else {
                     app.input.clear();
                     app.cursor_pos = 0;
@@ -1146,75 +1187,57 @@ pub(super) struct ComposerDraft {
     pending_images: Vec<(String, String)>,
     detached_images: std::collections::HashMap<usize, (String, String)>,
     pasted_contents: Vec<String>,
-    undo: Vec<(String, usize)>,
-}
-
-impl ComposerDraft {
-    pub(super) fn swap(&mut self, app: &mut App) {
-        use std::mem::swap;
-        swap(&mut self.input, &mut app.input);
-        swap(&mut self.cursor_pos, &mut app.cursor_pos);
-        swap(&mut self.pending_images, &mut app.pending_images);
-        swap(&mut self.detached_images, &mut app.detached_images);
-        swap(&mut self.pasted_contents, &mut app.pasted_contents);
-        swap(&mut self.undo, &mut app.input_undo_stack);
-        app.input_typing_undo = None;
-        app.cursor_pos = app.cursor_pos.min(app.input.len());
-    }
-
-    pub(super) fn payload_bytes(&self) -> usize {
-        self.input.capacity()
-            + self
-                .pasted_contents
-                .iter()
-                .map(String::capacity)
-                .sum::<usize>()
-            + self
-                .pending_images
-                .iter()
-                .chain(self.detached_images.values())
-                .map(|(mime, data)| mime.capacity() + data.capacity())
-                .sum::<usize>()
-            + self
-                .undo
-                .iter()
-                .map(|(text, _)| text.capacity())
-                .sum::<usize>()
-    }
+    file_chips: Vec<std::path::PathBuf>,
 }
 
 /// Put `command` in the composer so the normal Enter path can run it,
 /// returning whatever the user was drafting so it can be restored afterwards.
 pub(super) fn swap_in_queued_command(app: &mut App, command: String) -> ComposerDraft {
     app.set_status_notice(format!("Running queued {}", command));
-    let mut draft = ComposerDraft {
-        cursor_pos: command.len(),
-        input: command,
-        pending_images: if app.queued_command_attachments.is_empty() {
-            Vec::new()
-        } else {
-            app.queued_command_attachments.remove(0)
-        },
-        ..Default::default()
+    // Detach the draft's chips too: submit_input expands whatever chips are
+    // attached into the submitted prompt, so leaving them would fold the
+    // user's in-progress attachments into the queued command's turn.
+    let draft = ComposerDraft {
+        input: std::mem::replace(&mut app.input, command),
+        cursor_pos: app.cursor_pos,
+        pending_images: std::mem::take(&mut app.pending_images),
+        detached_images: std::mem::take(&mut app.detached_images),
+        pasted_contents: std::mem::take(&mut app.pasted_contents),
+        file_chips: std::mem::take(&mut app.file_chips),
     };
-    draft.swap(app);
+    app.cursor_pos = app.input.len();
     draft
 }
 
 /// Restore the user's draft after a queued command ran. A command that left
 /// its own text in the composer (e.g. one that pre-fills input) wins; the
 /// draft then goes to prompt history so Up recalls it instead of losing it.
-pub(super) fn restore_composer_draft(app: &mut App, mut draft: ComposerDraft) {
-    if draft.input.is_empty() && draft.pending_images.is_empty() {
+pub(super) fn restore_composer_draft(app: &mut App, draft: ComposerDraft) {
+    if draft.input.is_empty()
+        && draft.pending_images.is_empty()
+        && draft.detached_images.is_empty()
+        && draft.file_chips.is_empty()
+    {
         return;
     }
     if app.input.is_empty() {
-        draft.swap(app);
+        app.input = draft.input;
+        app.cursor_pos = draft.cursor_pos.min(app.input.len());
+        app.pending_images = draft.pending_images;
+        app.detached_images = draft.detached_images;
+        app.pasted_contents = draft.pasted_contents;
+        // Re-attach the chips the swap detached: without this, a queued
+        // command silently dropped the user's in-progress file attachments
+        // (greptile: "swap_in_queued_command leaves file_chips").
+        app.file_chips = draft.file_chips;
         app.sync_model_picker_preview_from_input();
     } else {
         let expanded = expand_paste_placeholders_with(&draft.pasted_contents, &draft.input);
         app.record_prompt_history(&expanded);
         app.pending_images.extend(draft.pending_images);
+        // The composer now holds new text; park the chips back so Up-history
+        // or a fresh draft can still recover them instead of dropping them.
+        app.file_chips.extend(draft.file_chips);
     }
 }
 
@@ -2004,12 +2027,14 @@ pub(super) fn route_prompt_to_new_session_local(app: &mut App) -> bool {
     let prepared = take_prepared_input(app);
     let restored_raw = prepared.recovery_text().to_owned();
     let restored_images = prepared.images.clone();
+    let restored_chips = prepared.file_chips.clone();
     match commands::launch_prompt_in_new_session_local(app, prepared.expanded, prepared.images) {
         Ok(_) => true,
         Err(error) => {
             app.input = restored_raw;
             app.cursor_pos = app.input.len();
             app.pending_images = restored_images;
+            app.file_chips = restored_chips;
             app.set_status_notice("Prompt launch failed");
             app.push_display_message(DisplayMessage::error(format!(
                 "Failed to launch prompt in a new session: {}",
@@ -2913,15 +2938,115 @@ pub(super) fn handle_enter(app: &mut App) -> bool {
     true
 }
 
+// ── File-chip aware deletion ───────────────────────────────────────
+
+/// Byte range `[start, end)` of every chip path in `input`. A chip only
+/// matches a complete token (no whitespace/brackets around it), so `main.rs`
+/// never matches inside `src/main.rs` (greptile: edited paths attach wrong
+/// files).
+pub(in crate::tui) fn file_chip_spans(input: &str, chips: &[PathBuf]) -> Vec<(usize, usize)> {
+    // Opening brackets are a left boundary ("(@main" → "(main.rs"), closing
+    // are not. Separators join a path, not split it; a kept `@` (Tab-cycled
+    // mention) is a boundary (greptile A10).
+    fn is_token_boundary(ch: char) -> bool {
+        ch.is_whitespace() || matches!(ch, '(' | '[' | '{' | '@')
+    }
+    let mut spans = Vec::new();
+    for chip in chips {
+        let path = chip.to_string_lossy();
+        let mut search_from = 0usize;
+        while let Some(pos) = input[search_from..].find(path.as_ref()) {
+            let start = search_from + pos;
+            let end = start + path.len();
+            let token_start = input[..start]
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| is_token_boundary(*ch))
+                .map_or(0, |(idx, ch)| idx + ch.len_utf8());
+            let token_end = input[end..]
+                .char_indices()
+                .find(|(_, ch)| is_token_boundary(*ch))
+                .map_or(input.len(), |(idx, _)| end + idx);
+            // The chip must be the whole token: an edited longer path drops
+            // the stale chip.
+            if &input[token_start..token_end] == path.as_ref() {
+                spans.push((start, end));
+            }
+            search_from = if end > search_from {
+                end
+            } else {
+                search_from + 1
+            };
+        }
+    }
+    spans.sort_by_key(|(s, _)| *s);
+    spans
+}
+
+/// True when `chip` appears in `input` as a complete path token (the same
+/// path-boundary rule `file_chip_spans` uses for deletion and highlighting).
+/// This is the single chip-presence matcher: every consumer that decides
+/// whether a chip is still "attached" to the composer text (pruning, undo
+/// restore, rendering) must go through it so a chip like `bag` never matches
+/// mid-token inside `char_bag.rs`.
+pub(in crate::tui::app) fn file_chip_matches_input(input: &str, chip: &Path) -> bool {
+    let chip = chip.to_path_buf();
+    !file_chip_spans(input, std::slice::from_ref(&chip)).is_empty()
+}
+
+/// If `cursor` sits at or past the end of a file chip, return the byte span
+/// of the chip so a single Backspace deletes the entire path. Also handles
+/// cursor sitting *inside* a chip (treated as atomic unit): the caller must
+/// drain the full `[start, end)` span, not just `start..cursor`, or the tail
+/// of the path would survive as plain text (greptile A11).
+pub(super) fn file_chip_backspace_span(
+    input: &str,
+    cursor: usize,
+    chips: &[PathBuf],
+) -> Option<(usize, usize)> {
+    let spans = file_chip_spans(input, chips);
+    // Priority 1: cursor inside a chip → delete entire chip.
+    for (start, end) in &spans {
+        if cursor > *start && cursor <= *end {
+            return Some((*start, *end));
+        }
+    }
+    // Priority 2: cursor exactly at chip end → delete entire chip.
+    spans
+        .iter()
+        .filter(|(_, end)| *end == cursor)
+        .map(|(start, end)| (*start, *end))
+        .max_by_key(|(start, _)| cursor - start)
+}
+
+/// If `cursor` sits at or before the start of a file chip, return the byte
+/// offset of the chip's end so a single Delete removes the entire path.
+pub(super) fn file_chip_delete_end(input: &str, cursor: usize, chips: &[PathBuf]) -> Option<usize> {
+    let spans = file_chip_spans(input, chips);
+    spans
+        .iter()
+        .filter(|(start, _)| *start == cursor)
+        .map(|(_, end)| *end)
+        .max_by_key(|end| end - cursor) // longest match wins
+}
+
 pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
     match code {
         KeyCode::Char(c) => handle_text_input(app, &c.to_string()),
         KeyCode::Backspace => {
             if app.cursor_pos > 0 {
                 let prev = crate::tui::core::prev_char_boundary(&app.input, app.cursor_pos);
-                app.remember_input_undo_state();
-                app.input.drain(prev..app.cursor_pos);
-                app.cursor_pos = prev;
+                if let Some((drain_start, drain_end)) =
+                    file_chip_backspace_span(&app.input, app.cursor_pos, &app.file_chips)
+                {
+                    app.remember_input_undo_state();
+                    app.input.drain(drain_start..drain_end);
+                    app.cursor_pos = drain_start;
+                } else {
+                    app.remember_input_undo_state();
+                    app.input.drain(prev..app.cursor_pos);
+                    app.cursor_pos = prev;
+                }
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -2930,8 +3055,10 @@ pub(super) fn handle_basic_key(app: &mut App, code: KeyCode) -> bool {
         KeyCode::Delete => {
             if app.cursor_pos < app.input.len() {
                 let next = crate::tui::core::next_char_boundary(&app.input, app.cursor_pos);
+                let drain_end = file_chip_delete_end(&app.input, app.cursor_pos, &app.file_chips)
+                    .unwrap_or(next);
                 app.remember_input_undo_state();
-                app.input.drain(app.cursor_pos..next);
+                app.input.drain(app.cursor_pos..drain_end);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -3041,6 +3168,13 @@ pub(super) fn take_promoted_input(app: &mut App) -> PreparedInput {
     app.record_prompt_history(&raw_input);
     let expanded = app.compact_attachment_markers(expand_paste_placeholders(app, &raw_input));
     app.pasted_contents.clear();
+    // Expand @file references on EVERY preparation path (direct submit,
+    // queue-for-reconnect, startup auto-submit, new-session routing), not
+    // just the local submit path: a queued message must carry the file
+    // contents it was composed with, and the chips must be consumed so a
+    // stale chip cannot leak into a later prompt.
+    let file_chips = std::mem::take(&mut app.file_chips);
+    let expanded = expand_file_chips(app, expanded, &file_chips);
     let images = app.take_pending_image_payloads();
     app.cursor_pos = 0;
     app.clear_input_undo_history();
@@ -3048,6 +3182,7 @@ pub(super) fn take_promoted_input(app: &mut App) -> PreparedInput {
         raw_input,
         expanded,
         images,
+        file_chips,
     }
 }
 
@@ -3855,12 +3990,29 @@ impl App {
         self.pasted_contents.clear();
         self.cursor_pos = 0;
         self.clear_input_undo_history();
+
+        // Commands dispatch on the typed text only; attached file contents
+        // expand after, so a file containing "/help" cannot run commands.
+        let trimmed_user_text = input.trim();
+        let dispatch = super::commands_dispatch::dispatch_local_command_respecting_prompts;
+        let handled_local_command = dispatch(self, trimmed_user_text);
+        if handled_local_command {
+            let embedded =
+                super::commands_dispatch::contains_registered_slash_command(trimmed_user_text);
+            if trimmed_user_text.starts_with('/') || embedded {
+                crate::telemetry::record_command_family(trimmed_user_text);
+            }
+            return;
+        }
+
+        // Expand @file references: read file contents into the prompt.
+        let file_chips = std::mem::take(&mut self.file_chips);
+        input = expand_file_chips(self, input, &file_chips);
+
         self.follow_chat_bottom(); // Reset to bottom and resume auto-scroll on new input
 
-        // If the previous assistant turn still has visible streamed text that has not yet been
-        // committed into chat history, finalize it before inserting the next user turn.
-        // Otherwise the new prompt can appear directly under the last tool call, and the final
-        // assistant paragraph shows up later out of order.
+        // Finalize any uncommitted streamed text so the new prompt lands in
+        // order instead of under the last tool call.
         self.commit_pending_streaming_assistant_message();
 
         if let Some(pending) = self.pending_login.take() {
@@ -3875,16 +4027,6 @@ impl App {
 
         if let Some(name) = self.pending_ssh_remote_name.take() {
             commands::handle_pending_ssh_remote_target(self, name, input);
-            return;
-        }
-
-        let trimmed = input.trim();
-        let handled = super::commands_dispatch::dispatch_local_command(self, trimmed);
-        if handled {
-            let embedded = super::commands_dispatch::contains_registered_slash_command(trimmed);
-            if trimmed.starts_with('/') || embedded {
-                crate::telemetry::record_command_family(trimmed);
-            }
             return;
         }
 
@@ -4003,6 +4145,7 @@ impl App {
         // turn fails (e.g. "token refresh needed"), instead of dropping it.
         self.last_submitted_input = Some(self.compact_attachment_markers(raw_input));
         self.restored_failed_input = None;
+        self.last_submitted_file_chips = Some(file_chips.clone());
         self.automatic_failover_targets.clear();
         self.automatic_failover_stopped = false;
 
@@ -4222,6 +4365,8 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod chip_deletion_tests;
 #[cfg(test)]
 mod terminal_control_sequence_tests;
 

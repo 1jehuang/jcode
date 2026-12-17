@@ -123,6 +123,7 @@ mod recovery_queue_guard_tests {
             input::PreparedInput {
                 raw_input: "[pasted text]".to_string(),
                 expanded: "expanded private prompt".to_string(),
+                file_chips: Vec::new(),
                 images: images.clone(),
             },
         );
@@ -158,6 +159,7 @@ mod recovery_queue_guard_tests {
             input::PreparedInput {
                 raw_input: "second".to_string(),
                 expanded: "expanded second".to_string(),
+                file_chips: Vec::new(),
                 images: Vec::new(),
             },
         );
@@ -1172,6 +1174,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             // Enter has already moved the attachments out of the composer.
             let prepared = input::PreparedInput {
                 raw_input: prompt.to_string(),
+                file_chips: Vec::new(),
                 expanded: prompt.to_string(),
                 images: prepared.images,
             };
