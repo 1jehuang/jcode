@@ -844,9 +844,12 @@ pub enum ServingAuth {
 pub enum StreamEvent {
     /// Text content delta
     TextDelta(String),
-    /// A queued user message was injected into a remote agent loop mid-turn.
+    /// A queued message or notice was injected into a remote agent loop mid-turn.
     SoftInterruptRelayed {
         content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_role: Option<String>,
+        #[serde(default)]
         client_ids: Vec<String>,
     },
     /// Correct a completed message using late provider metadata. Only replace

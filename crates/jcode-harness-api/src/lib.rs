@@ -29,6 +29,7 @@ mod runtime_commands;
 pub use runtime_commands::{RuntimeCommand, RuntimeCommandOutput};
 mod sockets;
 mod swarm_metadata;
+pub mod transcript;
 
 pub use client::{FrameError, HarnessClient, read_frame, write_frame};
 pub use events::*;

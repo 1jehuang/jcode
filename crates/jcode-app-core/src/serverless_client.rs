@@ -540,10 +540,16 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         .unwrap_or_else(|e| e.into_inner())
                         .progress(p, &local_session);
                     for event in events {
-                        if let (Some(fwd), StreamEvent::SoftInterruptRelayed { content, .. }) =
-                            (&interleaves_fwd, &event)
+                        if let (
+                            Some(fwd),
+                            StreamEvent::SoftInterruptRelayed {
+                                content,
+                                display_role,
+                                client_ids,
+                            },
+                        ) = (&interleaves_fwd, &event)
                         {
-                            fwd.confirm(content);
+                            fwd.confirm(content, display_role.as_deref(), client_ids);
                         }
                         if forward_tx.send(Ok(event)).await.is_err() {
                             return;
@@ -1656,7 +1662,9 @@ impl InterleaveForwarder {
     fn take_user_message(&self) -> Option<jcode_agent_runtime::SoftInterruptMessage> {
         use jcode_agent_runtime::SoftInterruptSource as S;
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let index = queue.iter().position(|m| m.source == S::User)?;
+        let index = queue
+            .iter()
+            .position(|m| matches!(m.source, S::User | S::JarvisUser))?;
         Some(queue.remove(index))
     }
 
@@ -1671,11 +1679,38 @@ impl InterleaveForwarder {
     }
 
     /// Mark a forwarded message as injected by the remote loop.
-    fn confirm(&self, content: &str) {
+    fn confirm(&self, content: &str, display_role: Option<&str>, client_ids: &[String]) {
+        use jcode_agent_runtime::SoftInterruptSource as S;
+        let source =
+            match crate::agent::Agent::relayed_display_role(content, display_role, client_ids) {
+                None => S::User,
+                Some(crate::session::StoredDisplayRole::JarvisUser) => S::JarvisUser,
+                Some(_) => return,
+            };
         let mut sent = self.sent.lock().unwrap_or_else(|e| e.into_inner());
-        // The remote agent may merge several queued messages into one
-        // injection, so confirm every forwarded message it contains.
-        sent.retain(|m| !content.contains(m.content.as_str()));
+        // The remote agent can merge adjacent messages with a blank line.
+        // Consume each part only once, including id-less and image-only input.
+        let mut remaining = Some(content);
+        sent.retain(|m| {
+            if display_role.is_some() && m.source != source {
+                return true;
+            }
+            let identified = m.client_id.as_ref().map(|id| client_ids.contains(id));
+            if identified == Some(false) && (display_role.is_some() || !client_ids.is_empty()) {
+                return true;
+            }
+            if let Some(suffix) = remaining.and_then(|s| s.strip_prefix(&m.content)) {
+                if suffix.is_empty() {
+                    remaining = None;
+                    return false;
+                }
+                if let Some(rest) = suffix.strip_prefix("\n\n") {
+                    remaining = Some(rest);
+                    return false;
+                }
+            }
+            identified != Some(true)
+        });
     }
 
     fn restore_unconfirmed(&self) {
@@ -1708,6 +1743,15 @@ impl InterleaveForwarder {
                     .timeout(Duration::from_secs(10))
                     .json(&jcode_serverless::gateway::InterleaveRequest {
                         content: message.content.clone(),
+                        display_role: Some(
+                            if message.source
+                                == jcode_agent_runtime::SoftInterruptSource::JarvisUser
+                            {
+                                "jarvis_user".into()
+                            } else {
+                                "user".into()
+                            },
+                        ),
                         images: message.images.clone(),
                         client_id: message.client_id.clone(),
                     });

@@ -2911,9 +2911,19 @@ fn handle_server_event_inner(
                 }
                 app.push_turn_footer(duration);
             }
-            let injected_images = app.mark_soft_interrupt_injected(&content);
-            let role = display_role.unwrap_or_else(|| "user".to_string());
-            if role == "background_task" {
+            let role = display_role.unwrap_or_else(|| {
+                crate::message::legacy_display_role(&content).map_or("user", |role| role.as_str()).to_owned()
+            });
+            let injected_images = if jcode_session_types::transcript::is_human(&role) {
+                app.mark_soft_interrupt_injected(&content)
+            } else {
+                Vec::new()
+            };
+            if matches!(role.as_str(), "system" | "background_task")
+                && let Some(swarm) = super::super::remote_notifications::swarm_delivery_display_message(&content)
+            {
+                app.push_display_message(swarm);
+            } else if role == "background_task" {
                 if let Some(completed) =
                     crate::message::parse_background_task_notification_markdown(&content)
                 {
@@ -2943,11 +2953,6 @@ fn handle_server_event_inner(
                         .unwrap_or_else(|| DisplayMessage::system(content.clone()));
                     app.push_display_message(row);
                 }
-            } else if let Some(swarm) =
-                super::super::remote_notifications::swarm_delivery_display_message(&content)
-            {
-                // Receipt and model delivery are distinct events.
-                app.push_display_message(swarm);
             } else if matches!(role.as_str(), "system" | "user")
                 && let Some(summary) = crate::todo::auto_poke_display_summary(&content)
             {

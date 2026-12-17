@@ -677,14 +677,22 @@ impl Agent {
                     }
                     StreamEvent::SoftInterruptRelayed {
                         content,
+                        display_role,
                         client_ids,
                     } => {
+                        let event =
+                            self.record_relayed_soft_interrupt(content, display_role, client_ids);
                         if print_output
+                            && let ServerEvent::SoftInterruptInjected {
+                                content,
+                                display_role: Some(role),
+                                ..
+                            } = event
+                            && role == "system"
                             && let Some(summary) = crate::todo::auto_poke_display_summary(&content)
                         {
                             eprintln!("{summary}");
                         }
-                        let _ = self.record_relayed_soft_interrupt(content, client_ids);
                     }
                     StreamEvent::ConnectionPhase { phase } => {
                         if trace {

@@ -29,6 +29,7 @@ impl Run {
                     "token",
                     InterleaveRequest {
                         content: tenant.into(),
+                        display_role: None,
                         images: vec![],
                         client_id: None,
                     },

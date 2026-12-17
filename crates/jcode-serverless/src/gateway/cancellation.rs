@@ -134,6 +134,9 @@ impl LiveTurnProgress {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InterleaveRequest {
     pub content: String,
+    /// Client input can be typed or voice input, never a machine notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_role: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -188,9 +191,12 @@ pub enum LiveTurnEvent {
     Todos {
         payload: String,
     },
-    /// A client interleave was injected into the remote agent loop.
+    /// A human interleave or a machine notice was injected remotely.
     Interleaved {
         content: String,
+        /// New gateways send `user` for typed input. Missing means legacy.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_role: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         client_ids: Vec<String>,
     },
@@ -686,6 +692,18 @@ pub(super) async fn handle_interleave(
     if request.content.trim().is_empty() && request.images.is_empty() {
         return respond(stream, "400 Bad Request", "text/plain", b"empty interleave").await;
     }
+    if !matches!(
+        request.display_role.as_deref(),
+        None | Some("user" | "jarvis_user")
+    ) {
+        return respond(
+            stream,
+            "400 Bad Request",
+            "text/plain",
+            b"invalid interleave role",
+        )
+        .await;
+    }
     let registry = Arc::clone(
         &metrics
             .lock()
@@ -792,6 +810,7 @@ mod tests {
         let registry = Arc::new(TurnCancellations::default());
         let request = |text: &str| InterleaveRequest {
             content: text.into(),
+            display_role: Some("jarvis_user".into()),
             images: Vec::new(),
             client_id: Some("c1".into()),
         };
@@ -970,6 +989,7 @@ mod tests {
         let _other = registry.register("b", "s", "t").unwrap();
         let message = |text: &str| InterleaveRequest {
             content: text.into(),
+            display_role: None,
             images: vec![],
             client_id: None,
         };

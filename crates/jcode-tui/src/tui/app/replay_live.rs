@@ -79,11 +79,12 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
             }
             L::Interleaved {
                 content,
+                display_role,
                 client_ids,
             } => E::SoftInterruptInjected {
                 content,
                 client_ids,
-                display_role: None,
+                display_role,
                 point: String::new(),
                 tools_skipped: None,
             },
@@ -145,6 +146,38 @@ mod tests {
     use crate::serverless::gateway::LiveTurnProgress;
 
     #[tokio::test]
+    async fn live_replay_retains_interleave_roles_for_identical_text() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "typed_replay".into(),
+            None,
+            None,
+        ));
+        let roles = ["system", "background_task", "user"];
+        app.set_replay_facts(ReplayFacts {
+            live_progress: Some(LiveTurnProgress {
+                events: roles
+                    .map(|role| L::Interleaved {
+                        content: "same text".into(),
+                        display_role: Some(role.into()),
+                        client_ids: vec![],
+                    })
+                    .into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        render(&mut app, vec![]);
+        assert_eq!(
+            app.display_messages()
+                .iter()
+                .filter(|m| m.content == "same text")
+                .map(|m| m.role.as_str())
+                .collect::<Vec<_>>(),
+            roles
+        );
+    }
+
+    #[tokio::test]
     async fn live_replay_pins_gateway_todos_and_renders_worker_reply() {
         let receipt = "Swarm wait 1b182cd1-cb68-4341-9b3f-7ec3744add06 satisfied";
         let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
@@ -160,10 +193,12 @@ mod tests {
                     },
                     L::Interleaved {
                         content: "Agent Todo-hello completed their work.\n\nFinal response:\nHi! 👋".into(),
+                        display_role: None,
                         client_ids: vec![],
                     },
                     L::Interleaved {
                         content: receipt.into(),
+                        display_role: None,
                         client_ids: vec![],
                     },
                 ],
@@ -273,6 +308,7 @@ mod tests {
                 events: vec![
                     L::Interleaved {
                         content: reminder.into(),
+                        display_role: Some("system".into()),
                         client_ids: vec![],
                     },
                     L::Text {

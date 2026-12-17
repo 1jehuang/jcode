@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 mod title;
 mod transcription;
+pub mod transcript;
 pub use title::prompt_title;
 pub use transcription::{
     TRANSCRIPTION_CLOSE, TRANSCRIPTION_OPEN, strip_transcription, wrap_transcription,

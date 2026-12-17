@@ -85,14 +85,16 @@ fn soft_interrupt_session_display_role(source: SoftInterruptSource) -> Option<St
     }
 }
 
-fn soft_interrupt_protocol_display_role(source: SoftInterruptSource) -> Option<String> {
-    match source {
-        SoftInterruptSource::User => None,
-        SoftInterruptSource::JarvisUser => Some("jarvis_user".to_string()),
-        SoftInterruptSource::System => Some("system".to_string()),
-        SoftInterruptSource::BackgroundTask => Some("background_task".to_string()),
-        SoftInterruptSource::FileActivity => Some("file_activity".to_string()),
-    }
+fn soft_interrupt_protocol_display_role(role: Option<StoredDisplayRole>) -> Option<String> {
+    role.map(|role| {
+        match role {
+            StoredDisplayRole::JarvisUser => "jarvis_user",
+            StoredDisplayRole::System => "system",
+            StoredDisplayRole::BackgroundTask => "background_task",
+            StoredDisplayRole::FileActivity => "file_activity",
+        }
+        .to_owned()
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -578,11 +580,31 @@ impl Agent {
         Ok(NoToolCallOutcome::Break)
     }
 
+    /// Both delivery confirmation and persistence must agree on provenance.
+    /// Only legacy events without a caller id need content-based recovery.
+    pub(crate) fn relayed_display_role(
+        content: &str,
+        display_role: Option<&str>,
+        client_ids: &[String],
+    ) -> Option<StoredDisplayRole> {
+        match display_role {
+            Some("user") => None,
+            Some("jarvis_user") => Some(StoredDisplayRole::JarvisUser),
+            Some("file_activity") => Some(StoredDisplayRole::FileActivity),
+            Some("background_task") => Some(StoredDisplayRole::BackgroundTask),
+            // Unknown future notice types must not acknowledge user input.
+            Some(_) => Some(StoredDisplayRole::System),
+            None if client_ids.is_empty() => crate::message::legacy_display_role(content),
+            None => None,
+        }
+    }
+
     /// Record a message a remote agent loop injected mid-turn, as if the
     /// local loop had injected it, and return the client notification.
     pub(super) fn record_relayed_soft_interrupt(
         &mut self,
         content: String,
+        display_role: Option<String>,
         client_ids: Vec<String>,
     ) -> ServerEvent {
         logging::info(&format!(
@@ -591,26 +613,19 @@ impl Agent {
             content.len(),
             client_ids.len()
         ));
-        // Gateway interleaves do not carry display roles. Keep this synthetic
-        // notice out of user prompt history, even on clients without a renderer.
-        let source =
-            if client_ids.is_empty() && content == crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE {
-                SoftInterruptSource::System
-            } else {
-                SoftInterruptSource::User
-            };
+        let role = Self::relayed_display_role(&content, display_role.as_deref(), &client_ids);
         self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {
                 text: content.clone(),
                 cache_control: None,
             }],
-            soft_interrupt_session_display_role(source),
+            role,
         );
         self.persist_session_best_effort("relayed soft interrupt");
         ServerEvent::SoftInterruptInjected {
             content,
-            display_role: soft_interrupt_protocol_display_role(source),
+            display_role: soft_interrupt_protocol_display_role(role),
             point: "remote".to_string(),
             tools_skipped: None,
             client_ids,
@@ -714,7 +729,9 @@ impl Agent {
             .enumerate()
             .map(|(idx, interrupt)| ServerEvent::SoftInterruptInjected {
                 content: interrupt.content,
-                display_role: soft_interrupt_protocol_display_role(interrupt.source),
+                display_role: soft_interrupt_protocol_display_role(
+                    soft_interrupt_session_display_role(interrupt.source),
+                ),
                 point: point.to_string(),
                 tools_skipped: if idx == 0 { tools_skipped } else { None },
                 client_ids: interrupt.client_ids,
