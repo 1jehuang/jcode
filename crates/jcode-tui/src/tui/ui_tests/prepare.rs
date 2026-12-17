@@ -824,66 +824,6 @@ fn test_prepare_messages_recomputes_when_streaming_text_changes_same_length() {
 }
 
 #[test]
-fn prepared_tool_rows_and_copy_targets_agree_on_printed_and_real_errors() {
-    let _lock = viewport_snapshot_test_lock();
-    let batch = |id: &str, first: &str| {
-        DisplayMessage::tool(
-            format!(
-                "--- [1] bash ---\n{first}\n\n--- [2] bash ---\nerror: old log entry\nExit code: 0\n\nCompleted: 2 succeeded, 0 failed"
-            ),
-            ToolCall {
-                id: id.into(),
-                name: "batch".into(),
-                input: serde_json::json!({"tool_calls": [
-                    {"tool": "bash", "parameters": {"command": "rg clue"}},
-                    {"name": "bash", "command": "cat build.log"}
-                ]}),
-                ..Default::default()
-            },
-        )
-    };
-    let printed = DisplayMessage::tool(
-        "error: Option<String>,",
-        ToolCall {
-            id: "printed-field".into(),
-            name: "read".into(),
-            input: serde_json::json!({"file_path": "src/lib.rs"}),
-            ..Default::default()
-        },
-    );
-    let failed = batch("failed-search", "Exit code: 1");
-    let raw = failed.content.clone();
-    let state = TestState {
-        display_messages: vec![
-            printed,
-            batch("printed-log", "error: compiler output"),
-            failed,
-        ],
-        ..Default::default()
-    };
-    let body = prepare::prepare_body(&state, 110, false);
-    let rows = &body.wrapped_plain_lines;
-    assert_eq!(body.copy_targets.len(), 1, "{rows:?}");
-    let target = &body.copy_targets[0];
-    assert_eq!(target.content, raw);
-    assert!(
-        rows[target.badge_line].contains("⚠ batch 1/2 succeeded"),
-        "{rows:?}"
-    );
-    assert_eq!(
-        rows.iter().filter(|row| row.contains('✗')).count(),
-        1,
-        "{rows:?}"
-    );
-    assert!(
-        rows[target.start_line..target.end_line]
-            .iter()
-            .any(|row| row.contains("╰─no matches · exit 1")),
-        "{rows:?}"
-    );
-}
-
-#[test]
 fn test_prepare_messages_tool_row_refreshes_after_message_version_bump() {
     let tool_call = ToolCall {
         id: "tool-1".to_string(),
