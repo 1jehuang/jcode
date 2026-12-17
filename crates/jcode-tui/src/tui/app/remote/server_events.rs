@@ -2972,7 +2972,11 @@ fn handle_server_event_inner(
             } else {
                 Vec::new()
             };
-            if matches!(role.as_str(), "system" | "background_task")
+            // The provider-facing role can stay `user` for a wake that is a
+            // swarm delivery (legacy relays, and phone turns that carry no
+            // caller id). Rendering follows the delivery envelope, not the
+            // role the model sees.
+            if matches!(role.as_str(), "user" | "system" | "background_task")
                 && let Some(swarm) =
                     super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
