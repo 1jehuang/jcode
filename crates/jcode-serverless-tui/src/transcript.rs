@@ -2,12 +2,19 @@
 //! `jcode replay`, the full read-only jcode TUI.
 
 use anyhow::{Context, Result};
+use jcode_serverless::gateway::{
+    GatewayStatusSnapshot, OnboardingEvent, SessionUsageSnapshot, TurnLogEntry,
+};
 use serde_json::{Value, json};
+
+mod attempts;
 
 /// Prefixes of credentials users commonly paste. Matching tokens are masked
 /// before the transcript touches local disk or the screen.
 const SECRET_PREFIXES: &[&str] = &[
     "jck_live_",
+    "jck_",
+    "sess-",
     "sk-ant-",
     "sk-proj-",
     "sk-or-",
@@ -21,89 +28,186 @@ const SECRET_PREFIXES: &[&str] = &[
     "AIza",
 ];
 
-pub(super) fn fetch(
-    gateway_url: &str,
-    admin_token: Option<&str>,
-    tenant: &str,
-    session: &str,
-) -> Result<Value> {
-    let body = super::admin_get(
-        gateway_url,
-        admin_token,
-        &format!("/v1/admin/session/{tenant}/{session}"),
-        20,
-    )
-    .context("fetch transcript")?;
-    serde_json::from_slice(&body).context("parse transcript")
+/// Only the selected session needs a ledger. Refresh it when a live checkpoint
+/// changes turns or becomes terminal, not on each streaming delta.
+pub(super) struct ReplaySource {
+    tenant: String,
+    session: String,
+    live_start: Option<u64>,
+    turns: Vec<TurnLogEntry>,
 }
 
-/// Converts a gateway session record into a jcode session file `jcode replay` can load.
-pub(super) fn to_session(saved: &Value, session: &str, title: &str) -> Result<Value> {
-    let history = ["context", "relay_history"]
-        .iter()
-        .filter_map(|key| match *key {
-            "context" => saved["context"]["history"].as_array(),
-            _ => saved["relay_history"].as_array(),
-        })
-        .find(|h| !h.is_empty())
-        .cloned()
-        .unwrap_or_else(|| turns_as_messages(saved));
-    anyhow::ensure!(!history.is_empty(), "transcript has no messages");
-    let messages: Vec<Value> = history
-        .into_iter()
-        .enumerate()
-        .map(|(i, mut m)| {
+#[derive(Default)]
+pub(super) struct SessionInfo {
+    usage: Option<SessionUsageSnapshot>,
+    onboarding: Vec<OnboardingEvent>,
+    workdir: Option<String>,
+    working: bool,
+}
+
+impl ReplaySource {
+    pub(super) fn new(tenant: String, session: String) -> Self {
+        Self {
+            tenant,
+            session,
+            live_start: None,
+            turns: vec![],
+        }
+    }
+
+    /// Keep only this row's facts while the polling lock is held.
+    pub(super) fn info(&self, snap: Option<&GatewayStatusSnapshot>) -> SessionInfo {
+        let Some(snap) = snap else {
+            return SessionInfo::default();
+        };
+        let selected = |t: &str, s: &str| t == self.tenant && s == self.session;
+        SessionInfo {
+            usage: snap
+                .session_usage
+                .iter()
+                .find(|u| selected(&u.tenant_id, &u.session_id))
+                .cloned(),
+            onboarding: snap
+                .onboarding
+                .iter()
+                .filter(|o| o.tenant_id == self.tenant)
+                .flat_map(|o| &o.events)
+                .filter(|e| e.session_id.as_deref() == Some(&self.session))
+                .cloned()
+                .collect(),
+            workdir: snap
+                .active_workers
+                .iter()
+                .find(|w| selected(&w.tenant_id, &w.session_id))
+                .and_then(|w| w.workdir.clone()),
+            working: snap
+                .working_sessions
+                .iter()
+                .flatten()
+                .any(|(t, s)| selected(t, s)),
+        }
+    }
+
+    pub(super) fn fetch(&mut self, gateway_url: &str, admin_token: Option<&str>) -> Result<Value> {
+        let (tenant, session) = (&self.tenant, &self.session);
+        let saved: Value = match super::admin_get(
+            gateway_url,
+            admin_token,
+            &format!("/v1/admin/session/{tenant}/{session}"),
+            20,
+        ) {
+            Ok(body) => serde_json::from_slice(&body).context("parse transcript")?,
+            // A failed first turn can have diagnostics but no saved messages.
+            // Never treat an authorization or transport failure as a missing file.
+            Err(e)
+                if matches!(
+                    e.to_string().trim(),
+                    "no saved transcript"
+                        | "gateway returned HTTP/1.1 404 Not Found no saved transcript"
+                ) =>
+            {
+                json!({})
+            }
+            Err(e) => return Err(e.context("fetch transcript")),
+        };
+        let start = saved["turn_started_at"]
+            .as_u64()
+            .filter(|_| saved["live_progress"].is_object());
+        if start.is_none() || self.live_start != start {
+            // Older gateways don't have /turns. Their status and onboarding
+            // snapshots can still identify the most recent error.
+            if let Some(turns) = super::admin_get(
+                gateway_url,
+                admin_token,
+                &format!("/v1/admin/turns/{tenant}/{session}"),
+                5,
+            )
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            {
+                self.turns = turns;
+            }
+            self.live_start = start;
+        }
+        Ok(saved)
+    }
+
+    /// Converts a gateway session record into a jcode session file `jcode replay` can load.
+    pub(super) fn to_session(
+        &self,
+        saved: &Value,
+        title: &str,
+        info: &SessionInfo,
+    ) -> Result<Value> {
+        let history = ["context", "relay_history"]
+            .iter()
+            .filter_map(|key| match *key {
+                "context" => saved["context"]["history"].as_array(),
+                _ => saved["relay_history"].as_array(),
+            })
+            .find(|h| !h.is_empty())
+            .cloned()
+            .unwrap_or_else(|| turns_as_messages(saved));
+        let mut out = json!({
+            "id": self.session,
+            "parent_id": null,
+            "title": title,
+            "runtime": "serverless",
+        });
+        out["replay_facts"] = json!({
+            "live_progress": saved["live_progress"],
+            "turn_started_at": saved["turn_started_at"],
+        });
+        // Older gateways have no active registry marker. Only trust their pending
+        // checkpoint when the dashboard also reports this exact session working.
+        if saved.get("live_progress").is_none() && saved["in_flight"] == true {
+            out["replay_facts"]["pending"] = json!(true);
+        }
+        apply_live_metadata(&mut out, info);
+        let live = out["replay_facts"]["live_progress"].is_object();
+        let mut messages = history;
+        let events = attempts::merge(&mut messages, &self.turns, info, live);
+        anyhow::ensure!(
+            !messages.is_empty() || !events.is_empty(),
+            "transcript has no messages or recorded errors"
+        );
+        for (i, m) in messages.iter_mut().enumerate() {
             m["id"] = json!(format!("msg_{i:05}"));
-            m
-        })
-        .collect();
-    let stamp = |m: Option<&Value>| {
-        m.and_then(|m| m["timestamp"].as_str())
-            .map(str::to_owned)
-            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339())
-    };
-    let mut out = json!({
-        "id": session,
-        "parent_id": null,
-        "title": title,
-        "created_at": stamp(messages.first()),
-        "updated_at": stamp(messages.last()),
-        "messages": messages,
-        "runtime": "serverless",
-    });
-    out["replay_facts"] = json!({
-        "live_progress": saved["live_progress"],
-        "turn_started_at": saved["turn_started_at"],
-    });
-    // Older gateways have no active registry marker. Only trust their pending
-    // checkpoint when the dashboard also reports this exact session working.
-    if saved.get("live_progress").is_none() && saved["in_flight"] == true {
-        out["replay_facts"]["pending"] = json!(true);
+        }
+        let mut times = messages.iter().filter_map(attempts::stamp);
+        let first = times.next();
+        let last = times.next_back().or(first);
+        let start = first
+            .into_iter()
+            .chain(events.first().and_then(attempts::stamp))
+            .min()
+            .unwrap_or_else(chrono::Utc::now);
+        let end = last
+            .into_iter()
+            .chain(events.last().and_then(attempts::stamp))
+            .max()
+            .unwrap_or(start);
+        out["created_at"] = json!(start);
+        out["updated_at"] = json!(end);
+        out["messages"] = Value::Array(messages);
+        out["replay_events"] = Value::Array(events);
+        // Redact across streaming chunk boundaries, not just within each delta.
+        if let Some(events) = out["replay_facts"]["live_progress"]
+            .get_mut("events")
+            .and_then(Value::as_array_mut)
+        {
+            merge_deltas(events);
+        }
+        redact(&mut out);
+        Ok(out)
     }
-    // Redact across streaming chunk boundaries, not just within each delta.
-    if let Some(events) = out["replay_facts"]["live_progress"]
-        .get_mut("events")
-        .and_then(Value::as_array_mut)
-    {
-        merge_deltas(events);
-    }
-    redact(&mut out);
-    Ok(out)
 }
 
 /// Fills replay header fields the saved transcript does not carry (model,
 /// provider, working directory) from the live dashboard snapshot, so `jcode
 /// replay` shows what actually served the session instead of a default.
-pub(super) fn apply_live_metadata(
-    file: &mut Value,
-    snap: &jcode_serverless::gateway::GatewayStatusSnapshot,
-    tenant: &str,
-    session: &str,
-) {
-    let usage = snap
-        .session_usage
-        .iter()
-        .find(|u| u.tenant_id == tenant && u.session_id == session);
+fn apply_live_metadata(file: &mut Value, info: &SessionInfo) {
+    let usage = info.usage.as_ref();
     let set = |file: &mut Value, key: &str, value: Option<&str>| {
         if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty())
             && file[key].as_str().is_none_or(str::is_empty)
@@ -117,24 +221,13 @@ pub(super) fn apply_live_metadata(
         "provider_key",
         usage.and_then(|u| u.provider.as_deref()),
     );
-    let workdir = snap
-        .active_workers
-        .iter()
-        .find(|w| w.tenant_id == tenant && w.session_id == session)
-        .and_then(|w| w.workdir.as_deref());
-    set(file, "working_dir", workdir);
+    set(file, "working_dir", info.workdir.as_deref());
     // Facts `jcode replay` shows on the overscroll line (see ReplayFacts).
     let machine = usage
         .and_then(|u| u.execution_env.clone())
         .unwrap_or_else(|| "serverless".to_owned());
     let facts = &mut file["replay_facts"];
-    if facts["pending"] == true
-        && snap
-            .working_sessions
-            .iter()
-            .flatten()
-            .any(|(t, s)| t == tenant && s == session)
-    {
+    if facts["pending"] == true && info.working {
         facts["live_progress"] = json!({});
     }
     facts["machine"] = json!(machine);
@@ -250,6 +343,7 @@ pub(super) fn replay(
     let result = (|| -> Result<()> {
         std::fs::write(&path, serde_json::to_vec(session)?)?;
         let mut cmd = jcode_env::command("jcode");
+        cmd.env_remove("JCODE_ADMIN_TOKEN");
         cmd.args(["replay", "--speed", "1000000"]).arg(&path);
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         if session["replay_facts"]["live_progress"].is_object() {
@@ -301,6 +395,14 @@ pub(super) fn replay(
 mod tests {
     use super::*;
 
+    fn to_session(saved: &Value, session: &str, title: &str) -> Result<Value> {
+        ReplaySource::new("t".into(), session.into()).to_session(
+            saved,
+            title,
+            &SessionInfo::default(),
+        )
+    }
+
     #[test]
     fn live_turn_is_redacted_across_chunks_and_survives_metadata() {
         let saved = json!({"relay_history":[{"role":"user", "content":[]}], "live_progress":{"seq":3,"events":[
@@ -308,7 +410,7 @@ mod tests {
             {"kind":"tool_start", "id":"a", "name":"bash"}
         ]}});
         let mut file = to_session(&saved, "s", "title").unwrap();
-        apply_live_metadata(&mut file, &super::super::demo_snapshot(), "t", "s");
+        apply_live_metadata(&mut file, &SessionInfo::default());
         let events = &file["replay_facts"]["live_progress"]["events"];
         assert_eq!(events[0]["text"], "key sk-[redacted]");
         assert_eq!(events[1]["name"], "bash");
@@ -350,12 +452,18 @@ mod tests {
         worker.workdir = Some("/root".into());
         snap.active_workers = vec![worker];
         let mut file = json!({"id": "s"});
-        apply_live_metadata(&mut file, &snap, "t", "s");
+        apply_live_metadata(
+            &mut file,
+            &ReplaySource::new("t".into(), "s".into()).info(Some(&snap)),
+        );
         assert_eq!(file["model"], "gpt-5.6-luna");
         assert_eq!(file["provider_key"], "openai");
         assert_eq!(file["working_dir"], "/root");
         let mut other = json!({"id": "x"});
-        apply_live_metadata(&mut other, &snap, "t", "x");
+        apply_live_metadata(
+            &mut other,
+            &ReplaySource::new("t".into(), "x".into()).info(Some(&snap)),
+        );
         assert!(other.get("model").is_none());
     }
 

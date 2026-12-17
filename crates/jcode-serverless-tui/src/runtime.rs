@@ -176,40 +176,32 @@ pub(super) fn run() -> Result<()> {
             if k.code == KeyCode::Enter
                 && (onboarding
                     || (view.focus == Panel::Workers
-                        && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5)))
+                        && matches!(view.tabs[Panel::Workers as usize], 0 | 4 | 5 | 6)))
             {
                 let target = snap.snapshot.as_ref().and_then(|s| {
                     if onboarding {
                         onboarding_dash::selected_session(s, &view)
+                    } else if view.tabs[Panel::Workers as usize] == 6 {
+                        history::selected_session(view.cursor[Panel::Workers as usize])
                     } else {
                         session_columns::selected_session(s, view.cursor[Panel::Workers as usize])
                     }
                     .map(|(t, id)| (tenant_email(s, &t).to_owned(), t, id))
                 });
                 if let Some((email, tenant, session)) = target {
-                    let refresh = {
+                    let mut refresh = {
                         let (gateway_url, admin_token, shared, session) = (
                             gateway_url.clone(),
                             admin_token.clone(),
                             Arc::clone(&shared),
                             session.clone(),
                         );
+                        let title = format!("{email} · {session}");
+                        let mut source = transcript::ReplaySource::new(tenant, session);
                         move || -> Result<_> {
-                            let saved = transcript::fetch(
-                                &gateway_url,
-                                admin_token.as_deref(),
-                                &tenant,
-                                &session,
-                            )?;
-                            let mut file = transcript::to_session(
-                                &saved,
-                                &session,
-                                &format!("{email} · {session}"),
-                            )?;
-                            if let Some(s) = dashboard_lock(&shared).snapshot.as_ref() {
-                                transcript::apply_live_metadata(&mut file, s, &tenant, &session);
-                            }
-                            Ok(file)
+                            let saved = source.fetch(&gateway_url, admin_token.as_deref())?;
+                            let info = source.info(dashboard_lock(&shared).snapshot.as_ref());
+                            source.to_session(&saved, &title, &info)
                         }
                     };
                     let result = refresh().and_then(|file| {
