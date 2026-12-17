@@ -121,7 +121,7 @@ impl<'a> BuildTail<'a> {
         let (code, _) = verdict
             .strip_prefix("justrust: FAILED (exit ")?
             .split_once(") in ")?;
-        let code = code.parse::<i32>().ok()?;
+        let code = super::parse_status(code)?;
         Some(format!("exit {code} · justrust log {id}"))
     }
 }

@@ -475,15 +475,14 @@ impl PinnedTodo<'_> {
         }
         if !self.expanded {
             for (i, task) in self.tasks.iter().enumerate() {
-                if Some(i) != focus && task.mark() == Mark::Auth {
+                if Some(i) != focus
+                    && task.mark() == Mark::Auth
+                    && let Some(auth) = task.auth
+                {
                     card = card.child(
                         self.label(11., self.warning())
                             .debug_selector(|| "pinned-todo-blocker".into())
-                            .child(format!(
-                                "✋ {}: {}",
-                                task.text,
-                                task.auth.unwrap_or_default()
-                            )),
+                            .child(format!("✋ {}: {auth}", task.text)),
                     );
                 }
             }
