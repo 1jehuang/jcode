@@ -225,7 +225,10 @@ async fn mobile_execution_rejects_creation_before_handoff_if_snapshot_fails() {
     loop {
         match receive(&mut reader).await {
             ServerEvent::Error { id: 5, message, .. } => {
-                assert!(message.contains("persist new execution session"), "{message}");
+                assert!(
+                    message.contains("persist new execution session"),
+                    "{message}"
+                );
                 break;
             }
             ServerEvent::SessionId { .. } | ServerEvent::Done { id: 5 } => {

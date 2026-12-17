@@ -192,11 +192,18 @@ pub(super) async fn handle_clear_session(
         new_agent.set_debug(true);
     }
     if let Err(error) = persist_new_execution_session(&mut new_agent) {
-        let _ = client_event_tx.send(ServerEvent::Error {
-            id,
-            message: format!("Failed to persist new execution session: {error:#}"),
-            retry_after_secs: None,
-        });
+        if client_event_tx
+            .send(ServerEvent::Error {
+                id,
+                message: format!("Failed to persist new execution session: {error:#}"),
+                retry_after_secs: None,
+            })
+            .is_err()
+        {
+            crate::logging::warn(
+                "Client disconnected before session persistence failure could be reported",
+            );
+        }
         return Arc::clone(agent);
     }
 
@@ -983,60 +990,6 @@ pub(super) async fn handle_subscribe(
 mod subscription_readiness;
 use subscription_readiness::{prewarm_idle_agent, subscribe_should_mark_ready};
 
-/// Outcome of moving a temporary connection member onto a resumed session id.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct SwarmMemberRename {
-    /// Swarm the temporary (pre-resume) member belonged to.
-    pub old_swarm_id: Option<String>,
-    /// Swarm the resumed session belongs to after the rename.
-    pub new_swarm_id: Option<String>,
-    /// A foreign swarm the persisted member wrongly claimed before healing.
-    pub healed_swarm_id: Option<String>,
-}
-
-/// Pick the swarm a resumed session should belong to.
-///
-/// A persisted member for the resumed session is authoritative: it records the
-/// swarm the session actually joined. Without one, a temporary member's
-/// session-derived swarm id (`session:<temp id>`) names a throwaway swarm, so
-/// it is re-derived for the resumed id. An explicitly shared swarm id (e.g.
-/// `JCODE_SWARM_ID`) is kept as is.
-///
-/// Older builds stored the temporary swarm id on the resumed member itself, so
-/// a persisted root member (no spawn owner) can claim `session:<other id>`.
-/// Such a member never joined that swarm: it is healed back to its own
-/// session-scoped swarm.
-fn resumed_member_swarm_id(
-    old_session_id: &str,
-    new_session_id: &str,
-    temporary_swarm_id: Option<&str>,
-    existing: Option<(Option<&str>, bool)>,
-) -> Option<String> {
-    if let Some((existing_swarm_id, has_spawn_owner)) = existing {
-        let own_default = super::util::default_swarm_id_for_session(new_session_id);
-        let claims_foreign_session_swarm = existing_swarm_id.is_some_and(|swarm_id| {
-            swarm_id.starts_with("session:") && Some(swarm_id) != own_default.as_deref()
-        });
-        if claims_foreign_session_swarm && !has_spawn_owner {
-            return swarm_id_for_session(new_session_id);
-        }
-        return existing_swarm_id.map(str::to_string);
-    }
-    let temporary_swarm_id = temporary_swarm_id?;
-    if super::util::default_swarm_id_for_session(old_session_id).as_deref()
-        == Some(temporary_swarm_id)
-    {
-        swarm_id_for_session(new_session_id)
-    } else {
-        Some(temporary_swarm_id.to_string())
-    }
-}
-
-/// A resumed user-facing root session takes back its swarm's coordinator slot
-/// when the slot is empty or held by a headless worker or one of its own
-/// descendants. A server reload disconnects the TUI owner for a moment; in
-/// that window the slot used to be cleared or captured by a spawned worker,
-/// leaving the owner unable to drive its own swarm after reconnecting.
 #[path = "client_session_rename.rs"]
 mod client_session_rename;
 use client_session_rename::{reclaim_coordinator_slot_on_resume, rename_swarm_member_session};
@@ -1096,15 +1049,22 @@ pub(super) async fn handle_reload(
         }
     };
 
-    if deferred {
-        let _ = client_event_tx.send(ServerEvent::ReloadProgress {
+    let notice = if deferred {
+        Some(ServerEvent::ReloadProgress {
             step: "deferred".into(),
             message: "A hosted turn is running. The server will reload when idle.".into(),
             success: None,
             output: None,
-        });
+        })
     } else if !hosted && notify_reloading(swarm_members).await == 0 {
-        let _ = client_event_tx.send(ServerEvent::Reloading { new_socket: None });
+        Some(ServerEvent::Reloading { new_socket: None })
+    } else {
+        None
+    };
+    if let Some(event) = notice
+        && client_event_tx.send(event).is_err()
+    {
+        crate::logging::debug("Reload requester disconnected before the reload notice");
     }
 
     let hash = jcode_build_meta::git_hash().to_string();

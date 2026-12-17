@@ -36,7 +36,10 @@ async fn wait_for_hosted_idle(
         }
         // A release can race the notification subscription, and the last
         // reader can still hold its runtime lock when it notifies waiters.
-        let _ = tokio::time::timeout(Duration::from_secs(1), gate.changed()).await;
+        tokio::select! {
+            () = gate.changed() => {},
+            () = tokio::time::sleep(Duration::from_secs(1)) => {},
+        }
     }
 }
 
