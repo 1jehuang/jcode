@@ -688,7 +688,7 @@ pub(super) async fn run_reserved_followups(
     // Actionable todos can continue indefinitely. Recheck controls and shutdown each turn.
     loop {
         let mut snapshot = snapshot(&session_id)?;
-        if agent.graceful_shutdown_signal().is_set() {
+        if lease.was_interrupted(&agent.graceful_shutdown_signal()) {
             if snapshot
                 .todos
                 .iter()

@@ -72,7 +72,7 @@ impl Agent {
             // and without this check an Esc that landed during a stream could
             // be followed by another full request, which looks to the user like
             // the interrupt was ignored (issue #732, regression of #428).
-            if self.is_graceful_shutdown() {
+            if lease.was_interrupted(&self.graceful_shutdown) {
                 logging::info("Cancel observed at turn-loop head - not starting another request");
                 break;
             }

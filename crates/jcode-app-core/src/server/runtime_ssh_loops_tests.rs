@@ -219,6 +219,7 @@ struct RecordingProvider {
     calls: Arc<AtomicUsize>,
     progress_session: Arc<std::sync::Mutex<Option<String>>>,
     progress_turns: usize,
+    block_first_stream: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait::async_trait]
@@ -231,6 +232,14 @@ impl Provider for RecordingProvider {
         _: Option<&str>,
     ) -> Result<EventStream> {
         let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if call == 1
+            && let Some(blocked) = self.block_first_stream.clone()
+        {
+            return Ok(Box::pin(futures::stream::once(async move {
+                blocked.notify_one();
+                std::future::pending::<Result<StreamEvent>>().await
+            })));
+        }
         // End the test campaign explicitly, not via a runtime retry limit.
         if call > self.progress_turns && (call - self.progress_turns) % UNCHANGED_TURNS == 0 {
             let session = self.progress_session.lock().unwrap();
@@ -291,6 +300,7 @@ async fn remote_campaign_continues_past_ten_unchanged_turns_until_clear() {
             calls: Arc::clone(&calls),
             progress_session: Arc::clone(&progress_session),
             progress_turns: 40,
+            ..Default::default()
         }),
         crate::tool::Registry::empty(),
         home.path().to_str(),
@@ -576,6 +586,64 @@ async fn cancelled_session_does_not_restart_for_unfinished_todos() {
         matches!(rx.try_recv(), Ok(ServerEvent::Notification { message, .. }) if message.contains("turn was interrupted"))
     );
     assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn interrupted_stream_skips_auto_poke_only_for_that_turn() {
+    use super::super::turn_failover::process_locked_message_with_server_failover;
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _restore = RestoreHome(jcode_env::var_os("JCODE_HOME"));
+    crate::env::set_var("JCODE_HOME", home.path());
+    crate::config::Config::invalidate_cache();
+    let blocked = Arc::new(tokio::sync::Notify::new());
+    let provider = RecordingProvider {
+        block_first_stream: Some(blocked.clone()),
+        ..Default::default()
+    };
+    let mut agent = Agent::new_with_initial_working_dir(
+        Arc::new(provider.clone()),
+        crate::tool::Registry::empty(),
+        home.path().to_str(),
+    );
+    let session = agent.session_id().to_owned();
+    *provider.progress_session.lock().unwrap() = Some(session.clone());
+    todo::save_todos(&session, &open_snapshot().todos).unwrap();
+    initialize_remote_session(&session, true).unwrap();
+    let path = state_path(&session).unwrap();
+    let shutdown = agent.graceful_shutdown_signal();
+    let (tx, _rx) = mpsc::unbounded_channel();
+
+    // Fire only after the provider stream is polled, with ActiveTurnGuard live.
+    let turn =
+        process_locked_message_with_server_failover(&mut agent, "start", vec![], None, tx.clone());
+    let interrupt = async {
+        blocked.notified().await;
+        shutdown.fire();
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(turn, interrupt)
+    })
+    .await
+    .expect("interrupted stream did not return");
+    result.unwrap();
+    assert!(
+        !shutdown.is_set(),
+        "the stream guard resets the shared flag"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    let state = read_state(&path).unwrap();
+    assert!(state.poke_enabled);
+    assert_eq!(state.turns, 0);
+    assert!(state.last_notice.unwrap().contains("turn was interrupted"));
+
+    // No manual reset or /poke: a new lease can continue the same pending work.
+    process_locked_message_with_server_failover(&mut agent, "resume", vec![], None, tx)
+        .await
+        .unwrap();
+    assert_eq!(provider.calls.load(Ordering::SeqCst), UNCHANGED_TURNS);
+    assert!(read_state(&path).unwrap().turns > 0);
 }
 
 #[tokio::test]
