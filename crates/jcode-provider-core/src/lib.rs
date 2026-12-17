@@ -8,6 +8,7 @@ mod execution_environment;
 pub mod failover;
 pub mod fallback_pick;
 pub mod fingerprint;
+pub mod image_capability;
 pub mod model_id;
 pub mod model_names;
 pub mod model_routing_policy;
@@ -251,6 +252,18 @@ pub trait Provider: Send + Sync {
     /// Display-only session subtotal from a remote agent loop. Never settle it
     /// as a per-response receipt or expose a previous session's observation.
     fn session_api_cost(&self, _session_id: &str) -> Option<SessionApiCost> {
+        None
+    }
+
+    /// Stable identity of the concrete endpoint/profile this runtime instance
+    /// serves, used to scope runtime capability records (image-input rejections)
+    /// so two profiles that share the `name()` slot do not share capability
+    /// state. `None` falls back to `name()`.
+    ///
+    /// The value must be stable for the lifetime of the runtime instance and
+    /// identical across all writers (record + lookup paths); the OpenRouter
+    /// slot returns its profile id or api base.
+    fn capability_scope(&self) -> Option<String> {
         None
     }
 
