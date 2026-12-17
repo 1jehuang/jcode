@@ -1062,6 +1062,7 @@ impl CompactionManager {
         // drops history while the async summary is still being produced.
         let usage = self.hard_context_usage_with(all_messages);
         if usage >= CRITICAL_THRESHOLD {
+            let mut needs_hard_compact = true;
             if self.pending_task.is_some() {
                 crate::logging::warn(&format!(
                     "[compaction] Context at {:.1}% with background compaction in flight — waiting up to {}ms before hard compact",
@@ -1078,32 +1079,13 @@ impl CompactionManager {
                     post_wait_usage * 100.0,
                 ));
                 if post_wait_usage < CRITICAL_THRESHOLD {
-                    // We may still be above the soft threshold. Let the normal
-                    // path below decide whether another async compaction should
-                    // start, but avoid dropping context now that the hard
-                    // threshold has been cleared.
+                    // Let the normal soft-threshold path decide whether to start again.
+                    needs_hard_compact = false;
                 } else {
                     crate::logging::warn(&format!(
                         "[compaction] Context still at {:.1}% after waiting for in-flight compaction; escalating to hard compact",
                         post_wait_usage * 100.0,
                     ));
-                    match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
-                        Ok(dropped) => {
-                            let post_usage = self.context_usage_with(all_messages);
-                            crate::logging::info(&format!(
-                                "[compaction] Hard compact dropped {} messages, context now at {:.1}%",
-                                dropped,
-                                post_usage * 100.0,
-                            ));
-                            return CompactionAction::HardCompacted(dropped);
-                        }
-                        Err(reason) => {
-                            crate::logging::error(&format!(
-                                "[compaction] Hard compact failed at critical threshold: {}",
-                                reason
-                            ));
-                        }
-                    }
                 }
             } else {
                 crate::logging::warn(&format!(
@@ -1111,6 +1093,8 @@ impl CompactionManager {
                     usage * 100.0,
                     CRITICAL_THRESHOLD * 100.0,
                 ));
+            }
+            if needs_hard_compact {
                 match self.compact_locally_with(all_messages, LocalCompactionReason::Critical) {
                     Ok(dropped) => {
                         let post_usage = self.context_usage_with(all_messages);
