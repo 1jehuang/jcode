@@ -22,6 +22,7 @@ use credential_lifecycle::reupload_local_vault;
 mod exact_route;
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
+pub(crate) use mobile_relay::execution as mobile_execution;
 mod routing_capability;
 mod routing_catalog;
 mod routing_consent;

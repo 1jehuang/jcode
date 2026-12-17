@@ -1710,7 +1710,17 @@ pub(super) async fn handle_client(
                     }
                 } else {
                     if provisional_session {
-                        agent.lock().await.activate_concurrency_tracking();
+                        let mut guard = agent.lock().await;
+                        guard.activate_concurrency_tracking();
+                        if let Err(error) = super::client_session::persist_new_execution_session(&mut guard) {
+                            drop(guard);
+                            write_direct_event(&writer, &ServerEvent::Error {
+                                id,
+                                message: format!("Failed to persist new execution session: {error:#}"),
+                                retry_after_secs: None,
+                            }).await?;
+                            break;
+                        }
                     }
                     handle_subscribe(
                         id,

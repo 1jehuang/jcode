@@ -113,6 +113,15 @@ pub(super) fn restored_session_was_interrupted(
 mod session_reload_signals;
 use session_reload_signals::*;
 
+/// An idle execution container can disappear before the first prompt. Commit
+/// the root and its working directory before the phone learns its session ID.
+pub(super) fn persist_new_execution_session(agent: &mut Agent) -> Result<()> {
+    if crate::serverless_client::mobile_execution() {
+        super::run_blocking_io(|| agent.persist_session_now())?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_clear_session(
     id: u64,
@@ -181,6 +190,14 @@ pub(super) async fn handle_clear_session(
     }
     if preserve_debug {
         new_agent.set_debug(true);
+    }
+    if let Err(error) = persist_new_execution_session(&mut new_agent) {
+        let _ = client_event_tx.send(ServerEvent::Error {
+            id,
+            message: format!("Failed to persist new execution session: {error:#}"),
+            retry_after_secs: None,
+        });
+        return Arc::clone(agent);
     }
 
     // Reserve the fresh runtime before publication so a newly attached window

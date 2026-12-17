@@ -3,7 +3,7 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
     session: Arc<std::sync::OnceLock<String>>,
@@ -76,17 +76,16 @@ async fn second_socket_can_disable_auto_poke_during_a_continuation() {
     continuation_socket_workflow(true).await;
 }
 
-async fn continuation_socket_workflow(disable_from_observer: bool) {
-    let _lock = crate::storage::lock_test_env();
-    let home = IsolatedReloadRecoveryEnv::new();
-    let provider = ContinuationProvider {
-        calls: Arc::new(AtomicUsize::new(0)),
-        session: Default::default(),
-        continuation_started: Arc::new(tokio::sync::Notify::new()),
-        release_continuation: Arc::new(tokio::sync::Notify::new()),
-    };
-    let sessions: SessionAgents =
-        Arc::new(crate::server::SessionManager::from_agents(HashMap::new()));
+type TestConnection = (
+    tokio::task::JoinHandle<Result<()>>,
+    BufReader<crate::transport::ReadHalf>,
+    crate::transport::WriteHalf,
+);
+
+fn daemon_connections(
+    provider: ContinuationProvider,
+    sessions: SessionAgents,
+) -> impl Fn() -> TestConnection {
     let global_session_id = Arc::new(RwLock::new(String::new()));
     let client_count = Arc::new(RwLock::new(0usize));
     let client_connections = Arc::new(RwLock::new(HashMap::new()));
@@ -108,7 +107,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
     let mcp_pool = Arc::new(crate::mcp::SharedMcpPool::from_default_config());
-    let connect = || {
+    move || {
         let (server, client) = crate::transport::Stream::pair().unwrap();
         let task = tokio::spawn(handle_client(
             server,
@@ -142,7 +141,109 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         ));
         let (reader, writer) = client.into_split();
         (task, BufReader::new(reader), writer)
-    };
+    }
+}
+
+fn connect_fresh() -> TestConnection {
+    let sessions = Arc::new(crate::server::SessionManager::new());
+    daemon_connections(Default::default(), sessions)()
+}
+
+async fn receive_session_id(reader: &mut BufReader<crate::transport::ReadHalf>) -> String {
+    loop {
+        match receive(reader).await {
+            ServerEvent::SessionId { session_id } => return session_id,
+            ServerEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_mobile_execution_persists_blank_sessions_for_cold_attach() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let root = home._home.path();
+    for mode in ["0", "1"] {
+        let _mode = jcode_env::EnvVarGuard::set("JCODE_MOBILE_EXECUTION", mode);
+        let (task, mut reader, mut writer) = connect_fresh();
+        send(
+            &mut writer,
+            json!({"type":"subscribe", "id":1, "working_dir":root, "continue_on_disconnect":true}),
+        )
+        .await;
+        let id = receive_session_id(&mut reader).await;
+        assert_eq!(crate::session::session_exists(&id), mode == "1");
+        drop((reader, writer));
+        task.await.unwrap().unwrap();
+        if mode == "0" {
+            assert!(!crate::session::session_exists(&id));
+            continue;
+        }
+
+        // A replacement container shares only storage, not live agents or cwd.
+        let (task, mut reader, mut writer) = connect_fresh();
+        send(
+            &mut writer,
+            json!({"type":"subscribe", "id":2, "target_session_id":id, "continue_on_disconnect":true}),
+        )
+        .await;
+        assert_eq!(receive_session_id(&mut reader).await, id);
+        send(&mut writer, json!({"type":"split", "id":3})).await;
+        let child = loop {
+            match receive(&mut reader).await {
+                ServerEvent::SplitResponse { new_session_id, .. } => break new_session_id,
+                ServerEvent::Error { message, .. } => panic!("split failed: {message}"),
+                _ => {}
+            }
+        };
+        send(&mut writer, json!({"type":"clear", "id":4})).await;
+        let cleared = receive_session_id(&mut reader).await;
+        assert_ne!(cleared, id);
+        for session_id in [&id, &child, &cleared] {
+            let saved = crate::session::Session::load(session_id).unwrap();
+            assert_eq!(saved.working_dir.as_deref(), root.to_str());
+            assert_eq!(saved.visible_conversation_message_count(), 0);
+        }
+        drop((reader, writer));
+        task.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mobile_execution_rejects_creation_before_handoff_if_snapshot_fails() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let _mode = jcode_env::EnvVarGuard::set("JCODE_MOBILE_EXECUTION", "1");
+    std::fs::write(home._home.path().join("sessions"), b"not a directory").unwrap();
+    let (task, mut reader, mut writer) = connect_fresh();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":5, "working_dir":home._home.path(), "continue_on_disconnect":true}),
+    )
+    .await;
+    loop {
+        match receive(&mut reader).await {
+            ServerEvent::Error { id: 5, message, .. } => {
+                assert!(message.contains("persist new execution session"), "{message}");
+                break;
+            }
+            ServerEvent::SessionId { .. } | ServerEvent::Done { id: 5 } => {
+                panic!("acknowledged an unsaved session")
+            }
+            _ => {}
+        }
+    }
+    drop((reader, writer));
+    task.await.unwrap().unwrap();
+}
+
+async fn continuation_socket_workflow(disable_from_observer: bool) {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let provider = ContinuationProvider::default();
+    let sessions: SessionAgents = Arc::new(crate::server::SessionManager::new());
+    let connect = daemon_connections(provider.clone(), sessions.clone());
     let (task, mut reader, mut writer) = connect();
     // Deliberately omit supports_runtime_continuation and all special capabilities.
     send(

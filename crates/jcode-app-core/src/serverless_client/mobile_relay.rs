@@ -90,7 +90,7 @@ async fn validate_grant(url: &str, ex: &GrantExchange) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn execution() -> bool {
+pub(crate) fn execution() -> bool {
     jcode_env::var("JCODE_MOBILE_EXECUTION").is_ok_and(|value| value == "1")
 }
 
