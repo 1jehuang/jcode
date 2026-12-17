@@ -5,7 +5,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 async fn next_event(events: &mut EventStream) -> Event {
     use futures::StreamExt;
@@ -22,13 +22,21 @@ fn pty_child() {
         return;
     }
     crossterm::terminal::enable_raw_mode().unwrap();
+    crate::tui::theme_detect::init_interactive_theme_mode();
+    assert_eq!(jcode_tui_style::theme_mode(), ThemeMode::Dark);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     runtime.block_on(async {
-        jcode_tui_style::set_theme_mode(ThemeMode::Dark);
         let mut events = EventStream::new();
+        assert_eq!(
+            next_event(&mut events).await,
+            Event::Key(crossterm::event::KeyEvent::new(
+                KeyCode::Char('v'),
+                KeyModifiers::CONTROL
+            ))
+        );
         assert!(matches!(
             next_event(&mut events).await,
             Event::Resize(80, 24)
@@ -86,6 +94,7 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
     // SAFETY: these descriptors are newly allocated and exclusively owned.
     let mut master = unsafe { std::fs::File::from_raw_fd(master) };
     let slave = unsafe { std::fs::File::from_raw_fd(slave) };
+    let home = tempfile::tempdir().unwrap();
     let mut command = jcode_env::command(std::env::current_exe().unwrap());
     command
         .args([
@@ -94,7 +103,9 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
             "--nocapture",
         ])
         .env("JCODE_TEST_THEME_PTY", "1")
+        .env("JCODE_HOME", home.path())
         .env("JCODE_THEME", "auto")
+        .env_remove("TMUX")
         .env("TERM", "xterm-256color")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -138,16 +149,17 @@ fn live_queries_and_fragmented_color_replies_work_through_crossterm() {
             Err(error) if error.raw_os_error() == Some(libc::EIO) => continue,
             Err(error) => panic!("PTY read failed: {error}"),
         }
-        let seen = output
-            .windows(b"\x1b]11;?\x1b\\".len())
-            .filter(|window| *window == b"\x1b]11;?\x1b\\")
-            .count();
+        // Match both the live reader's ST and colorsaurus's BEL so a blocking
+        // startup probe cannot time out unnoticed before we send the shortcut.
+        let count = |query: &[u8]| output.windows(query.len()).filter(|w| *w == query).count();
+        let seen = count(b"\x1b]11;?\x1b\\") + count(b"\x1b]11;?\x07");
         if seen > query_count {
             query_count = seen;
             if seen == 1 {
-                // Split every byte, including immediately after ESC. This
-                // exercises crossterm's bare-Escape fallback on SSH fragments.
-                for byte in b"\x1b]11;rgb:ffff/ffff/ffff\x1b\\x" {
+                // Send Ctrl+V first, then split the reply at every byte,
+                // including after ESC, to exercise crossterm's bare-Escape
+                // fallback on SSH fragments.
+                for byte in b"\x16\x1b]11;rgb:ffff/ffff/ffff\x1b\\x" {
                     master.write_all(&[*byte]).unwrap();
                     master.flush().unwrap();
                     std::thread::sleep(Duration::from_millis(20));
