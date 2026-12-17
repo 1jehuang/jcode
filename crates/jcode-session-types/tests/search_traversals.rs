@@ -4,6 +4,7 @@ mod legacy {
     use super::*;
     include!("search_traversal_legacy.inc");
 }
+#[cfg(target_os = "linux")]
 use std::hint::black_box;
 #[global_allocator]
 static ALLOCATOR: jcode_alloc_counter::CountingAllocator = jcode_alloc_counter::CountingAllocator;

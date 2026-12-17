@@ -14,6 +14,7 @@ pub enum Tone {
     Warn,
     Bad,
     Plain,
+    #[expect(dead_code, reason = "palette parity with jcode-tui-style roles")]
     Dim,
 }
 

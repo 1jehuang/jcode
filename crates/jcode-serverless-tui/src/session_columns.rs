@@ -256,6 +256,7 @@ impl Columns {
             0,
         ])
     }
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         age: &str,
@@ -502,7 +503,6 @@ fn build_labels_classify_self_reported_provenance() {
     assert_eq!(client_flag(Some("1.6.0+93e856519"), "au"), "?");
     assert_eq!(client_flag(None, "au"), "-");
 }
-
 fn os_label(raw: &str) -> &str {
     match raw {
         "windows" => "Windows",
