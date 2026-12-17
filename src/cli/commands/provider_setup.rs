@@ -248,11 +248,7 @@ pub(crate) fn configure_provider_profile(
             shell_quote(&name),
             shell_quote(&model)
         ),
-        auth_test_command: format!(
-            "jcode --provider-profile {} auth-test --prompt {}",
-            shell_quote(&name),
-            shell_quote("Reply exactly JCODE_PROVIDER_SETUP_OK")
-        ),
+        auth_test_command: format!("jcode --provider-profile {} auth-test", shell_quote(&name)),
     })
 }
 
@@ -706,6 +702,21 @@ mod tests {
             .join("provider-my-api.env");
         let env_content = std::fs::read_to_string(env_file).expect("env file");
         assert!(env_content.contains("JCODE_PROVIDER_MY_API_API_KEY=secret-test-key"));
+    }
+
+    #[test]
+    fn provider_add_suggests_auth_test_with_default_prompt() {
+        let _lock = crate::storage::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let _home = EnvVarGuard::set("JCODE_HOME", temp.path());
+        let _key = EnvVarGuard::remove("JCODE_PROVIDER_MY_API_API_KEY");
+
+        let report = configure_provider_profile(base_options()).expect("configure provider");
+
+        assert_eq!(
+            report.auth_test_command,
+            "jcode --provider-profile my-api auth-test"
+        );
     }
 
     #[test]
