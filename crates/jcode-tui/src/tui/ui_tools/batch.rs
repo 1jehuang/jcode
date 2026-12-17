@@ -1,3 +1,97 @@
+use super::{ToolCall, tool_failure_reason};
+
+/// Keep the child diagnostics separate. Treating the entire batch as one
+/// command lets a printed log in one section create a false copy badge, or
+/// a later successful shell footer erase an earlier failure.
+#[derive(Default)]
+pub(crate) struct ToolStatus<'a> {
+    pub failure: Option<String>,
+    pub counts: Option<BatchCompletionCounts>,
+    pub children: Vec<ChildStatus<'a>>,
+}
+
+pub(crate) struct ChildStatus<'a> {
+    pub name: &'a str,
+    pub input: &'a serde_json::Value,
+    pub output: Option<&'a str>,
+    pub failure: Option<String>,
+}
+
+impl<'a> ToolStatus<'a> {
+    pub fn new(tool: Option<&'a ToolCall>, content: &'a str) -> Self {
+        let Some(batch) = tool.filter(|tc| tc.name == "batch") else {
+            return Self {
+                failure: tool_failure_reason(tool, content),
+                ..Self::default()
+            };
+        };
+        let mut counts = parse_batch_completion_counts(content);
+        let outputs = parse_batch_sub_outputs_by_index(content);
+        let calls = batch
+            .input
+            .get("tool_calls")
+            .and_then(|v| v.as_array())
+            .map_or(&[][..], Vec::as_slice);
+        let children: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .map(|(i, input)| {
+                let name = input
+                    .get("tool")
+                    .or_else(|| input.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let command = input
+                    .get("parameters")
+                    .unwrap_or(input)
+                    .get("command")
+                    .and_then(|v| v.as_str());
+                let output = outputs.get(&(i + 1)).copied();
+                let failure = output.and_then(|raw| {
+                    jcode_tui_tool_display::failure_reason_for_call(name, command, raw)
+                });
+                ChildStatus {
+                    name,
+                    input,
+                    output,
+                    failure,
+                }
+            })
+            .collect();
+        // The runner counts successful tool invocations, so even a nonzero
+        // shell exit can be in the footer's success count. Never subtract
+        // failures twice, or discard a failure whose section was clipped.
+        if let Some(tally) = &mut counts
+            && tally.total() == children.len()
+        {
+            let diagnosed = children
+                .iter()
+                .filter(|child| child.failure.is_some())
+                .count();
+            if diagnosed > tally.failed {
+                tally.failed = diagnosed;
+                tally.succeeded = children.len() - diagnosed;
+            }
+        }
+        let failure = if counts.is_none() && outputs.is_empty() {
+            tool_failure_reason(tool, content)
+        } else {
+            None
+        };
+        Self {
+            failure,
+            counts,
+            children,
+        }
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failure.is_some()
+            || self.counts.is_some_and(|c| c.failed > 0)
+            || self.children.iter().any(|child| child.failure.is_some())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BatchCompletionCounts {
     pub succeeded: usize,
@@ -87,7 +181,7 @@ pub(crate) fn parse_batch_sub_outputs(content: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Split only. The renderer classifies each borrowed section with the
+/// Split only. ToolStatus classifies each borrowed section with the
 /// corresponding call, since a command's arguments can explain its status.
 pub(crate) fn parse_batch_sub_outputs_by_index(
     content: &str,

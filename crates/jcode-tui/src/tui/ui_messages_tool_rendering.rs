@@ -12,7 +12,7 @@ pub(crate) fn render_tool_message(
         msg,
         width,
         diff_mode,
-        tools_ui::tool_failure_reason(msg.tool_data.as_ref(), &msg.content).as_deref(),
+        &tools_ui::ToolStatus::new(msg.tool_data.as_ref(), &msg.content),
     )
 }
 
@@ -20,9 +20,9 @@ pub(crate) fn render_tool_message_with_status(
     msg: &DisplayMessage,
     width: u16,
     diff_mode: crate::config::DiffDisplayMode,
-    failure: Option<&str>,
+    status: &tools_ui::ToolStatus<'_>,
 ) -> Vec<Line<'static>> {
-    let output_failed = failure.is_some();
+    let output_failed = status.failed();
     if let Some(lines) = render_scheduled_tool_message(msg, width) {
         return lines;
     }
@@ -163,11 +163,7 @@ pub(crate) fn render_tool_message_with_status(
         }
     }
 
-    let batch_counts = if tc.name == "batch" {
-        tools_ui::parse_batch_completion_counts(&msg.content)
-    } else {
-        None
-    };
+    let batch_counts = status.counts;
     let is_error = if let Some(counts) = batch_counts {
         counts.failed > 0 && counts.succeeded == 0
     } else {
@@ -321,9 +317,7 @@ pub(crate) fn render_tool_message_with_status(
             }
         }
     }
-    if batch_counts.is_none()
-        && let Some(reason) = failure
-    {
+    if let Some(reason) = status.failure.as_deref() {
         lines.push(compact_failure_line(reason, row_width, 2));
         if centered {
             super::super::left_pad_lines_to_block_width(&mut lines, width, block_width);
@@ -398,34 +392,24 @@ pub(crate) fn render_tool_message_with_status(
         }
     }
 
-    if tc.name == "batch"
-        && let Some(calls) = tc.input.get("tool_calls").and_then(|v| v.as_array())
-    {
-        let sub_results = tools_ui::parse_batch_sub_outputs_by_index(&msg.content);
-
-        for (i, call) in calls.iter().enumerate() {
-            let raw_name = call
-                .get("tool")
-                .or_else(|| call.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown");
-            let params = tools_ui::batch_subcall_params(call);
-            let intent = tools_ui::batch_subcall_intent(call, &params);
+    if tc.name == "batch" {
+        let all_failed = batch_counts.is_some_and(|counts| {
+            counts.failed > 0 && counts.succeeded == 0 && counts.total() == status.children.len()
+        });
+        for child in &status.children {
+            let params = tools_ui::batch_subcall_params(child.input);
+            let intent = tools_ui::batch_subcall_intent(child.input, &params);
 
             let sub_tc = ToolCall {
                 id: String::new(),
-                name: tools_ui::resolve_display_tool_name(raw_name).to_string(),
+                name: tools_ui::resolve_display_tool_name(child.name).to_string(),
                 input: params,
                 intent,
                 thought_signature: None,
             };
 
-            let sub_result = sub_results.get(&(i + 1)).copied();
-            let failure =
-                sub_result.and_then(|output| tools_ui::tool_failure_reason(Some(&sub_tc), output));
-            let all_failed = batch_counts.is_some_and(|counts| {
-                counts.failed > 0 && counts.succeeded == 0 && counts.total() == calls.len()
-            });
+            let sub_result = child.output;
+            let failure = child.failure.as_deref();
             let sub_errored = failure.is_some() || all_failed;
             let (sub_icon, sub_icon_color) = if sub_errored {
                 ("✗", rgb(220, 100, 100))
@@ -444,9 +428,7 @@ pub(crate) fn render_tool_message_with_status(
 
             if sub_errored {
                 lines.push(compact_failure_line(
-                    failure
-                        .as_deref()
-                        .unwrap_or("Batch did not return a diagnostic for this call"),
+                    failure.unwrap_or("Batch did not return a diagnostic for this call"),
                     row_width,
                     4,
                 ));

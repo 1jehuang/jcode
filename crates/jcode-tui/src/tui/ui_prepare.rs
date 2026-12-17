@@ -127,9 +127,7 @@ fn todo_change_lines(
     let Some(tc) = msg.tool_data.as_ref() else {
         return Vec::new();
     };
-    if tools_ui::canonical_tool_name(&tc.name) != "todo"
-        || tools_ui::tool_output_looks_failed(&msg.content)
-    {
+    if tools_ui::canonical_tool_name(&tc.name) != "todo" {
         return Vec::new();
     }
     let Some(next) = super::todo_changes::todos_from_tool_input(tc) else {
