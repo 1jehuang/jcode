@@ -1131,8 +1131,10 @@ fn collect_local_byok_upload() -> (
         creds.insert("anthropic".to_string(), c.access_token);
         keys.insert("anthropic".to_string(), "claude".to_string());
     }
+    // The bare `openai` account key selects ChatGPT OAuth in the vault.
+    // The generic Codex loader can also return a metered platform key.
     if !creds.contains_key("openai")
-        && let Ok(c) = crate::auth::codex::load_credentials()
+        && let Ok(c) = crate::auth::codex::load_oauth_credentials()
         && oauth_upload_is_live(c.expires_at, chrono::Utc::now().timestamp_millis())
         && !c.access_token.trim().is_empty()
     {
@@ -1175,7 +1177,6 @@ fn collect_local_byok_upload() -> (
 fn local_byok_api_keys() -> Vec<(String, String)> {
     [
         ("anthropic", "ANTHROPIC_API_KEY", "anthropic.env"),
-        ("openai", "OPENAI_API_KEY", "openai.env"),
         ("openrouter", "OPENROUTER_API_KEY", "openrouter.env"),
         ("gemini", "GEMINI_API_KEY", "gemini.env"),
     ]
@@ -1184,6 +1185,13 @@ fn local_byok_api_keys() -> Vec<(String, String)> {
         crate::provider_catalog::load_api_key_from_env_or_config(env_key, file)
             .map(|key| (provider.to_string(), key))
     })
+    // Resolve a single OpenAI key from the environment, /login, or a
+    // consented Codex auth.json, always through the metered slot path.
+    .chain(
+        crate::auth::codex::load_api_key_credentials()
+            .ok()
+            .map(|c| ("openai".to_string(), c.access_token)),
+    )
     .collect()
 }
 

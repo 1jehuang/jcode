@@ -262,11 +262,7 @@ async fn refresh_key(key: &str, force: bool) -> anyhow::Result<()> {
                 }
                 .access_token
             } else {
-                crate::provider_catalog::load_api_key_from_env_or_config(
-                    "OPENAI_API_KEY",
-                    "openai.env",
-                )
-                .ok_or_else(|| anyhow::anyhow!("OpenAI API credential unavailable for discovery"))?
+                crate::auth::codex::load_api_key_credentials()?.access_token
             };
             let scope = oauth_scope
                 .unwrap_or_else(|| provider::openai_catalog_scope_for_credential(false, &token));
@@ -322,21 +318,19 @@ pub(super) fn models_for_key(key: &str) -> Vec<String> {
                 .collect()
         }
         "openai-api" => {
-            let key = crate::provider_catalog::load_api_key_from_env_or_config(
-                "OPENAI_API_KEY",
-                "openai.env",
-            );
-            key.and_then(|key| {
-                provider::cached_openai_model_ids_for_scope(
-                    &provider::openai_catalog_scope_for_credential(false, &key),
-                )
-            })
-            .unwrap_or_else(|| {
-                provider::ALL_OPENAI_MODELS
-                    .iter()
-                    .map(|m| (*m).to_owned())
-                    .collect()
-            })
+            let credential = crate::auth::codex::load_api_key_credentials().ok();
+            credential
+                .and_then(|key| {
+                    provider::cached_openai_model_ids_for_scope(
+                        &provider::openai_catalog_scope_for_credential(false, &key.access_token),
+                    )
+                })
+                .unwrap_or_else(|| {
+                    provider::ALL_OPENAI_MODELS
+                        .iter()
+                        .map(|m| (*m).to_owned())
+                        .collect()
+                })
         }
         // Do not fabricate a model from a provider name when its catalog is
         // unavailable. Other native catalogs can be projected here when wired.
