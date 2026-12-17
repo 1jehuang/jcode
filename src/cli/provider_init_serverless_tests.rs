@@ -74,6 +74,30 @@ async fn serverless_run_and_serve_use_gateway_without_local_initialization() {
 }
 
 #[tokio::test]
+async fn serverless_explicit_default_is_a_model_pin_even_on_the_same_route() {
+    use crate::serverless_client::*;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let _env = ServerlessTestEnv::new();
+    crate::env::set_var(SERVERLESS_GRANT_ENV, "synthetic-test-grant");
+    crate::env::set_var(SERVERLESS_URL_ENV, "http://127.0.0.1:1");
+    crate::env::set_var(SERVERLESS_PROVIDER_ENV, "openai");
+    crate::env::set_var(SERVERLESS_VAULT_KEYS_ENV, "openai:work,openai-api");
+    for model in [None, Some(jcode_provider_core::DEFAULT_OPENAI_MODEL)] {
+        let run = init_provider_for_run(&ProviderChoice::Auto, model, false)
+            .await
+            .unwrap();
+        let serve = init_provider_for_serve(&ProviderChoice::Auto, model)
+            .await
+            .unwrap();
+        for provider in [run, serve] {
+            assert_eq!(provider.model(), jcode_provider_core::DEFAULT_OPENAI_MODEL);
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("work"));
+            assert_eq!(provider.automatic_model_fallback(), model.is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn serverless_worker_wraps_auto_gemini_and_explicit_local_inference() {
     use crate::serverless_client::*;
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();

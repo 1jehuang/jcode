@@ -1372,9 +1372,8 @@ async fn gateway_provider_if_requested(
     }
     let gateway: Arc<dyn provider::Provider> =
         Arc::new(crate::serverless_client::ServerlessGatewayProvider::from_env()?);
-    if let Some(model) = model.filter(|model| !model.trim().is_empty())
-        && model != gateway.model()
-    {
+    // Even a flag naming the current default changes its intent to a pin.
+    if let Some(model) = model.filter(|model| !model.trim().is_empty()) {
         gateway.set_model(model).with_context(|| format!(
                 "Serverless gateway could not select requested model/account route '{model}'. The saved pins were not replaced and no local provider was initialized."
             ))?;
