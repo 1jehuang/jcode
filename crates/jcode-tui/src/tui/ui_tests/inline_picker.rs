@@ -155,11 +155,20 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
         let lines = render_model_suggestions(&state, 120, 20, 12);
         let text = lines.join("\n");
         assert!(text.contains("GPT-5.4"), "{text}");
-        assert!(text.contains("openai"), "{text}");
+        // The provider cell truncates to its column budget instead of wrapping:
+        // "openai" shares the row with the method column on one visual line.
+        assert!(text.contains("ope…"), "{text}");
         assert!(text.contains("current"), "{text}");
         assert!(text.contains("type high or effort:all"), "{text}");
         assert!(text.contains("Ctrl+N favorite"), "{text}");
         assert!(!text.contains('╭') && !text.contains('│'), "{text}");
+        // Rows never wrap: every non-empty line fits the terminal width.
+        for line in &lines {
+            assert!(
+                line.chars().count() <= 120,
+                "row must fit the terminal width: {line}"
+            );
+        }
         assert!(lines[12..].iter().all(|line| line.trim().is_empty()));
     }
 }
@@ -298,12 +307,20 @@ fn model_suggestions_show_focused_filter_and_route_focus() {
         .join("\n");
     assert!(text.contains("Filter: gpt"), "{text}");
     assert!(text.contains("↑↓ route"), "{text}");
+    // Column 1 focus underlines the provider cell, which may be ellipsized to
+    // fit its column budget; the underline must land on the provider span.
+    let provider_span = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content.contains(" · ") || span.content.contains('…'))
+        .map(|span| span.content.clone())
+        .unwrap_or_default();
     assert!(
-        lines[0]
-            .spans
-            .iter()
-            .any(|span| span.content.contains("openai")
-                && span.style.add_modifier.contains(Modifier::UNDERLINED))
+        lines[0].spans.iter().any(|span| {
+            span.style.add_modifier.contains(Modifier::UNDERLINED)
+                && (span.content.contains("ope") || span.content.contains("openai"))
+        }),
+        "provider span {provider_span:?} must be underlined for column focus, got: {text}"
     );
 }
 

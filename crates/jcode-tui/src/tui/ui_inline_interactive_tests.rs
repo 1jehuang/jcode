@@ -140,10 +140,17 @@ fn model_suggestions_align_provider_and_method_columns() {
             .collect();
         let column =
             |row: usize, label: &str| display_width(&texts[row][..texts[row].find(label).unwrap()]);
-        assert_eq!(column(0, "openai"), column(1, "Anthropic"));
+        // "Anthropic" exceeds the provider column budget, so the row keeps the
+        // shared column start with an ellipsized prefix instead of wrapping.
+        assert!(texts[1].contains("Anthro…"), "long provider truncates, got {:?}", texts[1]);
+        assert_eq!(column(0, "openai"), column(1, "Anthro…"));
         assert_eq!(column(0, "oauth"), column(1, "api key"));
         assert!(texts[0].contains("default current"));
         assert!(texts[1].contains("Sep 2026"));
+        // Every row is exactly one visual row bounded by the terminal width.
+        for text in &texts {
+            assert!(display_width(text) <= 120, "row must fit max_width, got {:?}", text);
+        }
     }
 }
 
@@ -154,22 +161,34 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     hidden.name = "x".repeat(200);
     hidden.options[0].provider = "y".repeat(200);
     picker.entries.push(hidden);
-    let baseline = model_suggestion_lines(&picker, 1, 120, Default::default());
+    // available_rows must cover one model row plus the always-reserved hint
+    // row; the renderer shrinks visible rows before it ever drops the hint.
+    let baseline = model_suggestion_lines(&picker, 2, 120, Default::default());
+    assert_eq!(baseline.len(), 2, "one row plus the reserved hint row");
     picker.filtered.push(1);
-    let lines = model_suggestion_lines(&picker, 1, 120, Default::default());
-    // The only difference is the remaining-results indicator.
+    let lines = model_suggestion_lines(&picker, 2, 120, Default::default());
+    // The hidden 200-char entry must not inflate the visible row's columns:
+    // the only difference is the remaining-results indicator span.
     assert_eq!(
         lines[0].spans[..lines[0].spans.len() - 1],
         baseline[0].spans
     );
+    // The reserved hint row stays identical whether rows are hidden or not.
+    assert_eq!(lines[1].spans, baseline[1].spans);
     picker.filtered = vec![1, 0];
     picker.selected = 1;
-    let scrolled = model_suggestion_lines(&picker, 1, 120, Default::default());
+    let scrolled = model_suggestion_lines(&picker, 2, 120, Default::default());
     assert_eq!(
         scrolled[0].spans[..scrolled[0].spans.len() - 1],
         baseline[0].spans
     );
+    assert_eq!(scrolled[1].spans, baseline[1].spans);
     assert!(model_suggestion_lines(&picker, 0, 120, Default::default()).is_empty());
+    // Zero model rows still reserves the hint when any row fits nowhere else.
+    let hint_only = model_suggestion_lines(&picker, 1, 120, Default::default());
+    assert_eq!(hint_only.len(), 1, "terminal too short must still show the hint");
+    let hint_text: String = hint_only[0].spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(hint_text.contains("Ctrl+T target"));
 }
 
 fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractiveState {

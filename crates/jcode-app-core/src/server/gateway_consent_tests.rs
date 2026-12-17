@@ -46,7 +46,7 @@ fn serverless_denied_auto_account_never_refreshes_auth_or_changes_model() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut agent = Agent::new(Arc::new(GatewayApi), crate::tool::Registry::empty());
     let (tx, mut rx) = mpsc::unbounded_channel();
-    apply_set_model(23, "auto-account".into(), &mut agent, &tx);
+    apply_set_model(23, "auto-account".into(), false, &mut agent, &tx);
     assert!(matches!(rx.try_recv().unwrap(), ServerEvent::ModelChanged {
         id: 23, error: Some(_), model, ..
     } if model == "gpt-future"));

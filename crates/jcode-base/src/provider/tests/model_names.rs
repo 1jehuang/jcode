@@ -1,4 +1,3 @@
-use super::*;
 
 fn write_named_provider_config(jcode_home: &std::ffi::OsStr, model_entry: &str) {
     std::fs::write(

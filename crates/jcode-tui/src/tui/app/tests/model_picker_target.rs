@@ -135,6 +135,14 @@ fn ctrl_g_cycles_save_scope_for_swarm_and_memory_targets() {
         let mut app = create_test_app();
         app.inline_interactive_state = Some(gpt_picker(false));
         app.model_picker_target = ModelPickerTarget::Swarm;
+        // The global-scope Enter above persisted agents.swarm_model into this
+        // same temporary home. Clear it so the assertions below measure only
+        // what the session-scope Enter writes.
+        {
+            let mut cfg = crate::config::Config::load();
+            cfg.agents.swarm_model = None;
+            cfg.save().expect("clear swarm_model between scope halves");
+        }
         app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
             .unwrap();
         app.handle_inline_interactive_key(KeyCode::Char('g'), KeyModifiers::CONTROL)
