@@ -398,6 +398,8 @@ impl Drop for Endpoint {
 // Registry clones may outlive an agent. Only live turns and workers should
 // pin the journal lease across a gateway upgrade.
 struct HostedTool(Weak<Endpoint>, CommunicateTool, &'static [&'static str]);
+const SPAWN_INHERITANCE: &str = "Hosted workers inherit the current model and attached workspace. Omit model and working_dir when spawning.";
+
 #[async_trait::async_trait]
 impl Tool for HostedTool {
     fn name(&self) -> &str {
@@ -409,6 +411,10 @@ impl Tool for HostedTool {
     fn parameters_schema(&self) -> Value {
         let mut schema = self.1.parameters_schema();
         let properties = &mut schema["properties"];
+        if let Some(fields) = properties.as_object_mut() {
+            fields.remove("working_dir");
+            fields.remove("model");
+        }
         properties["action"]["enum"] = serde_json::json!(self.2);
         if self.2.contains(&"await_members") {
             properties["session_ids"]["description"] = "await_members: omit to follow the whole room, including workers joining during the wait.".into();
@@ -449,6 +455,12 @@ impl Tool for HostedTool {
             }
             return HOSTED.scope(endpoint, self.1.execute(input, ctx)).await;
         }
+        // Old schemas and scripts can still send overrides. Reject them
+        // before CommunicateTool writes a lane, even provisionally.
+        ensure!(
+            input["model"].is_null() && input["working_dir"].is_null(),
+            SPAWN_INHERITANCE
+        );
         // CommunicateTool seeds the requested lane before asking the gateway
         // to launch. A rejected launch must not leave a phantom lane or append
         // duplicate tasks to an existing one when the caller retries.
@@ -740,10 +752,7 @@ impl Endpoint {
                 ..
             } => {
                 self.check(&session_id, true)?;
-                ensure!(
-                    model.is_none() && working_dir.is_none(),
-                    "hosted workers inherit the current model and environment"
-                );
+                ensure!(model.is_none() && working_dir.is_none(), SPAWN_INHERITANCE);
                 let new_session_id = self.spawn(
                     label.context("label required")?,
                     lane_id.context("lane required")?,

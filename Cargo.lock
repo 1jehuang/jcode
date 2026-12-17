@@ -3984,6 +3984,7 @@ dependencies = [
  "rquickjs",
  "serde_json",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
