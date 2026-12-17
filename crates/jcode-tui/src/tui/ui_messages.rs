@@ -902,23 +902,29 @@ pub(crate) struct TodoCardBackgroundTask {
     pub percent: Option<f32>,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum TodoCardPayload {
-    Current {
-        #[serde(default)]
-        todos: Vec<crate::todo::TodoItem>,
-        #[serde(default)]
-        plan: crate::todo::TodoPlan,
-        #[serde(default)]
-        goals: Vec<crate::todo::TodoGoal>,
-        /// Swarm workers referenced by `TodoItem::assigned_to`.
-        #[serde(default)]
-        agents: Vec<TodoCardAgent>,
-        #[serde(default)]
-        background_tasks: Vec<TodoCardBackgroundTask>,
-    },
-    Legacy(Vec<crate::todo::TodoItem>),
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct TodoCardPayload {
+    todos: Vec<crate::todo::TodoItem>,
+    plan: crate::todo::TodoPlan,
+    goals: Vec<crate::todo::TodoGoal>,
+    /// Swarm workers referenced by `TodoItem::assigned_to`.
+    agents: Vec<TodoCardAgent>,
+    background_tasks: Vec<TodoCardBackgroundTask>,
+}
+
+impl TodoCardPayload {
+    fn parse(content: &str) -> Option<Self> {
+        // Dispatch by JSON shape rather than buffering every field in serde's
+        // untagged-enum intermediate representation. Old cards are arrays.
+        if content.trim_start().starts_with('[') {
+            return Some(Self {
+                todos: serde_json::from_str(content).ok()?,
+                ..Self::default()
+            });
+        }
+        serde_json::from_str(content).ok()
+    }
 }
 
 // Todo cards sit directly on the terminal background, so the global
@@ -955,7 +961,8 @@ fn todo_confidence_color() -> Color {
 
 // Cache data only: time-sensitive blocker policy and width/style rendering
 // remain live on every draw. One bounded entry retains no transcript history.
-const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 256 * 1024;
+// Long-lived plans can exceed 4 MiB. The entry is released on hibernation.
+const MAX_CACHED_TODO_PAYLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Default)]
 struct TodoPayloadCache {
@@ -969,9 +976,7 @@ impl TodoPayloadCache {
         {
             return parsed.clone();
         }
-        let parsed = serde_json::from_str::<TodoCardPayload>(content)
-            .ok()
-            .map(std::sync::Arc::new);
+        let parsed = TodoCardPayload::parse(content).map(std::sync::Arc::new);
         self.entry = (content.len() <= MAX_CACHED_TODO_PAYLOAD_BYTES)
             .then(|| (content.to_owned(), parsed.clone()));
         parsed
@@ -987,39 +992,8 @@ fn cached_todo_payload(content: &str) -> Option<std::sync::Arc<TodoCardPayload>>
     TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| cache.get(content))
 }
 
-impl TodoCardPayload {
-    fn todos(&self) -> &[crate::todo::TodoItem] {
-        match self {
-            Self::Current { todos, .. } | Self::Legacy(todos) => todos,
-        }
-    }
-
-    fn into_parts(
-        self,
-    ) -> (
-        Vec<crate::todo::TodoItem>,
-        crate::todo::TodoPlan,
-        Vec<crate::todo::TodoGoal>,
-        Vec<TodoCardAgent>,
-        Vec<TodoCardBackgroundTask>,
-    ) {
-        match self {
-            Self::Current {
-                todos,
-                plan,
-                goals,
-                agents,
-                background_tasks,
-            } => (todos, plan, goals, agents, background_tasks),
-            Self::Legacy(todos) => (
-                todos,
-                crate::todo::TodoPlan::default(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            ),
-        }
-    }
+pub(super) fn clear_todo_payload_cache() {
+    TODO_PAYLOAD_CACHE.with_borrow_mut(|cache| *cache = TodoPayloadCache::default());
 }
 
 struct ParsedTodoToolOutput {
@@ -1170,11 +1144,8 @@ fn render_todo_blocker_footer(payload: &TodoCardPayload, width: u16) -> Vec<Line
             usize::from(width),
         )
     };
-    let todos = payload.todos();
-    let goals = match payload {
-        TodoCardPayload::Current { goals, .. } => goals.as_slice(),
-        TodoCardPayload::Legacy(_) => &[],
-    };
+    let todos = &payload.todos;
+    let goals = &payload.goals;
     let mut lines: Vec<Line<'static>> = todos
         .iter()
         .filter(|todo| crate::todo::is_incomplete_todo(todo))
@@ -1223,7 +1194,7 @@ pub(super) fn todo_blocker_notes(payload: Option<&str>) -> Vec<Line<'static>> {
         && let Some(payload) = cached_todo_payload(payload)
     {
         for todo in payload
-            .todos()
+            .todos
             .iter()
             .filter(|todo| crate::todo::todo_requires_user_auth(todo))
         {
@@ -1277,11 +1248,33 @@ fn render_todos_message_with_cap(
     cap_width: bool,
     active_first: bool,
 ) -> Vec<Line<'static>> {
-    let Ok(payload) = serde_json::from_str::<TodoCardPayload>(&msg.content) else {
+    let payload = if cap_width {
+        // Historical transcript cards must not evict the pinned snapshot.
+        TodoCardPayload::parse(&msg.content).map(std::sync::Arc::new)
+    } else {
+        cached_todo_payload(&msg.content)
+    };
+    let Some(payload) = payload else {
         return render_system_message(msg, width, diff_mode);
     };
-    let (todos, plan, goals, mut agents, background_tasks) = payload.into_parts();
-    todo_stages::assign_gateway_icons(&todos, &mut agents);
+    render_todo_card(&payload, width, cap_width, active_first)
+}
+
+fn render_todo_card(
+    payload: &TodoCardPayload,
+    width: u16,
+    cap_width: bool,
+    active_first: bool,
+) -> Vec<Line<'static>> {
+    let TodoCardPayload {
+        todos,
+        plan,
+        goals,
+        agents,
+        background_tasks,
+    } = payload;
+    let mut agents = agents.clone();
+    todo_stages::assign_gateway_icons(todos, &mut agents);
 
     // Pinned todos are viewport chrome, not a centered transcript card. Using
     // the code-block preference here makes short plans float in the middle of
@@ -1313,7 +1306,7 @@ fn render_todos_message_with_cap(
             .iter()
             .all(|todo| !crate::todo::is_incomplete_todo(todo))
     {
-        lines = render_finished_todo_summary(&todos, base_indent, inner_width, None);
+        lines = render_finished_todo_summary(todos, base_indent, inner_width, None);
         todo_summary::push_future_directions(
             &mut lines,
             &plan.future_work,
@@ -1331,8 +1324,8 @@ fn render_todos_message_with_cap(
     }
     push_todo_plan_details(
         &mut lines,
-        &plan,
-        &goals,
+        plan,
+        goals,
         base_indent,
         inner_width,
         compact_details,
@@ -1367,13 +1360,13 @@ fn render_todos_message_with_cap(
                 base_indent,
                 inner_width,
             ));
-            let goal = todo_card_goal_for_group(&goals, None);
+            let goal = todo_card_goal_for_group(goals, None);
             push_todo_goal_details(&mut lines, goal, base_indent, inner_width, compact_details);
             todo_stages::push_ordered_stage_lines(
                 &mut lines,
                 &all_refs,
                 &agents,
-                &background_tasks,
+                background_tasks,
                 base_indent,
                 inner_width,
                 active_first,
@@ -1386,7 +1379,7 @@ fn render_todos_message_with_cap(
                 inner_width,
             ));
             let mut groups: Vec<(Option<String>, Vec<&crate::todo::TodoItem>)> = Vec::new();
-            for todo in &todos {
+            for todo in todos {
                 let key = group_of(todo);
                 if let Some(entry) = groups.iter_mut().find(|(existing, _)| *existing == key) {
                     entry.1.push(todo);
@@ -1403,7 +1396,7 @@ fn render_todos_message_with_cap(
             }
             for (group, items) in &groups {
                 let label = group.as_deref().unwrap_or("other");
-                let goal = todo_card_goal_for_group(&goals, group.as_deref());
+                let goal = todo_card_goal_for_group(goals, group.as_deref());
                 lines.push(todo_stages::render_group_header(
                     label,
                     items,
@@ -1426,13 +1419,13 @@ fn render_todos_message_with_cap(
                     &mut lines,
                     items,
                     &agents,
-                    &background_tasks,
+                    background_tasks,
                     base_indent,
                     inner_width,
                 );
             }
         } else {
-            let goal = todo_card_goal_for_group(&goals, None);
+            let goal = todo_card_goal_for_group(goals, None);
             lines.push(render_todo_stage_status_header(
                 &all_refs,
                 &agents,
@@ -1449,7 +1442,7 @@ fn render_todos_message_with_cap(
                 &mut lines,
                 &all_refs,
                 &agents,
-                &background_tasks,
+                background_tasks,
                 base_indent,
                 inner_width,
             );
