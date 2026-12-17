@@ -1,0 +1,272 @@
+// Ctrl+T target cycling in the runtime `/model` picker: Current -> Default ->
+// Swarm -> Memory, Enter applies the highlighted model to the active target,
+// and the global queue-mode toggle keeps working outside the picker.
+//
+// Included into the shared `tests` module, so every helper already in scope
+// (create_test_app, with_temp_jcode_home, KeyCode, KeyModifiers) is reused
+// instead of reimported.
+
+use crate::tui::ModelPickerTarget;
+use crate::tui::{InlineInteractiveState, PickerAction, PickerEntry, PickerKind, PickerOption};
+
+fn runtime_model_entry(name: &str, provider: &str, api_method: &str) -> PickerEntry {
+    PickerEntry {
+        name: name.to_string(),
+        options: vec![PickerOption {
+            provider: provider.to_string(),
+            api_method: api_method.to_string(),
+            available: true,
+            detail: String::new(),
+            estimated_reference_cost_micros: None,
+        }],
+        action: PickerAction::Model,
+        selected_option: 0,
+        is_current: false,
+        is_default: false,
+        is_favorite: false,
+        recommended: false,
+        recommendation_rank: usize::MAX,
+        usage_score: 0,
+        old: false,
+        created_date: None,
+        effort: None,
+    }
+}
+
+fn runtime_model_picker(preview: bool, entries: Vec<PickerEntry>) -> InlineInteractiveState {
+    let filtered = (0..entries.len()).collect();
+    InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered,
+        entries,
+        selected: 0,
+        column: 0,
+        filter: String::new(),
+        preview,
+    }
+}
+
+fn gpt_picker(preview: bool) -> InlineInteractiveState {
+    runtime_model_picker(
+        preview,
+        vec![runtime_model_entry("gpt-5.5", "OpenAI", "openai-api")],
+    )
+}
+
+#[test]
+fn ctrl_t_cycles_target_and_leaves_queue_mode_unchanged() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.queue_mode = false;
+        app.inline_interactive_state = Some(gpt_picker(false));
+
+        let expected = [
+            ModelPickerTarget::Default,
+            ModelPickerTarget::Swarm,
+            ModelPickerTarget::Memory,
+            ModelPickerTarget::Current,
+        ];
+        for want in expected {
+            app.handle_inline_interactive_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+                .unwrap();
+            assert_eq!(app.model_picker_target, want);
+            assert!(
+                app.status_notice()
+                    .is_some_and(|notice| notice.contains(want.label())),
+                "cycling to {want:?} should name the target"
+            );
+        }
+        assert!(!app.queue_mode, "Ctrl+T must not toggle queue mode in the picker");
+    });
+}
+
+#[test]
+fn ctrl_t_outside_picker_still_toggles_queue_mode() {
+    let mut app = create_test_app();
+    assert!(!app.queue_mode);
+
+    app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+        .unwrap();
+    assert!(app.queue_mode);
+
+    app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+        .unwrap();
+    assert!(!app.queue_mode);
+}
+
+#[test]
+fn enter_on_default_target_persists_default_model() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.model_picker_target = ModelPickerTarget::Default;
+
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|msg| msg.content.contains("Saved default model")),
+            "Default target should confirm like Ctrl+O, got: {:?}",
+            app.display_messages().last().map(|m| m.content.clone())
+        );
+        assert_eq!(
+            crate::config::Config::load().provider.default_model.as_deref(),
+            Some("openai-api:gpt-5.5"),
+            "Default target must persist provider.default_model (route-qualified like Ctrl+O)"
+        );
+        // The picker closes after a successful save, exactly like Ctrl+O.
+        assert!(
+            app.inline_interactive_state.is_some(),
+            "the picker stays open so the user can keep browsing"
+        );
+    });
+}
+
+#[test]
+fn enter_on_swarm_target_writes_session_override_then_global_config() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.model_picker_target = ModelPickerTarget::Swarm;
+
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.session
+                .effective_agent_model("swarm", None)
+                .is_some_and(|model| model.contains("gpt-5.5")),
+            "session scope must store the swarm override, got {:?}",
+            app.session.effective_agent_model("swarm", None)
+        );
+        assert!(
+            crate::config::Config::load().agents.swarm_model.is_none(),
+            "session scope must not touch agents.swarm_model"
+        );
+
+        // Global scope writes config instead.
+        let mut app = create_test_app();
+        app.agent_models_global_scope = true;
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.model_picker_target = ModelPickerTarget::Swarm;
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert_eq!(
+            crate::config::Config::load().agents.swarm_model.as_deref(),
+            Some("openai-api:gpt-5.5"),
+            "global scope must persist agents.swarm_model"
+        );
+    });
+}
+
+#[test]
+fn enter_on_memory_target_rejects_unsupported_models_and_accepts_openai() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(runtime_model_picker(
+            false,
+            vec![runtime_model_entry("gemini-3-pro", "Google", "google-api")],
+        ));
+        app.model_picker_target = ModelPickerTarget::Memory;
+
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.inline_interactive_state.is_some(),
+            "a rejected memory model must keep the picker open"
+        );
+        assert!(
+            app.status_notice().is_some_and(|notice| notice.contains("Memory extraction")),
+            "rejection should explain the OpenAI/Claude requirement, got {:?}",
+            app.status_notice()
+        );
+        assert!(
+            app.session.effective_agent_model("memory", None).is_none(),
+            "nothing may be saved for a rejected model"
+        );
+        assert!(
+            crate::config::Config::load().agents.memory_model.is_none(),
+            "config must stay untouched for a rejected model"
+        );
+
+        // An OpenAI model passes the same guard.
+        let mut app = create_test_app();
+        app.inline_interactive_state = Some(gpt_picker(false));
+        app.model_picker_target = ModelPickerTarget::Memory;
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+        assert!(
+            app.session
+                .effective_agent_model("memory", None)
+                .is_some_and(|model| model.contains("gpt-5.5")),
+            "an OpenAI model must save the memory override"
+        );
+    });
+}
+
+#[test]
+fn ctrl_t_in_preview_cycles_without_toggling_queue_mode_local_and_remote() {
+    with_temp_jcode_home(|| {
+        // Local path: handle_key -> handle_key_core -> model_picker_preview_hotkey.
+        let mut app = create_test_app();
+        app.queue_mode = false;
+        app.inline_interactive_state = Some(gpt_picker(true));
+
+        app.handle_key(KeyCode::Char('t'), KeyModifiers::CONTROL)
+            .unwrap();
+        assert_eq!(app.model_picker_target, ModelPickerTarget::Default);
+        assert!(!app.queue_mode, "preview Ctrl+T must not toggle queue mode");
+        assert!(
+            app.inline_interactive_state.is_some(),
+            "the preview stays open while cycling targets"
+        );
+
+        // Remote path: handle_remote_key -> model_picker_preview_hotkey.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.queue_mode = false;
+        app.inline_interactive_state = Some(gpt_picker(true));
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+        rt.block_on(app.handle_remote_key(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+            &mut remote,
+        ))
+        .expect("remote preview Ctrl+T should be handled");
+        assert_eq!(app.model_picker_target, ModelPickerTarget::Default);
+        assert!(!app.queue_mode, "remote preview Ctrl+T must not toggle queue mode");
+    });
+}
+#[test]
+fn enter_on_non_current_target_refuses_unavailable_route() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let mut entry = runtime_model_entry("gpt-5.5", "OpenAI", "openai-api");
+        entry.options[0].available = false;
+        entry.options[0].detail = "OPENAI_API_KEY not found".to_string();
+        app.inline_interactive_state = Some(runtime_model_picker(false, vec![entry]));
+        app.model_picker_target = ModelPickerTarget::Swarm;
+
+        app.handle_inline_interactive_key(KeyCode::Enter, KeyModifiers::NONE)
+            .unwrap();
+
+        assert!(
+            app.session.effective_agent_model("swarm", None).is_none(),
+            "an unavailable route must not be saved as an override"
+        );
+        assert!(
+            crate::config::Config::load().agents.swarm_model.is_none(),
+            "an unavailable route must not be saved to config"
+        );
+        assert!(
+            app.status_notice()
+                .is_some_and(|notice| notice.contains("OPENAI_API_KEY")),
+            "the refusal must say why the route cannot be used, got {:?}",
+            app.status_notice()
+        );
+    });
+}

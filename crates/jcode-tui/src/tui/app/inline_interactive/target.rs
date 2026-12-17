@@ -1,0 +1,296 @@
+//! Ctrl+T assignment targets for the runtime `/model` picker.
+//!
+//! `cycle_model_picker_target` handles the chord, and Enter dispatches
+//! through `apply_model_picker_target_selection` to the shared
+//! default/agent-model persistence helpers so Ctrl+O, `/agents`, and the
+//! target paths write through one implementation each.
+
+use super::*;
+
+impl App {
+    /// Cycle the `/model` picker's assignment target: Current -> Default ->
+    /// Swarm -> Memory -> Current. Consumed by the Ctrl+T chord while a runtime
+    /// model picker is open, shadowing the global queue-mode toggle only for
+    /// as long as that picker stays open.
+    pub(super) fn cycle_model_picker_target(&mut self) {
+        let next = self.model_picker_target.next();
+        self.model_picker_target = next;
+        self.set_status_notice(format!(
+            "Model target → {} · Enter applies it, Ctrl+T cycles",
+            next.label()
+        ));
+    }
+
+    /// Whether Enter should apply the highlighted entry to a non-Current
+    /// target in the currently open runtime model picker.
+    pub(super) fn model_picker_target_dispatch_ready(picker: &InlineInteractiveState) -> bool {
+        picker_is_runtime_model_picker(picker) && !picker.filtered.is_empty()
+    }
+
+    /// Apply the highlighted picker entry to `self.model_picker_target` when
+    /// it is not Current. Returns true when the key press was consumed, so the
+    /// caller skips the default `match entry.action` fallthrough.
+    pub(super) fn apply_model_picker_target_selection(&mut self) -> bool {
+        if self.model_picker_target == ModelPickerTarget::Current {
+            return false;
+        }
+        let ready = self
+            .inline_interactive_state
+            .as_ref()
+            .is_some_and(Self::model_picker_target_dispatch_ready);
+        if !ready {
+            return false;
+        }
+        let entry = self
+            .inline_interactive_state
+            .as_ref()
+            .and_then(|picker| picker.selected_entry())
+            .filter(|entry| matches!(entry.action, PickerAction::Model))
+            .cloned();
+        let Some(entry) = entry else {
+            return false;
+        };
+        // Picking a model the user cannot authenticate would save a default the
+        // next turn cannot use, so refuse it here the same way the Current path
+        // refuses unavailable routes. Current keeps its own login offer.
+        if !entry
+            .options
+            .get(entry.selected_option)
+            .is_some_and(|route| route.available)
+        {
+            let detail = entry
+                .options
+                .get(entry.selected_option)
+                .map(|route| route.detail.trim())
+                .filter(|detail| !detail.is_empty())
+                .unwrap_or("not available");
+            self.set_status_notice(format!("{} - {}", entry.name, detail));
+            return true;
+        }
+        match self.model_picker_target {
+            ModelPickerTarget::Default => {
+                if self.is_remote {
+                    self.stage_remote_default_target(&entry);
+                } else {
+                    self.set_selected_model_as_default(&entry);
+                }
+                true
+            }
+            ModelPickerTarget::Swarm => {
+                if self.is_remote {
+                    self.stage_remote_agent_target(AgentModelTarget::Swarm, &entry);
+                } else {
+                    self.save_selected_agent_target(AgentModelTarget::Swarm, &entry, false);
+                }
+                true
+            }
+            ModelPickerTarget::Memory => {
+                // Memory extraction only works on OpenAI/Claude routes, the same
+                // predicate `open_agent_model_picker` retains rows with. Keep
+                // the picker open and explain instead of saving a model the
+                // extractor cannot use.
+                if !memory_target_supports_entry(&entry) {
+                    self.set_status_notice(
+                        "Memory extraction needs an OpenAI or Claude model · pick another row",
+                    );
+                    return true;
+                }
+                if self.is_remote {
+                    self.stage_remote_agent_target(AgentModelTarget::Memory, &entry);
+                } else {
+                    self.save_selected_agent_target(AgentModelTarget::Memory, &entry, false);
+                }
+                true
+            }
+            ModelPickerTarget::Current => false,
+        }
+    }
+
+    /// Stage a Swarm/Memory target over SSH. The client cannot persist the
+    /// server's agent defaults, and the picker handler has no connection, so
+    /// this records the request for the remote event loop to send. Reaching
+    /// this from a non-remote session would be a bug.
+    pub(super) fn stage_remote_agent_target(
+        &mut self,
+        target: AgentModelTarget,
+        entry: &PickerEntry,
+    ) {
+        let slug = agent_model_target_slug(target).to_string();
+        let spec = model_entry_saved_spec(entry);
+        let global = self.agent_models_global_scope;
+        self.pending_agent_model_selection = Some((slug, Some(spec.clone()), global));
+        self.inline_interactive_state = None;
+        self.push_display_message(DisplayMessage::system(format!(
+            "Saved {} model override: `{}`.",
+            agent_model_target_label(target),
+            spec
+        )));
+        self.set_status_notice(format!(
+            "{} model → {}",
+            agent_model_target_label(target),
+            spec
+        ));
+    }
+
+    /// Stage the Default target over SSH. The client's config is not the file
+    /// new sessions read, and the protocol has no default-only request:
+    /// SetModel/SetRoute are the only carriers of `persist_default`. Staging a
+    /// route lets the remote event loop send SetRoute with persist_default=true,
+    /// which persists the server default and also activates the model here.
+    pub(super) fn stage_remote_default_target(&mut self, entry: &PickerEntry) {
+        let Some(route) = entry.options.get(entry.selected_option) else {
+            self.set_status_notice("This row has no provider route to persist");
+            return;
+        };
+        self.pending_route_selection = Some(picker_route_selection(entry, route));
+        self.push_display_message(DisplayMessage::system(format!(
+            "Default (remote) → {}: the server saves this as its default model, and it becomes\
+             active here too (there is no default-only request).",
+            model_entry_saved_spec(entry)
+        )));
+        self.set_status_notice(format!(
+            "Default (remote) → {}",
+            model_entry_base_name(entry)
+        ));
+    }
+
+    /// Persist the highlighted model as `provider.default_model` (+ its effort
+    /// variant) for future sessions. Shared by Ctrl+O and the picker's Default
+    /// target so both write through one code path.
+    pub(super) fn set_selected_model_as_default(&mut self, entry: &PickerEntry) {
+        let route = entry.options.get(entry.selected_option);
+
+        let bare_name = model_entry_base_name(entry);
+        let entry_effort = entry.effort.clone();
+
+        let (model_spec, provider_key) = if let Some(r) = route {
+            let selection = crate::provider::MultiProvider::default_model_selection_from_route(
+                &bare_name,
+                &r.api_method,
+                &r.provider,
+            );
+            (selection.model_spec, selection.provider_key)
+        } else {
+            (bare_name.clone(), None)
+        };
+
+        let notice = format!(
+            "Default → {} via {}",
+            model_spec,
+            provider_key.as_deref().unwrap_or("auto")
+        );
+
+        match crate::config::Config::set_default_model(Some(&model_spec), provider_key.as_deref()) {
+            Ok(()) => {
+                // An explicit save is newer than any debounced write from a
+                // recent switch; cancel it so the flush cannot restore the
+                // older choice over this one.
+                self.pending_model_config_persist = None;
+                // Persist the effort variant the user picked, so an
+                // effort-qualified entry (e.g. "Claude Opus 5 (high)") survives
+                // restarts instead of silently dropping the effort (issue #675).
+                if let Some(effort) = entry_effort.as_deref() {
+                    let save_result = match provider_key.as_deref() {
+                        Some("claude-oauth") | Some("claude-api") => Some(
+                            crate::config::Config::set_anthropic_reasoning_effort(Some(effort)),
+                        ),
+                        Some("openai-oauth") | Some("openai-api") => Some(
+                            crate::config::Config::set_openai_reasoning_effort(Some(effort)),
+                        ),
+                        _ => None,
+                    };
+                    if let Some(Err(e)) = save_result {
+                        self.push_display_message(DisplayMessage::error(format!(
+                            "Saved default model, but failed to save effort: {}",
+                            e
+                        )));
+                    }
+                }
+                self.invalidate_model_picker_cache();
+                if let Some(ref mut picker) = self.inline_interactive_state {
+                    for entry in &mut picker.entries {
+                        entry.is_default = false;
+                    }
+                    if let Some(index) = picker
+                        .entries
+                        .iter()
+                        .position(|candidate| candidate.name == entry.name)
+                    {
+                        picker.entries[index].is_default = true;
+                    }
+                }
+                self.push_display_message(DisplayMessage::system(format!(
+                    "Saved default model: {} via {}. This affects future sessions.",
+                    model_spec,
+                    provider_key.as_deref().unwrap_or("auto")
+                )));
+                self.set_status_notice(notice)
+            }
+            Err(e) => self.set_status_notice(format!("Failed to save default: {}", e)),
+        }
+    }
+
+    /// Save `entry` as the given `/agents` target's model, honoring the current
+    /// scope (global config vs session override). Shared by the `/agents`
+    /// picker's AgentModelChoice rows and the runtime `/model` picker's
+    /// Swarm/Memory targets so both write through one code path.
+    pub(super) fn save_selected_agent_target(
+        &mut self,
+        target: AgentModelTarget,
+        entry: &PickerEntry,
+        clear_override: bool,
+    ) {
+        self.inline_interactive_state = None;
+        let spec = (!clear_override).then(|| model_entry_saved_spec(entry));
+        let result = if self.is_remote {
+            // The server owns both scopes in remote mode: global defaults go to
+            // its config, not this client's. Only AgentModelsChanged confirms
+            // persistence. Generic Ack is sent by the server before request
+            // dispatch. The remote paths call `stage_remote_agent_target`
+            // instead of this, so reaching here would be a bug.
+            return;
+        } else if self.agent_models_global_scope {
+            save_agent_model_override(target, spec.as_deref())
+        } else {
+            self.session
+                .set_agent_model_override(agent_model_target_slug(target), spec)
+                .and_then(|()| self.session.save_prepared())
+        };
+        match result {
+            Ok(()) => {
+                let label = format!(
+                    "{} [{}]",
+                    agent_model_target_label(target),
+                    if self.agent_models_global_scope {
+                        "global"
+                    } else {
+                        "session"
+                    }
+                );
+                if clear_override {
+                    self.push_display_message(DisplayMessage::system(format!(
+                        "{} model override cleared. Using default `{}`.",
+                        label,
+                        agent_model_default_summary(target, self)
+                    )));
+                    self.set_status_notice(format!("{} model: inherit", label));
+                } else {
+                    let spec = model_entry_saved_spec(entry);
+                    self.push_display_message(DisplayMessage::system(format!(
+                        "Saved {} model override: `{}`.",
+                        label, spec
+                    )));
+                    self.set_status_notice(format!("{} model → {}", label, spec));
+                }
+            }
+            Err(error) => {
+                self.push_display_message(DisplayMessage::error(format!(
+                    "Failed to save {} model override: {}",
+                    agent_model_target_label(target),
+                    error
+                )));
+                self.set_status_notice("Agent model save failed");
+            }
+        }
+    }
+}

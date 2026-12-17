@@ -121,3 +121,143 @@ fn test_remote_model_picker_preview_ctrl_o_sets_default() {
         );
     });
 }
+
+fn remote_model_picker_focused_state() -> crate::tui::InlineInteractiveState {
+    let mut state = remote_model_picker_preview_state();
+    state.preview = false;
+    state
+}
+
+#[test]
+fn test_remote_model_picker_ctrl_t_cycles_target_without_queue_mode() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+        app.is_remote = true;
+        app.queue_mode = false;
+        app.inline_interactive_state = Some(remote_model_picker_focused_state());
+
+        let expected = [
+            crate::tui::ModelPickerTarget::Default,
+            crate::tui::ModelPickerTarget::Swarm,
+            crate::tui::ModelPickerTarget::Memory,
+            crate::tui::ModelPickerTarget::Current,
+        ];
+        for want in expected {
+            rt.block_on(app.handle_remote_key(
+                KeyCode::Char('t'),
+                KeyModifiers::CONTROL,
+                &mut remote,
+            ))
+            .expect("Ctrl+T should be handled in the remote picker");
+            assert_eq!(app.model_picker_target, want);
+        }
+        assert!(
+            !app.queue_mode,
+            "Ctrl+T inside the remote picker must not toggle queue mode"
+        );
+    });
+}
+
+#[test]
+fn test_remote_model_picker_ctrl_t_outside_picker_toggles_queue_mode() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+    app.is_remote = true;
+    app.queue_mode = false;
+
+    rt.block_on(app.handle_remote_key(
+        KeyCode::Char('t'),
+        KeyModifiers::CONTROL,
+        &mut remote,
+    ))
+    .expect("Ctrl+T outside a picker should toggle queue mode");
+
+    assert!(app.queue_mode, "global Ctrl+T must keep toggling queue mode");
+}
+
+#[test]
+fn test_remote_model_picker_enter_on_default_target_stages_persisted_route() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+        app.is_remote = true;
+        app.inline_interactive_state = Some(remote_model_picker_focused_state());
+        app.model_picker_target = crate::tui::ModelPickerTarget::Default;
+
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .expect("Enter should be handled in the remote picker");
+
+        assert!(
+            app.pending_route_selection.is_some(),
+            "the remote default target must stage a route so SetRoute persists the server default"
+        );
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|msg| msg.content.contains("Default (remote)")),
+            "the remote default target must say the server owns the default"
+        );
+    });
+}
+
+#[test]
+fn test_remote_model_picker_enter_on_swarm_target_sends_agent_model_request() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+        app.is_remote = true;
+        app.inline_interactive_state = Some(remote_model_picker_focused_state());
+        app.model_picker_target = crate::tui::ModelPickerTarget::Swarm;
+
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .expect("Enter should be handled in the remote picker");
+
+        assert!(
+            app.pending_agent_model_selection.is_some(),
+            "the remote swarm target must stage set_agent_model so the server persists it"
+        );
+    });
+}
+
+#[test]
+fn test_remote_model_picker_enter_on_memory_target_rejects_non_openai_model() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+
+        app.is_remote = true;
+        // Memory extraction only supports OpenAI/Claude; Gemini has no
+        // dedicated extractor route, so it must be refused before any request.
+        let mut state = remote_model_picker_focused_state();
+        state.entries[0].name = "gemini-3.1-pro".to_string();
+        app.inline_interactive_state = Some(state);
+        app.model_picker_target = crate::tui::ModelPickerTarget::Memory;
+
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .expect("Enter should be handled in the remote picker");
+
+        assert!(
+            app.pending_agent_model_selection.is_none(),
+            "a model the memory extractor cannot use must not be sent to the server"
+        );
+        assert!(
+            app.inline_interactive_state.is_some(),
+            "the rejected memory pick must keep the picker open"
+        );
+    });
+}

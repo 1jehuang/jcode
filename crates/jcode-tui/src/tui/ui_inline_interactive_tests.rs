@@ -41,7 +41,11 @@ fn account_priority_titles_and_normalized_colors_are_width_safe() {
         bright,
         account_priority_color(base, 90, [90, 90].into_iter())
     );
-    assert!(model_picker_top_hint(&picker).unwrap().contains("Ctrl+R"));
+    assert!(
+        model_picker_top_hint(&picker, Default::default())
+            .unwrap()
+            .contains("Ctrl+R")
+    );
 }
 
 #[test]
@@ -123,7 +127,7 @@ fn model_suggestions_align_provider_and_method_columns() {
     picker.filtered.push(1);
     for preview in [false, true] {
         picker.preview = preview;
-        let lines = model_suggestion_lines(&picker, 3);
+        let lines = model_suggestion_lines(&picker, 3, Default::default());
         let texts: Vec<String> = lines
             .iter()
             .take(2)
@@ -150,9 +154,9 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     hidden.name = "x".repeat(200);
     hidden.options[0].provider = "y".repeat(200);
     picker.entries.push(hidden);
-    let baseline = model_suggestion_lines(&picker, 1);
+    let baseline = model_suggestion_lines(&picker, 1, Default::default());
     picker.filtered.push(1);
-    let lines = model_suggestion_lines(&picker, 1);
+    let lines = model_suggestion_lines(&picker, 1, Default::default());
     // The only difference is the remaining-results indicator.
     assert_eq!(
         lines[0].spans[..lines[0].spans.len() - 1],
@@ -160,12 +164,12 @@ fn model_suggestions_measure_only_visible_filtered_rows() {
     );
     picker.filtered = vec![1, 0];
     picker.selected = 1;
-    let scrolled = model_suggestion_lines(&picker, 1);
+    let scrolled = model_suggestion_lines(&picker, 1, Default::default());
     assert_eq!(
         scrolled[0].spans[..scrolled[0].spans.len() - 1],
         baseline[0].spans
     );
-    assert!(model_suggestion_lines(&picker, 0).is_empty());
+    assert!(model_suggestion_lines(&picker, 0, Default::default()).is_empty());
 }
 
 fn sample_account_picker(mixed_providers: bool) -> crate::tui::InlineInteractiveState {
@@ -400,7 +404,7 @@ fn oauth_email_is_visible_in_unselected_suggestion_rows_and_width_scan() {
     picker.selected = 1;
     picker.entries[0].options[0].api_method = "claude-oauth@personal".into();
     picker.entries[0].options[0].detail = "account f***n@example.com".into();
-    let lines = model_suggestion_lines(&picker, 6);
+    let lines = model_suggestion_lines(&picker, 6, Default::default());
     assert!(
         lines
             .iter()
@@ -455,10 +459,39 @@ fn model_picker_shows_default_shortcut_hint() {
 #[test]
 fn model_picker_keybind_hint_mentions_default_and_favorites() {
     let picker = sample_picker();
-    let hint = model_picker_top_hint(&picker).expect("active model picker should show hint");
+    let hint = model_picker_top_hint(&picker, Default::default())
+        .expect("active model picker should show hint");
 
     assert!(hint.contains("Ctrl+O set default"));
     assert!(hint.contains("Ctrl+N favorite"));
+}
+
+/// Every Ctrl+T target names itself in the hint, so the user always knows
+/// which surface Enter will write to.
+#[test]
+fn model_picker_hint_names_each_ctrl_t_target() {
+    let picker = sample_picker();
+    for (target, name) in [
+        (crate::tui::ModelPickerTarget::Current, "CURRENT"),
+        (crate::tui::ModelPickerTarget::Default, "DEFAULT"),
+        (crate::tui::ModelPickerTarget::Swarm, "SWARM"),
+        (crate::tui::ModelPickerTarget::Memory, "MEMORY"),
+    ] {
+        let hint = model_picker_top_hint(&picker, target)
+            .unwrap_or_else(|| panic!("target {name} should show a hint"));
+        assert!(
+            hint.contains("Ctrl+T"),
+            "target {name} hint must mention Ctrl+T: {hint}"
+        );
+        assert!(
+            hint.contains(name),
+            "target {name} hint must name the target: {hint}"
+        );
+        assert!(
+            hint.contains("Ctrl+O set default"),
+            "target {name} hint must keep the Ctrl+O wording: {hint}"
+        );
+    }
 }
 
 #[test]
@@ -471,7 +504,8 @@ fn swarm_agent_model_picker_permanently_links_to_swarm_prompt_command() {
         };
     }
 
-    let hint = model_picker_top_hint(&picker).expect("swarm picker should show prompt hint");
+    let hint = model_picker_top_hint(&picker, Default::default())
+        .expect("swarm picker should show prompt hint");
     assert!(hint.contains("/swarm-prompt"));
     assert!(hint.contains("swarm routing"));
 }
@@ -490,7 +524,7 @@ fn agents_pickers_name_their_scope_and_the_toggle() {
             option.detail = format!("[session] {}", option.detail);
         }
     }
-    let hint = model_picker_top_hint(&picker).expect("session hint");
+    let hint = model_picker_top_hint(&picker, Default::default()).expect("session hint");
     assert!(hint.contains("THIS SESSION ONLY"), "{hint}");
     assert!(hint.contains("Ctrl+G global default"), "{hint}");
 
@@ -499,7 +533,7 @@ fn agents_pickers_name_their_scope_and_the_toggle() {
             option.detail = option.detail.replacen("[session]", "[global]", 1);
         }
     }
-    let hint = model_picker_top_hint(&picker).expect("global hint");
+    let hint = model_picker_top_hint(&picker, Default::default()).expect("global hint");
     assert!(hint.contains("GLOBAL DEFAULT"), "{hint}");
     assert!(hint.contains("Ctrl+G this session"), "{hint}");
 
@@ -509,11 +543,11 @@ fn agents_pickers_name_their_scope_and_the_toggle() {
         entry.name = "Swarm [global]".to_string();
         entry.action = crate::tui::PickerAction::AgentTarget(crate::tui::AgentModelTarget::Swarm);
     }
-    let hint = model_picker_top_hint(&roles).expect("role list hint");
+    let hint = model_picker_top_hint(&roles, Default::default()).expect("role list hint");
     assert!(hint.contains("GLOBAL DEFAULT"), "{hint}");
 
     // The plain /model picker keeps its own key hint.
-    let hint = model_picker_top_hint(&sample_picker()).expect("model hint");
+    let hint = model_picker_top_hint(&sample_picker(), Default::default()).expect("model hint");
     assert!(hint.contains("Ctrl+O set default"), "{hint}");
 }
 

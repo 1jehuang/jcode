@@ -201,9 +201,14 @@ fn selected_route_notice_text(
     None
 }
 
-fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<&'static str> {
+fn model_picker_top_hint(
+    picker: &crate::tui::InlineInteractiveState,
+    target: crate::tui::ModelPickerTarget,
+) -> Option<String> {
     if picker.kind == crate::tui::PickerKind::Account {
-        return Some(" [ higher priority · ] lower priority · Ctrl+R automatic · Enter select");
+        return Some(
+            " [ higher priority · ] lower priority · Ctrl+R automatic · Enter select".to_string(),
+        );
     }
     let is_swarm_agent_model_picker = picker.kind == crate::tui::PickerKind::Model
         && picker.entries.iter().any(|entry| {
@@ -229,7 +234,8 @@ fn model_picker_top_hint(picker: &crate::tui::InlineInteractiveState) -> Option<
             (false, true) => {
                 " THIS SESSION ONLY · Ctrl+G global default · swarm routing: /swarm-prompt"
             }
-        });
+        }
+        .to_string());
     }
 
     // The favorite/default hotkeys now work in both the focused picker and the
@@ -469,6 +475,7 @@ fn fuzzy_match_positions(pattern: &str, text: &str) -> Vec<usize> {
 pub(super) fn model_suggestion_lines(
     picker: &crate::tui::InlineInteractiveState,
     available_rows: usize,
+    target: crate::tui::ModelPickerTarget,
 ) -> Vec<Line<'static>> {
     if available_rows == 0 {
         return Vec::new();
@@ -487,7 +494,7 @@ pub(super) fn model_suggestion_lines(
     let selected = picker.selected.min(picker.filtered.len() - 1);
     let selected_entry = &picker.entries[picker.filtered[selected]];
     let notice = selected_route_notice_text(picker, selected_entry.active_option());
-    let hint = model_picker_top_hint(picker);
+    let hint = model_picker_top_hint(picker, target);
     let hint_rows = usize::from(available_rows > 1);
     let notice_rows = usize::from(notice.is_some() && available_rows > hint_rows + 1);
     const MODEL_SUGGESTION_VISIBLE_LIMIT: usize = 16;
@@ -674,7 +681,7 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
 
     // Hotkey hint sits ABOVE the picker box (outside its border) so the
     // shortcuts are always visible without competing with the column headers.
-    let keybind_hint = model_picker_top_hint(picker);
+    let keybind_hint = model_picker_top_hint(picker, app.model_picker_target());
     let hint_rows: u16 = if keybind_hint.is_some() && area.height > 3 {
         1
     } else {
@@ -692,7 +699,7 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                truncate_display(hint, area.width.saturating_sub(1) as usize),
+                truncate_display(&hint, area.width.saturating_sub(1) as usize),
                 Style::default().fg(rgb(120, 120, 150)).italic(),
             ))),
             hint_area,
