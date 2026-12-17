@@ -11,6 +11,8 @@ fn description_is_compact_and_preserves_execution_contract() {
     for clause in [
         "async function body",
         "await/return",
+        "large or repeated searches",
+        "filter tools.agentgrep results",
         "tools.<name>(args)",
         "callTool(name, args)",
         "failures throw",
