@@ -126,8 +126,15 @@ impl Config {
     /// account-store sidecar convention: a `.config.toml.lock` next to the
     /// config, never replaced (the data file is, via rename), so every process
     /// flocks the same inode and client/daemon saves cannot interleave.
+    ///
+    /// `lock_store` rejects a symlinked home, but a symlinked `~/.jcode` is a
+    /// supported layout (dotfiles checkouts): resolve it first so saves keep
+    /// working there while the lock still pins the real directory. The
+    /// canonicalized path has no symlink components left, so the sidecar
+    /// checks below stay effective. (4837276929)
     fn cross_process_lock() -> anyhow::Result<crate::auth::account_store::StoreLockGuard> {
         let home = crate::storage::jcode_dir()?;
+        let home = home.canonicalize().unwrap_or(home);
         crate::auth::account_store::lock_store(&home, "config.toml")
             .map_err(|e| anyhow::anyhow!("Could not lock config.toml for writing: {e}"))
     }

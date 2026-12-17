@@ -29,6 +29,7 @@ impl Drop for EnvGuard {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn cross_process_lock_sidecar_is_stable_and_blocks() {
     let _lock = crate::storage::lock_test_env();
