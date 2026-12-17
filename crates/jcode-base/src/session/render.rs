@@ -140,6 +140,28 @@ fn is_hosted_swarm_wait(msg: &super::StoredMessage) -> bool {
         )
 }
 
+/// Last human input actually delivered to the model. Background notifications,
+/// automatic continuations and tool results also use the provider's user role.
+pub fn last_user_prompt(messages: &[super::StoredMessage]) -> Option<&str> {
+    let message = messages.iter().rev().find(|msg| {
+        response_stats::is_user_prompt(msg)
+            && !msg.content.iter().any(|block| {
+                matches!(block, ContentBlock::Text { text, .. }
+                if crate::message::is_background_task_notification_content(text))
+            })
+    })?;
+    // An attachment-only prompt must not fall back to the previous question.
+    message.content.iter().find_map(|block| match block {
+        ContentBlock::Text { text, .. } if !is_attached_image_label_text(text) => {
+            let text = text
+                .trim_end_matches(crate::prompt::SWARM_USER_MESSAGE_REMINDER)
+                .trim();
+            (!text.is_empty()).then_some(text)
+        }
+        _ => None,
+    })
+}
+
 fn stored_message_is_user_turn(msg: &super::StoredMessage) -> bool {
     if !matches!(msg.role, Role::User)
         || msg.has_context_display_role()

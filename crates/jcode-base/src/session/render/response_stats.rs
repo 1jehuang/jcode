@@ -3,7 +3,7 @@
 use super::{ContentBlock, RenderedMessage, Role};
 use jcode_session_types::{ResponseStats, StoredMessage};
 
-fn is_user_prompt(message: &StoredMessage) -> bool {
+pub(super) fn is_user_prompt(message: &StoredMessage) -> bool {
     matches!(message.role, Role::User)
         && !message.has_context_display_role()
         && !super::is_hosted_swarm_wait(message)

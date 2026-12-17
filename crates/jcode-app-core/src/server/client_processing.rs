@@ -414,15 +414,24 @@ pub(super) async fn start_processing_message(
         let _ = tx.send(ServerEvent::StatusDetail {
             detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
         });
-        let (completion_report, push_body, push_title, push_dir) = {
+        let (completion_report, push_body, push_title, push_dir, push_prompt) = {
             let agent = report_agent.lock().await;
+            let session = agent.session_for_split();
+            let plan = crate::agents_status::plan_title(&push_session_id);
+            let title = crate::mobile_sync::synced_session_title(session, plan.as_deref())
+                .unwrap_or_else(|| session.display_name());
+            let messages = session
+                .messages
+                .get(start_message_index..)
+                .unwrap_or_default();
             (
                 agent.recent_assistant_output_tail_after(start_message_index),
                 agent
                     .final_assistant_text_after(start_message_index)
                     .unwrap_or_default(),
-                agent.session_display_title_or_name(),
+                title.to_owned(),
                 agent.working_dir().map(str::to_string),
+                crate::mobile_push::turn_prompt(messages, &content),
             )
         };
         crate::agents_status::turn_finished(
@@ -436,11 +445,15 @@ pub(super) async fn start_processing_message(
         // Mobile push: fire-and-forget, skipped for user cancellation and for
         // swarm worker sessions (their coordinator reports instead).
         if !owned_worker && !crate::mobile_push::take_cancelled(&push_session_id) {
+            let turn = crate::mobile_push::TurnDetails {
+                elapsed: turn_started.elapsed(),
+                prompt: push_prompt,
+            };
             match &result {
                 Ok(())
                     if crate::mobile_push::should_push_turn_done(
                         &push_session_id,
-                        turn_started.elapsed(),
+                        turn.elapsed,
                     ) =>
                 {
                     crate::mobile_push::notify_turn(
@@ -450,14 +463,14 @@ pub(super) async fn start_processing_message(
                         &push_body,
                         Some(id),
                         push_dir.as_deref(),
-                        Some(turn_started.elapsed()),
+                        Some(turn),
                     );
                 }
                 Ok(()) => crate::mobile_push::note_skipped(
                     crate::mobile_push::PushKind::TurnDone,
                     &format!(
                         "turn too short ({}s) for a non-iOS session",
-                        turn_started.elapsed().as_secs()
+                        turn.elapsed.as_secs()
                     ),
                 ),
                 Err(error) => crate::mobile_push::notify_turn(
@@ -467,7 +480,7 @@ pub(super) async fn start_processing_message(
                     &crate::util::format_error_chain(error),
                     Some(id),
                     push_dir.as_deref(),
-                    Some(turn_started.elapsed()),
+                    Some(turn),
                 ),
             }
         }

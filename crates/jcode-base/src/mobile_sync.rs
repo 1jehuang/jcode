@@ -1054,7 +1054,10 @@ pub async fn wipe_remote(client: &reqwest::Client) -> Result<()> {
 
 /// Match `RecentSessionMetadata::display_title` precedence:
 /// custom_title -> saved save_label -> todo plan title -> generated/prompt title.
-fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -> Option<&'a str> {
+pub fn synced_session_title<'a>(
+    session: &'a Session,
+    todo_title: Option<&'a str>,
+) -> Option<&'a str> {
     let non_empty = |value: &'a str| {
         let trimmed = value.trim();
         (!trimmed.is_empty()).then_some(trimmed)
