@@ -112,6 +112,9 @@ impl Job {
             fingerprint,
             cursor,
         } = prepared;
+        if target.source == "local" && session.id == self.id {
+            commits::observe(&session, uploaded);
+        }
         next.uploaded = uploaded;
         next.fingerprint = Some(fingerprint);
         let (todo_title, todos) = todo_payload::load(&session);

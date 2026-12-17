@@ -157,7 +157,7 @@ impl Source {
             && (runtime == Some(MobileRuntime::Local) || provider.is_some())
             && let Some(root) = root
         {
-            context.include_local_git(machine, root);
+            context.include_local_git(machine, root, &self.id);
         }
         Some(context)
     }

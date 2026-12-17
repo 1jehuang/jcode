@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout_at};
 
 #[cfg(test)]
 #[path = "mobile_runner_git_tests.rs"]
@@ -24,6 +24,28 @@ pub(super) struct Summary {
     head: Option<String>,
     #[serde(flatten)]
     lines: Option<Lines>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    commits: Vec<Commit>,
+}
+
+impl Summary {
+    /// Annotate the caller's copy, never the worktree-wide cached sample.
+    pub(super) fn mark_session(&mut self, matches: impl Fn(&str) -> bool) {
+        for commit in &mut self.commits {
+            commit.session = matches(&commit.hash);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct Commit {
+    hash: String,
+    subject: String,
+    timestamp: u32,
+    #[serde(flatten)]
+    lines: Option<Lines>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    session: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -36,6 +58,8 @@ const REFRESH: Duration = Duration::from_secs(30);
 const EXPIRE: Duration = Duration::from_secs(90);
 const MAX_REPOS: usize = 128;
 const MAX_BYTES: usize = 512 * 1024;
+const MAX_COMMITS: usize = 10;
+const MAX_SUBJECT_BYTES: usize = 120;
 
 struct Entry {
     requested: Instant,
@@ -71,13 +95,7 @@ pub(super) fn cached(root: &Path) -> Option<Summary> {
         },
     );
     runtime.spawn(async move {
-        let result = timeout(Duration::from_secs(4), async {
-            let _permit = SLOTS.acquire().await.ok()?;
-            probe(&root).await
-        })
-        .await
-        .ok()
-        .flatten();
+        let result = probe(&root).await;
         if let Ok(mut cache) = CACHE.lock()
             && let Some(entry) = cache.get_mut(&root)
             && entry.requested == requested
@@ -104,6 +122,7 @@ async fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
         )
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_TERMINAL_PROMPT", "0")
         .args([
@@ -133,6 +152,21 @@ async fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 async fn probe(root: &Path) -> Option<Summary> {
+    // Share the same four-second budget, including the queue. A slow log
+    // must not discard an already successful status/diff sample.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let _permit = timeout_at(deadline, SLOTS.acquire()).await.ok()?.ok()?;
+    let (mut summary, oid) = timeout_at(deadline, probe_status(root)).await.ok()??;
+    if let Some(oid) = oid {
+        let until = deadline.min(Instant::now() + Duration::from_secs(1));
+        if let Ok(Some(commits)) = timeout_at(until, recent_commits(root, &oid)).await {
+            summary.commits = commits;
+        }
+    }
+    Some(summary)
+}
+
+async fn probe_status(root: &Path) -> Option<(Summary, Option<String>)> {
     // Status can run repository-defined clean/process filters even without a
     // diff. There is no general --no-filters for status, so skip those repos.
     let keys = git(root, &["config", "--name-only", "--null", "--list"]).await?;
@@ -177,7 +211,111 @@ async fn probe(root: &Path) -> Option<Summary> {
             parse_lines(std::str::from_utf8(&stats).ok()?)?
         });
     }
-    Some(summary)
+    Some((summary, oid.map(str::to_owned)))
+}
+
+async fn recent_commits(root: &Path, oid: &str) -> Option<Vec<Commit>> {
+    // One walk from the exact object status reported. No author, message
+    // body, filenames or notes. Count merges against their first parent.
+    let log = git(
+        root,
+        &[
+            "log",
+            &format!("--max-count={MAX_COMMITS}"),
+            "--format=tformat:%x00%H%x00%ct%x00%s",
+            "-z",
+            "--encoding=UTF-8",
+            "--shortstat",
+            "--root",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            "--no-show-signature",
+            "--no-mailmap",
+            "--no-notes",
+            "--no-decorate",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=all",
+            oid,
+            "--",
+        ],
+    )
+    .await?;
+    parse_commits(&log, oid)
+}
+
+fn valid_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
+        && oid
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn parse_commits(bytes: &[u8], head: &str) -> Option<Vec<Commit>> {
+    // Each record is NUL oid NUL seconds NUL subject NUL shortstat.
+    // A shortstat can be empty. Never interpret a subject as a line of stats.
+    let mut fields = bytes.strip_prefix(&[0])?.split(|&b| b == 0);
+    let mut commits = Vec::<Commit>::new();
+    for index in 0..MAX_COMMITS {
+        let Some(hash) = fields.next() else { break };
+        let hash = std::str::from_utf8(hash).ok()?;
+        if !valid_oid(hash) || hash.len() != head.len() || (index == 0 && hash != head) {
+            return None;
+        }
+        let timestamp = std::str::from_utf8(fields.next()?).ok()?;
+        let seconds = timestamp.parse::<u32>().ok()?;
+        if !timestamp.bytes().all(|b| b.is_ascii_digit()) || seconds > 4_102_444_800 {
+            return None;
+        }
+        let subject = fields.next()?;
+        let stats = fields.next()?;
+        let hash = &hash[..10];
+        // Clock skew can put an ancestor after its child. Keep HEAD first
+        // and avoid ambiguous short hashes in session attribution.
+        if commits.last().is_some_and(|last| last.timestamp < seconds)
+            || commits.iter().any(|c| c.hash == hash)
+        {
+            continue;
+        }
+        commits.push(Commit {
+            hash: hash.to_owned(),
+            timestamp: seconds,
+            subject: safe_subject(subject),
+            lines: std::str::from_utf8(stats).ok().and_then(parse_lines),
+            session: false,
+        });
+    }
+    fields.next().is_none().then_some(commits)
+}
+
+fn safe_subject(bytes: &[u8]) -> String {
+    // Check the entire title before truncation. A partial credential or path
+    // must not leak just because its identifying suffix fell past the cap.
+    static SUSPICIOUS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{fffd}@/\\=]",
+            r"|\b(?:https?:|www\.|mailto:|file:|localhost\b|[a-z0-9-]+\.[a-z]{2,}\b)",
+            r"|(?:[0-9]{1,3}\.){3}[0-9]{1,3}|(?:[a-f0-9]{1,4}:){2}|::[a-f0-9]{1,4}\b",
+            r"|\b(?:sk-|[srp]k_(?:live|test)_|jck_|gh[pousr]_|github_pat_|glpat-|npm_|xox[baprs]-|AKIA|ASIA[A-Z0-9]{8}|AIza|eyJ|ya29\.)",
+            r"|(?:authorization|bearer|api[ _-]?key|token|secret|passw(?:or)?d|pwd|credentials?|cookie)\s*:",
+            r"|(?:\bbearer|--(?:password|token|secret|api-key))\s+|-----BEGIN ",
+        ))
+        .expect("valid commit privacy filter")
+    });
+    let Ok(title) = std::str::from_utf8(bytes) else {
+        return String::new();
+    };
+    let opaque_key = title
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+'))
+        .any(|word| word.len() >= 24 && word.bytes().any(|b| b.is_ascii_digit()));
+    if opaque_key || SUSPICIOUS.is_match(title) {
+        return String::new();
+    }
+    let title = title.trim();
+    title[..title.floor_char_boundary(MAX_SUBJECT_BYTES)]
+        .trim_end()
+        .to_owned()
 }
 
 fn safe_branch(name: &str) -> bool {
@@ -229,12 +367,7 @@ fn parse_status(bytes: &[u8]) -> Option<(Summary, Option<&str>)> {
     }
     let oid = match oid? {
         "(initial)" => None,
-        s if matches!(s.len(), 40 | 64)
-            && s.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
-        {
-            Some(s)
-        }
+        s if valid_oid(s) => Some(s),
         _ => return None,
     };
     let summary = Summary {
@@ -245,6 +378,7 @@ fn parse_status(bytes: &[u8]) -> Option<(Summary, Option<&str>)> {
         behind,
         head: oid.map(|s| s[..10].to_owned()),
         lines: None,
+        commits: Vec::new(),
     };
     Some((summary, oid))
 }

@@ -938,6 +938,7 @@ pub async fn sync_once(client: &reqwest::Client) -> Result<SyncReport> {
     sync_pass(client, true).await
 }
 
+pub(crate) mod commits;
 mod scheduler;
 
 async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncReport> {

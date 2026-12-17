@@ -99,12 +99,20 @@ impl LiveSessionContext {
 
     /// Local runner only. Never publish Git without its validated worktree
     /// basename or for a different execution machine, even on a cache hit.
-    pub fn include_local_git(&mut self, machine: &str, root: &Path) {
+    pub fn include_local_git(&mut self, machine: &str, root: &Path, session: &str) {
         if self.execution_machine.as_deref() == Some(machine)
             && self.repo.is_some()
             && self.repo.as_deref() == root.file_name().and_then(|n| n.to_str())
         {
             self.git = git::cached(root);
+            if let Some(summary) = &mut self.git {
+                let receipts = crate::mobile_sync::commits::receipts(session);
+                summary.mark_session(|hash| {
+                    receipts
+                        .iter()
+                        .any(|r| jcode_core::git_receipt::matches(r, hash))
+                });
+            }
         }
     }
 }
