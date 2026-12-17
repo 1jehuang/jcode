@@ -87,8 +87,6 @@ use self::background_tasks::{
     dispatch_swarm_todo_progress, dispatch_swarm_tool_activity, dispatch_ui_activity,
 };
 use self::debug::{ClientConnectionInfo, ClientDebugState};
-use self::debug_jobs::DebugJob;
-use self::headless::create_headless_session;
 use self::reload::await_reload_signal;
 use self::runtime::ServerRuntime;
 use self::swarm::{
@@ -112,6 +110,7 @@ use self::swarm_persistence::{
     swarm_operation_lock,
 };
 use self::util::get_shared_mcp_pool;
+use self::{debug_jobs::DebugJob, headless::create_headless_session};
 use crate::agent::Agent;
 use crate::ambient_runner::AmbientRunnerHandle;
 use crate::bus::{Bus, BusEvent};
@@ -416,6 +415,7 @@ use runtime_memory_sampling::{
     capture_runtime_memory_attribution_sample, capture_runtime_memory_process_sample,
 };
 
+mod soft_interrupt_queue;
 mod state;
 mod subscribe_working_dir;
 

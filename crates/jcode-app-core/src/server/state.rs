@@ -775,6 +775,48 @@ fn enqueue_soft_interrupt(
     }
 }
 
+/// Enqueue by reference so a poisoned live-queue lock does not consume the
+/// message before the caller can persist it for later delivery.
+fn enqueue_soft_interrupt_ref(
+    session_id: &str,
+    queue: &SoftInterruptQueue,
+    content: &str,
+    images: &[(String, String)],
+    urgent: bool,
+    source: SoftInterruptSource,
+) -> bool {
+    let Ok(mut pending) = queue.lock() else {
+        return false;
+    };
+    let content_bytes = content.len();
+    let content_chars = content.chars().count();
+    let pending_before = pending.len();
+    pending.push(SoftInterruptMessage {
+        content: content.to_string(),
+        images: images.to_vec(),
+        urgent,
+        source,
+        client_id: None,
+    });
+    crate::logging::info(&format!(
+        "SOFT_INTERRUPT_QUEUE_PUSH source={:?} urgent={} content_bytes={} content_chars={} pending_before={} pending_after={}",
+        source,
+        urgent,
+        content_bytes,
+        content_chars,
+        pending_before,
+        pending.len()
+    ));
+    drop(pending);
+    if matches!(
+        source,
+        SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+    ) {
+        crate::wait_registry::notify_user_input(session_id);
+    }
+    true
+}
+
 /// Lock-free control-plane handles for a live session.
 ///
 /// This intentionally exposes only out-of-band controls that are safe to use
@@ -1068,16 +1110,19 @@ pub(super) async fn queue_soft_interrupt_for_session(
     queues: &SessionInterruptQueues,
     sessions: &super::SessionAgents,
 ) -> bool {
-    queue_soft_interrupt_with_images_for_session(
-        session_id,
-        content,
-        Vec::new(),
-        urgent,
-        source,
-        queues,
-        sessions,
+    matches!(
+        queue_soft_interrupt_with_images_for_session(
+            session_id,
+            content,
+            Vec::new(),
+            urgent,
+            source,
+            queues,
+            sessions,
+        )
+        .await,
+        QueueOutcome::Delivered | QueueOutcome::PersistedOnly
     )
-    .await
 }
 
 /// Rewrite a still-queued file-activity notice in place. Returns `false` once the
@@ -1114,51 +1159,64 @@ pub(super) async fn queue_soft_interrupt_with_images_for_session(
     source: SoftInterruptSource,
     queues: &SessionInterruptQueues,
     sessions: &super::SessionAgents,
-) -> bool {
+) -> QueueOutcome {
     if let Some(queue) = queues.read().await.get(session_id).cloned() {
-        return enqueue_soft_interrupt(session_id, &queue, content, images, urgent, source, None);
+        if enqueue_soft_interrupt_ref(session_id, &queue, &content, &images, urgent, source) {
+            return QueueOutcome::Delivered;
+        }
+    } else {
+        let queue = {
+            let guard = sessions.read().await;
+            guard.get(session_id).and_then(|agent| {
+                agent
+                    .try_lock()
+                    .ok()
+                    .map(|agent_guard| agent_guard.soft_interrupt_queue())
+            })
+        };
+
+        if let Some(queue) = queue {
+            register_session_interrupt_queue(queues, session_id, queue.clone()).await;
+            if enqueue_soft_interrupt_ref(session_id, &queue, &content, &images, urgent, source) {
+                return QueueOutcome::Delivered;
+            }
+        }
     }
 
-    let queue = {
+    let session_exists = {
         let guard = sessions.read().await;
-        guard.get(session_id).and_then(|agent| {
-            agent
-                .try_lock()
-                .ok()
-                .map(|agent_guard| agent_guard.soft_interrupt_queue())
-        })
-    };
+        guard.contains_key(session_id)
+    } || crate::session::session_exists(session_id);
 
-    if let Some(queue) = queue {
-        register_session_interrupt_queue(queues, session_id, queue.clone()).await;
-        enqueue_soft_interrupt(session_id, &queue, content, images, urgent, source, None)
-    } else {
-        let session_exists = {
-            let guard = sessions.read().await;
-            guard.contains_key(session_id)
-        } || crate::session::session_exists(session_id);
+    if !session_exists {
+        return QueueOutcome::NotFound;
+    }
 
-        if !session_exists {
-            return false;
-        }
-
-        crate::soft_interrupt_store::append(
-            session_id,
-            SoftInterruptMessage {
-                content,
-                images,
-                urgent,
-                source,
-                client_id: None,
-            },
-        )
-        .map(|_| true)
-        .unwrap_or_else(|err| {
+    match crate::soft_interrupt_store::append(
+        session_id,
+        SoftInterruptMessage {
+            content,
+            images,
+            urgent,
+            source,
+            client_id: None,
+        },
+    ) {
+        Ok(()) => QueueOutcome::PersistedOnly,
+        Err(err) => {
             crate::logging::warn(&format!(
                 "Failed to persist deferred soft interrupt for session {}: {}",
                 session_id, err
             ));
-            false
-        })
+            QueueOutcome::NotFound
+        }
     }
+}
+
+/// Whether a queued soft interrupt reached a live consumer or was only saved
+/// to disk for a session with no available live queue.
+pub(super) enum QueueOutcome {
+    Delivered,
+    PersistedOnly,
+    NotFound,
 }

@@ -498,8 +498,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     .provider
                     .anthropic_retry_recoverable_rate_limits);
         context.reasoning_effort = selection.reasoning_effort;
-        let grant = self.grant.clone();
         let grant_lifecycle = self.grant_lifecycle.clone();
+        let grant = match &self.grant_lifecycle {
+            Some(lifecycle) => lifecycle.grant_for(&selection.provider).await?,
+            None => self.grant.clone(),
+        };
         // Application affinity is bound by set_session_id. A provider resume token
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();

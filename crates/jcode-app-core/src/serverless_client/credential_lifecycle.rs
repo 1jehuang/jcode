@@ -126,9 +126,9 @@ pub(super) async fn reupload_local_vault(
 #[derive(Clone)]
 pub(super) struct GrantLifecycle {
     gateway_url: String,
-    provider: String,
+    default_provider: String,
     tenant_id: String,
-    current: Arc<Mutex<CurrentGrant>>,
+    current: Arc<Mutex<HashMap<String, Arc<Mutex<CurrentGrant>>>>>,
 }
 
 struct CurrentGrant {
@@ -169,21 +169,35 @@ impl GrantLifecycle {
         tenant_id: String,
     ) -> Self {
         let expires_at = expiry(&initial_grant).unwrap_or(0);
-        Self {
-            gateway_url,
-            provider,
-            tenant_id,
-            current: Arc::new(Mutex::new(CurrentGrant {
+        let mut current = HashMap::new();
+        current.insert(
+            provider.clone(),
+            Arc::new(Mutex::new(CurrentGrant {
                 token: initial_grant,
                 expires_at,
                 retry_after: 0,
                 renewal_failed_offline: false,
             })),
+        );
+        Self {
+            gateway_url,
+            default_provider: provider,
+            tenant_id,
+            current: Arc::new(Mutex::new(current)),
         }
     }
 
     pub(super) async fn grant(&self) -> Result<String> {
-        self.grant_with(|| async {
+        self.grant_for(&self.default_provider).await
+    }
+
+    /// Renew the grant for the provider selected for this turn. Grants are
+    /// provider-bound, so switching models must not reuse another provider's
+    /// token.
+    pub(super) async fn grant_for(&self, provider: &str) -> Result<String> {
+        let gateway_url = self.gateway_url.clone();
+        let provider = provider.to_string();
+        self.grant_with_provider(&provider, || async {
             anyhow::ensure!(
                 !mobile_relay::execution(),
                 "Reconnect to renew mobile access"
@@ -192,13 +206,7 @@ impl GrantLifecycle {
                 .context("Local account sign-in required to renew serverless grant")?;
             // Empty credentials are intentional: renewal must not overwrite the
             // proxy's newer rotated OAuth credentials or selected routing policy.
-            exchange_grant(
-                &self.gateway_url,
-                &account_token,
-                &self.provider,
-                HashMap::new(),
-            )
-            .await
+            exchange_grant(&gateway_url, &account_token, &provider, HashMap::new()).await
         })
         .await
     }
@@ -208,7 +216,27 @@ impl GrantLifecycle {
         F: Fn() -> Fut,
         Fut: std::future::Future<Output = Result<GrantExchange>>,
     {
-        let mut current = self.current.lock().await;
+        self.grant_with_provider(&self.default_provider, renew)
+            .await
+    }
+
+    async fn grant_with_provider<F, Fut>(&self, provider: &str, renew: F) -> Result<String>
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = Result<GrantExchange>>,
+    {
+        let current = {
+            let mut providers = self.current.lock().await;
+            Arc::clone(providers.entry(provider.to_string()).or_insert_with(|| {
+                Arc::new(Mutex::new(CurrentGrant {
+                    token: String::new(),
+                    expires_at: 0,
+                    retry_after: 0,
+                    renewal_failed_offline: false,
+                }))
+            }))
+        };
+        let mut current = current.lock().await;
         let now = now_unix_s();
         if current.expires_at > now.saturating_add(60) {
             return Ok(current.token.clone());
@@ -250,7 +278,7 @@ impl GrantLifecycle {
         };
         // Never silently attach an existing session to a different local login.
         anyhow::ensure!(
-            refreshed.tenant_id == self.tenant_id && refreshed.provider == self.provider,
+            refreshed.tenant_id == self.tenant_id && refreshed.provider == provider,
             "Serverless grant renewal identity changed"
         );
         let expires_at = expiry(&refreshed.grant).context("Malformed renewed serverless grant")?;
@@ -399,8 +427,51 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            lifecycle.current.lock().await.token,
+            lifecycle.current.lock().await["openai"].lock().await.token,
             "tenant:openai:1.signature"
+        );
+    }
+
+    #[tokio::test]
+    async fn switched_provider_gets_an_isolated_matching_grant() {
+        let lifecycle = GrantLifecycle::new(
+            "unused".into(),
+            "tenant:openai:1.signature".into(),
+            "openai".into(),
+            "tenant".into(),
+        );
+        let anthropic = lifecycle
+            .grant_with_provider("anthropic", || async {
+                Ok(GrantExchange {
+                    tenant_id: "tenant".into(),
+                    provider: "anthropic".into(),
+                    grant: format!("tenant:anthropic:{}.signature", now_unix_s() + 3600),
+                    expires_in: 3600,
+                    imported_providers: 0,
+                    stored_providers: vec![],
+                })
+            })
+            .await
+            .unwrap();
+        assert!(anthropic.starts_with("tenant:anthropic:"));
+        assert_eq!(
+            lifecycle.current.lock().await["openai"].lock().await.token,
+            "tenant:openai:1.signature"
+        );
+        assert_eq!(
+            lifecycle.current.lock().await["anthropic"]
+                .lock()
+                .await
+                .token,
+            anthropic
+        );
+        assert!(
+            lifecycle
+                .grant_with_provider("anthropic", || async {
+                    panic!("a fresh provider grant must be reused")
+                })
+                .await
+                .is_ok()
         );
     }
     #[tokio::test]
@@ -641,7 +712,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            lifecycle.current.lock().await.token,
+            lifecycle.current.lock().await["openai"].lock().await.token,
             "tenant:openai:1.signature"
         );
     }
