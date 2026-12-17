@@ -31,12 +31,13 @@ fn checkpoint(message: &Value) -> Option<String> {
                 .strip_suffix("\n\n---\n\n")?;
             let dropped = body
                 .strip_prefix("**[Emergency compaction]**: ")
-                .and_then(|s| s.split_whitespace().next()?.parse::<usize>().ok());
+                .and_then(|s| s.split_whitespace().next())
+                .map(str::parse::<usize>);
             Some(match dropped {
-                Some(n) => {
+                Some(Ok(n)) => {
                     format!("Emergency compaction · {n} messages removed from model context")
                 }
-                None => "Context compacted".into(),
+                Some(Err(_)) | None => "Context compacted".into(),
             })
         }
         _ => None,

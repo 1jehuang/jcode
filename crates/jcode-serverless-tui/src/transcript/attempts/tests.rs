@@ -80,6 +80,19 @@ fn compacted_replay_joins_the_relay_prefix_to_native_tools_and_times_errors_by_t
 }
 
 #[test]
+fn malformed_compaction_count_uses_a_generic_notice() {
+    let summary = user(
+        "## Previous Conversation Summary\n\n**[Emergency compaction]**: unknown messages dropped\n\n---\n\n",
+    );
+    let saved = json!({"context":{"history":[summary, user("continue"), answer("done")]}});
+    let out = ReplaySource::new("t".into(), "s".into())
+        .to_session(&saved, "test", &SessionInfo::default())
+        .unwrap();
+    assert_eq!(out["replay_events"][0]["content"], "Context compacted");
+    assert!(!out.to_string().contains("unknown messages"));
+}
+
+#[test]
 fn cut_inside_turn_recovers_its_input_but_not_an_unrelated_relay() {
     let saved = json!({
         "turns":[{"prompt":"plan", "response":"ready"}, {"prompt":"run", "response":"done"}],
