@@ -1,4 +1,9 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// In-flight guard for Cursor ACP catalog refreshes. Prevents multiple
+/// concurrent prefetches from each dropping and re-spawning the ACP subprocess.
+static CURSOR_ACP_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 /// Shared fresh-session route choice; see `select_fresh_session_pool_route`.
 #[derive(Clone)]
@@ -314,9 +319,9 @@ impl MultiProvider {
                         pref
                     ));
                 }
-            } else {
+            } else if !cursor_acp_is_preferred {
                 crate::logging::warn(&format!(
-                    "Unknown default_provider '{}' in config (expected: claude|openai|copilot|antigravity|gemini|cursor|bedrock|openrouter or an OpenAI-compatible profile such as deepseek|comtegra|zai|openai-compatible)",
+                    "Unknown default_provider '{}' in config (expected: claude|openai|copilot|antigravity|gemini|cursor|cursor-acp|bedrock|openrouter or an OpenAI-compatible profile such as deepseek|comtegra|zai|openai-compatible)",
                     pref
                 ));
             }
@@ -329,12 +334,17 @@ impl MultiProvider {
             antigravity: RwLock::new(antigravity_provider),
             gemini: RwLock::new(gemini_provider),
             cursor: RwLock::new(cursor_provider),
+            cursor_acp: RwLock::new(cursor_acp_provider),
             bedrock: RwLock::new(bedrock_provider),
             openrouter: RwLock::new(openrouter),
             openai_compatible_profiles: RwLock::new(HashMap::new()),
             active_openai_compatible_profile: RwLock::new(None),
             session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
             active: RwLock::new(active),
+            active_external: RwLock::new(
+                cursor_acp_is_preferred.then(|| external::CURSOR_ACP_RUNTIME.to_string()),
+            ),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider,
             catalog_scope: next_catalog_scope(),
@@ -377,8 +387,10 @@ impl MultiProvider {
         crate::logging::info(&format!(
             "[TIMING] provider_init parts: creds={creds_ms}ms, runtimes={runtimes_ms}ms, route={route_ms}ms"
         ));
+        result.spawn_cursor_acp_catalog_refresh_if_needed();
+        result.auto_select_active_multi_account();
         crate::logging::info(&format!(
-            "[TIMING] provider_init: anthropic={}, openai={}, copilot={}, antigravity={}, gemini={}, cursor={}, bedrock={}, openrouter={}, total={}ms",
+            "[TIMING] provider_init: anthropic={}, openai={}, copilot={}, antigravity={}, gemini={}, cursor={}, cursor_acp={}, bedrock={}, openrouter={}, total={}ms",
             result
                 .anthropic
                 .read()
@@ -406,6 +418,11 @@ impl MultiProvider {
                 .is_some(),
             result
                 .cursor
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_some(),
+            result
+                .cursor_acp
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .is_some(),
@@ -484,7 +501,7 @@ impl MultiProvider {
     /// This is deliberately a local
     /// model/account binding: never promote the fallback or change active logins.
     fn select_fresh_session_pool_route(&self) {
-        if self.initial_provider.is_some() {
+        if self.initial_provider.is_some() || self.active_external_provider().is_some() {
             return;
         }
         // A reconnect burst forks one provider per client. Each choice reads every
@@ -688,6 +705,58 @@ impl MultiProvider {
                     "Failed to refresh Anthropic model catalogs: {err}"
                 ));
             }
+        });
+    }
+
+    /// Spawn a background Cursor ACP model-catalog prefetch so the `agent acp`
+    /// subprocess is launched eagerly and its discovered models appear in the
+    /// `/model` picker before the first user prompt. Without this, the picker
+    /// only shows Cursor ACP routes after the first prompt triggers lazy
+    /// discovery (or never, when the active provider already has cached
+    /// models and the attach-time prefetch is skipped).
+    ///
+    /// Serialize bootstrap prefetches. The provider owns cache freshness and
+    /// warm-session reuse, while explicit catalog refresh bypasses its cache.
+    pub(super) fn spawn_cursor_acp_catalog_refresh_if_needed(&self) {
+        let Some(cursor_acp) = self.cursor_acp_provider() else {
+            return;
+        };
+
+        // Avoid redundant concurrent discovery tasks across bootstrap triggers.
+        if CURSOR_ACP_REFRESH_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        // MultiProvider::new() runs in plain #[test] contexts too, where no
+        // Tokio runtime exists; tokio::spawn would panic there (bus.rs uses
+        // the same try_current guard). Release the in-flight guard and skip.
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            CURSOR_ACP_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
+            return;
+        };
+
+        handle.spawn(async move {
+            match cursor_acp.prefetch_models().await {
+                Ok(()) => crate::logging::info(
+                    "Cursor ACP model catalog prefetched from provider bootstrap",
+                ),
+                Err(err) => crate::logging::warn(&format!(
+                    "Failed to refresh Cursor ACP model catalog from provider bootstrap: {err}"
+                )),
+            }
+            // Bump the process-wide catalog generation so every MultiProvider
+            // instance rebuilds its routes memo on the next model_routes()
+            // call. Without this the 3-second memo keeps serving the
+            // pre-prefetch snapshot that has no cursor-acp routes.
+            super::bump_catalog_generation();
+            // Notify all connected clients that the model catalog changed so
+            // the TUI picker rebuilds with the now-populated cursor-acp routes.
+            crate::bus::Bus::global().publish_models_updated();
+            // Release the in-flight guard so a subsequent refresh can proceed.
+            CURSOR_ACP_REFRESH_IN_FLIGHT.store(false, Ordering::SeqCst);
         });
     }
 

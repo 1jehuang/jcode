@@ -850,14 +850,21 @@ impl App {
             let efforts = if self.is_remote {
                 self.remote_available_efforts()
             } else {
-                self.provider.available_efforts()
+                self.provider
+                    .available_efforts()
+                    .into_iter()
+                    .map(ToString::to_string)
+                    .collect()
             };
+            // Suggestion help must be 'static; configured custom effort
+            // levels get a generic label instead of a rendered one.
+            const EFFORT_HELP: &str = "Set reasoning effort";
             return self.rank_suggestions(
                 input,
                 efforts
                     .iter()
-                    .map(|e| (format!("/effort {}", e), effort_display_label(e)))
-                    .collect(),
+                    .map(|e| (format!("/effort {}", e), EFFORT_HELP))
+                    .collect::<Vec<_>>(),
             );
         }
 
