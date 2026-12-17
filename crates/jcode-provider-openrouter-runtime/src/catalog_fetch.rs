@@ -92,10 +92,8 @@ pub(super) async fn fetch_models_from_api(
     // Fingerprint the ORIGINAL overrides + candidates: the reader hashes the
     // same pair, so hashing the rotation-picked map would reject our own
     // saved catalog after a restart.
-    let headers_fp = http_header_overrides_fingerprint(
-        &http_header_overrides,
-        &random_header_candidates,
-    );
+    let headers_fp =
+        http_header_overrides_fingerprint(&http_header_overrides, &random_header_candidates);
     let http_header_overrides = {
         let mut rotation = random_header_rotation
             .lock()

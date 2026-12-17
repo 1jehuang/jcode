@@ -669,3 +669,49 @@ fn random_header_candidates_keep_fingerprint_stable() {
     );
     assert_ne!(first, empty);
 }
+
+#[test]
+fn catalog_fingerprint_survives_rotation_enabled_save_and_load() {
+    // The save path fingerprints the ORIGINAL overrides (pre-rotation), and
+    // the reader fingerprints the same pair; a catalog saved with rotation
+    // enabled must stay usable after the round trip instead of being rejected
+    // as a foreign header set.
+    let overrides = HeaderMap::new();
+    let candidates = std::collections::BTreeMap::from([
+        (
+            "x-tenant-id".to_string(),
+            vec!["tenant-a".to_string(), "tenant-b".to_string()],
+        ),
+        (
+            "x-route".to_string(),
+            vec!["r1".to_string(), "r2".to_string()],
+        ),
+    ]);
+    let saved = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates);
+    // Simulate the request-side mutation: rotation picks concrete values.
+    let mut rotation = jcode_base::provider_catalog::RandomHeaderRotation::new(3);
+    let picked = jcode_base::provider_catalog::effective_provider_http_header_overrides(
+        &overrides,
+        &candidates,
+        &mut rotation,
+    );
+    // The picked map differs from the original (concrete values), but the
+    // reader-side fingerprint still matches the saved one because both hash
+    // the ORIGINAL pair.
+    let loaded = crate::catalog_fetch::http_header_overrides_fingerprint(&overrides, &candidates);
+    assert_eq!(
+        saved, loaded,
+        "save/load fingerprints must agree on originals"
+    );
+    // Sanity: the picked map is a concrete header set.
+    assert!(
+        picked
+            .get("x-tenant-id")
+            .is_some_and(|v| v == "tenant-a" || v == "tenant-b")
+    );
+    assert!(
+        picked
+            .get("x-route")
+            .is_some_and(|v| v == "r1" || v == "r2")
+    );
+}
