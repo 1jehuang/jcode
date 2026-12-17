@@ -1305,36 +1305,38 @@ pub(super) fn get_tool_summary_with_budget(
     }
 }
 
-/// Keep timing and token usage together as one compact metadata group.
 /// Older transcript entries can lack timing; never invent a duration for them.
-pub(super) fn tool_usage_label(tokens: &str, seconds: Option<f32>, output: &str) -> String {
-    let duration = seconds
+fn tool_duration(seconds: Option<f32>, output: &str) -> Option<f32> {
+    seconds
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
         .or_else(|| jcode_tui_messages::DisplayMessage::tool_duration_from_output(output))
-        .map(|seconds| {
-            crate::message::Message::format_duration((seconds as f64 * 1000.0).round() as u64)
-        });
-    match duration {
-        Some(duration) => format!("{duration}, {tokens}"),
+}
+
+fn duration_label(seconds: f32) -> String {
+    crate::message::Message::format_duration((seconds as f64 * 1000.0).round() as u64)
+}
+
+/// Plain-text usage for memory card titles.
+pub(super) fn tool_usage_label(tokens: &str, seconds: Option<f32>, output: &str) -> String {
+    match tool_duration(seconds, output) {
+        Some(seconds) => format!("{}, {tokens}", duration_label(seconds)),
         None => tokens.to_owned(),
     }
 }
 
-/// Style elapsed time independently from output token volume.
-pub(super) fn tool_usage_spans(
-    label: String,
+/// Keep timing and token usage together without allocating a combined label
+/// and then splitting it apart to style the two values independently.
+pub(super) fn tool_usage_suffix(
+    tokens: String,
     token_color: Color,
     seconds: Option<f32>,
     output: &str,
-) -> Vec<Span<'static>> {
-    let duration = seconds
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .or_else(|| jcode_tui_messages::DisplayMessage::tool_duration_from_output(output));
-    let Some(seconds) = duration else {
-        return vec![Span::styled(label, Style::default().fg(token_color))];
-    };
-    let Some((duration_label, tokens)) = label.split_once(", ") else {
-        return vec![Span::styled(label, Style::default().fg(token_color))];
+) -> Line<'static> {
+    let dim = Style::default().fg(dim_color());
+    let separator = Span::styled(" · ", dim);
+    let tokens = Span::styled(tokens, Style::default().fg(token_color));
+    let Some(seconds) = tool_duration(seconds, output) else {
+        return Line::from(vec![separator, tokens]);
     };
     let duration_color = if seconds >= 60.0 {
         rgb(224, 118, 118)
@@ -1343,14 +1345,12 @@ pub(super) fn tool_usage_spans(
     } else {
         rgb(118, 118, 118)
     };
-    vec![
-        Span::styled(
-            duration_label.to_owned(),
-            Style::default().fg(duration_color),
-        ),
-        Span::styled(", ", Style::default().fg(dim_color())),
-        Span::styled(tokens.to_owned(), Style::default().fg(token_color)),
-    ]
+    Line::from(vec![
+        separator,
+        Span::styled(duration_label(seconds), Style::default().fg(duration_color)),
+        Span::styled(", ", dim),
+        tokens,
+    ])
 }
 
 pub(super) fn render_batch_subcall_line(
@@ -1362,20 +1362,18 @@ pub(super) fn render_batch_subcall_line(
     output_content: Option<&str>,
 ) -> Line<'static> {
     let display_name = resolve_display_tool_name(&tool.name).to_string();
-    let token_badge = output_content.map(|content| {
+    let token_suffix = output_content.map(|content| {
         let tokens = crate::util::estimate_tokens(content);
         let color = match crate::util::approx_tool_output_token_severity(tokens) {
             crate::util::ApproxTokenSeverity::Normal => rgb(118, 118, 118),
             crate::util::ApproxTokenSeverity::Warning => rgb(214, 184, 92),
             crate::util::ApproxTokenSeverity::Danger => rgb(224, 118, 118),
         };
-        (
-            tool_usage_label(
-                &crate::util::format_approx_token_count(tokens),
-                None,
-                content,
-            ),
+        tool_usage_suffix(
+            crate::util::format_approx_token_count(tokens),
             color,
+            None,
+            content,
         )
     });
     let intent = tool
@@ -1388,17 +1386,22 @@ pub(super) fn render_batch_subcall_line(
             .map(|width| truncate_end_display(intent, (width / 3).max(16)))
             .unwrap_or_else(|| intent.to_string())
     });
-    let intent_width = intent_display.as_ref().map_or(0, |intent| {
-        UnicodeWidthStr::width(" · ") + UnicodeWidthStr::width(intent.as_str())
-    });
-    let reserved = UnicodeWidthStr::width(format!("    {} {}", icon, display_name).as_str())
-        + 1
-        + intent_width
-        + token_badge.as_ref().map_or(0, |(label, _)| {
-            UnicodeWidthStr::width(format!(" · {label}").as_str())
+    let summary = if intent_display.is_some() && !show_tool_call_details() {
+        String::new()
+    } else {
+        let summary_budget = max_width.map(|width| {
+            let intent_width = intent_display.as_ref().map_or(0, |intent| {
+                UnicodeWidthStr::width(" · ") + UnicodeWidthStr::width(intent.as_str())
+            });
+            let reserved =
+                UnicodeWidthStr::width(format!("    {} {}", icon, display_name).as_str())
+                    + 1
+                    + intent_width
+                    + token_suffix.as_ref().map_or(0, Line::width);
+            width.saturating_sub(reserved)
         });
-    let summary_budget = max_width.map(|w| w.saturating_sub(reserved));
-    let summary = get_tool_summary_with_budget(tool, bash_max_chars, summary_budget);
+        get_tool_summary_with_budget(tool, bash_max_chars, summary_budget)
+    };
 
     let mut spans = vec![
         Span::styled(format!("    {} ", icon), Style::default().fg(icon_color)),
@@ -1406,12 +1409,9 @@ pub(super) fn render_batch_subcall_line(
     ];
     if let Some(intent) = intent_display {
         spans.push(Span::styled(" · ", Style::default().fg(dim_color())));
-        spans.push(Span::styled(
-            intent.clone(),
-            Style::default().fg(tool_color()),
-        ));
-        let show_detail = show_tool_call_details();
-        if show_detail && !summary.is_empty() && summary != intent {
+        let show_detail = !summary.is_empty() && summary != intent;
+        spans.push(Span::styled(intent, Style::default().fg(tool_color())));
+        if show_detail {
             spans.push(Span::styled(" · ", Style::default().fg(dim_color())));
             spans.push(Span::styled(summary, Style::default().fg(dim_color())));
         }
@@ -1421,16 +1421,6 @@ pub(super) fn render_batch_subcall_line(
             Style::default().fg(dim_color()),
         ));
     }
-    let token_suffix = token_badge.map(|(label, color)| {
-        let mut spans = vec![Span::styled(" · ", Style::default().fg(dim_color()))];
-        spans.extend(tool_usage_spans(
-            label,
-            color,
-            None,
-            output_content.unwrap_or_default(),
-        ));
-        Line::from(spans)
-    });
 
     if let (Some(max_width), Some(token_suffix)) = (max_width, token_suffix.as_ref()) {
         return truncate_line_preserving_suffix_to_width(
