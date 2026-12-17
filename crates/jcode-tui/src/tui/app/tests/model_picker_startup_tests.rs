@@ -78,6 +78,98 @@ fn test_remote_model_picker_during_startup_waits_for_session_catalog() {
     assert_eq!(picker.entries[0].options[0].detail, "updating model list…");
 }
 
+#[test]
+fn test_loading_model_picker_waits_for_a_real_model_before_accepting_enter() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.is_remote = true;
+        app.set_remote_startup_phase(crate::tui::app::RemoteStartupPhase::LoadingSession);
+        app.remote_provider_model = None;
+        app.input = "/model".to_string();
+        app.cursor_pos = app.input.len();
+        app.sync_model_picker_preview_from_input();
+        assert!(app.inline_interactive_state.as_ref().unwrap().preview);
+
+        for (key, modifiers) in [
+            (KeyCode::Char('n'), KeyModifiers::CONTROL),
+            (KeyCode::Char('o'), KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+        ] {
+            rt.block_on(app.handle_remote_key(key, modifiers, &mut remote))
+                .unwrap();
+            let picker = app
+                .inline_interactive_state
+                .as_ref()
+                .expect("still loading");
+            assert!(picker.selected_entry().is_none());
+            assert!(app.pending_model_switch.is_none());
+            assert!(app.pending_route_selection.is_none());
+            assert!(app.pending_reasoning_effort.is_none());
+        }
+        assert!(!app.inline_interactive_state.as_ref().unwrap().preview);
+        for c in "gpt-5.4".chars() {
+            rt.block_on(app.handle_remote_key(KeyCode::Char(c), KeyModifiers::NONE, &mut remote))
+                .unwrap();
+        }
+
+        // A stale catalog from an older client must not resurrect the label.
+        configure_test_remote_models_with_openai_recommendations(&mut app);
+        let mut stale = app.remote_model_options[0].clone();
+        stale.model = "Loading models…".to_string();
+        app.remote_model_options.push(stale);
+        app.refresh_open_model_picker_after_catalog_update();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(
+            !picker
+                .entries
+                .iter()
+                .any(|entry| entry.name.starts_with("Loading models"))
+        );
+        assert_eq!(picker.filter, "gpt-5.4");
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .unwrap();
+        let route = app.pending_route_selection.as_ref().expect("real route");
+        assert_eq!(route.model, "gpt-5.4");
+        assert!(app.pending_model_switch.is_some());
+    });
+}
+
+#[test]
+fn test_loading_model_picker_does_not_offer_stale_refresh_labels() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.auth_catalog_refresh_pending = true;
+        for model in [
+            " ",
+            "unknown",
+            "Loading models…",
+            "Refreshing models...",
+            "updating model list…",
+        ] {
+            app.remote_provider_model = Some(model.to_string());
+            app.open_model_picker();
+            let picker = app.inline_interactive_state.as_ref().unwrap();
+            assert!(picker.entries.is_empty(), "{model}");
+        }
+        app.session
+            .agent_model_overrides
+            .insert("review".into(), "Loading models…".into());
+        app.open_agent_model_picker(crate::tui::AgentModelTarget::Review);
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(
+            picker
+                .entries
+                .iter()
+                .all(|entry| !jcode_provider_core::is_model_picker_placeholder(&entry.name))
+        );
+    });
+}
+
 /// A large remote catalog must not be expanded on the UI thread: `/model`
 /// shows a loading row immediately, the real rows arrive via polling, and the
 /// next open is a cache hit with no pending background load.

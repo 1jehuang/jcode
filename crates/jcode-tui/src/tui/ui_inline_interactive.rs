@@ -467,7 +467,9 @@ pub(super) fn model_suggestion_lines(
     }
     let dim = Style::default().fg(dim_color());
     if picker.filtered.is_empty() {
-        let message = if picker.filter.is_empty() {
+        let message = if picker.is_loading_model_picker() {
+            "Loading models…".to_string()
+        } else if picker.filter.is_empty() {
             "No matching models".to_string()
         } else {
             format!("No matching models for {}", picker.filter)
@@ -830,7 +832,11 @@ pub(super) fn draw_inline_interactive(frame: &mut Frame, app: &dyn TuiState, are
 
     if picker.filtered.is_empty() {
         lines.push(Line::from(Span::styled(
-            "   no matches",
+            if picker.is_loading_model_picker() {
+                "   Loading models…"
+            } else {
+                "   no matches"
+            },
             Style::default().fg(dim_color()).italic(),
         )));
         frame.render_widget(Paragraph::new(lines), inner);

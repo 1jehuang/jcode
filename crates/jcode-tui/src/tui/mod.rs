@@ -1908,6 +1908,12 @@ impl InlineInteractiveState {
             .and_then(|index| self.entries.get_mut(index))
     }
 
+    /// A loaded catalog with no models closes the picker. While it is loading
+    /// there may be no current model to offer, even before applying a filter.
+    pub(crate) fn is_loading_model_picker(&self) -> bool {
+        self.kind == PickerKind::Model && self.entries.is_empty()
+    }
+
     pub fn is_agent_target_picker(&self) -> bool {
         self.kind == PickerKind::Model
             && !self.entries.is_empty()

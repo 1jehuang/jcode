@@ -382,7 +382,9 @@ impl App {
                 entry.is_default = false;
             }
 
-            if let Some(saved) = configured.as_deref() {
+            if let Some(saved) = configured.as_deref()
+                && !jcode_provider_core::is_model_picker_placeholder(saved)
+            {
                 let already_present = picker.entries.iter().any(|entry| {
                     model_entry_saved_spec(entry) == saved || model_entry_base_name(entry) == saved
                 });
