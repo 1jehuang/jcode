@@ -543,30 +543,20 @@ impl NetworkRecoveryTracker {
 }
 
 pub async fn wait_until_probably_online() {
-    wait_until_online(false).await;
+    wait_until_online_with(false, probe_connectivity).await;
 }
 
 /// A reachable internet probe on the first attempt is not a restoration:
 /// a provider-only failure must keep its original backoff.
 pub async fn wait_for_connectivity_restoration() {
-    wait_until_online(true).await;
+    wait_until_online_with(true, probe_connectivity).await;
 }
 
-async fn wait_until_online(require_transition: bool) {
-    let mut changes = NetworkChanges::new();
-    wait_until_online_with(require_transition, probe_connectivity, async |delay| {
-        changes.wait(delay).await
-    })
-    .await;
-}
-
-async fn wait_until_online_with<P>(
-    require_transition: bool,
-    mut probe: impl FnMut() -> P,
-    mut wait: impl AsyncFnMut(Duration) -> bool,
-) where
+async fn wait_until_online_with<P>(require_transition: bool, mut probe: impl FnMut() -> P)
+where
     P: std::future::Future<Output = bool>,
 {
+    let mut changes = NetworkChanges::new();
     let mut delay = Duration::from_secs(1);
     if probe().await {
         if require_transition {
@@ -575,7 +565,7 @@ async fn wait_until_online_with<P>(
         return;
     }
     loop {
-        let changed = wait(delay).await;
+        let changed = changes.wait(delay).await;
         if probe().await {
             return;
         }
@@ -637,30 +627,32 @@ mod tests {
         assert!(classify_message("invalid_request (cyber_policy): connection reset").is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn restoration_needs_an_offline_probe_then_a_verified_change() {
-        use std::future::{poll_fn, ready};
-        use std::task::Poll;
-        let online = std::cell::Cell::new(false);
-        let change = tokio::sync::Notify::new();
-        let wait = wait_until_online_with(
-            true,
-            || ready(online.get()),
-            async |_| {
-                change.notified().await;
-                true
-            },
+        use std::future::ready;
+        use test_hooks::{TestNetworkHooks, with_test_network_hooks};
+        fn require_send(_: impl Send) {}
+        require_send(wait_for_connectivity_restoration());
+        let hooks = TestNetworkHooks::from_probe_sequence(vec![false, false, true]);
+        let mut probes = 0;
+        let probe = hooks.probe.clone();
+        let start = tokio::time::Instant::now();
+        with_test_network_hooks(
+            hooks,
+            wait_until_online_with(true, || {
+                probes += 1;
+                ready(probe())
+            }),
+        )
+        .await;
+        assert_eq!(probes, 3, "the first hint did not restore connectivity");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let provider_only = wait_until_online_with(true, || ready(true));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), provider_only)
+                .await
+                .is_err()
         );
-        tokio::pin!(wait);
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
-        change.notify_one(); // Unrelated route event, still offline.
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_pending()))).await;
-        online.set(true);
-        change.notify_one();
-        poll_fn(|cx| Poll::Ready(assert!(wait.as_mut().poll(cx).is_ready()))).await;
-        let provider_only = wait_until_online_with(true, || ready(true), |_| ready(false));
-        tokio::pin!(provider_only);
-        poll_fn(|cx| Poll::Ready(assert!(provider_only.as_mut().poll(cx).is_pending()))).await;
     }
 
     #[test]
