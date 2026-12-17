@@ -1,5 +1,5 @@
 {
-  "total": 146,
+  "total": 145,
   "tracked_files": {
     "crates/jcode-app-core/src/agent/response_recovery.rs": 1,
     "crates/jcode-app-core/src/perf.rs": 3,
@@ -32,7 +32,7 @@
     "crates/jcode-tui/src/tui/app/tests/terminal_setup_command.rs": 14,
     "crates/jcode-tui/src/tui/app/turn_notify.rs": 1,
     "crates/jcode-tui/src/tui/cloud_git.rs": 1,
-    "crates/jcode-tui/src/tui/terminal_events_pty_tests.rs": 6,
+    "crates/jcode-tui/src/tui/terminal_events_pty_tests.rs": 5,
     "crates/jcode-voice/src/global/hotkey.rs": 2,
     "crates/jcode-voice/src/nari.rs": 1,
     "examples/wire_capacity_probe/src/main.rs": 1,
