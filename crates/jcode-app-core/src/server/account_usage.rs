@@ -99,7 +99,11 @@ pub(super) fn cached_mobile_usage() -> LiveAccountUsage {
 
 fn mobile_usage_from(state: Option<&Mutex<State>>) -> LiveAccountUsage {
     let generation = crate::auth::auth_status_generation();
-    let guard = state.and_then(|s| s.try_lock().ok());
+    let guard = match state.map(Mutex::try_lock) {
+        Some(Ok(guard)) => Some(guard),
+        // Never wait for a refresh in the presence path.
+        Some(Err(_)) | None => None,
+    };
     let snapshot = guard.as_ref().filter(|state| {
         state
             .sample

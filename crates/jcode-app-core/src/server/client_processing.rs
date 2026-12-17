@@ -420,10 +420,7 @@ pub(super) async fn start_processing_message(
             let plan = crate::agents_status::plan_title(&push_session_id);
             let title = crate::mobile_sync::synced_session_title(session, plan.as_deref())
                 .unwrap_or_else(|| session.display_name());
-            let messages = session
-                .messages
-                .get(start_message_index..)
-                .unwrap_or_default();
+            let messages = session.messages.get(start_message_index..).unwrap_or(&[]);
             (
                 agent.recent_assistant_output_tail_after(start_message_index),
                 agent

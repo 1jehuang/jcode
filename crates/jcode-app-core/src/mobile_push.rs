@@ -336,13 +336,13 @@ pub fn build_payload_with(
     };
     let origin = clean_label(&labels.origin);
     let repo = clean_label(&labels.repo);
-    let title = notification::title(title.as_deref().unwrap_or_default(), duration_secs);
+    let title = notification::title(title.as_deref().unwrap_or(""), duration_secs);
     let subtitle = if kind == PushKind::Wake {
         None
     } else {
         notification::subtitle(
             labels.todos.map(|p| (p.done, p.total)),
-            labels.prompt.as_deref().unwrap_or_default(),
+            labels.prompt.as_deref().unwrap_or(""),
         )
     };
     PushPayload {

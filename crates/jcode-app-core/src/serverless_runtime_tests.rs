@@ -742,7 +742,11 @@ async fn byok_exact_route_unpinned_restore_uses_api_only_primary() -> Result<()>
             "x-jcode-provider: anthropic\r\n",
             r#"{"content":[],"stop_reason":"end_turn"}"#.to_owned(),
         ),
-        ("openai", "x-jcode-provider: openai\r\n", responses_sse("ok")),
+        (
+            "openai",
+            "x-jcode-provider: openai\r\n",
+            responses_sse("ok"),
+        ),
     ] {
         let key = format!("{name}-api");
         let snapshot = serde_json::json!({
