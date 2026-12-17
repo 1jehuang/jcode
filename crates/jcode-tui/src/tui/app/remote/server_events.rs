@@ -1127,7 +1127,7 @@ fn handle_server_event_inner(
             {
                 app.rate_limit_reset = Some(Instant::now() + reset_duration);
                 let (rate_limit_line, nudged) =
-                    app.rate_limit_notice_with_nudge(reset_duration.as_secs());
+                    app.rate_limit_notice_with_nudge(reset_duration.as_secs(), &message);
                 app.push_turn_notice(DisplayMessage::system(rate_limit_line), &message);
                 if !nudged {
                     if is_system {

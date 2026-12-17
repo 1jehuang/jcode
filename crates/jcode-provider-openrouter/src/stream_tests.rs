@@ -820,3 +820,27 @@ fn positional_fallback_tool_call_ids_are_unique_across_responses() {
 
     assert_ne!(first_turn_id, second_turn_id);
 }
+
+#[test]
+fn sse_error_with_429_metadata_preserves_full_payload() {
+    let mut stream = test_stream();
+    stream.buffer = "data: {\"error\":{\"code\":429,\"message\":\"Provider returned error\",\"metadata\":{\"provider_name\":\"UpstreamX\",\"raw\":\"{\\\"error\\\":{\\\"message\\\":\\\"RPM limit 20 exceeded for key\\\"}}\"}}}\n\n"
+        .to_string();
+    let Some(StreamEvent::Error { message, .. }) = stream.parse_next_event() else {
+        panic!("expected StreamEvent::Error");
+    };
+    assert!(message.contains("Provider returned error"), "{message}");
+    assert!(message.contains("429"), "{message}");
+    assert!(message.contains("UpstreamX"), "{message}");
+    assert!(
+        message.contains("RPM limit 20 exceeded for key"),
+        "{message}"
+    );
+
+    let mut simple = test_stream();
+    simple.buffer = "data: {\"error\":{\"message\":\"Simple error\"}}\n\n".to_string();
+    let Some(StreamEvent::Error { message, .. }) = simple.parse_next_event() else {
+        panic!("expected StreamEvent::Error");
+    };
+    assert_eq!(message, "Simple error");
+}

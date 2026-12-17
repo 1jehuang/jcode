@@ -11,6 +11,20 @@ use std::time::Instant;
 
 use crate::{PinSource, ProviderPin};
 
+fn format_openrouter_stream_error(error: &Value) -> String {
+    let raw = error.to_string();
+    let message = error.get("message").and_then(Value::as_str);
+    let has_extra_fields = error
+        .as_object()
+        .is_some_and(|obj| obj.keys().any(|k| k != "message"));
+    match (message, has_extra_fields) {
+        (Some(msg), true) => format!("{msg} ({raw})"),
+        (Some(msg), false) => msg.to_string(),
+        (None, _) if raw == "null" => "OpenRouter error".to_string(),
+        (None, _) => raw,
+    }
+}
+
 fn truncated_stream_payload_context(data: &str) -> String {
     jcode_core::util::truncate_str(&data.trim().replace('\n', "\\n"), 240).to_string()
 }
@@ -391,14 +405,14 @@ impl OpenRouterStream {
                 });
             }
 
-            // Check for error
+            // Preserve structured errors unless the envelope marks a terminal stop.
             if let Some(error) = parsed.get("error").filter(|value| !value.is_null()) {
-                let message = jcode_tool_types::recovery::error_envelope_stop(&parsed)
-                    .map(|stop| stop.marker())
-                    .or_else(|| error["message"].as_str())
-                    .or_else(|| error.as_str())
-                    .unwrap_or("OpenRouter error")
-                    .to_owned();
+                let marker = jcode_tool_types::recovery::error_envelope_stop(&parsed)
+                    .map(|stop| stop.marker());
+                let message = match marker {
+                    Some(marker) => marker.to_owned(),
+                    None => format_openrouter_stream_error(error),
+                };
                 return Some(StreamEvent::Error {
                     message,
                     retry_after_secs: None,
