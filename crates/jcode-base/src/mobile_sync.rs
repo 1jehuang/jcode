@@ -461,7 +461,7 @@ fn sync_still_enabled(generation: u64) -> bool {
 }
 
 mod host;
-pub(crate) use host::host_name;
+pub(crate) use host::{host_name, machine_name};
 pub use host::session_source;
 
 fn truncate(text: &str, max: usize) -> String {
@@ -1194,7 +1194,14 @@ fn synced_session_title<'a>(session: &'a Session, todo_title: Option<&'a str>) -
 
 pub fn spawn_background_sync() {
     tokio::spawn(background_sync());
+    #[cfg(target_os = "linux")]
+    if jcode_env::var_os("NIRI_SOCKET").is_some() && session_source() == "local" {
+        tokio::spawn(niri::run());
+    }
 }
+
+#[cfg(target_os = "linux")]
+pub mod niri;
 
 mod auto_enable;
 pub(crate) use auto_enable::daemon_http_client;

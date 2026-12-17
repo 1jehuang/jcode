@@ -21,7 +21,17 @@ pub(super) fn state_lock() -> Result<File> {
 
 /// An independent, nonblocking election for periodic work only.
 pub(super) fn try_background_lock(home: &Path) -> Result<Option<File>> {
-    let file = open_lock(home, "mobile_sync.background.lock")?;
+    try_lock(home, "mobile_sync.background.lock")
+}
+
+/// Layout-only companions must not displace transcript reconciliation.
+#[cfg(target_os = "linux")]
+pub(super) fn try_layout_lock(home: &Path) -> Result<Option<File>> {
+    try_lock(home, "mobile_sync.layout.lock")
+}
+
+fn try_lock(home: &Path, name: &str) -> Result<Option<File>> {
+    let file = open_lock(home, name)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),

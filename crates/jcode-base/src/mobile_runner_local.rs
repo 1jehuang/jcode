@@ -189,10 +189,6 @@ pub async fn run_local_once(
     Ok(true)
 }
 
-fn machine_name() -> String {
-    mobile_sync::host_name().unwrap_or_else(|| "computer".to_string())
-}
-
 /// Background loop for the daemon on the user's own computer.
 pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
     if super::is_cloud_machine() {
@@ -200,7 +196,7 @@ pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
     }
     tokio::spawn(async move {
         let client = mobile_sync::daemon_http_client();
-        let machine = machine_name();
+        let machine = mobile_sync::machine_name();
         // Created on first use so a daemon without mobile sync opens no socket.
         let mut wakeups: Option<events::Wakeups> = None;
         loop {

@@ -37,6 +37,40 @@ The API migration `2026-11-14-mobile-live-local.sql`, compatible desktop daemon,
 and compatible mobile app are all required. Until all three are installed,
 existing sessions remain available through the separate cloud continuation flow.
 
+### Desktop layout on niri
+
+On Linux under niri, one local reporter per Jcode home maps live TUI clients
+across all daemon sockets. It reads niri's tiled positions, using local Jcode
+terminal titles only to resolve shared terminal processes. Ambiguous or floating
+windows have no reported position. Besides the existing machine and session
+IDs, only the numeric workspace, column, row, monitor ordinal and two flags
+(window focused, workspace active) are sent. Titles, process IDs, monitor names
+and other window details stay local.
+
+This reporter never claims commands or establishes presence. The account API
+only accepts positions for fresh local sessions on the same machine. Changes
+are checked every five seconds, unchanged reports refresh every 15 seconds,
+and positions expire after 45 seconds. Both `jcode mobile disable` and
+`jcode mobile messages off` stop reporting.
+
+New daemons start the reporter automatically. To support already-running
+older daemons without restarting them, optionally install the same reporter
+as a standalone service in a niri systemd user session:
+
+```sh
+cargo build --locked -p jcode-base --no-default-features --bin jcode-niri-layout
+install -Dm755 target/debug/jcode-niri-layout ~/.local/bin/jcode-niri-layout
+install -Dm644 scripts/jcode-niri-layout.service ~/.config/systemd/user/jcode-niri-layout.service
+systemctl --user daemon-reload
+systemctl --user enable --now jcode-niri-layout.service
+```
+
+`jcode-niri-layout --check` prints local counts only. `--verify` also compares
+the positions with the signed-in account's live sessions. Neither sends a
+layout report. The service and newer daemons share one lock. Remove the
+compatibility service with `systemctl --user disable --now jcode-niri-layout.service`
+once the daemons have been upgraded.
+
 ## Move a copy to Jcode Cloud
 
 In the mobile app, open a synced local conversation and choose **Continue in
