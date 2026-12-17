@@ -314,12 +314,20 @@ fn test_prepare_messages_does_not_guess_when_spawn_label_is_ambiguous() {
     );
 }
 
+// Changelog subjects and transcript text can mention the tool or path too.
+fn live_batch_lines(frame: &PreparedChatFrame) -> Vec<&Line<'static>> {
+    frame
+        .sections
+        .iter()
+        .filter(|section| section.kind == PreparedSectionKind::BatchProgress)
+        .flat_map(|section| &section.prepared.wrapped_lines)
+        .filter(|line| !extract_line_text(line).trim().is_empty())
+        .collect()
+}
+
 #[test]
 fn test_prepare_messages_live_batch_rows_do_not_soft_wrap_on_narrow_width() {
-    // Embedded update subjects can contain "batch" or "bash" too. This test
-    // only measures the live batch rows, not the independently rendered box.
-    let _fixture =
-        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(Vec::new());
+    let _lock = viewport_snapshot_test_lock();
     let state = TestState {
         display_messages: vec![DisplayMessage::user("build it")],
         status: ProcessingStatus::RunningTool("batch".to_string()),
@@ -357,31 +365,24 @@ fn test_prepare_messages_live_batch_rows_do_not_soft_wrap_on_narrow_width() {
     };
 
     let prepared = prepare::prepare_messages(&state, 34, 20);
-    let rendered: Vec<String> = prepared
-        .materialize_all_lines()
-        .iter()
+    let rendered: Vec<String> = live_batch_lines(&prepared)
+        .into_iter()
         .map(extract_line_text)
         .collect();
 
-    let batch_rows: Vec<&String> = rendered
-        .iter()
-        .filter(|line| line.contains("batch") || line.contains("bash $ cargo"))
-        .collect();
-    assert!(batch_rows.len() >= 2, "rendered={rendered:?}");
+    assert_eq!(rendered.len(), 2, "rendered={rendered:?}");
+    assert!(rendered[0].contains("batch · 0/1 done"), "{rendered:?}");
+    assert!(rendered[1].contains("bash $ cargo"), "{rendered:?}");
+    assert!(rendered[1].contains('…'), "{rendered:?}");
     assert!(
-        batch_rows.iter().all(|line| line.width() <= 33),
-        "rendered={rendered:?}"
-    );
-    assert!(
-        batch_rows.iter().any(|line| line.contains('…')),
-        "rendered={rendered:?}"
+        rendered.iter().all(|line| line.width() <= 33),
+        "{rendered:?}"
     );
 }
 
 #[test]
 fn test_prepare_messages_centered_live_batch_rows_keep_dedicated_padding_span() {
-    let _fixture =
-        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(Vec::new());
+    let _lock = viewport_snapshot_test_lock();
     let state = TestState {
         centered_mode: true,
         display_messages: vec![DisplayMessage::user("build it")],
@@ -420,14 +421,7 @@ fn test_prepare_messages_centered_live_batch_rows_keep_dedicated_padding_span() 
     };
 
     let prepared = prepare::prepare_messages(&state, 120, 20);
-    let prepared_lines = prepared.materialize_all_lines();
-    let batch_rows: Vec<&Line<'static>> = prepared_lines
-        .iter()
-        .filter(|line| {
-            let text = extract_line_text(line);
-            text.contains("batch") || text.contains("bash")
-        })
-        .collect();
+    let batch_rows = live_batch_lines(&prepared);
     let rendered: Vec<String> = batch_rows
         .iter()
         .map(|line| extract_line_text(line))
@@ -674,6 +668,11 @@ fn test_prepare_messages_live_batch_spinner_advances_between_frames() {
 
 #[test]
 fn test_prepare_messages_live_batch_centered_mode_uses_left_aligned_padding() {
+    let _lock = viewport_snapshot_test_lock();
+    let _fixture =
+        crate::tui::ui::header::scoped_unseen_changelog_entries_override_for_tests(vec![
+            "Include batch results for Cargo.toml".into(),
+        ]);
     let state = TestState {
         centered_mode: true,
         status: ProcessingStatus::RunningTool("batch".to_string()),
@@ -707,16 +706,15 @@ fn test_prepare_messages_live_batch_centered_mode_uses_left_aligned_padding() {
     };
 
     let prepared = prepare::prepare_messages(&state, 100, 20);
-    let prepared_lines = prepared.materialize_all_lines();
-    let batch_lines: Vec<&Line<'static>> = prepared_lines
-        .iter()
-        .filter(|line| {
-            let text = extract_line_text(line);
-            text.contains("batch") || text.contains("Cargo.toml")
-        })
-        .collect();
-
-    assert!(!batch_lines.is_empty(), "expected centered batch lines");
+    let batch_lines = live_batch_lines(&prepared);
+    for expected in ["batch · 0/1 done", "Cargo.toml"] {
+        assert!(
+            batch_lines
+                .iter()
+                .any(|line| extract_line_text(line).contains(expected)),
+            "missing {expected:?} in live batch: {batch_lines:?}"
+        );
+    }
     for line in batch_lines {
         assert_eq!(
             line.alignment,
