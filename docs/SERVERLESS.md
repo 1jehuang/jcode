@@ -528,3 +528,37 @@ until its connections and turns have finished.
 
 Offline test: `python3 -B scripts/serverless/test_roll.py` uses temporary
 units and simulated processes, HTTP responses, systemd and firewall rules.
+
+### Small gateway host headroom
+
+For a 2 GiB Ubuntu gateway with modular zram, zstd support and **no other
+zram manager**, `scripts/serverless/jcode-serverless-zram.service` enables
+1 GiB of compressed swap at boot without a swap file. This is a burst buffer,
+not extra physical RAM. Check `free -m`, `zramctl`, `/proc/pressure/memory`
+and `df -h /` before a roll. Defer the roll if the host is already thrashing.
+Never reset an existing device or force `swapoff` under pressure.
+
+```sh
+cd scripts/serverless
+install -m 0644 jcode-serverless-zram.service /etc/systemd/system/
+systemctl enable --now jcode-serverless-zram.service
+systemctl is-enabled jcode-serverless-zram.service
+swapon --show
+```
+
+For daily log compression, check the user and log path in the cron file first.
+The log owner must be able to see gateway file descriptors with `fuser`.
+Requires Bash, psmisc, util-linux, zstd and GNU coreutils. No gateway restart
+is needed. Never compress tenant sessions or the durable telemetry outbox.
+
+```sh
+install -m 0755 jcode-serverless-compact-logs /usr/local/libexec/
+install -m 0644 jcode-serverless-compact-logs.cron /etc/cron.d/jcode-serverless-compact-logs
+```
+
+The job skips today's file, open or recently written files and files up to
+1 MiB. It compares decompressed bytes before replacing a closed log and keeps
+its modification time. `jcode-YYYY-MM-DD.zst.log` keeps the normal `jcode-*.log`
+seven-day expiry rule. Use `zstd -dc` for these archives, not a plain text reader.
+Remove the cron file to suspend compaction. To disable zram for the **next**
+boot, run `systemctl disable jcode-serverless-zram.service` without `--now`.
