@@ -28,7 +28,7 @@ impl AnthropicProvider {
             // named profile clears JCODE_ANTHROPIC_HEADERS right after this
             // provider is built, so re-reading env here would silently fall
             // back to global headers while chat keeps the profile overrides.
-            let headers = self.direct_transport.headers.clone();
+            let headers = self.direct_transport.effective_headers();
             jcode_base::provider::fetch_anthropic_model_catalog_with_headers(
                 &token,
                 headers.as_ref().ok(),
@@ -123,7 +123,7 @@ impl AnthropicProvider {
             // snapshot captured at construction (profile overrides intact
             // even after the named-profile env is cleared), not a fresh env
             // read that would fall back to global headers.
-            let headers = self.direct_transport.headers.clone();
+            let headers = self.direct_transport.effective_headers();
             jcode_base::provider::fetch_anthropic_model_catalog_with_headers(
                 &self.direct_api_key()?,
                 headers.as_ref().ok(),

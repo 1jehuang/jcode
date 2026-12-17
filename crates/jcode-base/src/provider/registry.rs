@@ -78,4 +78,33 @@ impl<'a> ProviderRegistry<'a> {
         self.active_compatible_profile()
             .or_else(|| self.real_openrouter())
     }
+
+    pub(super) fn fork_compatible_profiles(
+        &self,
+    ) -> (HashMap<String, Arc<dyn Provider>>, Option<String>) {
+        let profiles = self
+            .provider
+            .openai_compatible_profiles
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .map(|(k, p)| (k.clone(), p.fork()))
+            .collect();
+        (profiles, self.active_compatible_profile_id())
+    }
+}
+
+/// Serializes `JCODE_ANTHROPIC_*` env bridge writes while instantiating
+/// Anthropic runtimes so concurrent spawns cannot clobber each other.
+pub(super) static ANTHROPIC_PROFILE_ENV_LOCK: LazyLock<Mutex<()>> =
+    LazyLock::new(|| Mutex::new(()));
+
+pub(super) fn instantiate_named_anthropic_profile(profile_name: &str) -> Result<Arc<dyn Provider>> {
+    let _env_guard = ANTHROPIC_PROFILE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::provider_catalog::apply_named_provider_profile_env(profile_name)?;
+    let built = external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME);
+    crate::provider_catalog::clear_anthropic_profile_env();
+    built.ok_or_else(|| anyhow::anyhow!("Anthropic runtime is not registered"))
 }

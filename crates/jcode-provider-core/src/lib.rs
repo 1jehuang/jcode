@@ -412,16 +412,10 @@ pub trait Provider: Send + Sync {
         None
     }
 
-    /// The reasoning effort to display for this provider (info widget,
-    /// /context, remote metadata). Same as [`Provider::reasoning_effort`]
-    /// unless the provider injects an effort into request bodies outside the
-    /// switchable `/effort` state (e.g. OpenAI-compatible `extra_body`).
-    /// When both exist, the switchable `/effort` value wins here by design;
-    /// note `extra_body` is still merged last into requests, so a config that
-    /// sets both is ambiguous and should be avoided.
-    ///
-    /// Must not drive `/effort` switching, session restore, or prompt directives:
-    /// those keep using [`Provider::reasoning_effort`] / [`Provider::set_reasoning_effort`].
+    /// Display reasoning effort (info widget, /context, remote metadata).
+    /// Same as [`Provider::reasoning_effort`] unless the provider injects an
+    /// effort outside `/effort` state (e.g. `extra_body`); switchable `/effort`
+    /// wins here. Must not drive `/effort` switching or session restore.
     fn effective_reasoning_effort(&self) -> Option<String> {
         self.reasoning_effort()
     }
@@ -529,6 +523,11 @@ pub trait Provider: Send + Sync {
     /// api_method, detail) triple used to build the route entry. `None` for
     /// everything else (including the real OpenRouter aggregator).
     fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        None
+    }
+
+    /// Named `[providers.<name>]` profile id backing this runtime, if any.
+    fn named_provider_profile_id(&self) -> Option<String> {
         None
     }
 

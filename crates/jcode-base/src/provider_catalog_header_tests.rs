@@ -483,8 +483,10 @@ fn random_header_rotation_window_holds_and_re_picks() {
 
 #[test]
 fn effective_random_header_rotation_prefers_profile_when_set() {
-    let mut global = crate::config::ProviderConfig::default();
-    global.random_headers_rotation_requests = 2;
+    let global = crate::config::ProviderConfig {
+        random_headers_rotation_requests: 2,
+        ..Default::default()
+    };
     let mut profile = crate::config::NamedProviderConfig::default();
     assert_eq!(
         effective_random_headers_rotation_requests(&global, Some(&profile)),
@@ -604,4 +606,130 @@ fn anthropic_bridge_removes_random_headers_env_when_empty() {
     assert!(jcode_env::var_os("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION").is_none());
 
     crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn random_header_rotation_switches_to_distinct_candidate_at_boundary() {
+    let empty = reqwest::header::HeaderMap::new();
+    let candidates = std::collections::BTreeMap::from([(
+        "x-tenant".to_string(),
+        vec!["a".to_string(), "b".to_string()],
+    )]);
+
+    let mut every_three = RandomHeaderRotation::new(3);
+    let picks: Vec<String> = (0..12)
+        .map(|_| {
+            effective_provider_http_header_overrides(&empty, &candidates, &mut every_three)
+                .get("x-tenant")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    for block in picks.chunks(3) {
+        assert!(
+            block.windows(2).all(|pair| pair[0] == pair[1]),
+            "value must stay constant within the 3-request window: {picks:?}"
+        );
+    }
+    for pair in picks.chunks(3).collect::<Vec<_>>().windows(2) {
+        assert_ne!(
+            pair[0][0], pair[1][0],
+            "value must switch to a distinct candidate at each boundary: {picks:?}"
+        );
+    }
+
+    let mut every_one = RandomHeaderRotation::new(1);
+    let alternating: Vec<String> = (0..8)
+        .map(|_| {
+            effective_provider_http_header_overrides(&empty, &candidates, &mut every_one)
+                .get("x-tenant")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert!(
+        alternating.windows(2).all(|pair| pair[0] != pair[1]),
+        "every=1 must switch on every request when multiple candidates exist: {alternating:?}"
+    );
+
+    let single =
+        std::collections::BTreeMap::from([("x-tenant".to_string(), vec!["only".to_string()])]);
+    let mut single_rot = RandomHeaderRotation::new(1);
+    assert_eq!(
+        effective_provider_http_header_overrides(&empty, &single, &mut single_rot)
+            .get("x-tenant")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "only"
+    );
+    assert_eq!(
+        effective_provider_http_header_overrides(&empty, &single, &mut single_rot)
+            .get("x-tenant")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "only"
+    );
+}
+
+#[test]
+fn shared_random_header_rotation_shares_per_profile_and_isolates_distinct_profiles() {
+    reset_shared_random_header_rotations_for_tests();
+    let candidates = std::collections::BTreeMap::from([(
+        "x-tenant".to_string(),
+        vec!["a".to_string(), "b".to_string()],
+    )]);
+
+    let main_rot =
+        shared_random_header_rotation("openrouter:gw-a", "https://gw-a.example/v1", &candidates, 2);
+    let swarm_rot =
+        shared_random_header_rotation("openrouter:gw-a", "https://gw-a.example/v1", &candidates, 2);
+    let other_rot =
+        shared_random_header_rotation("openrouter:gw-b", "https://gw-b.example/v1", &candidates, 2);
+
+    assert!(std::sync::Arc::ptr_eq(&main_rot, &swarm_rot));
+    assert!(!std::sync::Arc::ptr_eq(&main_rot, &other_rot));
+
+    let empty = reqwest::header::HeaderMap::new();
+    let r1 = effective_provider_http_header_overrides(
+        &empty,
+        &candidates,
+        &mut main_rot.lock().unwrap(),
+    )
+    .get("x-tenant")
+    .unwrap()
+    .to_str()
+    .unwrap()
+    .to_string();
+    let r2 = effective_provider_http_header_overrides(
+        &empty,
+        &candidates,
+        &mut swarm_rot.lock().unwrap(),
+    )
+    .get("x-tenant")
+    .unwrap()
+    .to_str()
+    .unwrap()
+    .to_string();
+    let r3 = effective_provider_http_header_overrides(
+        &empty,
+        &candidates,
+        &mut main_rot.lock().unwrap(),
+    )
+    .get("x-tenant")
+    .unwrap()
+    .to_str()
+    .unwrap()
+    .to_string();
+
+    assert_eq!(r1, r2, "main and swarm share requests 1..=2 of the window");
+    assert_ne!(
+        r2, r3,
+        "request 3 across main+swarm must rotate to the other candidate"
+    );
 }

@@ -30,6 +30,7 @@ impl AnthropicProvider {
             oauth_session_id: Uuid::new_v4().to_string(),
             oauth_preflight_done: Arc::new(AtomicBool::new(true)),
             direct_transport: DirectTransportConfig {
+                profile_name: None,
                 api_url: endpoint.clone().unwrap_or_else(|| {
                     if spec.oauth {
                         API_URL_OAUTH.to_owned()
@@ -44,11 +45,9 @@ impl AnthropicProvider {
                 random_headers: std::sync::Arc::new(std::collections::BTreeMap::new()),
                 random_headers_identity: String::new(),
                 random_headers_rotation_requests: 0,
-                random_headers_rotation_state: std::sync::Arc::new(std::sync::Mutex::new((
-                    String::new(),
-                    0,
+                random_headers_rotation_state: std::sync::Arc::new(std::sync::Mutex::new(
                     jcode_base::provider_catalog::RandomHeaderRotation::default(),
-                ))),
+                )),
                 auth_mode: "header".to_owned(),
                 auth_header: "x-api-key".to_owned(),
             },

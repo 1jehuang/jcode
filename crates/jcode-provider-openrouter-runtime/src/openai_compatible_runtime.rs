@@ -55,6 +55,19 @@ impl OpenRouterProvider {
             .clone()
             .unwrap_or_else(|| DEFAULT_MODEL.to_string());
 
+        let random_header_candidates = Arc::new(resolved_provider_random_header_candidates(
+            &jcode_base::config::config().provider,
+            None,
+            "[provider]",
+        )?);
+        let random_header_rotation = shared_openrouter_rotation(
+            Some(&resolved.id),
+            &api_base,
+            &random_header_candidates,
+            jcode_base::config::config()
+                .provider
+                .random_headers_rotation_requests,
+        );
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model.clone())),
@@ -92,25 +105,13 @@ impl OpenRouterProvider {
             provider_pin: Arc::new(Mutex::new(None)),
             endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
             endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
-            // Global [provider] overrides only: this runtime has no named
-            // profile, so there is no per-profile layer to merge.
             http_header_overrides: resolved_profile_http_header_overrides(
                 &jcode_base::config::config().provider,
                 None,
                 "[provider]",
             )?,
-            random_header_candidates: Arc::new(resolved_provider_random_header_candidates(
-                &jcode_base::config::config().provider,
-                None,
-                "[provider]",
-            )?),
-            random_header_rotation: Arc::new(Mutex::new(
-                jcode_base::provider_catalog::RandomHeaderRotation::new(
-                    jcode_base::config::config()
-                        .provider
-                        .random_headers_rotation_requests,
-                ),
-            )),
+            random_header_candidates,
+            random_header_rotation,
         })
     }
 }

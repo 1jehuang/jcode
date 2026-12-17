@@ -2206,38 +2206,24 @@ fn configured_direct_random_headers_parse_env_and_rotation_window() {
 
 #[test]
 fn per_profile_rotation_state_is_isolated() {
-    // Two transports (distinct profiles) must not reset each other's rotation
-    // state: a request through the second leaves the first's held pick alone.
+    let _lock = jcode_base::storage::lock_test_env();
+    jcode_base::provider_catalog::reset_shared_random_header_rotations_for_tests();
     let _random = EnvVarGuard::set(
         "JCODE_ANTHROPIC_RANDOM_HEADERS",
         r#"{"x-tenant":["a","b"]}"#,
     );
     let _rotation = EnvVarGuard::set("JCODE_ANTHROPIC_RANDOM_HEADERS_ROTATION", "10");
-    let first_transport = DirectTransportConfig::from_env();
-    let second_transport = DirectTransportConfig::from_env();
-    let static_headers = reqwest::header::HeaderMap::new();
-    let first = effective_direct_headers(
-        &static_headers,
-        &first_transport.random_headers,
-        &first_transport.random_headers_identity,
-        first_transport.random_headers_rotation_requests,
-        &first_transport.random_headers_rotation_state,
-    );
+    let first_transport = {
+        let _base = EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://first.example/v1");
+        DirectTransportConfig::from_env()
+    };
+    let second_transport = {
+        let _base = EnvVarGuard::set("JCODE_ANTHROPIC_API_BASE", "https://second.example/v1");
+        DirectTransportConfig::from_env()
+    };
+    let first = first_transport.effective_headers().unwrap();
     let pick = first.get("x-tenant").unwrap().to_str().unwrap().to_string();
-    // A request through the other profile must not disturb the first's state.
-    let _ = effective_direct_headers(
-        &static_headers,
-        &second_transport.random_headers,
-        &second_transport.random_headers_identity,
-        second_transport.random_headers_rotation_requests,
-        &second_transport.random_headers_rotation_state,
-    );
-    let held = effective_direct_headers(
-        &static_headers,
-        &first_transport.random_headers,
-        &first_transport.random_headers_identity,
-        first_transport.random_headers_rotation_requests,
-        &first_transport.random_headers_rotation_state,
-    );
+    let _ = second_transport.effective_headers().unwrap();
+    let held = first_transport.effective_headers().unwrap();
     assert_eq!(held.get("x-tenant").unwrap().to_str().unwrap(), pick);
 }

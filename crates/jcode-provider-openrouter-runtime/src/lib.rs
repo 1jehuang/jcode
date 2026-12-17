@@ -610,22 +610,6 @@ fn resolved_global_http_header_overrides_or_log(
     }
 }
 
-fn resolved_global_random_header_candidates_or_log(
-    global: &jcode_base::config::ProviderConfig,
-    source_label: &str,
-) -> std::collections::BTreeMap<String, Vec<String>> {
-    match resolved_provider_random_header_candidates(global, None, source_label) {
-        Ok(candidates) => candidates,
-        Err(err) => {
-            jcode_base::logging::warn(&format!(
-                "Ignoring invalid provider random header overrides from {}: {}",
-                source_label, err
-            ));
-            std::collections::BTreeMap::new()
-        }
-    }
-}
-
 pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
     profile: jcode_base::provider_catalog::OpenAiCompatibleProfile,
     context: &'static str,
@@ -692,27 +676,22 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
         })
     };
 
-    let random_candidates = if builtin_endpoint {
-        Arc::new(resolved_global_random_header_candidates_or_log(
-            &jcode_base::config::config().provider,
-            "[provider]",
-        ))
+    let cfg = jcode_base::config::config();
+    let profile_cfg = (!builtin_endpoint)
+        .then(|| cfg.providers.get(&resolved.id))
+        .flatten();
+    let source_label = if builtin_endpoint {
+        "[provider]"
     } else {
-        Arc::new(
-            resolved_provider_random_header_candidates(
-                &jcode_base::config::config().provider,
-                jcode_base::config::config().providers.get(&resolved.id),
-                &resolved.id,
-            )
-            .unwrap_or_else(|err| {
-                jcode_base::logging::warn(&format!(
-                    "Ignoring invalid provider random header overrides, using none: {err}"
-                ));
-                std::collections::BTreeMap::new()
-            }),
-        )
+        resolved.id.as_str()
     };
-
+    let (random_candidates, rotation) = resolved_openrouter_random_headers_or_log(
+        &cfg.provider,
+        profile_cfg,
+        Some(&resolved.id),
+        &api_base,
+        source_label,
+    );
     let profile_id = resolved.id.clone();
     let display_name = resolved.display_name.clone();
     let previous_fingerprint =
@@ -727,15 +706,7 @@ pub fn maybe_schedule_openai_compatible_profile_catalog_refresh(
             auth,
             headers,
             random_candidates,
-            // Same shared rotation window as the live provider would use.
-            std::sync::Arc::new(std::sync::Mutex::new(
-                jcode_base::provider_catalog::RandomHeaderRotation::new(
-                    jcode_base::provider_catalog::effective_random_headers_rotation_requests(
-                        &jcode_base::config::config().provider,
-                        jcode_base::config::config().providers.get(&resolved.id),
-                    ),
-                ),
-            )),
+            rotation,
             models_cache,
             Some(profile_id.clone()),
         )
@@ -840,25 +811,23 @@ pub fn maybe_schedule_standard_openrouter_catalog_refresh(context: &'static str)
             .unwrap_or_default();
     handle.spawn(async move {
         let models_cache = Arc::new(RwLock::new(ModelsCache::default()));
+        let (random_candidates, rotation) = resolved_openrouter_random_headers_or_log(
+            &jcode_base::config::config().provider,
+            None,
+            None,
+            &api_base,
+            "openrouter",
+        );
         let result = fetch_models_from_api(
             jcode_provider_core::shared_http_client(),
             api_base,
             auth,
-            // The standard OpenRouter catalog targets canonical openrouter.ai;
-            // only global [provider] overrides apply (no named profile).
             resolved_global_http_header_overrides_or_log(
                 &jcode_base::config::config().provider,
                 "openrouter",
             ),
-            Arc::new(resolved_global_random_header_candidates_or_log(
-                &jcode_base::config::config().provider,
-                "openrouter",
-            )),
-            std::sync::Arc::new(std::sync::Mutex::new(
-                jcode_base::provider_catalog::RandomHeaderRotation::new(
-                    jcode_base::config::config().provider.random_headers_rotation_requests,
-                ),
-            )),
+            random_candidates,
+            rotation,
             models_cache,
             Some(namespace.to_string()),
         )
@@ -1973,6 +1942,14 @@ impl OpenRouterProvider {
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(ToString::to_string);
+        let (random_header_candidates, random_header_rotation) =
+            resolved_openrouter_random_headers(
+                &jcode_base::config::config().provider,
+                Some(profile),
+                Some(profile_name),
+                &api_base,
+                profile_name,
+            )?;
         let provider = Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model.clone())),
@@ -2030,19 +2007,8 @@ impl OpenRouterProvider {
                 Some(profile),
                 profile_name,
             )?,
-            random_header_candidates: Arc::new(resolved_provider_random_header_candidates(
-                &jcode_base::config::config().provider,
-                Some(profile),
-                profile_name,
-            )?),
-            random_header_rotation: Arc::new(Mutex::new(
-                jcode_base::provider_catalog::RandomHeaderRotation::new(
-                    jcode_base::provider_catalog::effective_random_headers_rotation_requests(
-                        &jcode_base::config::config().provider,
-                        Some(profile),
-                    ),
-                ),
-            )),
+            random_header_candidates,
+            random_header_rotation,
         };
         let initial_effort = if provider.supports_any_reasoning_effort() {
             provider.configured_effort_for_model()
@@ -2253,6 +2219,14 @@ impl OpenRouterProvider {
             new_start.elapsed().as_millis()
         ));
 
+        let (random_header_candidates, random_header_rotation) =
+            resolved_openrouter_random_headers(
+                &jcode_base::config::config().provider,
+                None,
+                profile_id.as_deref(),
+                &api_base,
+                "[provider]",
+            )?;
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(model.clone())),
@@ -2296,25 +2270,13 @@ impl OpenRouterProvider {
             provider_pin: Arc::new(Mutex::new(None)),
             endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
             endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
-            // Global [provider] overrides only: this runtime has no named
-            // profile, so there is no per-profile layer to merge.
             http_header_overrides: resolved_profile_http_header_overrides(
                 &jcode_base::config::config().provider,
                 None,
                 "[provider]",
             )?,
-            random_header_candidates: Arc::new(resolved_provider_random_header_candidates(
-                &jcode_base::config::config().provider,
-                None,
-                "[provider]",
-            )?),
-            random_header_rotation: Arc::new(Mutex::new(
-                jcode_base::provider_catalog::RandomHeaderRotation::new(
-                    jcode_base::config::config()
-                        .provider
-                        .random_headers_rotation_requests,
-                ),
-            )),
+            random_header_candidates,
+            random_header_rotation,
         })
     }
 
@@ -2408,6 +2370,14 @@ impl OpenRouterProvider {
         });
         auth()?;
 
+        let (random_header_candidates, random_header_rotation) =
+            resolved_openrouter_random_headers(
+                &jcode_base::config::config().provider,
+                None,
+                None,
+                DEFAULT_API_BASE,
+                "[provider]",
+            )?;
         Ok(Self {
             client: jcode_provider_core::shared_http_client(),
             model: Arc::new(RwLock::new(DEFAULT_MODEL.to_string())),
@@ -2440,25 +2410,13 @@ impl OpenRouterProvider {
             provider_pin: Arc::new(Mutex::new(None)),
             endpoints_cache: Arc::new(RwLock::new(HashMap::new())),
             endpoint_refresh: Arc::new(Mutex::new(EndpointRefreshTracker::default())),
-            // Global [provider] overrides only: this runtime has no named
-            // profile, so there is no per-profile layer to merge.
             http_header_overrides: resolved_profile_http_header_overrides(
                 &jcode_base::config::config().provider,
                 None,
                 "[provider]",
             )?,
-            random_header_candidates: Arc::new(resolved_provider_random_header_candidates(
-                &jcode_base::config::config().provider,
-                None,
-                "[provider]",
-            )?),
-            random_header_rotation: Arc::new(Mutex::new(
-                jcode_base::provider_catalog::RandomHeaderRotation::new(
-                    jcode_base::config::config()
-                        .provider
-                        .random_headers_rotation_requests,
-                ),
-            )),
+            random_header_candidates,
+            random_header_rotation,
         })
     }
 

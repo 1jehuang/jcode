@@ -1021,22 +1021,16 @@ impl MultiProvider {
             config.provider_type,
             crate::config::NamedProviderType::AnthropicCompatible
         ) {
-            crate::provider_catalog::apply_named_provider_profile_env(profile_name)?;
-            let provider =
-                external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME)
-                    .ok_or_else(|| anyhow::anyhow!("Anthropic runtime is not registered"))?;
-            crate::provider_catalog::clear_anthropic_profile_env();
-            // Picker routes carry the model's display name when one is
-            // configured, but the anthropic runtime only accepts raw ids
-            // (profile models come from `id` + `default_model`). Resolve
-            // the display name back to its raw id, mirroring the
-            // OpenRouter-compatible path's resolve_display_name_to_id.
             let raw_model = Self::resolve_named_profile_display_model(&config, model);
+            let provider = match self
+                .anthropic_provider()
+                .filter(|p| p.named_provider_profile_id().as_deref() == Some(profile_name))
+            {
+                Some(existing) => existing,
+                None => registry::instantiate_named_anthropic_profile(profile_name)?,
+            };
             provider.set_model(&raw_model)?;
-            *self
-                .anthropic
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+            *self.anthropic.write().unwrap_or_else(|p| p.into_inner()) = Some(provider);
             self.clear_active_openai_compatible_profile();
             self.set_active_provider(ActiveProvider::Claude);
             return Ok(());
@@ -1132,16 +1126,23 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
-                    .ok()
-                    .and_then(|name| crate::config::config().providers.get(&name))
-                    .is_some_and(|profile| {
-                        matches!(
-                            profile.provider_type,
-                            crate::config::NamedProviderType::AnthropicCompatible
-                        )
-                    });
+                let switching_from_named_anthropic = self
+                    .anthropic_provider()
+                    .and_then(|p| p.named_provider_profile_id())
+                    .is_some()
+                    || jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
+                        .ok()
+                        .and_then(|name| crate::config::config().providers.get(&name))
+                        .is_some_and(|p| {
+                            matches!(
+                                p.provider_type,
+                                crate::config::NamedProviderType::AnthropicCompatible
+                            )
+                        });
                 if switching_from_named_anthropic {
+                    let _env_guard = registry::ANTHROPIC_PROFILE_ENV_LOCK
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
                     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
@@ -1149,22 +1150,16 @@ impl MultiProvider {
                     crate::env::set_var(
                         "JCODE_RUNTIME_PROVIDER",
                         match anthropic_credential_mode {
-                            Some(mode) => match mode {
-                                anthropic::AnthropicCredentialMode::ApiKey => "anthropic-api",
-                                anthropic::AnthropicCredentialMode::OAuth => "claude-oauth",
-                                anthropic::AnthropicCredentialMode::Auto => "claude",
-                            },
-                            None => "claude",
+                            Some(anthropic::AnthropicCredentialMode::ApiKey) => "anthropic-api",
+                            Some(anthropic::AnthropicCredentialMode::OAuth) => "claude-oauth",
+                            Some(anthropic::AnthropicCredentialMode::Auto) | None => "claude",
                         },
                     );
                     let official = external::instantiate_expected_external_provider(
                         external::ANTHROPIC_RUNTIME,
                     )
                     .ok_or_else(|| anyhow::anyhow!("Anthropic runtime is not registered"))?;
-                    *self
-                        .anthropic
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(official);
+                    *self.anthropic.write().unwrap_or_else(|p| p.into_inner()) = Some(official);
                 }
                 crate::provider_catalog::clear_anthropic_profile_env();
                 let model = model_name_for_provider(provider, model);
@@ -1732,8 +1727,9 @@ impl MultiProvider {
         let prefix = match active {
             ActiveProvider::Claude => {
                 if let Some(anthropic) = self.anthropic_provider() {
-                    // OAuth/ApiKey emit their canonical model prefix; Auto keeps
-                    // the bare provider key (route without pinning a credential).
+                    if let Some(profile_id) = anthropic.named_provider_profile_id() {
+                        return format!("{profile_id}:{current_model}");
+                    }
                     anthropic
                         .credential_mode()
                         .auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
@@ -3022,11 +3018,7 @@ impl Provider for MultiProvider {
             lap = std::time::Instant::now();
         };
         mark("model_active", &mut laps);
-        let anthropic = if self.anthropic_provider().is_some() {
-            external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME)
-        } else {
-            None
-        };
+        let anthropic = self.anthropic_provider().map(|p| p.fork());
         mark("anthropic", &mut laps);
         let openai = if self.openai_provider().is_some() {
             external::instantiate_expected_external_provider(external::OPENAI_RUNTIME)
@@ -3073,16 +3065,9 @@ impl Provider for MultiProvider {
             None
         };
         mark("bedrock", &mut laps);
-        let openrouter = if self
-            .openrouter
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-        {
-            external::instantiate_openrouter_runtime(external::OpenRouterRuntimeSpec::Default).ok()
-        } else {
-            None
-        };
+        let openrouter = self.openrouter_provider().map(|p| p.fork());
+        let (openai_compatible_profiles, active_openai_compatible_profile) =
+            ProviderRegistry::new(self).fork_compatible_profiles();
 
         mark("openrouter", &mut laps);
         let provider = Self {
@@ -3095,8 +3080,8 @@ impl Provider for MultiProvider {
             cursor_acp: RwLock::new(cursor_acp_provider),
             bedrock: RwLock::new(bedrock_provider),
             openrouter: RwLock::new(openrouter),
-            openai_compatible_profiles: RwLock::new(HashMap::new()),
-            active_openai_compatible_profile: RwLock::new(None),
+            openai_compatible_profiles: RwLock::new(openai_compatible_profiles),
+            active_openai_compatible_profile: RwLock::new(active_openai_compatible_profile),
             session_id: RwLock::new(self.bound_session_id()),
             working_dir: RwLock::new(self.bound_working_dir()),
             active: RwLock::new(active),
