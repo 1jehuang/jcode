@@ -291,7 +291,7 @@ pub struct ServerlessGatewayProvider {
     /// The upstream model and credential route are one atomic session-local selection.
     selection: std::sync::Mutex<exact_route::Selection>,
     execution: std::sync::Arc<exec_worker::ExecutionWorker>,
-    /// Vault account key the gateway reported for the latest turn.
+    /// Vault account key the gateway reported for the latest inference.
     served_account: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// The agent's soft interrupt queue, drained into the running remote turn.
     interrupts: std::sync::Mutex<Option<jcode_agent_runtime::SoftInterruptQueue>>,
@@ -507,7 +507,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // counters polled from the gateway meanwhile, then the final reply.
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(128);
         let gateway_url = self.gateway_url.clone();
-        let served_account_slot = std::sync::Arc::clone(&self.served_account);
+        let stream = live_relay::serving_stream(self, &selection.provider, rx);
         let interleaves = self
             .interrupts
             .lock()
@@ -626,9 +626,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             }
             match outcome {
                 Ok((reply, served_account)) => {
-                    *served_account_slot
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = served_account;
+                    if let Some(account_key) = served_account {
+                        let _ = tx
+                            .send(Ok(StreamEvent::ServingAccount { account_key }))
+                            .await;
+                    }
                     let rest = streamed
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -647,7 +649,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 }
             }
         });
-        Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
+        Ok(stream)
     }
 
     fn set_session_id(&self, session_id: &str) {
@@ -886,7 +888,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 }
 
 mod live_relay;
-use live_relay::{LiveRelay, Progress, ProgressOffset, ProgressSender};
+use live_relay::{LiveRelay, Progress, ProgressOffset, ProgressSender, served_oauth_label};
 
 fn is_raw_ip_https(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
@@ -1369,16 +1371,6 @@ pub async fn send_turn_with_context(
     .map(|(reply, _)| reply)
 }
 
-/// OAuth label inside a vault account key (`claude:work` -> `work`). API-key
-/// and unlabeled slots carry no saved OAuth account.
-fn served_oauth_label(account_key: &str) -> Option<String> {
-    let (prefix, label) = account_key.split_once(':')?;
-    matches!(prefix, "claude" | "openai")
-        .then(|| label.trim())
-        .filter(|label| !label.is_empty())
-        .map(str::to_string)
-}
-
 // Only explicit plan titles belong in turn metadata. Picker titles can fall
 // back to a lane name or other session content.
 fn turn_plan_title(session_id: &str) -> Option<String> {
@@ -1443,6 +1435,9 @@ async fn read_turn_events(
     enum Event {
         Progress {
             text: Option<String>,
+            served_account: Option<String>,
+            #[serde(default)]
+            seq: u64,
             #[serde(default)]
             vault_sync_requested: bool,
             #[serde(default)]
@@ -1507,6 +1502,8 @@ async fn read_turn_events(
         match pending.take() {
             Some(Event::Progress {
                 text,
+                served_account,
+                seq,
                 vault_sync_requested,
                 silent_video_preview,
                 committed,
@@ -1519,6 +1516,8 @@ async fn read_turn_events(
                 // a long turn: only the positions and token counters carry over.
                 tokens = (input_tokens.or(tokens.0), output_tokens.or(tokens.1));
                 let mut frame = jcode_serverless::gateway::LiveTurnProgress {
+                    served_account,
+                    seq,
                     committed,
                     silent_video_preview,
                     input_tokens: tokens.0,

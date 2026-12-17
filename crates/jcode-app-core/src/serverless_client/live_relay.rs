@@ -1,3 +1,4 @@
+use super::ServerlessGatewayProvider;
 use crate::message::StreamEvent;
 use jcode_serverless::gateway::LiveTurnProgress;
 use tokio::sync::mpsc;
@@ -7,6 +8,57 @@ use tokio::sync::mpsc;
 mod tests;
 
 pub(super) type ProgressSender = mpsc::Sender<Progress>;
+
+pub(super) fn served_oauth_label(account_key: &str) -> Option<String> {
+    let (family, _) = account_key.split_once(':')?;
+    if !matches!(family, "openai" | "claude") {
+        return None;
+    }
+    let method = ServerlessGatewayProvider::pool_key_to_api_method(account_key);
+    jcode_provider_core::oauth_account_label(&method).map(str::to_owned)
+}
+
+/// Apply identity at consumption, not in the producer task: a queued later
+/// switch (including the terminal receipt) must not overtake an earlier one.
+/// A worker-bound provider owns its own identity, independent of the gateway.
+pub(super) fn serving_stream(
+    provider: &ServerlessGatewayProvider,
+    family: &str,
+    rx: mpsc::Receiver<anyhow::Result<StreamEvent>>,
+) -> crate::provider::EventStream {
+    use tokio_stream::StreamExt;
+    let family = family.to_owned();
+    let slot = provider.served_account.clone();
+    let byok = provider.inference.is_none();
+    let mut confirmed = false;
+    Box::pin(
+        tokio_stream::wrappers::ReceiverStream::new(rx).filter_map(move |item| {
+            match &item {
+                Ok(StreamEvent::ServingAccount { account_key }) => {
+                    if !byok
+                        || jcode_serverless::gateway::account_oauth_mode(&family, account_key)
+                            .is_err()
+                        || (account_key.contains(':') && served_oauth_label(account_key).is_none())
+                    {
+                        return None;
+                    }
+                    let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if confirmed && current.as_ref() == Some(account_key) {
+                        return None;
+                    }
+                    *current = Some(account_key.clone());
+                    confirmed = true;
+                }
+                Ok(StreamEvent::MessageEnd { .. }) if byok && !confirmed => {
+                    // A legacy gateway may return no identity at all.
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+                _ => {}
+            }
+            Some(item)
+        }),
+    )
+}
 
 // Backpressure the reader rather than queueing a turn's worth of tool output
 // while the relay is busy mirroring a card or waiting on a slow consumer.
@@ -50,6 +102,8 @@ pub(super) enum Progress {
 /// agent loop (text, reasoning, tool calls, tool results) like a local turn.
 #[derive(Default)]
 pub(super) struct LiveRelay {
+    /// Polling may have overtaken an older SSE change on the same leg.
+    account_seq: Option<u64>,
     preview_shown: bool,
     workers: Option<crate::serverless_todos::WorkerSnapshot>,
     worker_live: std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>,
@@ -116,6 +170,12 @@ impl LiveRelay {
     ) -> Vec<StreamEvent> {
         use jcode_serverless::gateway::LiveTurnEvent as L;
         let mut out = Vec::new();
+        if let Some(account_key) = p.served_account
+            && self.account_seq.is_none_or(|seq| p.seq > seq)
+        {
+            self.account_seq = Some(p.seq);
+            out.push(StreamEvent::ServingAccount { account_key });
+        }
         // Missing means unchanged on SSE, whereas an empty map clears it.
         if workers_changed {
             self.worker_live = p.worker_live;

@@ -309,7 +309,13 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                         json!({"response":"after!","served_account":"claude:test"}).to_string(),
                     )
                 };
-                let progress = json!({"type":"progress","events":[{"kind":"text","text":text}]});
+                let account = if stage == 1 {
+                    "anthropic-api"
+                } else {
+                    "claude:test"
+                };
+                let progress = json!({"type":"progress", "seq":1, "served_account":account,
+                    "events":[{"kind":"text","text":text}]});
                 let end = json!({"type":"end","status":"200 OK","body":body});
                 reply(
                     &mut socket,
@@ -325,11 +331,22 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             .complete(&[Message::user("hello")], &[], "", None)
             .await
             .unwrap();
-        for expected in ["before", "after", "!"] {
+        use jcode_provider_core::ResolvedCredential;
+        for (expected, account, credential) in [
+            ("before", "anthropic-api", ResolvedCredential::ApiKey),
+            ("after", "claude:test", ResolvedCredential::Oauth),
+        ] {
+            assert!(matches!(stream.next().await.unwrap().unwrap(),
+                StreamEvent::ServingAccount { account_key } if account_key == account));
+            assert_eq!(provider.serving_account_key().as_deref(), Some(account));
+            assert_eq!(provider.active_resolved_credential(), Some(credential));
             assert!(
                 matches!(stream.next().await.unwrap().unwrap(),StreamEvent::TextDelta(text) if text == expected)
             );
         }
+        assert!(
+            matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "!")
+        );
         assert!(matches!(
             stream.next().await.unwrap().unwrap(),
             StreamEvent::MessageEnd { .. }

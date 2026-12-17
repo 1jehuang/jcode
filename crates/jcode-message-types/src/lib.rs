@@ -911,6 +911,9 @@ pub enum StreamEvent {
         tier: String,
         requested: Option<String>,
     },
+    /// Confirmed serving route, not a selection request. `account_key` is a
+    /// non-secret vault identifier such as `openai-api` or `claude:work`.
+    ServingAccount { account_key: String },
     /// Error occurred
     Error {
         message: String,

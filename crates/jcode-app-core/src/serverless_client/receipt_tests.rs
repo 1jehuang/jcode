@@ -103,6 +103,119 @@ async fn accept_worker(listener: &TcpListener, session: &str, env: &str) -> BufR
 }
 
 #[tokio::test]
+async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Result<()> {
+    use crate::{agent::Agent, message::Role, protocol::ServerEvent, tool::Registry};
+    use jcode_provider_core::ResolvedCredential;
+    let sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let provider = Arc::new(ServerlessGatewayProvider {
+        inference: None,
+        gateway_url: format!("http://{}", listener.local_addr()?),
+        grant: "grant".into(),
+        grant_lifecycle: None,
+        selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
+        served_account: Default::default(),
+        interrupts: Default::default(),
+        execution: exec_worker::ExecutionWorker::new(sandbox.root().to_owned()),
+    });
+    provider.set_model("openai-oauth@work:gpt-future")?;
+    provider.lock_selection().allow_account_failover = true;
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    agent.add_message(Role::User, Message::user("hi").content);
+    let session = agent.session_id().to_owned();
+    let lease = agent.claim_server_turn()?;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let exchange = async {
+        let _worker = accept_worker(
+            &listener,
+            &session,
+            &provider.execution.client_env.to_string(),
+        )
+        .await;
+        let (mut health, _) = next_request(&listener).await;
+        reply(&mut health, "application/json", r#"{"capabilities":["turn_context.v1","turns.cancel.v1","exact_route.v1","turn_controls.v1"]}"#).await;
+        let (mut socket, headers) = next_request(&listener).await;
+        let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
+        socket.read_exact(&mut body).await?;
+        let request: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(
+            request["context"]["route"]["api_method"],
+            "openai-oauth@work"
+        );
+        socket
+            .get_mut()
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+        for (seq, key, credential, label) in [
+            (1, "openai:work", ResolvedCredential::Oauth, Some("work")),
+            (2, "openai-api", ResolvedCredential::ApiKey, None),
+        ] {
+            let frame = json!({"type":"progress", "seq":seq, "served_account": key});
+            socket
+                .get_mut()
+                .write_all(format!("data: {frame}\n\n").as_bytes())
+                .await?;
+            // Wait for the actual daemon event before permitting the next frame.
+            loop {
+                let event = rx
+                    .recv()
+                    .await
+                    .expect("stream closed before route notification");
+                if let ServerEvent::ModelChanged {
+                    id,
+                    model,
+                    provider_name,
+                    resolved_credential,
+                    provider_oauth_account_label,
+                    ..
+                } = event
+                {
+                    assert_eq!(id, 0);
+                    assert_eq!(model, "gpt-future");
+                    assert_eq!(provider_name.as_deref(), Some("serverless"));
+                    assert_eq!(resolved_credential, Some(credential));
+                    assert_eq!(provider_oauth_account_label.as_deref(), label);
+                    break;
+                }
+            }
+        }
+        let body = json!({"response":"ok", "served_account":"openai-api"}).to_string();
+        let end = json!({"type":"end", "status":"200 OK", "body":body});
+        socket
+            .get_mut()
+            .write_all(format!("data: {end}\n\n").as_bytes())
+            .await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::try_join!(
+            exchange,
+            agent.continue_turn_after_failover(&lease, None, tx)
+        )
+    })
+    .await??;
+    while let Ok(event) = rx.try_recv() {
+        assert!(!matches!(event, ServerEvent::ModelChanged { .. }));
+    }
+    assert_eq!(
+        provider.active_resolved_credential(),
+        Some(ResolvedCredential::ApiKey)
+    );
+    assert_eq!(
+        provider.active_route_api_method().as_deref(),
+        Some("openai-oauth@work")
+    );
+    assert_eq!(
+        agent.session_route_api_method().as_deref(),
+        Some("openai-oauth@work")
+    );
+    assert!(provider.automatic_account_failover());
+    Ok(())
+}
+
+#[tokio::test]
 async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = ServerlessGatewayProvider {

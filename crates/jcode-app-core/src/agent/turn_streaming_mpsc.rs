@@ -191,10 +191,29 @@ impl Agent {
             // model. Compare against this after the stream so we can emit a
             // `ModelChanged` and resync the UI/context-limit.
             let model_at_request_start = provider.model().to_string();
-            let credential_at_request_start = provider.active_resolved_credential();
-            let oauth_account_label_at_request_start = provider.serving_oauth_account_label();
-            let oauth_email_at_request_start =
-                crate::server::provider_oauth_email(provider.as_ref());
+            let serving_identity = || {
+                (
+                    provider.active_resolved_credential(),
+                    provider.serving_oauth_account_label(),
+                    crate::server::provider_oauth_email(provider.as_ref()),
+                )
+            };
+            let mut reported_identity = serving_identity();
+            let publish_identity = |model, identity| {
+                let (resolved_credential, provider_oauth_account_label, provider_oauth_email) =
+                    identity;
+                let _ = event_tx.send(ServerEvent::ModelChanged {
+                    id: 0,
+                    model,
+                    provider_name: Some(provider.display_name()),
+                    context_window: Some(provider.context_window() as u64),
+                    error: None,
+                    resolved_credential,
+                    provider_oauth_email,
+                    provider_oauth_account_label,
+                    reasoning_effort: provider.reasoning_effort(),
+                });
+            };
             let resume_session_id = self.provider_session_id.clone();
             self.last_status_detail = None;
             // Hash the whole system prompt, not only the static block.
@@ -986,6 +1005,13 @@ impl Agent {
                     StreamEvent::ServiceTier { tier, requested } => {
                         let _ = event_tx.send(ServerEvent::ServiceTierReported { requested, tier });
                     }
+                    StreamEvent::ServingAccount { .. } => {
+                        // A hosted turn can span hours and many inferences. The
+                        // provider applied the receipt before yielding this item.
+                        // Do not wait for MessageEnd or change the requested pin.
+                        reported_identity = serving_identity();
+                        publish_identity(provider.model(), reported_identity.clone());
+                    }
                     StreamEvent::ResolvedModel { model } => {
                         usage_recorder.resolve_model(model);
                     }
@@ -1323,26 +1349,9 @@ impl Agent {
             }
             // Refresh authoritative credential identity after every upstream
             // request, including auto credential resolution and OAuth failover.
-            let oauth_email_after_stream =
-                crate::server::provider_oauth_email(self.provider.as_ref());
-            let credential_after_stream = self.provider.active_resolved_credential();
-            let oauth_account_label_after_stream = self.provider.serving_oauth_account_label();
-            if model_after_stream != model_at_request_start
-                || credential_after_stream != credential_at_request_start
-                || oauth_email_after_stream != oauth_email_at_request_start
-                || oauth_account_label_after_stream != oauth_account_label_at_request_start
-            {
-                let _ = event_tx.send(ServerEvent::ModelChanged {
-                    id: 0,
-                    model: model_after_stream,
-                    provider_name: Some(self.provider.display_name()),
-                    context_window: Some(self.provider.context_window() as u64),
-                    error: None,
-                    resolved_credential: credential_after_stream,
-                    provider_oauth_email: oauth_email_after_stream,
-                    provider_oauth_account_label: oauth_account_label_after_stream,
-                    reasoning_effort: self.provider.reasoning_effort(),
-                });
+            let final_identity = serving_identity();
+            if model_after_stream != model_at_request_start || final_identity != reported_identity {
+                publish_identity(model_after_stream, final_identity);
             }
 
             // Add assistant message to history

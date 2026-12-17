@@ -8,6 +8,35 @@ use serde_json::json;
 const END: &str = "data: {\"type\":\"end\",\"status\":\"200 OK\",\"body\":\"done\"}\n\n";
 
 #[tokio::test]
+async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
+    let mut relay = LiveRelay::default();
+    let poll = Progress::Snapshot(LiveTurnProgress {
+        served_account: Some("openai-api".into()),
+        seq: 5,
+        ..Default::default()
+    });
+    assert!(matches!(relay.progress(poll, "s").as_slice(),
+        [S::ServingAccount { account_key }] if account_key == "openai-api"));
+    let wire = format!(
+        "data: {}\n\ndata: {}\n\n{END}",
+        json!({"type":"progress", "served_account":"openai:work", "seq":2}),
+        json!({"type":"progress", "served_account":"openai:home", "seq":6}),
+    );
+    let (tx, mut rx) = progress_channel();
+    let mut observed = false;
+    read_turn_events(Cursor::new(wire), Some(&tx), &mut observed, async {}, false)
+        .await
+        .unwrap();
+    assert!(!observed, "identity alone is not replayable content");
+    assert!(relay.progress(rx.recv().await.unwrap(), "s").is_empty());
+    assert!(
+        matches!(relay.progress(rx.recv().await.unwrap(), "s").as_slice(),
+        [S::ServingAccount { account_key }] if account_key == "openai:home")
+    );
+    assert!(!relay.shown_any);
+}
+
+#[tokio::test]
 async fn long_sse_stream_queues_only_new_payload_and_backpressures_the_reader() {
     const N: usize = 2048;
     const OUTPUT: usize = 64 * 1024;
