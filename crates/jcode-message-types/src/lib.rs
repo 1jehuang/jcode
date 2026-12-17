@@ -901,7 +901,9 @@ pub enum StreamEvent {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     },
-    /// Diagnostic metadata only. Never content or evidence of an accepted request.
+    /// Process-local diagnostics, never content or evidence of an accepted request.
+    /// Only the compared CacheEvidence may be sent to another process.
+    #[serde(skip)]
     CacheObservation(cache::CacheObservation),
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },

@@ -55,6 +55,11 @@ impl ReturnPaths {
         let mut ended = false;
         while let Some(event) = stream.next().await {
             let event = event?;
+            // Local input hashes are neither gateway events nor part of the
+            // negotiated worker protocol. Keep the following stream intact.
+            if matches!(event, StreamEvent::CacheObservation(_)) {
+                continue;
+            }
             if let StreamEvent::NativeToolCall {
                 request_id,
                 tool_name,

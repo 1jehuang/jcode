@@ -559,13 +559,21 @@ mod tests {
             _: &str,
             _: Option<&str>,
         ) -> Result<EventStream> {
-            Ok(Box::pin(futures::stream::iter([Ok(
-                StreamEvent::NativeToolCall {
+            use jcode_message_types::cache::{CacheObservation, WireInput};
+            Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                    WireInput {
+                        system: Some(1),
+                        tools: Some(2),
+                        items: vec![3],
+                    },
+                ))),
+                Ok(StreamEvent::NativeToolCall {
                     request_id: "pending".into(),
                     tool_name: "read".into(),
                     input: serde_json::json!({}),
-                },
-            )])))
+                }),
+            ])))
         }
     }
 
@@ -586,6 +594,7 @@ mod tests {
             }),
         )
         .await;
+        // The provider's input hashes must not precede the callback on the wire.
         let frame = reply(peer).await.unwrap();
         assert_eq!(frame["type"], "infer_callback", "{frame}");
         assert_eq!(frame["id"], id);
