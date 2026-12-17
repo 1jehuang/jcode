@@ -6,7 +6,6 @@ mod inventory;
 pub(in crate::tui) mod limits;
 #[path = "openai_key_budget.rs"]
 mod openai_key_budget;
-pub(super) use inventory::fit_account_row;
 use inventory::inventory_lines;
 use inventory::load_inventory;
 use inventory::remote_inventory_lines;
@@ -157,6 +156,7 @@ pub(super) fn lines(
     provider_name: &str,
     selected_label: Option<&str>,
     serving_key: Option<&str>,
+    budget: usize,
 ) -> Vec<Line<'static>> {
     inventory_lines(
         auth,
@@ -165,6 +165,7 @@ pub(super) fn lines(
         provider_name,
         selected_label,
         serving_key,
+        budget,
     )
 }
 
@@ -174,6 +175,7 @@ pub(super) fn remote_lines(
     provider_name: &str,
     selected_label: Option<&str>,
     serving_key: Option<&str>,
+    budget: usize,
 ) -> Option<Vec<Line<'static>>> {
     let (anthropic, openai) =
         crate::usage::remote_account_list().or_else(|| serving_key.map(|_| Default::default()))?;
@@ -183,6 +185,7 @@ pub(super) fn remote_lines(
         provider_name,
         selected_label,
         serving_key,
+        budget,
     ))
 }
 
@@ -217,33 +220,34 @@ fn banked_expiry_color(expires_at: Option<&str>, now: chrono::DateTime<chrono::U
     }
 }
 
-/// Compact banked-reset suffix: "2 resets" when claimable, otherwise when the
-/// next one unlocks. Nothing is shown when no reset is known or upcoming.
-fn banked_resets_span(banked: &crate::usage::AccountBankedResets) -> Option<Span<'static>> {
+/// Keep expiry separate so a narrow row can still show the claimable count.
+fn append_banked_resets(row: &mut Line<'static>, banked: &crate::usage::AccountBankedResets) {
     if banked.available > 0 {
         let noun = if banked.available == 1 {
             "reset"
         } else {
             "resets"
         };
-        let expiry = banked
-            .expires_at
-            .as_deref()
-            .map(|at| format!(" · exp {}", crate::usage::format_reset_time(at)))
-            .unwrap_or_default();
-        return Some(Span::styled(
-            format!("↻ {} {noun}{expiry}", banked.available),
-            Style::default().fg(banked_expiry_color(
-                banked.expires_at.as_deref(),
-                chrono::Utc::now(),
-            )),
+        let style = Style::default().fg(banked_expiry_color(
+            banked.expires_at.as_deref(),
+            chrono::Utc::now(),
+        ));
+        row.spans.push(Span::styled(
+            format!(" · ↻ {} {noun}", banked.available),
+            style,
+        ));
+        if let Some(at) = banked.expires_at.as_deref() {
+            row.spans.push(Span::styled(
+                format!(" · exp {}", crate::usage::format_reset_time(at)),
+                style,
+            ));
+        }
+    } else if let Some(at) = banked.next_available_at.as_deref() {
+        row.spans.push(Span::styled(
+            format!(" · ↻ in {}", crate::usage::format_reset_time(at)),
+            Style::default().fg(dim_color()),
         ));
     }
-    let at = banked.next_available_at.as_deref()?;
-    Some(Span::styled(
-        format!("↻ in {}", crate::usage::format_reset_time(at)),
-        Style::default().fg(dim_color()),
-    ))
 }
 
 /// Explain missing bars without exposing raw endpoint errors or implying zero usage.
@@ -274,7 +278,10 @@ fn remaining_bar(
     if rows.is_empty() {
         return None;
     }
-    let mut spans: Vec<_> = rows.into_iter().flat_map(|row| row.spans).collect();
+    let mut spans: Vec<_> = rows
+        .into_iter()
+        .flat_map(inventory::Quota::into_spans)
+        .collect();
     if usage.error.is_some() {
         spans.push(Span::styled(
             format!(" · {}", usage_status_label(Some(usage))),

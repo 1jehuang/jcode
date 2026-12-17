@@ -31,7 +31,6 @@ fn fit_header_lines(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>>
                         .into();
                 }
             }
-            line = account_router::fit_account_row(line, budget);
             let mut fitted = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, budget);
             fitted.style = line.style;
             fitted.alignment = line.alignment;
@@ -921,6 +920,7 @@ pub(super) fn inline_account_router_lines(
             &app.auth_status(),
             ActiveCredentialOverrides::from_app(app),
             destination,
+            width,
         ),
         width,
     )
@@ -931,8 +931,10 @@ fn account_router_lines(
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
     destination: Option<&str>,
+    width: u16,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
+    let budget = usize::from(width.saturating_sub(1));
     let align = Alignment::Left;
     let current = app.confirmed_serverless_account_key();
     let serving_key = destination.or(current.as_deref());
@@ -953,7 +955,7 @@ fn account_router_lines(
         // credential inventory. Do not render the laptop's (or an empty)
         // inventory as if it described providers configured on the server.
         // Only the daemon's credential-free OAuth account report is shown.
-        match account_router::remote_lines(provider, label, serving_key) {
+        match account_router::remote_lines(provider, label, serving_key, budget) {
             Some(lines) if !lines.is_empty() => (
                 format!("Account router on {host} · /account to manage · /login to add"),
                 lines,
@@ -963,7 +965,7 @@ fn account_router_lines(
     } else {
         (
             "Account router · /account to manage · /login to add credential".to_string(),
-            account_router::lines(auth, active, provider, label, serving_key),
+            account_router::lines(auth, active, provider, label, serving_key, budget),
         )
     };
     lines.push(
@@ -990,7 +992,7 @@ fn build_header_lines_with_auth(
     let align = ratatui::layout::Alignment::Left;
     let w = width as usize;
 
-    lines.extend(account_router_lines(app, auth, active, None));
+    lines.extend(account_router_lines(app, auth, active, None, width));
 
     let mcps = app.mcp_servers();
     if !mcps.is_empty() {
