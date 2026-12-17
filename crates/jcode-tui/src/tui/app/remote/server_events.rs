@@ -1427,13 +1427,8 @@ fn handle_server_event_inner(
             false
         }
         ServerEvent::SessionId { session_id } => {
-            app.jarvis_session_changed(&session_id);
-            if app.remote_session_id.as_deref() != Some(session_id.as_str()) {
-                app.remote_available_service_tiers = None;
-            }
             remote.set_session_id(session_id.clone());
-            app.cloud_environment_session_changed(&session_id);
-            app.remote_session_id = Some(session_id.clone());
+            app.bind_remote_session(&session_id);
             crate::set_current_session(&session_id);
             if app.client_focused() {
                 app.note_client_focus(true);
@@ -1748,9 +1743,7 @@ fn handle_server_event_inner(
             }
 
             remote.set_session_id(session_id.clone());
-            app.jarvis_session_changed(&session_id);
-            app.cloud_environment_session_changed(&session_id);
-            app.remote_session_id = Some(session_id.clone());
+            app.bind_remote_session(&session_id);
             history_laps.push(("pre_set_session", history_lap.elapsed().as_millis()));
             history_lap = Instant::now();
             crate::set_current_session(&session_id);
@@ -1770,7 +1763,6 @@ fn handle_server_event_inner(
                     app.remote_todos_requested_at = None;
                 }
                 app.pinned_todos_checked_at = None;
-                app.remote_available_service_tiers = None;
                 app.usage_reset.openai_quota_rejected = false;
             }
             // The initial history snapshot predates an early Message sent on

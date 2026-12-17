@@ -114,7 +114,8 @@ fn is_clipboard_paste_shortcut(code: KeyCode, modifiers: KeyModifiers) -> bool {
 
 fn active_clipboard_session_id(app: &App) -> String {
     app.active_client_session_id()
-        .unwrap_or(app.session.id.as_str())
+        .or(app.resume_session_id.as_deref())
+        .unwrap_or(&app.remote_client_instance_id)
         .to_string()
 }
 
@@ -514,7 +515,12 @@ impl App {
         &mut self,
         result: ClipboardPasteCompleted,
     ) -> bool {
-        if self.active_client_session_id() != Some(result.session_id.as_str()) {
+        // An unassigned client has no server ID yet. Its private startup
+        // target stays valid across the first attach, not a session switch.
+        let startup = self.is_remote
+            && self.accept_startup_pastes
+            && result.session_id == self.remote_client_instance_id;
+        if !startup && active_clipboard_session_id(self) != result.session_id {
             return false;
         }
 

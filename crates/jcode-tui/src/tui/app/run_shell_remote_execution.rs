@@ -46,6 +46,9 @@ impl App {
         }
         super::super::terminal_liveness::capture_initial_tty();
         let mut event_stream = EventStream::new();
+        // Clipboard reads can finish before the server even has a socket. Keep
+        // one subscription across every retry and the transition to connected.
+        let mut bus_receiver_remote = Bus::global().subscribe();
         let mut redraw_period = crate::tui::redraw_interval(&self);
         let mut redraw_interval = redraw_timer(redraw_period);
         let mut status_spinner_interval = status_spinner_interval();
@@ -110,6 +113,7 @@ impl App {
                 &mut self,
                 &mut terminal,
                 &mut event_stream,
+                &mut bus_receiver_remote,
                 &mut remote_state,
                 session_to_resume.as_deref(),
                 remote_working_dir.as_deref(),
@@ -142,7 +146,6 @@ impl App {
                 crate::logging::warn(&format!("Cannot request remote capabilities: {error}"));
             }
 
-            let mut bus_receiver_remote = Bus::global().subscribe();
             if let Some(status) = Bus::global().latest_update_status() {
                 self.handle_update_status(status);
                 needs_redraw = true;

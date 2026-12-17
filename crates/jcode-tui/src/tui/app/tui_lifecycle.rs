@@ -497,6 +497,7 @@ impl App {
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
             remote_session_id: None,
+            accept_startup_pastes: true,
             cloud_environment: Default::default(),
             jarvis_speech: None,
             jarvis_listener: Default::default(),
@@ -1038,6 +1039,7 @@ impl App {
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
             remote_session_id: None,
+            accept_startup_pastes: true,
             cloud_environment: Default::default(),
             jarvis_speech: None,
             jarvis_listener: Default::default(),
@@ -1431,8 +1433,7 @@ impl App {
         }
     }
 
-    /// Mark that a server was just spawned - run_remote will retry initial connection
-    /// instead of failing fatally, allowing the TUI to show while the server starts.
+    /// Keep the TUI interactive and retry the connection while the spawned server starts.
     pub fn set_server_spawning(&mut self) {
         self.server_spawning = true;
         self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);

@@ -1469,8 +1469,8 @@ pub struct App {
     tool_result_ids: HashSet<String>,
     // Number of provider messages already indexed for missing tool-output repair
     tool_output_scan_index: usize,
-    // Current session ID (from server in remote mode)
     remote_session_id: Option<String>,
+    accept_startup_pastes: bool,
     cloud_environment: cloud_environment::CloudEnvironment,
     jarvis_speech: Option<jcode_voice::speech::SpeechPlayer>,
     jarvis_listener: jarvis_listen::AlwaysListening,

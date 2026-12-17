@@ -142,6 +142,20 @@ impl App {
         self.set_terminal_title_base(session_id, window_title);
     }
 
+    /// Both SessionId and History can be the first message to identify the
+    /// draft. Only a later switch invalidates reads started before attachment.
+    pub(super) fn bind_remote_session(&mut self, session_id: &str) {
+        self.jarvis_session_changed(session_id);
+        self.cloud_environment_session_changed(session_id);
+        if self.remote_session_id.as_deref() != Some(session_id) {
+            self.remote_available_service_tiers = None;
+            if self.remote_session_id.is_some() {
+                self.accept_startup_pastes = false;
+            }
+            self.remote_session_id = Some(session_id.to_owned());
+        }
+    }
+
     pub(super) fn reconnect_target_session_id(&self) -> Option<String> {
         self.remote_session_id
             .clone()
