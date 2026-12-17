@@ -4,6 +4,8 @@
 mod build;
 mod diagnostics;
 
+pub use diagnostics::final_exit;
+
 /// A compact diagnostic, independent of transport wrappers and UI truncation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolFailureSummary {

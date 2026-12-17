@@ -82,6 +82,79 @@ fn empty_and_multiline_error_wrappers_never_render_as_success() {
 }
 
 #[test]
+fn printed_exits_are_not_the_outcome_of_an_inspection() {
+    let input = json!({"command":"cat build.log"});
+    for prior in ["log", "old run\nExit code: 1"] {
+        let output = format!("{prior}\n\nFile diff:\n```diff\n+unfinished\n\nExit code: 2");
+        assert_eq!(
+            failure_reason_for_call("bash", &input, &output).as_deref(),
+            Some("exit 2")
+        );
+    }
+    assert_eq!(
+        failure_reason_for_call(
+            "bash",
+            &json!({"command":"rg clue"}),
+            "Exit code: 1\nold run"
+        ),
+        None
+    );
+    for output in [
+        "Status: failed\nerror: logged failure\n--- Command finished with exit code: 0 ---",
+        "Error:\nExit code: 0",
+        "[Error] printed by the test\nExit code: 0",
+        "old run\nExit code: 1\nmore log entries",
+        "old run\n[stderr] fatal: saved log entry\nExit code: 1\nmore log entries",
+    ] {
+        assert_eq!(
+            failure_reason_for_call("bash", &input, output),
+            None,
+            "{output}"
+        );
+    }
+    assert_eq!(
+        failure_reason_for_call(
+            "bash",
+            &input,
+            "old run\nExit code: 1\nmore entries\n\nExit code: 2"
+        )
+        .as_deref(),
+        Some("exit 2")
+    );
+}
+
+#[test]
+fn background_inspections_distinguish_terminal_failures_and_missing_receipts() {
+    let input = json!({});
+    let mixed = "Multi-task wait returned: all_finished\nMode: all\n\n- one · read · completed\n- two · build · failed\n";
+    assert_eq!(
+        failure_reason_for_call("bg", &input, mixed).as_deref(),
+        Some("1 of 2 background tasks failed")
+    );
+    assert_eq!(
+        failure_reason_for_call("bg", &input, &mixed.replace(" · failed", " · running")),
+        None
+    );
+    assert_eq!(failure_reason_for_call("read", &input, mixed), None);
+    let unknown = "Task: x\nStatus: unknown (no receipt). The command may have completed. Check the workspace and logs. Do not rerun it automatically.\n";
+    for prefix in ["", "Error: [bg] ", "Task: y\nStatus: completed\n\n---\n"] {
+        assert_eq!(
+            failure_reason_for_call("bg", &input, &format!("{prefix}{unknown}")).as_deref(),
+            Some("No receipt: verify the outcome before retrying")
+        );
+    }
+    for prefix in [
+        "[task x · status: completed · exit: 0]\n\n",
+        "Task: y\nStatus: completed\nOutput preview:\n```text\n",
+    ] {
+        assert_eq!(
+            failure_reason_for_call("bg", &input, &format!("{prefix}{unknown}")),
+            None
+        );
+    }
+}
+
+#[test]
 fn invalid_null_hints_require_a_matching_tool_field_and_error() {
     let error = "Error: invalid type: null, expected a boolean";
     let nested = json!({"edits": [
@@ -131,6 +204,9 @@ fn inspection_tools_do_not_inherit_a_printed_failure() {
     for (name, command) in [
         ("functions.bash", Some("cat build.log")),
         ("shell_exec", Some("git show HEAD:build.log")),
+        ("bash", Some("git -C repo diff | tail")),
+        ("bash", Some("cd src && cat test.log | nl | sed -n '3,9p'")),
+        ("bash", Some("journalctl -n 10 | grep error || true")),
         ("read", None),
         ("agentgrep", None),
     ] {
@@ -146,7 +222,13 @@ fn inspection_tools_do_not_inherit_a_printed_failure() {
             Some("permission denied")
         );
     }
-    assert!(failure_reason_for_call("bash", &json!({"command":"cargo test"}), log).is_some());
+    for command in [
+        "cargo test",
+        "cd repo && cargo test | tail",
+        "git pull | tail",
+    ] {
+        assert!(failure_reason_for_call("bash", &json!({"command":command}), log).is_some());
+    }
     assert_eq!(
         failure_reason_for_call("Bash", &json!({"command":"rg sample"}), "Exit code: 1").as_deref(),
         Some("no matches · exit 1")

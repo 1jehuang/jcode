@@ -2,7 +2,7 @@
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub use jcode_tool_types::failure::{
-    ToolFailureSummary, parse_known_tool_failure, parse_tool_failure,
+    ToolFailureSummary, final_exit, parse_known_tool_failure, parse_tool_failure,
 };
 mod shell;
 
@@ -12,10 +12,11 @@ mod diagnostic_tests;
 /// Map provider-side tool names to internal display names.
 /// Mirrors Registry::resolve_tool_name so TUI surfaces show friendly names.
 pub fn resolve_display_tool_name(name: &str) -> &str {
+    let name = name.strip_prefix("functions.").unwrap_or(name);
     match name {
         "communicate" => "swarm",
         "task" | "task_runner" => "subagent",
-        "shell_exec" => "bash",
+        "shell_exec" | "shell" | "Bash" => "bash",
         "file_read" => "read",
         "file_write" => "write",
         "file_edit" => "edit",
@@ -27,7 +28,9 @@ pub fn resolve_display_tool_name(name: &str) -> &str {
 }
 
 pub fn canonical_tool_name(name: &str) -> &str {
+    let name = name.strip_prefix("functions.").unwrap_or(name);
     match name {
+        "shell_exec" | "shell" | "Bash" => "bash",
         "communicate" => "swarm",
         "Write" => "write",
         "Edit" => "edit",
@@ -221,6 +224,39 @@ fn wrapper_only_error(name: &str, text: &str) -> Option<String> {
     }
 }
 
+/// A multi-wait returns rows rather than a single Status field. A missing
+/// receipt is a warning about verification, not evidence the command ran.
+fn background_issue(text: &str) -> Option<String> {
+    let text = text
+        .strip_prefix("Error:")
+        .map_or(text, |body| tool_receipt("bg", body));
+    if text.starts_with("Multi-task wait returned: ") {
+        let mut total = 0;
+        let mut failed = 0;
+        for status in text.lines().filter_map(|line| {
+            let (_, task) = line.strip_prefix("- ")?.split_once(" · ")?;
+            Some(task.rsplit_once(" · ")?.1)
+        }) {
+            total += 1;
+            if status == "failed" {
+                failed += 1;
+            }
+        }
+        if failed > 0 {
+            return Some(format!("{failed} of {total} background tasks failed"));
+        }
+    }
+    if text.starts_with("Task: ")
+        && text
+            .lines()
+            .take_while(|line| *line != "Output preview:")
+            .any(|line| line.starts_with("Status: unknown (no receipt)"))
+    {
+        return Some("No receipt: verify the outcome before retrying".into());
+    }
+    None
+}
+
 /// The runner reports tool errors explicitly and appends a nonzero exit to
 /// failed commands. Without either, inspection tools can quote diagnostics
 /// verbatim without failing themselves. Keep input values out of the reason.
@@ -230,22 +266,41 @@ pub fn failure_reason_for_call(
     content: &str,
 ) -> Option<String> {
     let content = tool_receipt(name, content);
-    let Some(failure) = parse_tool_failure(content) else {
+    let name = jcode_tool_types::resolve_tool_name(name);
+    if name == "bg"
+        && let Some(issue) = background_issue(content)
+    {
+        return Some(issue);
+    }
+    let shell_exit = (name == "bash").then(|| final_exit(content)).flatten();
+    if shell_exit == Some(0) {
+        return None;
+    }
+    let failure = parse_tool_failure(content);
+    let command = input.get("command").and_then(|v| v.as_str());
+    // A quoted, unfinished file diff can hide the real footer from the
+    // diagnostic scan and leave behind an unrelated earlier exit code.
+    if let Some(code) = shell_exit
+        && failure
+            .as_ref()
+            .is_none_or(ToolFailureSummary::is_exit_only)
+    {
+        return Some(
+            match command.and_then(|cmd| shell::shell_exit_hint(cmd, code)) {
+                Some(hint) => format!("{hint} · exit {code}"),
+                None => format!("exit {code}"),
+            },
+        );
+    }
+    let Some(failure) = failure else {
         return wrapper_only_error(name, content);
     };
-    let name = jcode_tool_types::resolve_tool_name(name);
     if let Some(reason) = null_argument_reason(name, input, &failure.reason) {
         return Some(reason);
     }
-    let command = input.get("command").and_then(|v| v.as_str());
-    if name == "bash"
-        && let Some(code) = failure.exit_code
-        && failure.is_exit_only()
-        && let Some(hint) = command.and_then(|cmd| shell::shell_exit_hint(cmd, code))
-    {
-        return Some(format!("{hint} · exit {code}"));
-    }
-    if failure.exit_code.is_none() {
+    // An inspection may print an old exit followed by more log entries.
+    // A real shell failure has its own terminal footer, not just an inner code.
+    if shell_exit.is_none() {
         let explicit = [
             "Error:",
             "[Error]",
