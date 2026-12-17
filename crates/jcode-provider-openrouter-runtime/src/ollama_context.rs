@@ -447,9 +447,12 @@ fn config_header_overrides_apply_to_native_ollama_probes() {
             created: None,
             input: Vec::new(),
         }];
-        let random_candidates = std::collections::BTreeMap::new();
+        let random_candidates = std::collections::BTreeMap::from([(
+            "x-probe-tenant".to_string(),
+            vec!["probe-a".to_string(), "probe-b".to_string()],
+        )]);
         let random_rotation = std::sync::Arc::new(std::sync::Mutex::new(
-            jcode_base::provider_catalog::RandomHeaderRotation::default(),
+            jcode_base::provider_catalog::RandomHeaderRotation::new(1),
         ));
         maybe_enrich(
             &client,
@@ -481,6 +484,21 @@ fn config_header_overrides_apply_to_native_ollama_probes() {
                 .any(|line| line.eq_ignore_ascii_case("user-agent: corp-agent/9.9")),
             "configured User-Agent missing on /api/ps:\n{ps_request}"
         );
+        let probe_header_value = |request: &str| {
+            request
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case("x-probe-tenant")
+                        .then(|| value.to_string())
+                })
+                .expect("random header on native probe")
+        };
+        let ps_probe_value = probe_header_value(&ps_request);
+        assert!(
+            ["probe-a", "probe-b"].contains(&ps_probe_value.as_str()),
+            "unexpected random header on /api/ps: {ps_probe_value}"
+        );
 
         let show_request = rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -494,6 +512,15 @@ fn config_header_overrides_apply_to_native_ollama_probes() {
                 .lines()
                 .any(|line| line == "x-tenant-id: tenant-42"),
             "config override missing on /api/show:\n{show_request}"
+        );
+        let show_probe_value = probe_header_value(&show_request);
+        assert!(
+            ["probe-a", "probe-b"].contains(&show_probe_value.as_str()),
+            "unexpected random header on /api/show: {show_probe_value}"
+        );
+        assert_ne!(
+            ps_probe_value, show_probe_value,
+            "each native Ollama probe must advance random-header rotation"
         );
 
         // Enrichment still works: the serving window comes from /api/ps.
