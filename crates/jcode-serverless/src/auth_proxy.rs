@@ -24,6 +24,7 @@ mod persistence;
 mod persistence_tests;
 #[cfg(test)]
 mod reorder_tests;
+mod request;
 mod routing;
 use routing::{VaultImport, VaultState};
 pub(crate) use routing::{validate_routes, validate_upload};
@@ -288,54 +289,28 @@ async fn handle_connection(
     vault: TenantSecretVault,
 ) -> Result<()> {
     let mut reader = BufReader::new(&mut client);
+    let mut head = (&mut reader).take(64 * 1024);
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line).await? == 0 {
+    if head.read_line(&mut request_line).await? == 0 {
         return Ok(());
     }
-
-    let mut headers = Vec::new();
-    let mut grant_token: Option<String> = None;
-    let mut requested_provider: Option<String> = None;
-    let mut content_length: usize = 0;
-
+    if !request_line
+        .strip_suffix("\r\n")
+        .is_some_and(|line| !line.is_empty() && !line.bytes().any(|b| b.is_ascii_control()))
+    {
+        return write_error(&mut client, "400 Bad Request", "invalid request line").await;
+    }
+    let mut headers = request::Headers::default();
     loop {
         let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+        head.read_line(&mut line).await?;
+        if line == "\r\n" {
             break;
         }
-        if let Some((k, v)) = line.split_once(':') {
-            let key_lower = k.trim().to_ascii_lowercase();
-            let val = v.trim().to_string();
-            if key_lower == GRANT_HEADER {
-                if grant_token.replace(val).is_some() {
-                    return write_error(&mut client, "403 Forbidden", "ambiguous tenant grant")
-                        .await;
-                }
-                continue;
-            }
-            if key_lower == PROVIDER_HEADER {
-                if requested_provider.replace(val).is_some() {
-                    return write_error(&mut client, "403 Forbidden", "ambiguous provider").await;
-                }
-                continue;
-            }
-            if key_lower == "authorization" {
-                // Never trust caller-supplied Authorization headers; always inject from vault.
-                continue;
-            }
-            if key_lower == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            }
-            headers.push((k.trim().to_string(), val));
+        if let Err((status, reason)) = headers.push(&line) {
+            return write_error(&mut client, status, reason).await;
         }
     }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader.read_exact(&mut body).await?;
-    }
-    drop(reader);
 
     if request_line.starts_with("GET /v1/vault/summary ") {
         let summary: Vec<serde_json::Value> = vault
@@ -359,12 +334,16 @@ async fn handle_connection(
         return Ok(());
     }
 
-    let Some(token) = grant_token else {
+    let Some(token) = headers.grant else {
         return write_error(&mut client, "403 Forbidden", "missing tenant grant").await;
     };
     let Ok((tenant_key, provider)) = signer.verify(&token) else {
         return write_error(&mut client, "403 Forbidden", "invalid tenant grant").await;
     };
+    let requested_provider = headers.provider;
+    let mut body = vec![0u8; headers.length.unwrap_or(0)];
+    reader.read_exact(&mut body).await?;
+    drop(reader);
 
     if request_line.starts_with("POST /v1/vault/import ") {
         let Ok(creds) = serde_json::from_slice::<VaultImport>(&body) else {
@@ -497,11 +476,8 @@ async fn handle_connection(
     let mut upstream = TcpStream::connect(upstream_addr).await?;
     let mut out = String::new();
     out.push_str(&request_line);
-    for (k, v) in headers {
-        if !k.eq_ignore_ascii_case("connection") {
-            out.push_str(&format!("{k}: {v}\r\n"));
-        }
-    }
+    out.push_str(&headers.forward);
+    out.push_str(&format!("Content-Length: {}\r\n", body.len()));
     out.push_str(&format!("Authorization: Bearer {}\r\n", secret.expose()));
     out.push_str("Connection: close\r\n\r\n");
 
