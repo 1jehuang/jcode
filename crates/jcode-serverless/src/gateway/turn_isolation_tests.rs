@@ -20,7 +20,7 @@ impl Run {
             1 => self.registry.cancel(tenant, "shared", "token").unwrap(),
             2 => {
                 let Some(turn) = handle else { return false };
-                turn.progress.lock().unwrap().text = tenant.into();
+                turn.progress.snapshot().text = tenant.into();
             }
             3 => {
                 return self.registry.interleave(

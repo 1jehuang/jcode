@@ -77,20 +77,20 @@ pub fn live_serving_reporter(
 ) -> Option<impl Fn(&str) + Send + Sync + 'static + use<>> {
     let progress = current_progress()?;
     let account = route.map(|r| r.account_key.clone());
-    let generation = {
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = progress.update(|p| {
         p.serving_updates.generation += 1;
         p.set_serving(account.as_deref(), model.filter(|m| valid_served_model(m)));
         p.serving_updates.generation
-    };
+    });
     Some(move |model: &str| {
         if !valid_served_model(model) {
             return;
         }
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if p.serving_updates.generation == generation {
-            p.set_serving(account.as_deref(), Some(model));
-        }
+        progress.update(|p| {
+            if p.serving_updates.generation == generation {
+                p.set_serving(account.as_deref(), Some(model));
+            }
+        });
     })
 }
 

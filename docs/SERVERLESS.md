@@ -307,6 +307,21 @@ If the wait expires, the TUI restores the unsent draft and attachments without
 offering a model switch. This loop never retries a turn POST. After submission,
 the separate turn-result and handoff protocols below apply.
 
+### Live turn notifications
+
+Clients that see `turns.stream.v1` use the response event stream without
+opening a second `/progress` connection. Legacy gateways retain the snapshot
+fallback. The gateway wakes the stream writer when the turn sequence changes.
+It sends the first update immediately, batches bursts at 30 ms intervals and
+flushes once more before the terminal frame. An idle stream sends only its
+15-second heartbeat. A disconnected stream does not cancel the running turn.
+
+Mid-turn user input wakes the submitting session's forwarder and then the
+specific gateway turn's inbox. Each drains queued messages on wake, including
+input queued before it started waiting. Confirmation and restoration of unsent
+input are unchanged. Superseding a stale turn waits for its registration to
+close, not just for a Stop notification, with the existing 15-second limit.
+
 ### Native inference retries
 
 For vault-backed OpenAI and Anthropic calls, the gateway retries transient

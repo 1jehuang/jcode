@@ -417,11 +417,7 @@ pub(super) async fn handle_live_turn(
                 .await;
         }
     };
-    active
-        .progress
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .recovery_events = recovery_events;
+    active.progress.snapshot().recovery_events = recovery_events;
     let lease = match handoff::Lease::acquire(ctx, session_id) {
         Ok(Some(lease)) => lease,
         // Same wire response as a local owner so pre-handoff clients also
@@ -453,11 +449,7 @@ pub(super) async fn handle_live_turn(
     };
     let outgoing = Arc::new(StdMutex::new(None));
     if resumed.is_some() {
-        active
-            .progress
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .committed = true;
+        active.progress.snapshot().committed = true;
     }
     let drain = metrics
         .lock()
@@ -570,7 +562,7 @@ pub(super) async fn handle_live_turn(
                     seal_dispatch(ctx, &checkpoint, false).map_err(|error| ("500 Internal Server Error", error))?;
                 }
                 result.map_err(|error| {
-                    let committed = active.progress.lock().unwrap_or_else(|e| e.into_inner()).observed_work();
+                    let committed = active.progress.snapshot().observed_work();
                     execution_failure(error, committed)
                 })?
             }
@@ -589,12 +581,7 @@ pub(super) async fn handle_live_turn(
         }
         // A worker fork may have used a different account after the last
         // coordinator inference. Keep the receipt consistent with live status.
-        if let Some(account) = &active
-            .progress
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .served_account
-        {
+        if let Some(account) = &active.progress.snapshot().served_account {
             result.served_account = Some(account.clone());
         }
         let response = result.response.clone();

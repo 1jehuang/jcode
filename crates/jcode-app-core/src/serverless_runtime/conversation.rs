@@ -317,14 +317,12 @@ pub(super) async fn execute(
     // A cancelled gateway future drops its join handles without stopping
     // their tasks. Keep the pump scoped to the turn instead of detaching it.
     let mut pumps = tokio::task::JoinSet::new();
-    if let Some(take) = jcode_serverless::gateway::live_interleave_taker() {
+    if let Some(mut inbox) = jcode_serverless::gateway::live_interleave_receiver() {
         let queue = agent.soft_interrupt_queue();
         let session_id = agent.session_id().to_owned();
         pumps.spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
-                tick.tick().await;
-                enqueue_interleaves(&session_id, &queue, take());
+                enqueue_interleaves(&session_id, &queue, inbox.recv().await);
             }
         });
     }
