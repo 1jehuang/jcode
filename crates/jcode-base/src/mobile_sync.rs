@@ -62,6 +62,10 @@ impl Drop for SyncTiming {
 
 pub const SYNC_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_MESSAGES_PER_UPLOAD: usize = 200;
+const MAX_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
+// The 3 MiB message budget leaves room for four JSON-escaped metadata
+// fields (up to six bytes per input byte), todos, delimiters and counters.
+const MAX_METADATA_FIELD_BYTES: usize = 16 * 1024;
 const MAX_TOOL_RESULT_CHARS: usize = 4_000;
 const MAX_TEXT_CHARS: usize = 100_000;
 const MAX_STRUCTURED_TOOLS: usize = 32;
@@ -314,8 +318,22 @@ struct UploadBody<'a> {
     edit_stats: Option<serde_json::Value>,
     /// Session todo list, so the phone can render todo dots for synced rows.
     #[serde(skip_serializing_if = "Option::is_none")]
-    todos: Option<&'a [crate::todo::TodoItem]>,
+    todos: Option<&'a serde_json::value::RawValue>,
     messages: &'a [WireMessage],
+}
+
+mod todo_payload;
+
+fn bounded_metadata(text: &str) -> &str {
+    &text[..text.floor_char_boundary(MAX_METADATA_FIELD_BYTES.min(text.len()))]
+}
+
+fn upload_bytes(body: &UploadBody<'_>) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(body)?;
+    // Last line of defense if the schema or serializer changes. Never POST
+    // an oversized request or treat an unsent message as acknowledged.
+    anyhow::ensure!(bytes.len() <= MAX_UPLOAD_BYTES, "mobile upload too large");
+    Ok(bytes)
 }
 
 /// Read the edit counter sidecar written by the harness. Bounded and lenient.
@@ -461,8 +479,8 @@ fn sync_still_enabled(generation: u64) -> bool {
 }
 
 mod host;
-pub(crate) use host::{host_name, machine_name};
 pub use host::session_source;
+pub(crate) use host::{host_name, machine_name};
 
 fn truncate(text: &str, max: usize) -> String {
     let mut out = BoundedText::new(max);
@@ -831,10 +849,12 @@ async fn upload(
         api_base.trim_end_matches('/'),
         session_id
     );
+    let bytes = upload_bytes(body)?;
     let response = client
         .post(url)
         .bearer_auth(api_key)
-        .json(body)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(bytes)
         .timeout(Duration::from_secs(30))
         .send()
         .await
@@ -1042,14 +1062,25 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
         // Retain only the wire payload, not the raw transcript, across HTTP waits.
         let uploaded = session.messages.len();
         session.messages = Vec::new();
-        let todo_title = crate::todo::load_session_title(&session.id);
+        let (todo_title, todos) = todo_payload::load(&session);
         let title = synced_session_title(&session, todo_title.as_deref());
         let transcript_bytes = std::fs::metadata(&path)
             .ok()
             .map(|m| m.len())
             .filter(|b| *b > 0);
-        let edit_stats = local_edit_stats(&path, &id);
-        let todos = crate::todo::load_todos(&session.id).ok();
+        let mut body = UploadBody {
+            title: title.map(bounded_metadata),
+            source,
+            host: host.as_deref().map(bounded_metadata).map(str::to_owned),
+            cwd: session.working_dir.as_deref().map(bounded_metadata),
+            model: session.model.as_deref().map(bounded_metadata),
+            created_at: session.created_at.to_rfc3339(),
+            updated_at: session.updated_at.to_rfc3339(),
+            transcript_bytes,
+            edit_stats: local_edit_stats(&path, &id),
+            todos: todos.as_deref(),
+            messages: &[],
+        };
         let mut ok = true;
         // Always send at least one request so metadata (title, updated_at) refreshes.
         let chunks: Vec<&[WireMessage]> = if messages.is_empty() {
@@ -1063,19 +1094,7 @@ async fn sync_pass(client: &reqwest::Client, reconcile: bool) -> Result<SyncRepo
                 ok = false;
                 break;
             }
-            let body = UploadBody {
-                title,
-                source,
-                host: host.clone(),
-                cwd: session.working_dir.as_deref(),
-                model: session.model.as_deref(),
-                created_at: session.created_at.to_rfc3339(),
-                updated_at: session.updated_at.to_rfc3339(),
-                transcript_bytes,
-                edit_stats: edit_stats.clone(),
-                todos: todos.as_deref(),
-                messages: chunk,
-            };
+            body.messages = chunk;
             if upload(client, &api_base, &api_key, &id, &body)
                 .await
                 .is_err()
