@@ -271,7 +271,6 @@ impl ByokTenantProvider {
         started: u64,
     ) -> Result<()> {
         self.note_served(&route.account_key);
-        jcode_serverless::gateway::report_live_served_account(route);
         let mut state = self.routing_state.lock().unwrap_or_else(|e| e.into_inner());
         state.mark_success(route, started);
         state.persist()
@@ -428,7 +427,8 @@ impl ByokTenantProvider {
                 read.reserve(None)?;
                 secret
             };
-            return self.complete_with_secret(&secret, true, &request).await;
+            let accepted = self.complete_with_secret(&secret, true, &request).await?;
+            return Ok(turn_usage::observe(request.model, None, accepted));
         };
         // Pool consent depends on the named source or implicit primary,
         // even when a higher-ranked alternate is tried first.
@@ -470,9 +470,9 @@ impl ByokTenantProvider {
                 .complete_with_secret(&secret, allow_model_fallback, &request)
                 .await
             {
-                Ok(stream) => {
+                Ok(accepted) => {
                     self.record_success(&route, request_started_at)?;
-                    return Ok(stream);
+                    return Ok(turn_usage::observe(request.model, Some(&route), accepted));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
                     let delay = byok_failure_cooldown(&error);
@@ -1018,7 +1018,7 @@ pub async fn start_agent_gateway(
                     agent.soft_interrupt_queue(),
                 )
                 .await?;
-            let (result, mut usage) = turn_usage::capture(
+            let (result, mut usage, served_account) = turn_usage::capture(
                 &req.provider,
                 &served.model(),
                 crate::message::video::SUBMITTER.scope(
@@ -1039,7 +1039,9 @@ pub async fn start_agent_gateway(
             (usage.execution_env, usage.execution_env_local) =
                 remote_exec::merge_worker_usage(started_on, finished_on);
             result.usage = Some(usage);
-            result.served_account = served.serving_account_key();
+            // The provider shares account health with worker forks. Only the
+            // coordinator's captured native attempts belong in this receipt.
+            result.served_account = served_account;
             Ok(result)
         })
     });

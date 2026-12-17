@@ -25,7 +25,6 @@ pub(super) struct Emitter {
     sent_text: usize,
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
-    served_account: Option<String>,
     execution_machine: Option<String>,
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     sent_vault_sync: bool,
@@ -37,13 +36,17 @@ pub(super) struct Emitter {
 
 impl Emitter {
     pub(super) fn new(progress: Arc<StdMutex<LiveTurnProgress>>) -> Self {
+        progress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .serving_updates
+            .pending = Some(Default::default());
         Self {
             progress,
             seq: 0,
             sent_text: 0,
             sent_events: 0,
             tokens: (None, None),
-            served_account: None,
             execution_machine: None,
             worker_live: BTreeMap::new(),
             sent_vault_sync: false,
@@ -106,10 +109,10 @@ impl Emitter {
             sync,
             committed,
             preview,
-            account_changed,
+            mut identities,
             machine_changed,
         ) = {
-            let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
+            let mut p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
             }
@@ -127,10 +130,11 @@ impl Emitter {
                 self.worker_live.clone_from(&p.worker_live);
             }
             let sync = p.vault_sync_requested && !self.sent_vault_sync;
-            let account_changed = self.served_account != p.served_account;
-            if account_changed {
-                self.served_account.clone_from(&p.served_account);
-            }
+            let identities = p
+                .serving_updates
+                .pending
+                .replace(Default::default())
+                .unwrap_or_default();
             let machine_changed = self.execution_machine != p.execution_machine;
             if machine_changed {
                 self.execution_machine.clone_from(&p.execution_machine);
@@ -143,7 +147,7 @@ impl Emitter {
                 sync,
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
-                account_changed,
+                identities,
                 machine_changed,
             )
         };
@@ -155,18 +159,28 @@ impl Emitter {
             && !sync
             && !committed
             && !preview
-            && !account_changed
+            && identities.is_empty()
             && !machine_changed
         {
             return false;
         }
         self.tokens = tokens;
-        let mut event = serde_json::json!({ "type": "progress" });
-        if account_changed {
-            // Initial polling can get ahead of buffered SSE frames.
-            event["served_account"] = serde_json::json!(&self.served_account);
+        // Initial polling can get ahead of buffered SSE frames. Preserve each
+        // intermediate rotation's sequence and send the latest with this tick.
+        let mut event = if let Some(latest) = identities.pop_back() {
+            for identity in identities {
+                let mut frame = serde_json::json!(identity);
+                frame["type"] = "progress".into();
+                self.write(stream, format!("data: {frame}\n\n").as_bytes())
+                    .await;
+            }
+            let mut event = serde_json::json!(latest);
             event["seq"] = self.seq.into();
-        }
+            event
+        } else {
+            serde_json::json!({})
+        };
+        event["type"] = "progress".into();
         if machine_changed {
             event["execution_machine"] = serde_json::json!(&self.execution_machine);
             event["seq"] = self.seq.into();
@@ -230,7 +244,7 @@ mod tests {
 
     #[tokio::test]
     async fn serving_account_streams_without_text_and_only_for_the_coordinator() {
-        use crate::gateway::report_live_served_account;
+        use crate::gateway::{live_serving_reporter, report_live_served_account};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut reader = TcpStream::connect(listener.local_addr().unwrap())
             .await
@@ -252,7 +266,16 @@ mod tests {
                 .await
                 .unwrap();
             assert!(!emitter.flush_progress(&mut stream).await);
-            report_live_served_account(&route("openai-api"));
+            // A -> B -> A before even one tick. The model can also be
+            // refined by response metadata before or after that tick.
+            let b = live_serving_reporter(Some(&route("openai-api")), Some("gpt-alias")).unwrap();
+            b("gpt-actual-b");
+            let a = live_serving_reporter(Some(&route("openai:work")), Some("gpt-a")).unwrap();
+            b("stale-b");
+            assert!(emitter.flush_progress(&mut stream).await);
+            a("gpt-a");
+            assert!(!emitter.flush_progress(&mut stream).await);
+            a("gpt-actual-a");
             assert!(emitter.flush_progress(&mut stream).await);
         })
         .await;
@@ -268,11 +291,14 @@ mod tests {
             frames,
             [
                 serde_json::json!({"type":"progress","served_account":"openai:work","seq":1}),
-                serde_json::json!({"type":"progress","served_account":"openai-api","seq":2}),
+                serde_json::json!({"type":"progress","served_account":"openai-api","served_model":"gpt-actual-b","seq":3}),
+                serde_json::json!({"type":"progress","served_account":"openai:work","served_model":"gpt-a","seq":4}),
+                serde_json::json!({"type":"progress","served_account":"openai:work","served_model":"gpt-actual-a","seq":5}),
             ]
         );
         let snapshot = p.lock().unwrap();
-        assert_eq!(snapshot.served_account.as_deref(), Some("openai-api"));
+        assert_eq!(snapshot.served_account.as_deref(), Some("openai:work"));
+        assert_eq!(snapshot.served_model.as_deref(), Some("gpt-actual-a"));
         assert!(!snapshot.observed_work());
         assert!(snapshot.events.is_empty());
     }

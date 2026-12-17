@@ -26,6 +26,13 @@ pub struct LiveTurnProgress {
     /// coordinator's first accepted inference and updated on account rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_account: Option<String>,
+    /// Model of the same accepted native inference, not the submitted route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_model: Option<String>,
+    /// In-process SSE buffering and ordering, never replayable agent activity.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub serving_updates: super::serving::ServingUpdates,
     /// The selected reverse worker's display name. Empty clears a detached
     /// worker, absent means unchanged on a delta (or an older gateway).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,7 +177,7 @@ const MAX_LIVE_TOOL_OUTPUT: usize = 64 * 1024;
 tokio::task_local! { static LIVE_PROGRESS: Arc<StdMutex<LiveTurnProgress>>; }
 
 /// Outside a gateway turn the task-local is intentionally unbound.
-fn current_progress() -> Option<Arc<StdMutex<LiveTurnProgress>>> {
+pub(super) fn current_progress() -> Option<Arc<StdMutex<LiveTurnProgress>>> {
     LIVE_PROGRESS.try_with(Arc::clone).ok()
 }
 
@@ -221,18 +228,6 @@ pub(super) async fn with_live_progress<T>(
 pub fn report_live_usage(input_tokens: Option<u64>, output_tokens: Option<u64>) {
     if let Some(report) = live_usage_reporter() {
         report(input_tokens, output_tokens);
-    }
-}
-
-/// Only the current turn may publish its serving identity. Spawned workers
-/// share routing health with the coordinator, but not this task local.
-pub fn report_live_served_account(route: &jcode_provider_core::VaultAccountRoute) {
-    if let Some(progress) = current_progress() {
-        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
-        if p.served_account.as_ref() != Some(&route.account_key) {
-            p.served_account = Some(route.account_key.clone());
-            p.seq += 1;
-        }
     }
 }
 
@@ -457,6 +452,8 @@ impl TurnCancellations {
         let p = progress.lock().unwrap_or_else(|e| e.into_inner());
         Some(LiveTurnProgress {
             served_account: None,
+            served_model: None,
+            serving_updates: Default::default(),
             execution_machine: None,
             silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),

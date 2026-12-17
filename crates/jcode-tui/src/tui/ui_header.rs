@@ -909,12 +909,17 @@ fn router_provider_name(app: &dyn TuiState) -> String {
         .unwrap_or(name)
 }
 
-pub(super) fn inline_account_router_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
+pub(super) fn inline_account_router_lines(
+    app: &dyn TuiState,
+    width: u16,
+    destination: Option<&str>,
+) -> Vec<Line<'static>> {
     fit_header_lines(
         account_router_lines(
             app,
             &app.auth_status(),
             ActiveCredentialOverrides::from_app(app),
+            destination,
         ),
         width,
     )
@@ -924,10 +929,22 @@ fn account_router_lines(
     app: &dyn TuiState,
     auth: &AuthStatus,
     active: ActiveCredentialOverrides,
+    destination: Option<&str>,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let align = Alignment::Left;
-    let serving_key = app.confirmed_serverless_account_key();
+    let current = app.confirmed_serverless_account_key();
+    let serving_key = destination.or(current.as_deref());
+    let provider = router_provider_name(app);
+    let label = app.startup_oauth_account_label();
+    let (provider, label) = match serving_key {
+        Some("openai-api") => ("openai", None),
+        Some("anthropic-api") => ("claude", None),
+        key => key
+            .and_then(|key| key.split_once(':'))
+            .map(|(family, label)| (family, Some(label)))
+            .unwrap_or((provider.as_str(), label.as_deref())),
+    };
     // Local startup inventory uses saved metadata only. SSH must never present
     // this machine's credentials as the remote server's inventory.
     let (login_heading, auth_lines) = if let Some(host) = crate::tui::ssh_remote_host() {
@@ -935,11 +952,7 @@ fn account_router_lines(
         // credential inventory. Do not render the laptop's (or an empty)
         // inventory as if it described providers configured on the server.
         // Only the daemon's credential-free OAuth account report is shown.
-        match account_router::remote_lines(
-            &router_provider_name(app),
-            app.startup_oauth_account_label().as_deref(),
-            serving_key.as_deref(),
-        ) {
+        match account_router::remote_lines(provider, label, serving_key) {
             Some(lines) if !lines.is_empty() => (
                 format!("Account router on {host} · /account to manage · /login to add"),
                 lines,
@@ -949,13 +962,7 @@ fn account_router_lines(
     } else {
         (
             "Account router · /account to manage · /login to add credential".to_string(),
-            account_router::lines(
-                auth,
-                active,
-                &router_provider_name(app),
-                app.startup_oauth_account_label().as_deref(),
-                serving_key.as_deref(),
-            ),
+            account_router::lines(auth, active, provider, label, serving_key),
         )
     };
     lines.push(
@@ -982,7 +989,7 @@ fn build_header_lines_with_auth(
     let align = ratatui::layout::Alignment::Left;
     let w = width as usize;
 
-    lines.extend(account_router_lines(app, auth, active));
+    lines.extend(account_router_lines(app, auth, active, None));
 
     let mcps = app.mcp_servers();
     if !mcps.is_empty() {

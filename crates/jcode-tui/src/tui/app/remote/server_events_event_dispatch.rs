@@ -79,6 +79,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 return false;
             }
             if !same_turn {
+                app.serving_route = None;
                 app.deferred_stream_done_id = None;
                 app.deferred_stream_done_identity = None;
             }
@@ -152,6 +153,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 | ServerEvent::BatchProgress { .. }
                 | ServerEvent::ConnectionPhase { .. }
                 | ServerEvent::StatusDetail { .. }
+                | ServerEvent::UpstreamProvider { model: Some(_), .. }
         )
     {
         return false;

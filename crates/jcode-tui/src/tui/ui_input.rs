@@ -1047,16 +1047,22 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
     }
     let data = app.info_widget_data();
 
-    let model = data
-        .model
-        .clone()
-        .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| app.provider_model());
-    let provider = data
-        .provider_name
-        .clone()
-        .filter(|p| !p.is_empty())
-        .unwrap_or_else(|| app.provider_name());
+    let (provider, model) = app.serving_route().map_or_else(
+        || {
+            let provider = data
+                .provider_name
+                .clone()
+                .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("remote"))
+                .unwrap_or_else(|| app.provider_name());
+            let model = data
+                .model
+                .clone()
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| app.provider_model());
+            (provider, model)
+        },
+        |(provider, model)| (provider.to_owned(), model.to_owned()),
+    );
     let (machine, serverless) = serverless_badge::split_machine(app.remote_machine());
     let facts = OverscrollFacts {
         machine,

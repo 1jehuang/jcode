@@ -28,6 +28,7 @@ impl App {
         self.provider_session_id = None;
         self.session.provider_session_id = None;
         self.upstream_provider = None;
+        self.serving_route = None;
         self.status_detail = None;
         self.invalidate_model_picker_cache();
         let active_model = self.provider.model();
@@ -1261,7 +1262,7 @@ impl App {
                 .iter()
                 .rev()
                 .take_while(|m| m.role != "user")
-                .any(|m| m.title.as_deref() == Some("Account router"))
+                .any(|m| m.role != "account_router" && m.title.as_deref() == Some("Account router"))
         {
             notice.title = Some("Account router".into());
         }

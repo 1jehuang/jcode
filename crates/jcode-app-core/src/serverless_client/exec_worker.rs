@@ -942,7 +942,7 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
             execution,
         };

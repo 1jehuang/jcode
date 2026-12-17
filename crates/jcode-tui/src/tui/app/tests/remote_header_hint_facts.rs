@@ -460,8 +460,10 @@ fn serverless_live_identity_repaints_router_and_usage() {
                 .lines()
                 .filter(|line| line.trim_start().starts_with("> ") && line.contains("openai"))
                 .collect();
-            assert_eq!(selected.len(), 1, "{frame}");
-            assert!(selected[0].contains(active), "{frame}");
+            assert!(
+                selected.last().is_some_and(|row| row.contains(active)),
+                "{frame}"
+            );
             assert!(frame.lines().last().unwrap().contains(auth), "{frame}");
         };
         // Exhaustion alone cannot establish service or switch to an API key.
@@ -480,13 +482,21 @@ fn serverless_live_identity_repaints_router_and_usage() {
         let api = render_and_snap(&app, &mut terminal);
         check_frame(&api, "api-key:openai", "API key", "API key");
         assert!(!api.contains("still serving via OAuth"));
-        assert!(api.contains("metered API key"), "{api}");
+        assert!(
+            !api.contains("Serverless →") && !api.contains("metered API key"),
+            "{api}"
+        );
+        assert_eq!(
+            api.matches("Account router").count(),
+            first.matches("Account router").count() + 1,
+            "{api}"
+        );
         // The access method must survive compaction on a normal split terminal.
         let mut split = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 32)).unwrap();
         let compact = render_and_snap(&app, &mut split);
         let footer = compact.lines().last().unwrap();
         assert!(
-            footer.contains("API key") && !footer.contains("OAuth"),
+            footer.contains("API key OpenAI GPT-6.3 Astra") && !footer.contains("OAuth"),
             "{compact}"
         );
         assert_eq!(app.startup_oauth_account_label(), None);
@@ -498,6 +508,7 @@ fn serverless_live_identity_repaints_router_and_usage() {
         app.status_notice = None;
         assert!(!app.handle_server_event(update(2, None), &mut remote));
         assert!(app.status_notice.is_none());
+        assert_eq!(app.display_messages.len(), before + 1);
 
         crate::usage::set_remote_account_usage(
             vec![],
@@ -512,7 +523,95 @@ fn serverless_live_identity_repaints_router_and_usage() {
             app.session.route_api_method.as_deref(),
             Some("openai-oauth@personal")
         );
-        assert_eq!(app.display_messages.len(), before);
+        assert_eq!(app.display_messages.len(), before + 2);
+        assert!(app.handle_server_event(update(2, Some("personal")), &mut remote));
+        assert!(!app.handle_server_event(update(2, Some("personal")), &mut remote));
+        assert!(app.status_notice.is_none());
+        let routes = &app.display_messages[before..];
+        assert_eq!(routes.len(), 3);
+        for (notice, key) in routes
+            .iter()
+            .zip(["openai-api", "openai:work", "openai:personal"])
+        {
+            assert_eq!(notice.title.as_deref(), Some("Account router"));
+            assert_eq!(notice.content, key);
+        }
+        // Exercise a fresh body layout, not just the original cached rows.
+        let mut resized =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(130, 52)).unwrap();
+        let history = render_and_snap(&app, &mut resized);
+        let markers: Vec<_> = history
+            .lines()
+            .filter(|row| row.trim_start().starts_with("> ") && row.contains("openai"))
+            .collect();
+        assert!(markers.len() >= 3, "{history}");
+        for (row, expected) in
+            markers
+                .iter()
+                .rev()
+                .zip(["a***e@example.test", "b***b@example.test", "API key"])
+        {
+            assert!(row.contains(expected), "{history}");
+        }
+        assert!(
+            !history.contains("Serverless →") && !history.contains("alice@example.test"),
+            "{history}"
+        );
+    });
+}
+
+#[test]
+fn serverless_live_identity_displays_the_response_not_the_model_pin() {
+    use crate::protocol::{ServerEvent, TurnIdentity};
+    with_temp_jcode_home(|| {
+        let _render = scroll_render_test_lock();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut app = provisional_facts_app("unclassified-alias");
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_session_facts_provisional = false;
+        app.remote_provider_oauth_account_label = Some("personal".into());
+        app.session.route_api_method = Some("openai-oauth@personal".into());
+        app.clear_remote_startup_phase();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let turn = |turn_id| TurnIdentity {
+            runtime_generation: "live".into(),
+            turn_id,
+        };
+        let observe = |id, model: &str| ServerEvent::TurnEvent {
+            identity: turn(id),
+            event: Box::new(ServerEvent::UpstreamProvider {
+                provider: "openai".into(),
+                model: Some(model.into()),
+            }),
+        };
+        app.handle_server_event(ServerEvent::TurnStarted { identity: turn(3) }, &mut remote);
+        assert!(app.handle_server_event(observe(3, "gpt-6.3-astra"), &mut remote));
+        assert!(!app.handle_server_event(observe(2, "gpt-stale"), &mut remote));
+        assert!(!app.handle_server_event(observe(3, "invalid\nmodel"), &mut remote));
+        assert!(!app.handle_server_event(observe(3, "gpt-6.3-astra"), &mut remote));
+        assert_eq!(app.remote_provider_name.as_deref(), Some("serverless"));
+        assert_eq!(
+            app.remote_provider_model.as_deref(),
+            Some("unclassified-alias")
+        );
+        assert_eq!(
+            app.session.route_api_method.as_deref(),
+            Some("openai-oauth@personal")
+        );
+        assert!(app.display_messages.is_empty());
+        for width in [32, 40, 60, 120] {
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 32)).unwrap();
+            let frame = render_and_snap(&app, &mut terminal);
+            let footer = frame.lines().last().unwrap();
+            assert!(
+                footer.contains("OAuth OpenAI GPT-6.3 Astra"),
+                "{width}: {frame}"
+            );
+        }
+        assert!(app.handle_server_event(serverless_identity_event(75, None), &mut remote));
+        assert!(app.serving_route().is_none());
     });
 }
 

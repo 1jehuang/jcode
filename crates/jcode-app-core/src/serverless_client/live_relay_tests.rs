@@ -12,15 +12,19 @@ async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
     let mut relay = LiveRelay::default();
     let poll = Progress::Snapshot(LiveTurnProgress {
         served_account: Some("openai-api".into()),
+        served_model: Some("gpt-current".into()),
         seq: 5,
         ..Default::default()
     });
     assert!(matches!(relay.progress(poll, "s").as_slice(),
-        [S::ServingAccount { account_key }] if account_key == "openai-api"));
+        [S::ServingAccount { account_key }, S::ResolvedModel { model }]
+            if account_key == "openai-api" && model == "gpt-current"));
     let wire = format!(
-        "data: {}\n\ndata: {}\n\n{END}",
-        json!({"type":"progress", "served_account":"openai:work", "seq":2}),
-        json!({"type":"progress", "served_account":"openai:home", "seq":6}),
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\n{END}",
+        json!({"type":"progress", "served_account":"openai:work", "served_model":"gpt-old", "seq":2}),
+        json!({"type":"progress", "served_model":"gpt-stale", "seq":5}),
+        json!({"type":"progress", "served_account":"openai:home", "served_model":"gpt-next", "seq":6}),
+        json!({"type":"progress", "served_model":"gpt-final", "seq":8}),
     );
     let (tx, mut rx) = progress_channel();
     let mut observed = false;
@@ -29,10 +33,30 @@ async fn live_account_poll_cannot_be_rolled_back_by_buffered_sse() {
         .unwrap();
     assert!(!observed, "identity alone is not replayable content");
     assert!(relay.progress(rx.recv().await.unwrap(), "s").is_empty());
+    assert!(relay.progress(rx.recv().await.unwrap(), "s").is_empty());
     assert!(
         matches!(relay.progress(rx.recv().await.unwrap(), "s").as_slice(),
-        [S::ServingAccount { account_key }] if account_key == "openai:home")
+        [S::ServingAccount { account_key }, S::ResolvedModel { model }]
+            if account_key == "openai:home" && model == "gpt-next")
     );
+    assert!(
+        matches!(relay.progress(rx.recv().await.unwrap(), "s").as_slice(),
+        [S::ResolvedModel { model }] if model == "gpt-final")
+    );
+    let pending = Progress::Snapshot(LiveTurnProgress {
+        served_account: Some("openai:stale".into()),
+        seq: 7,
+        ..Default::default()
+    });
+    assert!(relay.progress(pending, "s").is_empty());
+    for (seq, served_model) in [(10, None), (9, Some("gpt-stale".into()))] {
+        let snapshot = LiveTurnProgress {
+            seq,
+            served_model,
+            ..Default::default()
+        };
+        assert!(relay.progress(Progress::Snapshot(snapshot), "s").is_empty());
+    }
     assert!(!relay.shown_any);
 }
 

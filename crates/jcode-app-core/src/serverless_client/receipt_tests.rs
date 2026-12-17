@@ -11,7 +11,7 @@ async fn receipt_fixture_accepts_lookup_after_abandoned_progress_connections() {
         let send = |endpoint: &'static str| async move {
             let mut client = TcpStream::connect(addr).await.unwrap();
             let request = format!(
-                "GET /v1/sessions/s/turns/t/{endpoint} HTTP/1.1\r\n{GRANT_HEADER}: grant\r\n\r\n"
+                "GET /v1/sessions/s/turns/t/{endpoint} HTTP/1.1\r\n{GRANT_HEADER}: grant\r\n{SERVING_MODEL_HEADER}: 1\r\n\r\n"
             );
             client.write_all(request.as_bytes()).await.unwrap();
             client
@@ -114,7 +114,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
         grant: "grant".into(),
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
         execution: exec_worker::ExecutionWorker::new(sandbox.root().to_owned()),
     });
@@ -138,6 +138,8 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
         let mut body = vec![0; header(&headers, "content-length").parse().unwrap()];
         socket.read_exact(&mut body).await?;
         let request: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
+        assert_eq!(request["context"]["route"]["model"], "gpt-future");
         assert_eq!(
             request["context"]["route"]["api_method"],
             "openai-oauth@work"
@@ -152,7 +154,8 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
             (1, "openai:work", ResolvedCredential::Oauth, Some("work")),
             (2, "openai-api", ResolvedCredential::ApiKey, None),
         ] {
-            let frame = json!({"type":"progress", "seq":seq, "served_account": key});
+            let frame = json!({"type":"progress", "seq":seq, "served_account":key,
+                "served_model":"gpt-actual-2099"});
             socket
                 .get_mut()
                 .write_all(format!("data: {frame}\n\n").as_bytes())
@@ -180,8 +183,27 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
                     break;
                 }
             }
+            // No end frame yet. An actual account switch must refresh the
+            // model even when both credentials serve the same snapshot.
+            loop {
+                let event = rx
+                    .recv()
+                    .await
+                    .expect("stream closed before model notification");
+                if let ServerEvent::UpstreamProvider {
+                    provider: family,
+                    model: Some(model),
+                    ..
+                } = event
+                {
+                    assert_eq!(family, "openai");
+                    assert_eq!(model, "gpt-actual-2099");
+                    assert_eq!(provider.serving_model().as_deref(), Some(model.as_str()));
+                    break;
+                }
+            }
         }
-        let body = json!({"response":"ok", "served_account":"openai-api"}).to_string();
+        let body = json!({"response":"ok", "served_account":"openai-api", "served_model":"gpt-actual-2099"}).to_string();
         let end = json!({"type":"end", "status":"200 OK", "body":body});
         socket
             .get_mut()
@@ -212,6 +234,8 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
         Some("openai-oauth@work")
     );
     assert!(provider.automatic_account_failover());
+    assert_eq!(provider.model(), "gpt-future");
+    assert_eq!(provider.serving_model().as_deref(), Some("gpt-actual-2099"));
     Ok(())
 }
 
@@ -224,7 +248,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         grant: "grant".into(),
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
         execution: exec_worker::ExecutionWorker::new(std::env::current_dir().unwrap()),
     };
@@ -251,11 +275,11 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         drop(worker);
         stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
         let mut lookup = next_lookup(&listener, session, id).await;
-        let body = r#"{"seq":2,"text":"hello"}"#;
+        let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot"}"#;
         lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         let _replacement = accept_worker(&listener, session, &env).await;
         let mut last = next_lookup(&listener, session, id).await;
-        let result = json!({"session_id":session,"turn_id":id,"response":"hello!"});
+        let result = json!({"session_id":session,"turn_id":id,"response":"hello!","served_model":"claude-snapshot"});
         reply(&mut last, "application/json", &result.to_string()).await;
     };
     let client = async {
@@ -265,6 +289,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
             .unwrap();
         let mut text = String::new();
         let mut details = Vec::new();
+        let mut models = Vec::new();
         while let Some(event) = stream.next().await {
             match event.unwrap() {
                 StreamEvent::TextDelta(delta) => {
@@ -276,11 +301,22 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
                     }
                 }
                 StreamEvent::StatusDetail { detail } => details.push(detail),
+                StreamEvent::ResolvedModel { model } => {
+                    assert_eq!(
+                        text, "hel",
+                        "pending snapshot precedes the recovered suffix"
+                    );
+                    models.push(model);
+                }
                 StreamEvent::RetryRollback { .. } => panic!("attempt was replayed"),
                 _ => {}
             }
         }
         assert_eq!(text, "hello!");
+        assert_eq!(models, ["claude-snapshot"]);
+        assert_eq!(provider.serving_provider().as_deref(), Some("anthropic"));
+        assert_eq!(provider.serving_model().as_deref(), Some("claude-snapshot"));
+        assert_eq!(provider.serving_account_key(), None);
         assert!(details.iter().any(|d| d.contains("without resending")));
         assert!(details.iter().any(|d| d.contains("Reconnected")));
     };

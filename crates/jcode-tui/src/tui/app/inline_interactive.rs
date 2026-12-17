@@ -663,6 +663,7 @@ impl App {
             snapshot.model_routes.is_empty() && snapshot.available_models.is_empty();
         if provider_meta_changed {
             self.remote_serverless_account_confirmed = false;
+            self.serving_route = None;
         }
         if catalog_absent && !provider_name_changed {
             if provider_meta_changed {

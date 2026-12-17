@@ -22,6 +22,7 @@ fn only_unambiguous_terminal_200_can_authorize_resume() {
         json!({"handoff":id,"response":"ambiguous"}).to_string(),
         format!(r#"{{"handoff":"{id}","handoff":"{id}"}}"#),
         r#"{"response":"first","response":"second"}"#.to_owned(),
+        r#"{"response":"ok","served_model":"first","served_model":"second"}"#.to_owned(),
         r#"{"response":"ok","handoff":null}"#.to_owned(),
         r#"["response",null]"#.to_owned(),
         "{}".to_owned(),
@@ -243,7 +244,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
         grant: "grant".to_string(),
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
         execution: exec_worker::ExecutionWorker::new(std::env::current_dir().unwrap()),
     };
@@ -277,6 +278,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             }
             let (mut socket, headers) = next_request(&listener).await;
             assert_eq!(header(&headers, "x-jcode-handoff"), "v1");
+            assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
             assert_eq!(
                 header(&headers, CAPABILITIES_HEADER),
                 "turns.v1,turns.recovery.v1"
@@ -306,7 +308,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                 } else {
                     (
                         "after",
-                        json!({"response":"after!","served_account":"claude:test"}).to_string(),
+                        json!({"response":"after!","served_account":"claude:test", "served_model":"claude-final"}).to_string(),
                     )
                 };
                 let account = if stage == 1 {
@@ -315,6 +317,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                     "claude:test"
                 };
                 let progress = json!({"type":"progress", "seq":1, "served_account":account,
+                    "served_model":"claude-live",
                     "events":[{"kind":"text","text":text}]});
                 let end = json!({"type":"end","status":"200 OK","body":body});
                 reply(
@@ -340,10 +343,17 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                 StreamEvent::ServingAccount { account_key } if account_key == account));
             assert_eq!(provider.serving_account_key().as_deref(), Some(account));
             assert_eq!(provider.active_resolved_credential(), Some(credential));
+            assert_eq!(provider.serving_model(), None);
+            assert!(matches!(stream.next().await.unwrap().unwrap(),
+                StreamEvent::ResolvedModel { model } if model == "claude-live"));
+            assert_eq!(provider.serving_model().as_deref(), Some("claude-live"));
             assert!(
                 matches!(stream.next().await.unwrap().unwrap(),StreamEvent::TextDelta(text) if text == expected)
             );
         }
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::ResolvedModel { model } if model == "claude-final"));
+        assert_eq!(provider.serving_model().as_deref(), Some("claude-final"));
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "!")
         );
@@ -352,7 +362,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             StreamEvent::MessageEnd { .. }
         ));
         assert_eq!(
-            provider.served_account.lock().unwrap().as_deref(),
+            provider.serving_account_key().as_deref(),
             Some("claude:test")
         );
     };
@@ -438,6 +448,7 @@ async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufRead
             continue;
         }
         assert!(headers.starts_with(&format!("{turn}/result ")));
+        assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
         return socket;
     }
 }
@@ -544,7 +555,7 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
             .unwrap();
         drop(first);
         let mut second = next_lookup(&listener, session, &id).await;
-        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work"});
+        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work", "served_model":"claude-actual"});
         reply(&mut second, "application/json", &body.to_string()).await;
     };
     let ((), result) = tokio::time::timeout(Duration::from_secs(6), async {
@@ -555,10 +566,10 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
     })
     .await
     .unwrap();
-    assert_eq!(
-        result.unwrap(),
-        ("hello".to_owned(), Some("work".to_owned()))
-    );
+    let result = result.unwrap();
+    assert_eq!(result.response, "hello");
+    assert_eq!(result.served_account.as_deref(), Some("work"));
+    assert_eq!(result.served_model.as_deref(), Some("claude-actual"));
 }
 
 #[tokio::test]
@@ -567,6 +578,7 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
     for template in [
         r#"{"session_id":"other","turn_id":"ID","response":"wrong session"}"#,
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response":"two"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"ok","served_model":"one","served_model":"two"}"#,
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","handoff":"ID"}"#,
         r#"["invalid-receipt","ID","array",null]"#,
         r#"{"handoff":"ID"}"#,
@@ -703,7 +715,7 @@ async fn live_worker_can_repair_its_own_missing_route_without_reposting() -> Res
         grant: grant.expose().into(),
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("openai".into())),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
         execution: exec_worker::ExecutionWorker::new(sandbox.root().to_owned()),
     };

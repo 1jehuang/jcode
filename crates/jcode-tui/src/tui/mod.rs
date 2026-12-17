@@ -897,6 +897,11 @@ pub trait TuiState {
         None
     }
 
+    /// Display-only provider and response model, independent of route selection.
+    fn serving_route(&self) -> Option<(&str, &str)> {
+        None
+    }
+
     // ---- Stream / status ----
     fn streaming_tokens(&self) -> (u64, u64);
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>);

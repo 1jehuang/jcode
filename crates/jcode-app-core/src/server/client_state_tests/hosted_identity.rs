@@ -31,6 +31,14 @@ impl Provider for HostedProvider {
         MODEL.into()
     }
 
+    fn serving_model(&self) -> Option<String> {
+        self.served_api.then(|| "gpt-6.3-astra-verified".into())
+    }
+
+    fn serving_provider(&self) -> Option<String> {
+        Some("openai".into())
+    }
+
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(Self { served_api: false })
     }
@@ -178,6 +186,10 @@ async fn busy_hosted_history_confirms_live_fallback_after_snapshot() -> Result<(
             ..
         },
         history,
+        ServerEvent::TurnEvent {
+            identity: route_turn,
+            event: route,
+        },
         ServerEvent::TurnEvent { identity, event },
     ] = events.as_slice()
     else {
@@ -186,6 +198,11 @@ async fn busy_hosted_history_confirms_live_fallback_after_snapshot() -> Result<(
     assert_eq!(runtime_generation, &turn.runtime_generation);
     assert_eq!(*turn_id, Some(turn.turn_id));
     assert_live_credential(history);
+    assert_eq!(route_turn, &turn);
+    assert!(
+        matches!(route.as_ref(), ServerEvent::UpstreamProvider { provider, model: Some(model) }
+        if provider == "openai" && model == "gpt-6.3-astra-verified")
+    );
     assert_eq!(identity, &turn);
     assert!(matches!(
         event.as_ref(),

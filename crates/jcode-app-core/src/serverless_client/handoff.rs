@@ -1,7 +1,7 @@
 //! A completed handoff, never a transport failure, authorizes continuation.
 use super::*;
 use futures::TryStreamExt;
-use jcode_serverless::gateway::{LiveTurnProgress, TurnRequest};
+use jcode_serverless::gateway::{LiveTurnProgress, SERVING_MODEL_HEADER, TurnRequest};
 use reqwest::StatusCode;
 
 #[path = "receipt.rs"]
@@ -14,8 +14,15 @@ pub(super) struct NativeTurn<'a> {
     pub interleaves: Option<&'a InterleaveForwarder>,
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct FinishedTurn {
+    pub response: String,
+    pub served_account: Option<String>,
+    pub served_model: Option<String>,
+}
+
 pub(super) enum TurnOutcome {
-    Finished(String, Option<String>),
+    Finished(FinishedTurn),
     Handoff(String),
 }
 
@@ -25,11 +32,6 @@ impl TurnOutcome {
         #[serde(deny_unknown_fields)]
         struct Handoff {
             handoff: String,
-        }
-        #[derive(serde::Deserialize)]
-        struct Finished {
-            response: String,
-            served_account: Option<String>,
         }
         anyhow::ensure!(
             status == StatusCode::OK,
@@ -52,12 +54,9 @@ impl TurnOutcome {
             );
             return Ok(Self::Handoff(handoff));
         }
-        let Finished {
-            response,
-            served_account,
-        } = serde_json::from_str(body)
-            .context("hosted turn outcome unknown: unreadable turn response")?;
-        Ok(Self::Finished(response, served_account))
+        serde_json::from_str(body)
+            .map(Self::Finished)
+            .context("hosted turn outcome unknown: unreadable turn response")
     }
 }
 
@@ -113,7 +112,7 @@ pub(super) async fn submit(
     grant: &str,
     request: TurnRequest,
     native: Option<&NativeTurn<'_>>,
-) -> Result<(String, Option<String>)> {
+) -> Result<FinishedTurn> {
     if let Some(context) = &request.context {
         conversation::require_context_support(
             gateway_url,
@@ -156,7 +155,7 @@ pub(super) async fn submit(
             result?
         };
         match outcome {
-            TurnOutcome::Finished(reply, account) => return Ok((reply, account)),
+            TurnOutcome::Finished(result) => return Ok(result),
             TurnOutcome::Handoff(token) => {
                 let native = native.context("hosted turn outcome unknown: unsolicited handoff")?;
                 turn.check_cancelled()?;
@@ -226,6 +225,7 @@ impl Submission<'_> {
             .header("x-jcode-client-os", std::env::consts::OS)
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
+            .header(SERVING_MODEL_HEADER, "1")
             .header(
                 jcode_serverless::gateway::CAPABILITIES_HEADER,
                 "turns.v1,turns.recovery.v1",

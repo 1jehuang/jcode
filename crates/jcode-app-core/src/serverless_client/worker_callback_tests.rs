@@ -20,6 +20,9 @@ impl Provider for Sdk {
     fn name(&self) -> &str {
         "callback-test"
     }
+    fn display_name(&self) -> String {
+        "SDK profile".into()
+    }
     fn model(&self) -> String {
         "sdk-test".into()
     }
@@ -110,10 +113,13 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             grant_lifecycle: None,
             selection: Mutex::new(exact_route::Selection::new("worker".into())),
             execution: exec_worker::ExecutionWorker::new(directory.path().to_owned()),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
         };
         provider.set_session_id(&session);
+        assert_eq!(provider.serving_provider().as_deref(), Some("SDK profile"));
+        assert_eq!(provider.serving_model(), None);
+        assert_eq!(provider.model(), "sdk-test");
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut stream = provider
                 .complete(&[Message::user("write once")], &[], "", None)

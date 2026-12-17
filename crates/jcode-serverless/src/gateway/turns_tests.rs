@@ -577,6 +577,45 @@ fn sse_events(response: &str) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn plain_receipt_persists_only_safe_native_models_and_clears_stale_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    for (model, expected) in [
+        ("claude-actual", Some("claude-actual")),
+        ("bad\nmodel", None),
+    ] {
+        let executor: TurnExecutor = Arc::new(move |_, _, _| {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    response: "reply".into(),
+                    context: None,
+                    served_account: Some("claude:work".into()),
+                    usage: Some(TurnUsage {
+                        model: model.into(),
+                        tokens: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                        api_cost_usd: None,
+                        execution_env: Some("private".into()),
+                        execution_env_local: None,
+                    }),
+                })
+            })
+        });
+        let (response, _) = live_turn(ctx.clone(), Some(executor)).await;
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{response}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body.get("served_model").and_then(|v| v.as_str()), expected);
+        assert_eq!(body["served_account"], "claude:work");
+        assert!(body.get("usage").is_none() && !response.contains("private"));
+        let saved = load_transcript(&ctx, "session").unwrap();
+        assert_eq!(saved.last_served_model.as_deref(), expected);
+    }
+    assert!(receipt_model("worker", "gpt-client-supplied").is_none());
+}
+
+#[tokio::test]
 async fn streaming_turn_sends_live_text_then_the_plain_result() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -939,7 +978,7 @@ async fn result_lookup_only_returns_the_exact_committed_turn() {
             .await
             .unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
-        handle_result(&mut server, &ctx, "GET", session, id, &metrics)
+        handle_result(&mut server, &ctx, "GET", session, id, false, &metrics)
             .await
             .unwrap();
         drop(server);

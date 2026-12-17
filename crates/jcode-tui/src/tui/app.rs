@@ -1015,6 +1015,8 @@ pub struct App {
     hidden_queued_system_messages: Vec<String>,
     // Upstream provider (e.g., which provider OpenRouter routed to)
     upstream_provider: Option<String>,
+    // Display-only inference facts. Never write these back to the selection.
+    serving_route: Option<serverless_serving::ServingRoute>,
     // Active stream connection type (websocket/https/etc.)
     connection_type: Option<String>,
     // Provider-supplied human-readable transport detail for the current stream

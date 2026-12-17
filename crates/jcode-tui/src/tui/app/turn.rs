@@ -48,11 +48,8 @@ impl App {
         let mut network_recovery = NetworkRecoveryTracker::new();
         let mut native_requests = NativeToolRequests::default();
         let mut executed = HashSet::new();
-        let mut serving_credential = if self.is_serverless_session() {
-            self.provider.active_resolved_credential()
-        } else {
-            None
-        };
+        let mut serving_account = self.serving_account();
+        self.serving_route = None;
 
         'turn_loop: loop {
             if self.cancel_requested {
@@ -531,9 +528,8 @@ impl App {
                             }
                             StreamEvent::ServingAccount { .. } => {
                                 // The provider records the serving identity before yielding this event.
-                                let current = self.provider.active_resolved_credential();
-                                self.refresh_serverless_identity(serving_credential, current);
-                                serving_credential = current;
+                                self.refresh_serverless_identity(serving_account.as_ref());
+                                serving_account = self.serving_account();
                                 view.draw(self)?;
                             }
                             StreamEvent::SoftInterruptRelayed { .. } => {}
@@ -579,9 +575,14 @@ impl App {
                                 }
                             }
                             StreamEvent::ResolvedModel { model } => {
+                                let family = self.provider.serving_provider().unwrap_or_else(|| self.provider.display_name());
+                                if self.observe_serving_route(family, &model) {
+                                    view.draw(self)?;
+                                }
                                 call_usage.resolved_model = jcode_provider_core::nonempty_response_model(Some(&model)).map(str::to_string);
                             }
                             StreamEvent::RetryRollback { attempt, max } => {
+                                self.serving_route = None;
                                 // Account for any observed failed-attempt usage, then
                                 // clear its response model before the next attempt.
                                 crate::telemetry::record_simple_completion_usage(

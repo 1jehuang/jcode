@@ -1,8 +1,37 @@
-//! Hosted inference identity is display metadata, not a request to switch routes.
+//! Observed inference identity is display metadata, never a request to switch routes.
 
-use super::App;
+use super::{App, DisplayMessage};
 use crate::tui::TuiState;
 use jcode_provider_core::ResolvedCredential;
+
+pub(super) struct ServingRoute {
+    pub provider: String,
+    pub model: String,
+}
+
+/// An initially unknown account becoming known is not a switch. In particular,
+/// a busy-session attachment repeats the current identity after History.
+#[derive(PartialEq)]
+pub(super) struct Account {
+    credential: ResolvedCredential,
+    label: Option<String>,
+}
+
+impl Account {
+    fn new(credential: ResolvedCredential, label: Option<&str>) -> Self {
+        Self {
+            credential,
+            label: label
+                .filter(|l| credential == ResolvedCredential::Oauth && !l.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    fn switched_from(&self, previous: &Self) -> bool {
+        previous.credential != self.credential
+            || (previous.label.is_some() && self.label.is_some() && previous.label != self.label)
+    }
+}
 
 impl App {
     pub(super) fn is_serverless_session(&self) -> bool {
@@ -10,6 +39,52 @@ impl App {
             self.remote_provider_name.as_deref() == Some("serverless")
         } else {
             self.provider.name() == "serverless"
+        }
+    }
+
+    pub(super) fn observe_serving_route(&mut self, provider: String, model: &str) -> bool {
+        let Some(model) = jcode_provider_core::display_response_model(model) else {
+            return false;
+        };
+        if self.is_replay
+            || provider.trim().is_empty()
+            || provider.len() > 128
+            || provider.chars().any(char::is_control)
+            || self
+                .serving_route
+                .as_ref()
+                .is_some_and(|route| route.provider == provider && route.model == model)
+        {
+            return false;
+        }
+        self.serving_route = Some(ServingRoute {
+            provider,
+            model: model.to_owned(),
+        });
+        if self.is_serverless_session() {
+            crate::tui::ui::prepare::invalidate_header_prep_cache();
+            self.refresh_serverless_account_marker(false);
+        }
+        true
+    }
+
+    /// Use the relay's family even when a future id or resolved alias cannot
+    /// be classified by the client's offline model catalog.
+    pub(super) fn hosted_family(&self, model: Option<&str>) -> Option<&'static str> {
+        let family = self
+            .serving_route
+            .as_ref()
+            .map(|route| route.provider.as_str());
+        let local = (!self.is_remote && family.is_none())
+            .then(|| self.provider.serving_provider())
+            .flatten();
+        match family
+            .or(local.as_deref())
+            .and_then(jcode_provider_core::parse_provider_hint)
+        {
+            Some(jcode_provider_core::ActiveProvider::OpenAI) => Some("openai"),
+            Some(jcode_provider_core::ActiveProvider::Claude) => Some("claude"),
+            _ => model.and_then(crate::provider::provider_for_model),
         }
     }
 
@@ -29,50 +104,71 @@ impl App {
             && model.is_none_or(|model| self.remote_provider_model.as_deref() == Some(model))
     }
 
+    pub(super) fn serving_account(&self) -> Option<Account> {
+        if self.is_remote {
+            if self.remote_session_facts_provisional {
+                return None;
+            }
+            Some(Account::new(
+                self.remote_resolved_credential?,
+                self.remote_provider_oauth_account_label.as_deref(),
+            ))
+        } else if self.is_serverless_session() {
+            Some(Account::new(
+                self.provider.active_resolved_credential()?,
+                self.provider.serving_oauth_account_label().as_deref(),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn confirm_remote_serverless_account(
         &mut self,
         credential: ResolvedCredential,
         label: Option<&str>,
     ) -> bool {
-        let label = label.filter(|_| credential == ResolvedCredential::Oauth);
-        let previous = self.remote_resolved_credential;
-        let changed = previous != Some(credential)
-            || self.remote_provider_oauth_account_label.as_deref() != label;
+        let previous = self.serving_account();
+        let next = Account::new(credential, label);
+        let changed = previous.as_ref() != Some(&next);
         if !changed
             && self.remote_serverless_account_confirmed
             && !self.usage_reset.openai_quota_rejected
         {
             return false;
         }
+        self.remote_session_facts_provisional = false;
         self.remote_serverless_account_confirmed = true;
         self.remote_provider_oauth_email = None;
-        self.remote_provider_oauth_account_label = label.map(str::to_owned);
+        self.remote_provider_oauth_account_label = next.label;
         self.remote_resolved_credential = Some(credential);
         if changed {
             self.remote_available_service_tiers = None;
             self.persist_remote_header_hint();
         }
-        self.refresh_serverless_identity(previous, Some(credential));
+        self.refresh_serverless_identity(previous.as_ref());
         true
     }
 
-    pub(super) fn refresh_serverless_identity(
-        &mut self,
-        previous: Option<ResolvedCredential>,
-        serving: Option<ResolvedCredential>,
-    ) {
+    pub(super) fn refresh_serverless_identity(&mut self, previous: Option<&Account>) {
         self.usage_reset.openai_quota_rejected = false;
         crate::tui::ui::prepare::invalidate_header_prep_cache();
         self.refresh_serverless_account_marker(false);
-        match (previous, serving) {
-            (Some(ResolvedCredential::ApiKey), Some(ResolvedCredential::Oauth)) => {
-                self.set_status_notice("Serverless → OAuth");
-            }
-            (None | Some(ResolvedCredential::Oauth), Some(ResolvedCredential::ApiKey)) => {
-                self.set_status_notice("Serverless → metered API key");
-            }
-            _ => {}
+        if let (Some(previous), Some(next)) = (previous, self.serving_account())
+            && next.switched_from(previous)
+            && let Some(key) = self.confirmed_serverless_account_key()
+        {
+            self.push_account_router(key);
         }
+    }
+
+    /// A display-only router entry records the destination's non-secret pool
+    /// key, not the live selection. Resizing or a later switch must not move
+    /// the arrow on every previous entry to the newest account.
+    fn push_account_router(&mut self, key: String) {
+        let mut router = DisplayMessage::system(key).with_title("Account router");
+        router.role = "account_router".into();
+        self.push_display_message(router);
     }
 
     pub(super) fn refresh_serverless_account_marker(&mut self, opening: bool) {

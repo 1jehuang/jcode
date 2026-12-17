@@ -187,7 +187,7 @@ mod tests {
             grant: "test-grant".into(),
             grant_lifecycle: None,
             selection: std::sync::Mutex::new(Selection::new("anthropic".into())),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
             execution: super::super::exec_worker::ExecutionWorker::new(
                 std::env::current_dir().unwrap(),
@@ -438,7 +438,7 @@ mod tests {
         use jcode_provider_core::ResolvedCredential;
         let provider = gateway();
         provider.set_model("claude-oauth@work:opus").unwrap();
-        *provider.served_account.lock().unwrap() = Some("anthropic-api".into());
+        provider.lock_serving().account = Some("anthropic-api".into());
         assert_eq!(
             provider.active_resolved_credential(),
             Some(ResolvedCredential::ApiKey)
@@ -453,6 +453,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn serverless_model_is_a_validated_receipt_not_a_selected_route() {
+        use super::super::live_relay::serving_stream;
+        use crate::message::StreamEvent;
+        use futures::StreamExt;
+
+        let provider = gateway();
+        let selected = provider.model();
+        assert_eq!(selected, "anthropic (runtime.jcode.sh)");
+        assert_eq!(provider.serving_provider().as_deref(), Some("anthropic"));
+        assert_eq!(provider.serving_model(), None);
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let mut stream = serving_stream(&provider, "anthropic", rx);
+        for model in [
+            selected.as_str(),
+            "",
+            "  ",
+            "unknown",
+            "serverless",
+            "invalid\nmodel",
+            "https://private",
+            "sk-example",
+            "gpt-wrong-family",
+            "claude-actual",
+            "claude-actual",
+            "claude-late",
+        ] {
+            tx.try_send(Ok(StreamEvent::ResolvedModel {
+                model: model.into(),
+            }))
+            .unwrap();
+        }
+        drop(tx);
+        assert_eq!(
+            provider.serving_model(),
+            None,
+            "queued events must not overtake consumption"
+        );
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::ResolvedModel { model } if model == "claude-actual"));
+        assert_eq!(provider.serving_model().as_deref(), Some("claude-actual"));
+        assert_eq!(provider.model(), selected);
+        assert!(provider.lock_selection().route.is_none());
+        assert_eq!(provider.fork().serving_model(), None);
+
+        provider.set_model("openai").unwrap();
+        assert_eq!(provider.serving_model(), None);
+        assert_eq!(provider.serving_provider().as_deref(), Some("openai"));
+        provider.set_model("anthropic").unwrap();
+        assert!(
+            stream.next().await.is_none(),
+            "old stream survived a route round trip"
+        );
+        assert_eq!(provider.serving_model(), None);
+    }
+
+    #[tokio::test]
+    async fn legacy_call_clears_model_and_supersedes_queued_receipts_on_the_same_route() {
+        use super::super::live_relay::serving_stream;
+        use crate::message::StreamEvent;
+        use futures::StreamExt;
+
+        let provider = gateway();
+        provider.set_model("openai-oauth@work:gpt-alias").unwrap();
+        provider.lock_serving().account = Some("openai-api".into());
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let mut old = serving_stream(&provider, "openai", rx);
+        for model in ["gpt-live", "gpt-live", "gpt-refined", "gpt-late"] {
+            tx.try_send(Ok(StreamEvent::ResolvedModel {
+                model: model.into(),
+            }))
+            .unwrap();
+        }
+        drop(tx);
+        for expected in ["gpt-live", "gpt-refined"] {
+            assert!(matches!(old.next().await.unwrap().unwrap(),
+                StreamEvent::ResolvedModel { model } if model == expected));
+            assert_eq!(provider.serving_model().as_deref(), Some(expected));
+            assert_eq!(provider.serving_account_key(), None);
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let mut legacy = serving_stream(&provider, "openai", rx);
+        assert_eq!(provider.serving_model(), None);
+        tx.try_send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+            .unwrap();
+        assert!(matches!(
+            legacy.next().await,
+            Some(Ok(StreamEvent::MessageEnd { .. }))
+        ));
+        assert!(old.next().await.is_none());
+        assert_eq!(provider.serving_model(), None);
+        assert_eq!(provider.model(), "gpt-alias");
+        assert_eq!(
+            provider.active_route_api_method().as_deref(),
+            Some("openai-oauth@work")
+        );
+    }
+
+    #[tokio::test]
     async fn serverless_receipt_is_reset_when_the_provider_is_rebound_to_a_new_session() {
         use crate::message::StreamEvent;
         use futures::StreamExt;
@@ -461,23 +559,31 @@ mod tests {
         provider
             .set_model("openai-oauth@configured:gpt-future")
             .unwrap();
-        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        let (tx, rx) = tokio::sync::mpsc::channel(3);
         let mut old = super::super::live_relay::serving_stream(&provider, "openai", rx);
-        *provider.served_account.lock().unwrap() = Some("openai:rotated".into());
+        provider.lock_serving().account = Some("openai:rotated".into());
+        provider.lock_serving().model = Some("gpt-snapshot".into());
         provider.set_session_id("first");
+        assert_eq!(provider.serving_model().as_deref(), Some("gpt-snapshot"));
         assert_eq!(
             provider.serving_oauth_account_label().as_deref(),
             Some("rotated")
         );
         provider.set_session_id("next");
         assert!(provider.serving_account_key().is_none());
+        assert_eq!(provider.serving_model(), None);
         assert_eq!(
             provider.serving_oauth_account_label().as_deref(),
             Some("configured")
         );
-        *provider.served_account.lock().unwrap() = Some("openai-api".into());
+        provider.lock_serving().account = Some("openai-api".into());
         tx.send(Ok(StreamEvent::ServingAccount {
             account_key: "openai:old".into(),
+        }))
+        .await
+        .unwrap();
+        tx.send(Ok(StreamEvent::ResolvedModel {
+            model: "gpt-old".into(),
         }))
         .await
         .unwrap();
@@ -493,6 +599,7 @@ mod tests {
             provider.serving_account_key().as_deref(),
             Some("openai-api")
         );
+        assert_eq!(provider.serving_model(), None);
     }
 
     #[test]

@@ -717,6 +717,7 @@ fn handle_server_event_inner(
             true
         }
         ServerEvent::RetryRollback { attempt, max } => {
+            app.serving_route = None;
             // A transient transport fault interrupted the provider mid-response
             // and the server is retrying the request from the top. The retry is
             // a fresh sample, not a deterministic replay, so all partial output
@@ -736,9 +737,12 @@ fn handle_server_event_inner(
             });
             true
         }
-        ServerEvent::UpstreamProvider { provider } => {
+        ServerEvent::UpstreamProvider { provider, model } => {
+            if let Some(model) = model {
+                return app.observe_serving_route(provider, &model);
+            }
             app.upstream_provider = Some(provider);
-            false
+            true
         }
         ServerEvent::AgentModelsChanged {
             id,
@@ -1622,6 +1626,9 @@ fn handle_server_event_inner(
             let mut history_laps: Vec<(&'static str, u128)> = Vec::new();
             let prev_session_id = app.remote_session_id.clone();
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
+            if session_changed {
+                app.serving_route = None;
+            }
             let carries_server_identity =
                 server_name.is_some() || server_version.is_some() || is_canary.is_some();
             let authoritative = session_changed || carries_server_identity;
@@ -2588,6 +2595,7 @@ fn handle_server_event_inner(
                     app.remote_available_service_tiers = None;
                     app.usage_reset.openai_quota_rejected = false;
                     app.remote_serverless_account_confirmed = false;
+                    app.serving_route = None;
                 }
                 app.remote_provider_oauth_email = provider_oauth_email;
                 app.remote_provider_oauth_account_label = provider_oauth_account_label;

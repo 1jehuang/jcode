@@ -80,7 +80,7 @@ async fn live_worker(
         grant_lifecycle: None,
         selection: std::sync::Mutex::new(exact_route::Selection::new("anthropic".into())),
         execution: exec_worker::ExecutionWorker::new(workspace.to_owned()),
-        served_account: Default::default(),
+        serving: Default::default(),
         interrupts: Default::default(),
     };
     provider.set_session_id(session);

@@ -1,8 +1,10 @@
 //! Capture cumulative frames once per native provider request. Never infer usage
 //! from relay-supplied messages, transcript size, or the last context window.
+use super::native_transport::{Accepted, is_setup};
 use crate::{message::StreamEvent, provider::EventStream};
 use futures::StreamExt;
-use jcode_serverless::gateway::TurnUsage;
+use jcode_provider_core::VaultAccountRoute;
+use jcode_serverless::gateway::{TurnUsage, live_serving_reporter, valid_served_model};
 use std::{
     future::Future,
     sync::{Arc, Mutex},
@@ -15,7 +17,10 @@ tokio::task_local! {
 
 #[derive(Default)]
 struct Attempt {
+    /// Keep display validation independent of per-attempt pricing.
     model: String,
+    served_model: Option<String>,
+    served_account: Option<String>,
     input: Option<u64>,
     output: Option<u64>,
     read: Option<u64>,
@@ -29,7 +34,7 @@ pub(super) async fn capture<T>(
     provider: &str,
     model: &str,
     f: impl Future<Output = T>,
-) -> (T, TurnUsage) {
+) -> (T, TurnUsage, Option<String>) {
     let attempts = Arc::default();
     let result = ATTEMPTS
         .scope(
@@ -38,25 +43,39 @@ pub(super) async fn capture<T>(
         )
         .await;
     let attempts = attempts.lock().unwrap_or_else(|e| e.into_inner());
-    (result, summarize(provider, model, &attempts))
+    let account = attempts
+        .last()
+        .filter(|a| a.served_model.is_some())
+        .and_then(|a| a.served_account.clone());
+    (result, summarize(provider, model, &attempts), account)
 }
 
 /// The gateway executor polls the native stream within `capture`. Keep one
 /// snapshot per attempt, merging incremental counters instead of summing frames.
-pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
-    let open = || Attempt {
-        model: model.to_owned(),
-        ..Default::default()
-    };
+pub(super) fn observe(
+    requested: &str,
+    route: Option<&VaultAccountRoute>,
+    accepted: Accepted,
+) -> EventStream {
+    let Accepted { stream, model } = accepted;
     let Ok(attempts) = ATTEMPTS.try_with(Arc::clone) else {
         return stream;
     };
+    let live_serving = live_serving_reporter(route, Some(&model));
+    let requested = requested.to_owned();
+    let account = route.map(|r| r.account_key.clone());
+    let open = move |served_model: Option<String>| Attempt {
+        model: requested.clone(),
+        served_model,
+        served_account: account.clone(),
+        ..Default::default()
+    };
     let mut index = {
         let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
-        a.push(open());
+        a.push(open(Some(model)));
         a.len() - 1
     };
-    let requested = model.to_owned();
+    let mut retry_model = None::<String>;
     let provider_for_live = LIVE_PROVIDER.try_with(Clone::clone).unwrap_or_default();
     let live = jcode_serverless::gateway::live_usage_reporter();
     let live_text = jcode_serverless::gateway::live_text_reporter();
@@ -68,6 +87,21 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
     };
     Box::pin(stream.inspect(move |event| {
         let Ok(event) = event else { return };
+        // A rollback starts another attempt on the same account. Do not
+        // publish its setup (or the previous response's model) until accepted.
+        if let Some(model) = retry_model.take_if(|_| {
+            !is_setup(event)
+                && !matches!(
+                    event,
+                    StreamEvent::RetryRollback { .. } | StreamEvent::Error { .. }
+                )
+        }) {
+            let mut a = attempts.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(report) = &live_serving {
+                report(&model);
+            }
+            a[index].served_model = Some(model);
+        }
         if let (StreamEvent::TextDelta(text), Some(live_text)) = (event, &live_text) {
             live_text(text);
         }
@@ -94,7 +128,17 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
                         && model.len() <= 256
                         && !model.chars().any(char::is_control) =>
                 {
-                    attempt.model = model.clone()
+                    attempt.model.clone_from(model);
+                    if valid_served_model(model) {
+                        if let Some(pending) = &mut retry_model {
+                            pending.clone_from(model);
+                        } else {
+                            attempt.served_model = Some(model.clone());
+                            if let Some(report) = &live_serving {
+                                report(model);
+                            }
+                        }
+                    }
                 }
                 StreamEvent::TokenUsage {
                     input_tokens,
@@ -108,10 +152,9 @@ pub(super) fn observe(model: &str, stream: EventStream) -> EventStream {
                     attempt.write = cache_creation_input_tokens.or(attempt.write);
                 }
                 StreamEvent::RetryRollback { .. } => {
-                    a.push(Attempt {
-                        model: requested.clone(),
-                        ..Default::default()
-                    });
+                    let retry = open(None);
+                    retry_model = Some(retry.model.clone());
+                    a.push(retry);
                     index = a.len() - 1;
                 }
                 _ => {}
@@ -167,7 +210,13 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
     TurnUsage {
         execution_env: None,
         execution_env_local: None,
-        model: attempts.last().map_or(model, |a| &a.model).to_owned(),
+        // A successful non-inference turn is not evidence that the requested
+        // native model ran. Preserve the existing worker telemetry fallback.
+        model: attempts
+            .last()
+            .and_then(|a| a.served_model.as_deref())
+            .unwrap_or(if provider == "worker" { model } else { "" })
+            .to_owned(),
         tokens: input_tokens.and_then(|n| n.checked_add(output_tokens?)),
         input_tokens,
         output_tokens,
@@ -189,13 +238,74 @@ mod tests {
     async fn request(model: &str, events: Vec<StreamEvent>) {
         let stream = observe(
             model,
-            Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+            None,
+            Accepted {
+                model: model.to_owned(),
+                stream: Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+            },
         );
         tokio::spawn(stream.collect::<Vec<_>>()).await.unwrap();
     }
+
+    #[tokio::test]
+    async fn serving_receipt_uses_only_the_coordinators_accepted_retry() {
+        for (resolved, payload, expected) in [
+            (None, true, "gpt-default"),
+            (Some("not a model"), true, "gpt-default"),
+            (Some("gpt-response"), true, "gpt-response"),
+            (Some("failed-setup"), false, ""),
+        ] {
+            let (_, totals, account) = capture("openai", "route-alias", async {
+                let route = VaultAccountRoute {
+                    account_key: "openai-api".into(),
+                    ..Default::default()
+                };
+                let mut events = vec![
+                    StreamEvent::TextDelta("rolled back".into()),
+                    StreamEvent::RetryRollback { attempt: 2, max: 2 },
+                ];
+                if let Some(model) = resolved {
+                    events.push(StreamEvent::ResolvedModel {
+                        model: model.into(),
+                    });
+                }
+                if payload {
+                    events.push(StreamEvent::TextDelta("answer".into()));
+                } else {
+                    events.push(StreamEvent::Error {
+                        message: "rejected".into(),
+                        retry_after_secs: None,
+                    });
+                }
+                let accepted = Accepted {
+                    model: "gpt-rolled-back".into(),
+                    stream: Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+                };
+                let stream = observe("gpt-default", Some(&route), accepted);
+                tokio::spawn(stream.collect::<Vec<_>>()).await.unwrap();
+                // A newly spawned request does not inherit capture, even if
+                // the provider fork shares its account health with the parent.
+                tokio::spawn(request("worker-model", vec![usage(Some(7), Some(1), None)]))
+                    .await
+                    .unwrap();
+            })
+            .await;
+            assert_eq!(totals.model, expected);
+            assert_eq!(account.as_deref(), payload.then_some("openai-api"));
+        }
+    }
+
+    #[tokio::test]
+    async fn no_native_attempt_has_no_receipt_and_worker_telemetry_is_unchanged() {
+        let (_, native, account) = capture("openai", "requested", async {}).await;
+        assert!(native.model.is_empty() && account.is_none());
+        let (_, worker, _) = capture("worker", "worker-model", async {}).await;
+        assert_eq!(worker.model, "worker-model");
+    }
+
     #[tokio::test]
     async fn prices_final_observations_per_request_and_reports_resolved_model() {
-        let (_, totals) = capture("anthropic", "requested", async {
+        let (_, totals, _) = capture("anthropic", "requested", async {
             request(
                 "requested",
                 vec![
@@ -221,14 +331,14 @@ mod tests {
     }
     #[tokio::test]
     async fn missing_usage_is_not_free_and_openai_cache_is_not_double_counted() {
-        let (_, known) = capture(
+        let (_, known, _) = capture(
             "openai",
             "gpt-4o-mini",
             request("gpt-4o-mini", vec![usage(Some(20), Some(4), Some(16))]),
         )
         .await;
         assert_eq!(known.tokens, Some(24));
-        let (_, partial) = capture(
+        let (_, partial, _) = capture(
             "openai",
             "gpt-4o-mini",
             request(

@@ -1013,10 +1013,34 @@ impl Agent {
                         // A hosted turn can span hours and many inferences. The
                         // provider applied the receipt before yielding this item.
                         // Do not wait for MessageEnd or change the requested pin.
+                        // A future/opaque model id cannot identify the provider.
+                        // Supply its family before the account so the router can
+                        // mark the right row even on a legacy gateway.
+                        let selected = provider.model();
+                        if jcode_provider_core::core_provider_for_model(&selected).is_none()
+                            && let Some(family) = provider.serving_provider()
+                        {
+                            let _ = event_tx.send(ServerEvent::UpstreamProvider {
+                                provider: family,
+                                model: Some(
+                                    provider.serving_model().unwrap_or_else(|| selected.clone()),
+                                ),
+                            });
+                        }
                         reported_identity = serving_identity();
-                        publish_identity(provider.model(), reported_identity.clone());
+                        publish_identity(selected, reported_identity.clone());
                     }
                     StreamEvent::ResolvedModel { model } => {
+                        // The response snapshot can differ from the requested
+                        // alias. Never turn that observation into a model pin.
+                        if let Some(model) = jcode_provider_core::display_response_model(&model) {
+                            let _ = event_tx.send(ServerEvent::UpstreamProvider {
+                                provider: provider
+                                    .serving_provider()
+                                    .unwrap_or_else(|| provider.display_name()),
+                                model: Some(model.to_owned()),
+                            });
+                        }
                         usage_recorder.resolve_model(model);
                     }
                     StreamEvent::RetryRollback { attempt, max } => {
@@ -1167,7 +1191,10 @@ impl Agent {
                     }
                     StreamEvent::UpstreamProvider { provider } => {
                         self.last_upstream_provider = Some(provider.clone());
-                        let _ = event_tx.send(ServerEvent::UpstreamProvider { provider });
+                        let _ = event_tx.send(ServerEvent::UpstreamProvider {
+                            provider,
+                            model: None,
+                        });
                     }
                     // prepare_stream_item normalizes both error representations.
                     StreamEvent::Error {

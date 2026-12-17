@@ -108,8 +108,17 @@ async fn automatic_fork_reserves_exhausted_source_and_serving_alternate() -> Res
 async fn implicit_pool_reserves_the_primary_even_if_it_was_not_called() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (ctx, provider, server) = hosted_mock(root.path(), true).await?;
-    drop(provider.complete(&[], &[], "", None).await?);
+    let default_model = provider.model();
+    let (accepted, usage, account) = turn_usage::capture(
+        "anthropic",
+        &default_model,
+        provider.complete(&[], &[], "", None),
+    )
+    .await;
+    drop(accepted?);
     server.await?;
+    assert_eq!(usage.model, default_model);
+    assert_eq!(account.as_deref(), Some("claude:b"));
     assert_eq!(provider.serving_account_key().as_deref(), Some("claude:b"));
     assert_reservations(ctx.store(), &["claude:a", "claude:b"])
 }
@@ -150,7 +159,10 @@ async fn stale_credential_lookup_cannot_pin_an_absent_account() -> Result<()> {
 #[tokio::test]
 async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()> {
     use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};
-    use jcode_serverless::{auth_proxy::GRANT_HEADER, gateway::STREAM_TURN_HEADER};
+    use jcode_serverless::{
+        auth_proxy::GRANT_HEADER,
+        gateway::{SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER},
+    };
     use serde_json::{Value, json};
 
     // The gateway dependency also starts a public release lookup. Confine
@@ -213,7 +225,14 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             (
                 "authorization: bearer sk-alternate-regression-secret|model|gpt-future-native-2077",
                 200,
-                responses_sse("API fallback reply"),
+                format!(
+                    "data: {}\n\ndata: {}\n\n",
+                    json!({"type":"response.output_text.delta", "delta":"API fallback reply"}),
+                    json!({"type":"response.completed", "response":{
+                        "id":"response-test", "model":"gpt-actual-2077",
+                        "usage":{"input_tokens":3, "output_tokens":2}
+                    }}),
+                ),
             ),
         ],
         Some(gate),
@@ -229,15 +248,28 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
         Arc::new(move |_, _| Ok(provider.fork())),
     )
     .await?;
-    let response = reqwest::Client::builder()
+    let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(10))
-        .build()?
-        .post(format!(
-            "http://{}/v1/sessions/fallback/turn",
-            gateway.addr()
-        ))
+        .build()?;
+    let session = format!("http://{}/v1/sessions/fallback", gateway.addr());
+    let lookup = async |path: &str, opt_in: Option<&str>, status: u16| -> Result<Value> {
+        let mut request = client
+            .get(format!("{session}/turns/reply/{path}"))
+            .header(GRANT_HEADER, grant.expose());
+        if let Some(value) = opt_in {
+            request = request.header(SERVING_MODEL_HEADER, value);
+        }
+        let response = request.send().await?;
+        assert_eq!(response.status().as_u16(), status);
+        let result: Value = response.json().await?;
+        assert_eq!(result["served_account"], "openai-api");
+        Ok(result)
+    };
+    let response = client
+        .post(format!("{session}/turn"))
         .header(GRANT_HEADER, grant.expose())
+        .header(TURN_ID_HEADER, "reply")
         .header(STREAM_TURN_HEADER, "1")
         .json(&json!({
             "prompt": "reply", "provider": "openai",
@@ -260,6 +292,8 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
     let mut lines = BufReader::new(body).lines();
     let mut release = Some(release);
     let mut ended = false;
+    let mut models = Vec::new();
+    let mut last_seq = 0;
     while let Some(line) = lines.try_next().await? {
         for secret in [ALTERNATE_SECRET, TEST_GRANT, grant.expose()] {
             assert!(
@@ -278,19 +312,39 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             let receipt: Value = serde_json::from_str(frame["body"].as_str().unwrap())?;
             assert_eq!(receipt["response"], "API fallback reply");
             assert_eq!(receipt["served_account"], "openai-api");
+            assert_eq!(receipt["served_model"], "gpt-actual-2077");
             ended = true;
         } else if let Some(account) = frame.get("served_account") {
             assert_eq!(frame["type"], "progress");
             assert_eq!(account, "openai-api");
-            assert!(frame["seq"].as_u64().is_some_and(|seq| seq > 0));
-            release
-                .take()
-                .expect("duplicate account update")
-                .send(())
-                .unwrap();
+            let seq = frame["seq"].as_u64().unwrap();
+            assert!(seq > last_seq);
+            last_seq = seq;
+            models.push(frame["served_model"].as_str().unwrap().to_owned());
+            if let Some(release) = release.take() {
+                let poll = lookup("progress", None, 200).await?;
+                assert_eq!(poll["served_model"], "gpt-future-native-2077");
+                let old = lookup("result", None, 202).await?;
+                assert!(old.get("served_model").is_none());
+                let new = lookup("result", Some("1"), 202).await?;
+                assert_eq!(new["served_model"], poll["served_model"]);
+                release.send(()).unwrap();
+            }
         }
     }
     assert!(ended, "missing terminal response");
+    assert_eq!(models, ["gpt-future-native-2077", "gpt-actual-2077"]);
+    for opt_in in [None, Some("0"), Some("1")] {
+        let result = lookup("result", opt_in, 200).await?;
+        let mut expected = json!({
+            "session_id":"fallback", "turn_id":"reply", "response":"API fallback reply",
+            "served_account":"openai-api"
+        });
+        if opt_in == Some("1") {
+            expected["served_model"] = "gpt-actual-2077".into();
+        }
+        assert_eq!(result, expected);
+    }
     server.await?;
     Ok(())
 }

@@ -293,7 +293,8 @@ mod tests {
             let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(request["prompt"], "second prompt");
             assert_eq!(request["context"], expected);
-            let body = r#"{"response":"native response"}"#;
+            let body =
+                r#"{"response":"native response","served_model":"claude-opus-5-5-20990101"}"#;
             turn.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
             let mut line = String::new();
             assert_eq!(worker.read_line(&mut line).await.unwrap(), 0);
@@ -306,7 +307,7 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
             execution: super::super::exec_worker::ExecutionWorker::new(
                 std::env::current_dir().unwrap(),
@@ -327,6 +328,13 @@ mod tests {
             .complete(&messages, &[], "native system", None)
             .await
             .unwrap();
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            crate::message::StreamEvent::ResolvedModel { model } if model == "claude-opus-5-5-20990101"));
+        assert_eq!(provider.model(), "claude-opus-5-5");
+        assert_eq!(
+            provider.serving_model().as_deref(),
+            Some("claude-opus-5-5-20990101")
+        );
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), crate::message::StreamEvent::TextDelta(text) if text == "native response")
         );

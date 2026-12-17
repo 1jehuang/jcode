@@ -31,8 +31,10 @@ pub mod oplog;
 pub use onboarding::{
     ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, submit_feedback,
 };
+mod serving;
 pub mod session_index;
 mod session_usage;
+pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 pub use turn_log::TurnLogEntry;
@@ -45,8 +47,7 @@ mod vault_routes;
 pub use cancellation::{
     InterleaveRequest, LiveTurnEvent, LiveTurnProgress, LiveVaultSync, live_event_reporter,
     live_execution_reporter, live_interleave_taker, live_text_reporter, live_usage_reporter,
-    live_video_preview_reporter, live_worker_reporter, report_live_served_account,
-    report_live_usage,
+    live_video_preview_reporter, live_worker_reporter, report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -179,6 +180,9 @@ pub const SUPERSEDE_STALE_TURN_HEADER: &str = "x-jcode-supersede-stale-turn";
 /// events, then one terminal `done` or `error` event. Older gateways ignore it
 /// and reply with plain JSON, which clients detect by content type.
 pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
+/// Older /result clients reject unknown receipt fields. Only a value of `1`
+/// opts this read into serving-model metadata. POST and /progress are additive.
+pub const SERVING_MODEL_HEADER: &str = "x-jcode-serving-model";
 
 mod capabilities;
 pub use capabilities::{
@@ -537,6 +541,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = false;
     let mut stream_turn = false;
+    let mut serving_model = false;
     let mut migration = handoff::Headers::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -624,6 +629,8 @@ async fn handle_request(
                 supersede_stale_turn = val == "1";
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
+            } else if key == SERVING_MODEL_HEADER {
+                serving_model = val == "1";
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -1235,8 +1242,16 @@ async fn handle_request(
         if let Some((session_id, tail)) = rest.split_once("/turns/")
             && let Some(turn_id) = tail.strip_suffix("/result")
         {
-            return turns::handle_result(&mut stream, &ctx, method, session_id, turn_id, &metrics)
-                .await;
+            return turns::handle_result(
+                &mut stream,
+                &ctx,
+                method,
+                session_id,
+                turn_id,
+                serving_model,
+                &metrics,
+            )
+            .await;
         }
         if let Some((session_id, tail)) = rest.split_once("/turns/")
             && let Some(turn_id) = tail.strip_suffix("/progress")

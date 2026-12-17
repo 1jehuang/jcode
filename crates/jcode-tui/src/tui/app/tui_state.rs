@@ -338,9 +338,7 @@ impl App {
 
         let provider_from_hint = WidgetProviderKind::from_provider_key(provider_name);
         let provider = if provider_name == Some("serverless") {
-            WidgetProviderKind::from_provider_key(
-                model.and_then(crate::provider::provider_for_model),
-            )
+            WidgetProviderKind::from_provider_key(self.hosted_family(model))
         } else if provider_from_hint != WidgetProviderKind::Unknown {
             provider_from_hint
         } else {
@@ -1895,6 +1893,11 @@ impl crate::tui::TuiState for App {
         .map(str::to_owned)
     }
 
+    fn serving_route(&self) -> Option<(&str, &str)> {
+        let route = self.serving_route.as_ref()?;
+        Some((&route.provider, &route.model))
+    }
+
     fn confirmed_serverless_account_key(&self) -> Option<String> {
         use jcode_provider_core::ResolvedCredential;
         if self.is_replay || !self.is_serverless_session() {
@@ -1906,7 +1909,7 @@ impl crate::tui::TuiState for App {
         if !self.remote_serverless_account_confirmed {
             return None;
         }
-        let family = crate::provider::provider_for_model(self.remote_provider_model.as_deref()?)?;
+        let family = self.hosted_family(self.remote_provider_model.as_deref())?;
         match (family, self.remote_resolved_credential?) {
             ("openai", ResolvedCredential::ApiKey) => Some("openai-api".into()),
             ("claude", ResolvedCredential::ApiKey) => Some("anthropic-api".into()),

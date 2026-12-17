@@ -381,9 +381,15 @@ pub enum ServerEvent {
     #[serde(rename = "retry_rollback")]
     RetryRollback { attempt: u32, max: u32 },
 
-    /// Upstream provider info (e.g., which provider OpenRouter routed to)
+    /// Upstream provider info (e.g., which provider OpenRouter routed to).
+    /// A model-bearing observation describes the serving route, not a
+    /// ModelChanged acknowledgement or a request to change the saved model.
     #[serde(rename = "upstream_provider")]
-    UpstreamProvider { provider: String },
+    UpstreamProvider {
+        provider: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
 
     /// Swarm status update (subagent/session lifecycle info)
     #[serde(rename = "swarm_status")]

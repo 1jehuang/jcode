@@ -1,5 +1,8 @@
 //! A lost event stream is not a failed turn. Read the original result only.
-use super::{GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, Submission, TurnOutcome};
+use super::{
+    FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, SERVING_MODEL_HEADER,
+    Submission, TurnOutcome,
+};
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
 use anyhow::{Context, Result, ensure};
@@ -21,6 +24,7 @@ struct Receipt {
     turn_id: String,
     response: String,
     served_account: Option<String>,
+    served_model: Option<String>,
 }
 
 enum Lookup {
@@ -141,10 +145,11 @@ impl Submission<'_> {
         };
         self.check_cancelled().context(CANCELLED)?;
         let receipt = result.map_err(lookup_error)?;
-        Ok(TurnOutcome::Finished(
-            receipt.response,
-            receipt.served_account,
-        ))
+        Ok(TurnOutcome::Finished(FinishedTurn {
+            response: receipt.response,
+            served_account: receipt.served_account,
+            served_model: receipt.served_model,
+        }))
     }
 
     async fn poll_result(
@@ -163,7 +168,13 @@ impl Submission<'_> {
         let mut connected = false;
         loop {
             self.check_cancelled()?;
-            let result = read_result(client.get(&url).header(GRANT_HEADER, self.grant)).await;
+            let result = read_result(
+                client
+                    .get(&url)
+                    .header(GRANT_HEADER, self.grant)
+                    .header(SERVING_MODEL_HEADER, "1"),
+            )
+            .await;
             self.check_cancelled()?;
             match result {
                 Ok(Lookup::Finished(receipt)) => {

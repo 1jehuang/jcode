@@ -162,7 +162,7 @@ impl ByokTenantProvider {
             }
             Err(_) => {}
         }
-        result
+        result.map(|accepted| turn_usage::observe(request.model, Some(route), accepted))
     }
 
     pub(super) async fn complete_with_secret(
@@ -170,7 +170,7 @@ impl ByokTenantProvider {
         credential: &TenantCredential,
         allow_model_fallback: bool,
         request: &Completion<'_>,
-    ) -> Result<crate::provider::EventStream> {
+    ) -> Result<native_transport::Accepted> {
         let initial = self
             .complete_native(credential, allow_model_fallback, request)
             .await;
@@ -204,13 +204,16 @@ impl ByokTenantProvider {
                 message.replace(&credential.secret, "[REDACTED]")
             })
         };
-        let stream = self
+        let mut accepted = self
             .complete_native(&renewed, allow_model_fallback, request)
             .await
             .map_err(redact_error)?;
         let rejected_secret = credential.secret.clone();
         use futures::StreamExt;
-        Ok(Box::pin(stream.map(move |event| match event {
+        if accepted.model.contains(&rejected_secret) {
+            accepted.model = request.model.to_owned();
+        }
+        accepted.stream = Box::pin(accepted.stream.map(move |event| match event {
             Err(error) => Err(native_transport::sanitized_error(error, &|message| {
                 message.replace(&rejected_secret, "[REDACTED]")
             })),
@@ -221,8 +224,14 @@ impl ByokTenantProvider {
                 message: message.replace(&rejected_secret, "[REDACTED]"),
                 retry_after_secs,
             }),
+            Ok(crate::message::StreamEvent::ResolvedModel { model }) => {
+                Ok(crate::message::StreamEvent::ResolvedModel {
+                    model: model.replace(&rejected_secret, "[REDACTED]"),
+                })
+            }
             event => event,
-        })))
+        }));
+        Ok(accepted)
     }
 
     async fn complete_native(
@@ -230,7 +239,7 @@ impl ByokTenantProvider {
         credential: &TenantCredential,
         allow_model_fallback: bool,
         request: &Completion<'_>,
-    ) -> Result<crate::provider::EventStream> {
+    ) -> Result<native_transport::Accepted> {
         let provider = native_transport::instantiate(
             &self.provider_name,
             request.model,
@@ -254,6 +263,5 @@ impl ByokTenantProvider {
             &self.grant,
         )
         .await
-        .map(|stream| turn_usage::observe(request.model, stream))
     }
 }

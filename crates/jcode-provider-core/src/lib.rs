@@ -182,6 +182,18 @@ pub trait Provider: Send + Sync {
         "unknown".to_string()
     }
 
+    /// Model confirmed by the latest inference, when a relay knows it. This
+    /// is display metadata, never the model to persist, pin or send next.
+    fn serving_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Actual upstream family behind a runtime wrapper, not the transport's
+    /// name and not an inference from the model's spelling.
+    fn serving_provider(&self) -> Option<String> {
+        None
+    }
+
     /// Display name of the workspace executor selected by a relay, when
     /// confirmed by this session's active worker. Never a routing authority.
     fn execution_machine(&self) -> Option<String> {
@@ -810,6 +822,14 @@ pub struct SimpleCompletionUsage {
 /// Normalize optional response metadata without falling back to a configured ID.
 pub fn nonempty_response_model(model: Option<&str>) -> Option<&str> {
     model.map(str::trim).filter(|model| !model.is_empty())
+}
+
+/// Bounded provider-reported display metadata, not a route spec. Keep
+/// unfamiliar model ids, but never pass terminal control characters through.
+pub fn display_response_model(model: &str) -> Option<&str> {
+    let model = model.trim();
+    (!model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control))
+        .then_some(model)
 }
 
 impl SimpleCompletionUsage {

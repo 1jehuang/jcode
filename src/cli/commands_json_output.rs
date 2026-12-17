@@ -120,12 +120,15 @@ pub(super) fn emit_ndjson_event(
             stdout,
             &serde_json::json!({ "type": "message_end", "stop_reason": stop_reason }),
         ),
-        ServerEvent::UpstreamProvider { provider } => {
-            state.upstream_provider = Some(provider.clone());
-            write_json_line(
-                stdout,
-                &serde_json::json!({ "type": "upstream_provider", "provider": provider }),
-            )
+        ServerEvent::UpstreamProvider { provider, model } => {
+            let mut event =
+                serde_json::json!({ "type": "upstream_provider", "provider": provider });
+            if let Some(model) = model {
+                event["model"] = serde_json::json!(model);
+            } else {
+                state.upstream_provider = Some(provider.clone());
+            }
+            write_json_line(stdout, &event)
         }
         ServerEvent::SessionId { session_id } => {
             state.session_id = Some(session_id.clone());

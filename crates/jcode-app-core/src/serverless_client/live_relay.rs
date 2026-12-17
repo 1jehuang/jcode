@@ -9,6 +9,47 @@ mod tests;
 
 pub(super) type ProgressSender = mpsc::Sender<Progress>;
 
+#[derive(Default)]
+pub(super) struct ServingState {
+    pub account: Option<String>,
+    pub model: Option<String>,
+    // A route change (including away and back) or another call in this same
+    // session invalidates queued receipts without changing the worker.
+    epoch: u64,
+}
+
+impl ServingState {
+    fn begin_call(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        // Never attribute a legacy gateway's new response to the prior model.
+        self.model = None;
+        self.epoch
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.begin_call();
+        self.account = None;
+    }
+}
+
+impl ServerlessGatewayProvider {
+    pub(super) fn lock_serving(&self) -> std::sync::MutexGuard<'_, ServingState> {
+        self.serving.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Both progress and the terminal receipt carry the same ordered identity.
+/// An account switch invalidates its previous model before the new one arrives.
+pub(super) fn identity_events(
+    account: Option<String>,
+    model: Option<String>,
+) -> impl Iterator<Item = StreamEvent> {
+    account
+        .map(|account_key| StreamEvent::ServingAccount { account_key })
+        .into_iter()
+        .chain(model.map(|model| StreamEvent::ResolvedModel { model }))
+}
+
 pub(super) fn served_oauth_label(account_key: &str) -> Option<String> {
     let (family, _) = account_key.split_once(':')?;
     if !matches!(family, "openai" | "claude") {
@@ -28,13 +69,18 @@ pub(super) fn serving_stream(
 ) -> crate::provider::EventStream {
     use tokio_stream::StreamExt;
     let family = family.to_owned();
-    let slot = provider.served_account.clone();
+    let slot = provider.serving.clone();
     let execution = provider.execution.clone();
     let generation = execution.generation();
-    let byok = provider.inference.is_none();
-    let mut confirmed = false;
+    let epoch = provider.lock_serving().begin_call();
+    let byok = provider.inference.is_none() && matches!(family.as_str(), "openai" | "anthropic");
+    let mut confirmed_account = false;
     Box::pin(
         tokio_stream::wrappers::ReceiverStream::new(rx).filter_map(move |item| {
+            let current = || {
+                let state = slot.lock().unwrap_or_else(|e| e.into_inner());
+                (state.epoch == epoch && execution.generation() == generation).then_some(state)
+            };
             match &item {
                 Ok(StreamEvent::ServingAccount { account_key }) => {
                     if !byok
@@ -44,20 +90,38 @@ pub(super) fn serving_stream(
                     {
                         return None;
                     }
-                    let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if execution.generation() != generation
-                        || (confirmed && current.as_ref() == Some(account_key))
+                    let mut state = current()?;
+                    if confirmed_account && state.account.as_ref() == Some(account_key) {
+                        return None;
+                    }
+                    if state.account.as_ref() != Some(account_key) {
+                        state.model = None;
+                    }
+                    state.account = Some(account_key.clone());
+                    confirmed_account = true;
+                }
+                Ok(StreamEvent::ResolvedModel { model }) => {
+                    if !byok
+                        || !jcode_serverless::gateway::valid_served_model(model)
+                        || !super::exact_route::compatible(&family, None, model)
                     {
                         return None;
                     }
-                    *current = Some(account_key.clone());
-                    confirmed = true;
+                    let mut state = current()?;
+                    if state.model.as_ref() == Some(model) {
+                        return None;
+                    }
+                    if !confirmed_account {
+                        // Do not associate a model-only receipt with an old
+                        // turn's credential while waiting for MessageEnd.
+                        state.account = None;
+                    }
+                    state.model = Some(model.clone());
                 }
-                Ok(StreamEvent::MessageEnd { .. }) if byok && !confirmed => {
-                    // A legacy gateway may return no identity at all.
-                    let mut current = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    if execution.generation() == generation {
-                        *current = None;
+                Ok(StreamEvent::MessageEnd { .. }) if byok && !confirmed_account => {
+                    // A legacy vault may return a model without an account.
+                    if let Some(mut state) = current() {
+                        state.account = None;
                     }
                 }
                 _ => {}
@@ -109,8 +173,9 @@ pub(super) enum Progress {
 /// agent loop (text, reasoning, tool calls, tool results) like a local turn.
 #[derive(Default)]
 pub(super) struct LiveRelay {
-    /// Polling may have overtaken an older SSE change on the same leg.
-    account_seq: Option<u64>,
+    /// A poll or a recovery snapshot can overtake buffered SSE. The gateway
+    /// sends a coherent account/model pair whenever either field changes.
+    identity_seq: Option<u64>,
     preview_shown: bool,
     workers: Option<crate::serverless_todos::WorkerSnapshot>,
     worker_live: std::collections::BTreeMap<String, crate::protocol::SwarmLiveStatus>,
@@ -177,11 +242,13 @@ impl LiveRelay {
     ) -> Vec<StreamEvent> {
         use jcode_serverless::gateway::LiveTurnEvent as L;
         let mut out = Vec::new();
-        if let Some(account_key) = p.served_account
-            && self.account_seq.is_none_or(|seq| p.seq > seq)
+        // Even a newer snapshot with no identity can overtake a buffered
+        // receipt. Unsequenced legacy text deltas have no such ordering.
+        if (p.seq != 0 || p.served_account.is_some() || p.served_model.is_some())
+            && self.identity_seq.is_none_or(|seq| p.seq > seq)
         {
-            self.account_seq = Some(p.seq);
-            out.push(StreamEvent::ServingAccount { account_key });
+            self.identity_seq = Some(p.seq);
+            out.extend(identity_events(p.served_account, p.served_model));
         }
         // Missing means unchanged on SSE, whereas an empty map clears it.
         if workers_changed {

@@ -5,7 +5,15 @@ use crate::provider::{
     external::{self, TenantNativeProviderSpec},
 };
 use futures::StreamExt;
+use jcode_serverless::gateway::valid_served_model;
 use std::sync::Arc;
+
+/// Returned only once preflight has seen a substantive response. An initial
+/// resolved model belongs to that accepted stream, never a rejected attempt.
+pub(super) struct Accepted {
+    pub(super) model: String,
+    pub(super) stream: crate::provider::EventStream,
+}
 
 /// Retry only the current inference, never the gateway turn (which may already
 /// have executed tools). Once preflight returns a stream, ownership irrevocably
@@ -18,7 +26,7 @@ pub(super) async fn complete(
     system: &str,
     token: &str,
     grant: &str,
-) -> anyhow::Result<crate::provider::EventStream> {
+) -> anyhow::Result<Accepted> {
     use jcode_provider_core::retry_after::{
         retry_after_from_error, retry_delay, should_retry_recoverable_rate_limit,
     };
@@ -77,7 +85,7 @@ async fn preflight(
     system: &str,
     token: &str,
     grant: &str,
-) -> anyhow::Result<crate::provider::EventStream> {
+) -> anyhow::Result<Accepted> {
     let token = token.to_owned();
     let grant = grant.to_owned();
     let redact = move |text: &str| {
@@ -98,9 +106,13 @@ async fn preflight(
             message: redact(&message),
             retry_after_secs,
         }),
+        Ok(StreamEvent::ResolvedModel { model }) => Ok(StreamEvent::ResolvedModel {
+            model: redact(&model),
+        }),
         event => event,
     });
     let mut setup = Vec::new();
+    let mut resolved = None;
     while let Some(event) = stream.next().await {
         let event = event?;
         if let StreamEvent::Error {
@@ -115,17 +127,18 @@ async fn preflight(
                     .map(jcode_provider_core::retry_after::RetryAfter::from_duration),
             ));
         }
-        let setup_only = matches!(
-            &event,
-            StreamEvent::ConnectionPhase { .. }
-                | StreamEvent::CacheObservation(_)
-                | StreamEvent::ConnectionType { .. }
-                | StreamEvent::StatusDetail { .. }
-                | StreamEvent::ResolvedModel { .. }
-        );
+        if let StreamEvent::ResolvedModel { model } = &event
+            && valid_served_model(model)
+        {
+            resolved = Some(model.clone());
+        }
+        let setup_only = is_setup(&event);
         setup.push(Ok(event));
         if !setup_only {
-            return Ok(Box::pin(futures::stream::iter(setup).chain(stream)));
+            return Ok(Accepted {
+                model: resolved.unwrap_or_else(|| provider.model()),
+                stream: Box::pin(futures::stream::iter(setup).chain(stream)),
+            });
         }
         anyhow::ensure!(
             setup.len() < 1024,
@@ -133,6 +146,17 @@ async fn preflight(
         );
     }
     anyhow::bail!("native provider ended before response events")
+}
+
+pub(super) fn is_setup(event: &StreamEvent) -> bool {
+    matches!(
+        event,
+        StreamEvent::ConnectionPhase { .. }
+            | StreamEvent::CacheObservation(_)
+            | StreamEvent::ConnectionType { .. }
+            | StreamEvent::StatusDetail { .. }
+            | StreamEvent::ResolvedModel { .. }
+    )
 }
 
 #[derive(Debug)]
@@ -237,6 +261,12 @@ mod tests {
                 Ok(StreamEvent::StatusDetail {
                     detail: "connecting".into(),
                 }),
+                Ok(StreamEvent::ResolvedModel {
+                    model: if self.0 { "gpt-actual" } else { "failed-model" }.into(),
+                }),
+                Ok(StreamEvent::ResolvedModel {
+                    model: "tenant-token-tenant-grant".into(),
+                }),
                 terminal,
             ])))
         }
@@ -269,12 +299,13 @@ mod tests {
         assert!(error.to_string().contains("429"));
         assert!(!error.to_string().contains("tenant-token"));
         assert!(!error.to_string().contains("tenant-grant"));
+        assert!(!error.to_string().contains("failed-model"));
         assert!(jcode_provider_core::retry_after::retry_after_from_error(&error).is_some());
     }
 
     #[tokio::test]
     async fn successful_preflight_preserves_setup_and_payload_events() {
-        let mut stream = complete(
+        let accepted = complete(
             Arc::new(Fixture(true)),
             true,
             &[],
@@ -285,10 +316,16 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(accepted.model, "gpt-actual");
+        let mut stream = accepted.stream;
         assert!(matches!(
             stream.next().await.unwrap().unwrap(),
             StreamEvent::StatusDetail { .. }
         ));
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::ResolvedModel { model } if model == "gpt-actual"));
+        assert!(matches!(stream.next().await.unwrap().unwrap(),
+            StreamEvent::ResolvedModel { model } if model == "[REDACTED]-[REDACTED]"));
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "response")
         );

@@ -46,9 +46,26 @@ pub(super) async fn write_history_snapshot(
     if let Some(identity) = active
         && let Some(provider) = provider_for_session(session_id)
         && provider.name() == "serverless"
-        && provider.serving_account_key().is_some()
         && observer.snapshot().1.as_ref() == Some(&identity)
     {
+        // Keep the selected alias in History and ModelChanged. A reconnect
+        // also needs the provider's response snapshot for the live footer.
+        if let (Some(family), Some(model)) = (provider.serving_provider(), provider.serving_model())
+        {
+            let route = ServerEvent::TurnEvent {
+                identity: identity.clone(),
+                event: Box::new(ServerEvent::UpstreamProvider {
+                    provider: family,
+                    model: Some(model),
+                }),
+            };
+            writer.write_all(encode_event(&route).as_bytes()).await?;
+        }
+        if provider.serving_account_key().is_none()
+            || observer.snapshot().1.as_ref() != Some(&identity)
+        {
+            return Ok(());
+        }
         let event = ServerEvent::TurnEvent {
             identity,
             event: Box::new(ServerEvent::ModelChanged {

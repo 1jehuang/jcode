@@ -439,11 +439,12 @@ pub(super) fn render_message_into(
         _ => {}
     }
 
-    if matches!(role, "error" | "system")
+    if matches!(role, "error" | "system" | "account_router")
         && msg.title.as_deref() == Some("Account router")
         && let Some(app) = ctx.app
     {
-        for row in header::inline_account_router_lines(app, width) {
+        let destination = (role == "account_router").then_some(msg.content.as_str());
+        for row in header::inline_account_router_lines(app, width, destination) {
             acc.push_auto(row);
         }
     }
