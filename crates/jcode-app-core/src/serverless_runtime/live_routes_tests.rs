@@ -156,15 +156,7 @@ async fn stale_credential_lookup_cannot_pin_an_absent_account() -> Result<()> {
     assert_reservations(ctx.store(), &[])
 }
 
-#[tokio::test]
-async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()> {
-    use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};
-    use jcode_serverless::{
-        auth_proxy::GRANT_HEADER,
-        gateway::{SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER},
-    };
-    use serde_json::{Value, json};
-
+fn isolated_gateway_test(name: &str) -> Result<bool> {
     // The gateway dependency also starts a public release lookup. Confine
     // reqwest's process-wide proxy settings and the gateway flag to this child.
     const CHILD: &str = "JCODE_TEST_GATEWAY_FALLBACK_CHILD";
@@ -185,10 +177,7 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             }
         }
         let output = child
-            .args([
-                "byok_gateway_streams_api_fallback_before_turn_completion",
-                "--nocapture",
-            ])
+            .args([name, "--nocapture"])
             .env(CHILD, "1")
             .env("HOME", home.path())
             .env("JCODE_HOME", home.path().join("jcode"))
@@ -204,6 +193,121 @@ async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()
             "gateway test failed: {stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+#[tokio::test]
+async fn byok_gateway_onboarding_model_intent() -> Result<()> {
+    use jcode_serverless::auth_proxy::GRANT_HEADER;
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_onboarding_model_intent")? {
+        return Ok(());
+    }
+    for (model_policy, account_pool, expected) in [
+        (Some(true), true, 200),
+        (Some(true), false, 200),
+        (Some(false), true, 400),
+        (None, false, 400),
+        (None, true, 409),
+    ] {
+        let storage = tempfile::tempdir()?;
+        let rejection = json!({
+            "detail": "The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.",
+            "error": {"type":"invalid_request_error", "code":"model_not_found", "subreason":"model_not_in_accessible_catalog"}
+        });
+        let mut steps = vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                "sk-primary-regression-secret|model|gpt-6.1-sol",
+                400,
+                rejection.to_string(),
+            ),
+        ];
+        if expected == 200 {
+            steps.push((
+                "sk-primary-regression-secret|model|gpt-6-luna",
+                200,
+                responses_sse("hello"),
+            ));
+        }
+        let (provider, server) = openai_mock(steps).await;
+        let signer = TenantGrantSigner::new(SecretString::new("onboarding-test-key"));
+        let grant = signer.issue(&TenantId::remote("onboarding-test")?, "openai", 60);
+        let gateway = start_agent_gateway(
+            "127.0.0.1:0".parse()?,
+            storage.path().to_owned(),
+            provider.proxy_endpoint.clone(),
+            signer,
+            Arc::new(move |_, _| Ok(provider.fork())),
+        )
+        .await?;
+        let mut context = json!({
+            "route": {"model":"gpt-6.1-sol", "api_method":"openai-oauth@a"},
+            "allow_account_failover": account_pool,
+        });
+        if let Some(enabled) = model_policy {
+            context["allow_model_fallback"] = enabled.into();
+        }
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?
+            .post(format!(
+                "http://{}/v1/sessions/new-{expected}-{account_pool}/turn",
+                gateway.addr()
+            ))
+            .header(GRANT_HEADER, grant.expose())
+            .json(&json!({"provider":"openai", "prompt":"hi", "context":context}))
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        server.await?;
+        assert_eq!(
+            status, expected,
+            "{model_policy:?}, pool={account_pool}: {body}"
+        );
+        match status {
+            200 => {
+                let result: Value = serde_json::from_str(&body)?;
+                assert_eq!(result["response"], "hello");
+                assert_eq!(result["served_account"], "openai:a");
+                assert_eq!(result["served_model"], "gpt-6-luna");
+            }
+            409 => {
+                let offer = jcode_provider_core::parse_failover_prompt_message(&body).unwrap();
+                assert_eq!(
+                    offer.target_route.as_deref(),
+                    Some("openai-oauth@a:gpt-6-luna")
+                );
+            }
+            _ => {
+                assert!(body.contains("/model"), "{body}");
+                assert!(!body.contains("invalid_request_error"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()> {
+    use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};
+    use jcode_serverless::{
+        auth_proxy::GRANT_HEADER,
+        gateway::{SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER},
+    };
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_streams_api_fallback_before_turn_completion")? {
         return Ok(());
     }
     let storage = tempfile::tempdir()?;

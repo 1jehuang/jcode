@@ -4,6 +4,22 @@ pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-5";
 /// Quality-first default for OpenAI-capable routes.
 pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6.1-sol";
 
+/// First alternative for a ChatGPT login whose plan excludes the bootstrap model.
+pub const CHATGPT_PLAN_ALTERNATIVE: &str = "gpt-6-luna";
+
+/// Only constructed by the tenant transport for a pre-stream HTTP rejection.
+/// Never use matching provider prose as permission to resubmit a turn.
+#[derive(Debug)]
+pub struct ChatGptModelUnavailable;
+
+impl std::fmt::Display for ChatGptModelUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This model isn't available on your ChatGPT account. Use /model to choose an available model, then resend.")
+    }
+}
+
+impl std::error::Error for ChatGptModelUnavailable {}
+
 /// Available Claude models used by model lists and provider routing.
 ///
 /// NOTE: The Mythos preview family was retired by Anthropic and 404s, so it is

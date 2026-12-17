@@ -42,6 +42,11 @@ pub struct TurnContext {
     /// pool. Explicit/manual routes and old clients remain exact by default.
     #[serde(default)]
     pub allow_account_failover: bool,
+    /// A named account does not imply a model pin. Only an auto-selected
+    /// model can be replaced on a definitive pre-stream plan rejection.
+    /// Older relays omit this field. Never infer permission from account policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_model_fallback: Option<bool>,
     /// Client policy, independent of permission to change account or model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub retry_recoverable_rate_limits: bool,

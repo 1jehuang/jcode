@@ -323,8 +323,22 @@ pub trait Provider: Send + Sync {
         self.set_model(&selection.routed_model_spec())
     }
 
+    /// A quality-first onboarding route is not a manual model choice.
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        self.set_route_selection(selection)?;
+        self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        Ok(())
+    }
+
     /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Some(true) identifies an automatic default. None means a legacy client
+    /// whose choice is unknown, never permission to change models silently.
+    fn set_automatic_model_fallback(&self, _enabled: Option<bool>) {}
+    fn automatic_model_fallback(&self) -> bool {
+        false
+    }
+    fn set_automatic_model_fallback_for(&self, _model: &str, _method: Option<&str>) {}
     /// Selection intent, independent of the account's current availability.
     fn automatic_account_failover(&self) -> bool {
         false

@@ -406,6 +406,20 @@ async fn stream_one(
         return Err(OpenAIStreamFailure::Other(error));
     }
 
+    // A tenant plan retry can accept a different model and then stream text
+    // without an SSE model field. Report the accepted wire model, never a
+    // rejected attempt, before the gateway commits the first output frame.
+    if tenant
+        && is_chatgpt_mode
+        && tx
+            .send(Ok(StreamEvent::ResolvedModel {
+                model: request_model.clone(),
+            }))
+            .await
+            .is_err()
+    {
+        return Ok(());
+    }
     emit_connection_phase(&tx, ConnectionPhase::WaitingForResponse).await;
 
     if tx

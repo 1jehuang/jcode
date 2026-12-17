@@ -10,6 +10,7 @@ pub(super) struct ExactRoute {
     pub model: String,
     pub label: Option<String>,
     pub oauth: Option<bool>,
+    pub allow_model_fallback: Option<bool>,
 }
 
 impl ExactRoute {
@@ -72,6 +73,7 @@ impl ExactRoute {
         );
         Ok(Self {
             model: model.to_string(),
+            allow_model_fallback: Some(false),
             label: method
                 .and_then(jcode_provider_core::oauth_account_label)
                 .map(str::to_string),

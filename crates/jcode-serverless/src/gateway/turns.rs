@@ -858,6 +858,12 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     if jcode_provider_core::recovery::turn_stop(&detail).is_some() {
         return "502 Bad Gateway";
     }
+    if error.to_string() == jcode_provider_core::models::ChatGptModelUnavailable.to_string() {
+        return "400 Bad Request";
+    }
+    if jcode_provider_core::parse_failover_prompt_message(&error.to_string()).is_some() {
+        return "409 Conflict";
+    }
     if let Some(route) = VaultRouteError::from_error(error) {
         return match route {
             VaultRouteError::Exhausted => "429 Too Many Requests",

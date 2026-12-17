@@ -330,7 +330,15 @@ impl ByokTenantProvider {
         tools: &[crate::message::ToolDefinition],
         system: &str,
     ) -> Result<crate::provider::EventStream> {
-        let allow_model_fallback = exact.is_none();
+        let allow_model_fallback = exact
+            .as_ref()
+            .is_none_or(|r| r.allow_model_fallback == Some(true));
+        let legacy_default = exact.as_ref().is_some_and(|r| {
+            r.allow_model_fallback.is_none()
+                && r.oauth == Some(true)
+                && r.label.is_some()
+                && r.model == jcode_provider_core::DEFAULT_OPENAI_MODEL
+        });
         let model = exact
             .as_ref()
             .map(|route| route.model.clone())
@@ -473,6 +481,18 @@ impl ByokTenantProvider {
                 Ok(accepted) => {
                     self.record_success(&route, request_started_at)?;
                     return Ok(turn_usage::observe(request.model, Some(&route), accepted));
+                }
+                Err(error)
+                    if legacy_default
+                        && error.is::<jcode_provider_core::models::ChatGptModelUnavailable>()
+                        && automatic_source
+                            .as_ref()
+                            .is_some_and(|r| r.account_key == route.account_key)
+                        && !messages
+                            .iter()
+                            .any(|m| m.role == crate::message::Role::Assistant) =>
+                {
+                    return Err(byok_request::legacy_plan_offer(&route, messages));
                 }
                 Err(error) if byok_error_should_rotate(&error) => {
                     let delay = byok_failure_cooldown(&error);
@@ -684,6 +704,17 @@ impl Provider for ByokTenantProvider {
     fn set_automatic_account_failover(&self, enabled: bool) {
         self.allow_account_failover
             .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    fn set_automatic_model_fallback(&self, enabled: Option<bool>) {
+        if let Some(route) = self
+            .exact_route
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            route.allow_model_fallback = enabled;
+        }
     }
 
     fn set_retry_recoverable_rate_limits(&self, enabled: bool) {
@@ -1002,6 +1033,21 @@ pub async fn start_agent_gateway(
             let started_on =
                 remote_exec::selected_worker_usage(&scoped, submitting_env.as_deref()).await;
             let mut agent = Agent::new_with_session(provider, registry.clone(), session, None);
+            // Attaching the agent restores the session's concrete model through
+            // set_model. Only now can we restore the intent behind that route.
+            if req.provider == "openai" {
+                let policy = match req.context.as_ref() {
+                    Some(c)
+                        if c.route
+                            .as_ref()
+                            .is_some_and(|r| !is_internal_codex_model(&r.model)) =>
+                    {
+                        c.allow_model_fallback
+                    }
+                    _ => Some(true),
+                };
+                served.set_automatic_model_fallback(policy);
+            }
             if let Some(mode) = req.context.as_ref().and_then(|c| c.jarvis) {
                 let origin = submitting_env
                     .as_deref()
@@ -1094,7 +1140,7 @@ pub async fn start_agent_gateway(
 mod tests;
 
 /// Internal Codex catalog entries that are not general agent models.
-fn is_internal_codex_model(model: &str) -> bool {
+pub(crate) fn is_internal_codex_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     model.starts_with("codex-auto-review")
 }

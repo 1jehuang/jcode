@@ -116,6 +116,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: history
@@ -428,6 +429,7 @@ mod tests {
                 feedback_enabled: false,
                 submitting_client_env: None,
                 allow_account_failover: false,
+                allow_model_fallback: None,
                 retry_recoverable_rate_limits: false,
                 reasoning_effort: turn_controls.then(|| "high".into()),
                 route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {

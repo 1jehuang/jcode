@@ -284,6 +284,13 @@ impl Agent {
         ) {
             Ok(restore) => {
                 self.session.allow_account_failover = self.provider.automatic_account_failover();
+                if self.session.allow_model_fallback && restore.healed_route.is_none() {
+                    self.provider.set_automatic_model_fallback_for(
+                        &model,
+                        self.session.route_api_method.as_deref(),
+                    );
+                }
+                self.session.allow_model_fallback = self.provider.automatic_model_fallback();
                 if let Some(healed) = restore.healed_route {
                     logging::warn(&format!(
                         "Session {} route healed: '{}' -> '{}' (provider_key {:?} -> {:?})",

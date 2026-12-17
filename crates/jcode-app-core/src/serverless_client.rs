@@ -464,7 +464,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // Bind the stream to the selected route before any await. A later call
         // or route switch can invalidate it even during grant/worker setup.
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(128);
-        let (selection, stream, worker) = {
+        let (mut selection, stream, worker) = {
             let selected = self.lock_selection();
             if let Some(local) = &self.inference {
                 let (stream, models) = live_relay::worker_stream(self, rx);
@@ -481,23 +481,27 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .inference
             .as_ref()
             .is_some_and(|p| p.handles_tools_internally());
-        context.route = match &self.inference {
-            Some(local) => Some(jcode_serverless::gateway::TurnRoute {
+        let first_turn = !messages
+            .iter()
+            .any(|m| m.role == crate::message::Role::Assistant);
+        if let Some(local) = &self.inference {
+            context.route = Some(jcode_serverless::gateway::TurnRoute {
                 model: local.model(),
                 api_method: local.active_route_api_method(),
-            }),
-            None => selection.route,
-        };
+            });
+        }
         context.allow_account_failover = selection.allow_account_failover
             && crate::config::Config::load()
                 .provider
                 .same_provider_account_failover;
+        if self.inference.is_none() && selection.provider == "openai" {
+            context.allow_model_fallback = Some(selection.allow_model_fallback);
+        }
         context.retry_recoverable_rate_limits = selection.provider == "openai"
             || (selection.provider == "anthropic"
                 && crate::config::config()
                     .provider
                     .anthropic_retry_recoverable_rate_limits);
-        context.reasoning_effort = selection.reasoning_effort;
         let grant = self.grant.clone();
         let grant_lifecycle = self.grant_lifecycle.clone();
         // Application affinity is bound by set_session_id. A provider resume token
@@ -547,6 +551,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 }
             });
             let outcome = async {
+                if context.inference_binding.is_none() {
+                    routing_catalog::reconcile_openai_default(&mut selection, first_turn).await;
+                    context.route = selection.route;
+                }
+                context.reasoning_effort = selection.reasoning_effort;
                 let native = NativeTurn {
                     execution: &execution,
                     generation,
@@ -744,6 +753,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         if selection.provider != next.provider
             || selection.route != next.route
             || selection.allow_account_failover != next.allow_account_failover
+            || selection.allow_model_fallback != next.allow_model_fallback
         {
             self.lock_serving().reset();
         }
@@ -791,6 +801,21 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn automatic_account_failover(&self) -> bool {
         self.inference.is_none() && self.lock_selection().allow_account_failover
+    }
+
+    fn automatic_model_fallback(&self) -> bool {
+        self.inference.is_none() && self.lock_selection().allow_model_fallback
+    }
+
+    fn set_automatic_model_fallback_for(&self, model: &str, method: Option<&str>) {
+        let mut selected = self.lock_selection();
+        if selected
+            .route
+            .as_ref()
+            .is_some_and(|r| r.model == model && r.api_method.as_deref() == method)
+        {
+            selected.allow_model_fallback = true;
+        }
     }
 
     fn set_account_failover_for(&self, model: &str, method: &str, enabled: bool) -> bool {

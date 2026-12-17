@@ -486,6 +486,7 @@ pub(super) async fn execute(
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: session.reasoning_effort.clone(),
             history: messages
@@ -880,6 +881,7 @@ mod tests {
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: Vec::new(),
@@ -925,6 +927,7 @@ mod tests {
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
+            allow_model_fallback: None,
             retry_recoverable_rate_limits: false,
             reasoning_effort: None,
             history: baseline.as_array().unwrap().clone(),
