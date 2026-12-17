@@ -1301,7 +1301,7 @@ async fn restore_agent_session_if_requested_restores_resumed_session() {
 }
 
 #[tokio::test]
-async fn incomplete_todo_followups_stop_after_three_in_all_output_modes() {
+async fn incomplete_todo_followups_respect_the_global_turn_cap_in_all_output_modes() {
     check_followup_dispatch_all_modes(false).await;
 }
 
@@ -1319,7 +1319,9 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
     ]);
     let temp = tempfile::tempdir().expect("tempdir");
     crate::env::set_var("JCODE_HOME", temp.path());
-    // A generous global cap must not override the per-state cap.
+    // There is no longer a per-state attempt budget: incomplete todos keep
+    // poking until the global turn cap stops the run. Pin that cap so the
+    // expectation below is exact.
     crate::env::set_var("JCODE_RUN_AUTO_POKE_MAX_TURNS", "10");
     for enabled in [true, false] {
         crate::env::set_var("JCODE_RUN_AUTO_POKE", if enabled { "1" } else { "0" });
@@ -1366,8 +1368,11 @@ async fn check_followup_dispatch_all_modes(goal_only: bool) {
                 followups,
                 match (enabled, goal_only) {
                     (false, _) => 0,
+                    // A delivery goal is poked once, then the budget stops it.
                     (true, true) => 1,
-                    (true, false) => 3,
+                    // Incomplete work pokes every turn until the cap: the first
+                    // turn plus nine continuations reach the ten-turn limit.
+                    (true, false) => 9,
                 },
                 "{mode}, enabled={enabled}, goal_only={goal_only}"
             );
