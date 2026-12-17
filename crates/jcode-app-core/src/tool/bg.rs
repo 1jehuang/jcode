@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn default_watch_notify() -> bool {
     true
@@ -414,81 +414,9 @@ fn task_wait_reason(task: &background::TaskStatusFile) -> String {
     format!("Waiting for {}", task_label(task))
 }
 
-async fn wait_many_polling(
-    manager: &background::BackgroundTaskManager,
-    session_id: &str,
-    task_ids: &[String],
-    max_wait: Duration,
-    return_on_progress: bool,
-    mode: &str,
-) -> Result<(String, Vec<background::TaskStatusFile>)> {
-    let deadline = Instant::now() + max_wait;
-    let mut last_progress = std::collections::HashMap::new();
-    let mut wait_guard = None;
-    for task_id in task_ids {
-        if let Some(task) = manager.status(task_id).await {
-            last_progress.insert(task_id.clone(), task.progress.clone());
-        }
-    }
-
-    loop {
-        let mut tasks = Vec::new();
-        for task_id in task_ids {
-            if let Some(task) = manager.status(task_id).await {
-                tasks.push(task);
-            }
-        }
-
-        if mode == "first_failure"
-            && tasks
-                .iter()
-                .any(|task| matches!(task.status, BackgroundTaskStatus::Failed))
-        {
-            return Ok(("first_failure".to_string(), tasks));
-        }
-        if mode == "all" && tasks.iter().all(|task| is_terminal(&task.status)) {
-            return Ok(("all_finished".to_string(), tasks));
-        }
-        if mode != "all" && tasks.iter().any(|task| is_terminal(&task.status)) {
-            return Ok(("any_finished".to_string(), tasks));
-        }
-        if return_on_progress {
-            for task in &tasks {
-                let previous = last_progress.get(&task.task_id).cloned().unwrap_or(None);
-                if task.progress != previous {
-                    return Ok(("progress".to_string(), tasks));
-                }
-            }
-        }
-
-        if Instant::now() >= deadline {
-            return Ok(("timeout".to_string(), tasks));
-        }
-        for task in &tasks {
-            last_progress.insert(task.task_id.clone(), task.progress.clone());
-        }
-        wait_guard.get_or_insert_with(|| {
-            let running: Vec<_> = tasks
-                .iter()
-                .filter(|task| !is_terminal(&task.status))
-                .collect();
-            let reason = match running.as_slice() {
-                [task] => task_wait_reason(task),
-                _ => format!(
-                    "Waiting for {} background tasks: {}",
-                    running.len(),
-                    running
-                        .iter()
-                        .map(|task| task_label(task))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            };
-            crate::wait_registry::register(session_id, &reason)
-        });
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-}
+#[path = "bg_wait.rs"]
+mod wait;
+use wait::wait_many;
 
 #[async_trait]
 impl Tool for BgTool {
@@ -815,7 +743,7 @@ impl BgTool {
                         "any"
                     };
                     let user_input = crate::wait_registry::user_input_arrived(&ctx.session_id);
-                    let polled = wait_many_polling(
+                    let wait = wait_many(
                         manager,
                         &ctx.session_id,
                         &task_ids,
@@ -826,7 +754,7 @@ impl BgTool {
                         mode,
                     );
                     let (reason, tasks) = tokio::select! {
-                        result = polled => result?,
+                        result = wait => result?,
                         _ = user_input, if capped_wait > 0 => {
                             let mut tasks = Vec::new();
                             for task_id in &task_ids {
@@ -1010,13 +938,13 @@ mod tests {
             })
             .await;
         let ids = vec![task.task_id.clone()];
-        let result = wait_many_polling(&manager, sid, &ids, Duration::ZERO, false, "all")
+        let result = wait_many(&manager, sid, &ids, Duration::ZERO, false, "all")
             .await
             .unwrap();
         assert_eq!(result.0, "timeout");
         assert_eq!(crate::wait_registry::current(sid), None);
 
-        let mut future = Box::pin(wait_many_polling(
+        let mut future = Box::pin(wait_many(
             &manager,
             sid,
             &ids,

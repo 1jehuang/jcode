@@ -994,6 +994,17 @@ impl BackgroundTaskManager {
         tasks.contains_key(task_id)
     }
 
+    /// Live tasks publish after persisting completion or progress. Use disk
+    /// as a slower safety net for these, but retain the one-second fallback
+    /// for detached work and tasks owned by another process.
+    pub fn wait_recheck_interval(&self, tasks: &[TaskStatusFile]) -> Duration {
+        let local = tasks.iter().all(|task| {
+            task.status != BackgroundTaskStatus::Running
+                || (!task.detached && self.is_live_task(&task.task_id))
+        });
+        Duration::from_secs(if local { 5 } else { 1 })
+    }
+
     /// Get full output of a task
     pub async fn output(&self, task_id: &str) -> Option<String> {
         let output_path = self.output_path_for(task_id);
@@ -1034,7 +1045,8 @@ impl BackgroundTaskManager {
         let deadline = TokioInstant::now() + max_wait;
         let timeout = tokio::time::sleep_until(deadline);
         tokio::pin!(timeout);
-        let mut poll = tokio::time::interval(Duration::from_secs(1));
+        let interval = self.wait_recheck_interval(std::slice::from_ref(&initial));
+        let mut poll = tokio::time::interval_at(TokioInstant::now() + interval, interval);
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
         loop {
