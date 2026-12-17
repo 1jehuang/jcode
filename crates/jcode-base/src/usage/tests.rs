@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn openai_credits_keep_the_workspace_reading_separate_from_resets_and_limits() {
+    let parsed = parse_openai_usage_payload(&serde_json::json!({
+        "plan_type": "team",
+        "rate_limit": {"allowed": false},
+        "credits": {"balance": "123456.7890123", "has_credits": true, "unlimited": false,
+                    "overage_limit_reached": false, "used_percent": 30},
+        "rate_limit_reset_credits": {"available_count": 2},
+        "spend_control": {"reached": false}
+    }));
+    assert!(parsed.hard_limit_reached);
+    assert!(parsed.limits.is_empty());
+    assert_eq!(parsed.available_reset_count, Some(2));
+    let reading = parsed.credits.unwrap();
+    assert_eq!(reading.label(), "Workspace credits");
+    assert_eq!(reading.balance, Some(123456.7890123));
+    assert_eq!(reading.display_value(), "123,456.79 remaining");
+    assert_eq!(reading.spend_limit_reached, Some(false));
+    assert!(chrono::DateTime::parse_from_rfc3339(&reading.observed_at).is_ok());
+    let mut report = ProviderUsage {
+        openai_credits: Some(reading.clone()),
+        hard_limit_reached: true,
+        ..Default::default()
+    };
+    let mut cached = openai_usage_data_from_provider_report(&report);
+    assert!(cached.exhausted());
+    let restore = |data| provider_report_from_openai_usage_data("work".into(), data);
+    assert_eq!(restore(&cached).openai_credits, Some(reading));
+    cached.fetched_at = Some(Instant::now() - CACHE_DURATION - Duration::from_secs(1));
+    assert!(restore(&cached).openai_credits.is_none());
+    report.error = Some("unavailable".into());
+    assert!(
+        openai_usage_data_from_provider_report(&report)
+            .openai_credits
+            .is_none()
+    );
+}
+
+#[test]
+fn openai_credits_never_invent_zero_or_a_workspace_balance() {
+    use serde_json::json;
+    let read = |credits| {
+        parse_openai_usage_payload(&json!({"plan_type":"plus", "credits": credits})).credits
+    };
+    assert!(read(json!(null)).is_none());
+    assert!(read(json!({"balance":"NaN"})).is_none());
+    for balance in [
+        json!(null),
+        json!(-1),
+        json!(true),
+        json!("NaN"),
+        json!("1e999"),
+        json!("not a number"),
+    ] {
+        let c = read(json!({"has_credits":true, "balance":balance})).unwrap();
+        assert_eq!(c.label(), "Codex credits");
+        assert_eq!(c.balance, None);
+        assert_eq!(c.display_value(), "available · balance not reported");
+    }
+    for balance in [json!(0), json!("0.0000")] {
+        let c = read(json!({"balance":balance})).unwrap();
+        assert_eq!(c.balance, Some(0.0));
+        assert_eq!(c.display_value(), "0.00 remaining");
+    }
+    assert_eq!(
+        read(json!({"balance": 0.001})).unwrap().display_value(),
+        "<0.01 remaining"
+    );
+    assert_eq!(
+        read(json!({"unlimited":true, "balance":null}))
+            .unwrap()
+            .display_value(),
+        "unlimited"
+    );
+    assert_eq!(
+        read(json!({"balance":15.5, "overage_limit_reached":true}))
+            .unwrap()
+            .display_value(),
+        "15.50 remaining · spending limit reached"
+    );
+}
+
+#[test]
 fn test_get_sync_without_runtime_does_not_panic() {
     let result = std::panic::catch_unwind(get_sync);
     assert!(
@@ -420,6 +502,7 @@ fn test_usage_data_from_provider_report_maps_limits_and_extra_usage() {
             "enabled".to_string(),
         )],
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,

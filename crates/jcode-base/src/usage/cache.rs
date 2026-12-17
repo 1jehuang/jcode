@@ -774,6 +774,7 @@ pub(super) fn provider_report_from_usage_data(
         limits,
         extra_info,
         hard_limit_reached: false,
+        openai_credits: None,
         openai_reset_credits: None,
         anthropic_limit_reset: None,
         error: None,
@@ -850,11 +851,10 @@ pub(super) fn usage_data_from_provider_report(report: &ProviderUsage) -> UsageDa
 pub(super) fn openai_usage_data_from_provider_report(report: &ProviderUsage) -> OpenAIUsageData {
     let mut data = classify_openai_limits(&report.limits);
     data.hard_limit_reached = report.hard_limit_reached;
-    data.openai_reset_credits = if report.error.is_none() {
-        report.openai_reset_credits.clone()
-    } else {
-        None
-    };
+    if report.error.is_none() {
+        data.openai_credits = report.openai_credits.clone();
+        data.openai_reset_credits = report.openai_reset_credits.clone();
+    }
     data.fetched_at = Some(Instant::now());
     data.last_error = report.error.clone();
     data
@@ -900,6 +900,13 @@ pub(super) fn provider_report_from_openai_usage_data(
         limits,
         extra_info: Vec::new(),
         hard_limit_reached: data.hard_limit_reached,
+        // Transport failures can reuse old window data. Never present an expired
+        // balance as a fresh reading, or refresh the observation time on cache hits.
+        openai_credits: if data.is_stale() {
+            None
+        } else {
+            data.openai_credits.clone()
+        },
         openai_reset_credits: data.openai_reset_credits.clone(),
         anthropic_limit_reset: None,
         error: None,

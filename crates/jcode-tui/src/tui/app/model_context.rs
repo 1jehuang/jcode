@@ -1701,7 +1701,14 @@ impl App {
             return lines.join("\n");
         }
         if provider.hard_limit_reached {
-            lines.push("! Hard limit reached".to_string());
+            lines.push(
+                if provider.openai_credits.is_some() {
+                    "! Included limit reached"
+                } else {
+                    "! Hard limit reached"
+                }
+                .to_string(),
+            );
         }
 
         for limit in &provider.limits {
@@ -1719,6 +1726,13 @@ impl App {
         }
 
         let mut details = Vec::new();
+        if let Some(credits) = &provider.openai_credits {
+            details.push(format!(
+                ": {}\t{}",
+                credits.label(),
+                credits.display_value()
+            ));
+        }
         if let Some(credits) = &provider.openai_reset_credits {
             let marker = if credits.available_count > 0 {
                 '+'
@@ -1769,6 +1783,9 @@ impl App {
             return "*crit\terror".to_string();
         }
         if provider.hard_limit_reached {
+            if provider.openai_credits.is_some() {
+                return "*crit\tincluded limit".to_string();
+            }
             return "*crit\thard limit".to_string();
         }
         if let Some(peak) = provider
@@ -1779,6 +1796,7 @@ impl App {
         {
             format!("*%\t{:.0}", peak.clamp(0.0, 100.0))
         } else if provider.extra_info.is_empty()
+            && provider.openai_credits.is_none()
             && provider.openai_reset_credits.is_none()
             && provider.anthropic_limit_reset.is_none()
         {
