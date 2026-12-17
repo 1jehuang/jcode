@@ -870,7 +870,8 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
             _ => "409 Conflict",
         };
     }
-    if detail.ends_with("selected serverless account is not in the uploaded vault")
+    if login_conflict(&detail).is_some()
+        || detail.ends_with("selected serverless account is not in the uploaded vault")
         || detail.ends_with("selected serverless account is cooling down")
     {
         return "409 Conflict";
@@ -901,6 +902,26 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
     } else {
         "502 Bad Gateway"
     }
+}
+
+/// Older workers forward raw OAuth errors. A terminal rejection is a login
+/// conflict, not a retryable gateway outage or an expired Jcode account.
+fn login_conflict(lower: &str) -> Option<&'static str> {
+    if lower.starts_with("auth proxy routing unavailable (403") {
+        return Some(
+            "Jcode could not access this session's logins. Reconnect to refresh the session, or use /login to sign in to Jcode again.",
+        );
+    }
+    if lower.contains("openai refresh token was previously rejected")
+        || (lower.contains("openai token refresh failed")
+            && (jcode_provider_core::transport::has_rejected_oauth_grant(lower)
+                || lower.contains("your session has ended")))
+    {
+        return Some(
+            "OpenAI refresh token was previously rejected. Sign in again with /login openai, or choose another login with /model.",
+        );
+    }
+    None
 }
 
 /// Build a client-facing error body that carries the upstream cause, with
@@ -955,6 +976,12 @@ fn client_error_body(detail: &str) -> String {
 }
 
 fn sanitized_error_detail(detail: &str) -> String {
+    if let Some(reason) = login_conflict(&detail.to_ascii_lowercase()) {
+        return match jcode_provider_core::recovery::turn_stop(detail) {
+            Some(stop) => format!("{} {reason}", stop.marker()),
+            None => reason.to_owned(),
+        };
+    }
     const MAX: usize = 600;
     let redacted: Vec<String> = detail
         .split_whitespace()
@@ -990,6 +1017,41 @@ fn sanitized_error_detail(detail: &str) -> String {
 #[cfg(test)]
 mod client_error_body_tests {
     use super::{client_error_body, upstream_failure_status};
+
+    #[test]
+    fn rejected_worker_logins_are_conflicts_without_raw_errors_or_turn_replays() {
+        for (error, hint) in [
+            (
+                r#"OpenAI token refresh failed: {"error":{"code":"refresh_token_reused","message":"private"}}"#,
+                "/login openai",
+            ),
+            (
+                "OpenAI token refresh failed: Your session has ended. private",
+                "/login openai",
+            ),
+            (
+                "auth proxy routing unavailable (403 Forbidden) private",
+                "Reconnect",
+            ),
+        ] {
+            assert_eq!(
+                upstream_failure_status(&anyhow::anyhow!("{error}")),
+                "409 Conflict"
+            );
+            let body = client_error_body(error);
+            assert!(body.contains(hint) && !body.contains("private"), "{body}");
+        }
+        let stop =
+            "hosted turn not replayable: OpenAI token refresh failed: refresh_token_reused private";
+        let body = client_error_body(stop);
+        assert!(body.contains("hosted turn not replayable:") && !body.contains("private"));
+        let transient = "OpenAI token refresh failed: 503 Service Unavailable";
+        assert_eq!(
+            upstream_failure_status(&anyhow::anyhow!(transient)),
+            "502 Bad Gateway"
+        );
+        assert!(!client_error_body(transient).contains("/login"));
+    }
 
     #[test]
     fn first_login_errors_explain_the_required_action_without_upstream_payloads() {
