@@ -26,6 +26,7 @@ pub(super) struct Emitter {
     sent_events: usize,
     tokens: (Option<u64>, Option<u64>),
     served_account: Option<String>,
+    execution_machine: Option<String>,
     worker_live: BTreeMap<String, jcode_protocol::SwarmLiveStatus>,
     sent_vault_sync: bool,
     sent_commit: bool,
@@ -43,6 +44,7 @@ impl Emitter {
             sent_events: 0,
             tokens: (None, None),
             served_account: None,
+            execution_machine: None,
             worker_live: BTreeMap::new(),
             sent_vault_sync: false,
             sent_commit: false,
@@ -96,7 +98,17 @@ impl Emitter {
 
     /// Emit new text and changed token counters. Returns whether it wrote.
     async fn flush_progress(&mut self, stream: &mut TcpStream) -> bool {
-        let (delta, events, tokens, workers_changed, sync, committed, preview, account_changed) = {
+        let (
+            delta,
+            events,
+            tokens,
+            workers_changed,
+            sync,
+            committed,
+            preview,
+            account_changed,
+            machine_changed,
+        ) = {
             let p = self.progress.lock().unwrap_or_else(|e| e.into_inner());
             if p.seq == self.seq {
                 return false;
@@ -119,6 +131,10 @@ impl Emitter {
             if account_changed {
                 self.served_account.clone_from(&p.served_account);
             }
+            let machine_changed = self.execution_machine != p.execution_machine;
+            if machine_changed {
+                self.execution_machine.clone_from(&p.execution_machine);
+            }
             (
                 delta,
                 events,
@@ -128,6 +144,7 @@ impl Emitter {
                 p.committed && !self.sent_commit,
                 p.silent_video_preview && !self.sent_preview,
                 account_changed,
+                machine_changed,
             )
         };
         let tokens_changed = tokens != self.tokens;
@@ -139,6 +156,7 @@ impl Emitter {
             && !committed
             && !preview
             && !account_changed
+            && !machine_changed
         {
             return false;
         }
@@ -147,6 +165,10 @@ impl Emitter {
         if account_changed {
             // Initial polling can get ahead of buffered SSE frames.
             event["served_account"] = serde_json::json!(&self.served_account);
+            event["seq"] = self.seq.into();
+        }
+        if machine_changed {
+            event["execution_machine"] = serde_json::json!(&self.execution_machine);
             event["seq"] = self.seq.into();
         }
         if sync {

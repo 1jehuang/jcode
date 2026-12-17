@@ -182,6 +182,12 @@ pub trait Provider: Send + Sync {
         "unknown".to_string()
     }
 
+    /// Display name of the workspace executor selected by a relay, when
+    /// confirmed by this session's active worker. Never a routing authority.
+    fn execution_machine(&self) -> Option<String> {
+        None
+    }
+
     /// Human-readable description of the auth method the active provider will
     /// actually use for the next request (e.g. "OAuth" or "API key"), or `None`
     /// when there is no meaningful OAuth-vs-API-key distinction. UI surfaces use

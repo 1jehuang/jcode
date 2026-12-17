@@ -88,6 +88,66 @@ async fn live_worker(
 }
 
 #[tokio::test]
+async fn execution_machine_follows_selected_worker_during_a_quiet_turn() -> Result<()> {
+    use crate::tool::remote_exec;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let storage = tempfile::tempdir()?;
+    let workspace = tempfile::tempdir()?;
+    let (release, rx) = tokio::sync::watch::channel(0);
+    let model = Arc::new(LaneProvider {
+        child: false,
+        release: rx,
+    });
+    let (_gateway, provider, scoped) =
+        live_worker("live-executor", storage.path(), workspace.path(), model).await?;
+    let mut peers = Vec::new();
+    for name in ["desk", "jcode-cloud"] {
+        let (socket, peer) = tokio::io::duplex(512);
+        let (read, write) = tokio::io::split(socket);
+        let _disconnect = remote_exec::attach_named_session_worker_stream(
+            &scoped,
+            Some(name.into()),
+            None,
+            read,
+            write,
+            None,
+        )
+        .await;
+        peers.push(peer);
+    }
+    let mut stream = provider
+        .complete(&[Message::user("start")], &[], "", None)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for expected in [Some("desk"), Some("jcode-cloud"), None] {
+            while provider.execution_machine().as_deref() != expected {
+                tokio::select! {
+                    event = stream.next() => panic!("executor is not model output: {event:?}"),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+            }
+            assert!(provider.fork().execution_machine().is_none());
+            match expected {
+                Some("desk") => {
+                    remote_exec::switch_env(&scoped, "jcode-cloud").await?;
+                }
+                Some(_) => drop(peers.pop()),
+                None => {
+                    release.send_replace(2);
+                }
+            };
+        }
+        while let Some(event) = stream.next().await {
+            event?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    remote_exec::unregister_session_worker(&scoped).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn video_preview_crosses_the_live_stream_before_any_model_output() -> Result<()> {
     use crate::message::video::PREVIEW;
 

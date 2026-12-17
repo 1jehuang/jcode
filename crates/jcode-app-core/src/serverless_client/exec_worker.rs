@@ -13,6 +13,9 @@ const MAX_DRAINING_WORKERS: usize = 32;
 struct Worker {
     task: AbortOnDropHandle<Result<()>>,
     retire: CancellationToken,
+    // Progress polling may have overtaken a buffered SSE update. Keep the
+    // sequence and display name tied to this attachment, never a fork or reload.
+    machine: Option<(u64, String)>,
 }
 
 enum Attach<'a> {
@@ -65,6 +68,46 @@ impl ExecutionWorker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .generation
+    }
+
+    pub(super) fn machine(&self) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = state.worker.as_ref()?;
+        let (_, name) = worker.machine.as_ref()?;
+        (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+    }
+
+    pub(super) fn observe_execution(&self, generation: u64, progress: &super::Progress) {
+        use super::Progress;
+        let update = match progress {
+            Progress::Handoff => None,
+            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => {
+                let Some(name) = frame.execution_machine.as_ref() else {
+                    return;
+                };
+                Some((frame.seq, name))
+            }
+            Progress::Connection(..) => return,
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation {
+            return;
+        }
+        let Some(worker) = state.worker.as_mut() else {
+            return;
+        };
+        match update {
+            None => worker.machine = None,
+            Some((seq, name))
+                if worker
+                    .machine
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < seq) =>
+            {
+                worker.machine = Some((seq, name.clone()));
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn fork(&self) -> Arc<Self> {
@@ -225,7 +268,11 @@ impl ExecutionWorker {
         if task.is_finished() {
             anyhow::bail!("execution worker disconnected before turn submission");
         }
-        state.worker = Some(Worker { task, retire });
+        state.worker = Some(Worker {
+            task,
+            retire,
+            machine: None,
+        });
         state.attachment = Some(attachment);
         Ok(session_id)
     }
@@ -239,6 +286,43 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn execution_machine_cannot_cross_handoff_or_attachment_boundaries() {
+        use super::super::Progress;
+        let execution = ExecutionWorker::new(PathBuf::new());
+        let attach = || {
+            execution.state.lock().unwrap().worker = Some(Worker {
+                task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+                retire: CancellationToken::new(),
+                machine: None,
+            });
+        };
+        let frame = |seq, machine: &str| {
+            Progress::Snapshot(jcode_serverless::gateway::LiveTurnProgress {
+                seq,
+                execution_machine: Some(machine.into()),
+                ..Default::default()
+            })
+        };
+        attach();
+        let generation = execution.generation();
+        execution.observe_execution(generation, &frame(4, "desk"));
+        execution.observe_execution(generation, &frame(3, "stale"));
+        assert_eq!(execution.machine().as_deref(), Some("desk"));
+        execution.observe_execution(generation, &Progress::Handoff);
+        assert!(execution.machine().is_none());
+        execution.observe_execution(generation, &frame(1, "jcode-cloud"));
+        assert_eq!(execution.machine().as_deref(), Some("jcode-cloud"));
+        execution.set_session_id("another-session");
+        attach();
+        execution.observe_execution(generation, &frame(5, "stale"));
+        execution.observe_execution(
+            execution.generation(),
+            &Progress::Snapshot(Default::default()),
+        );
+        assert!(execution.machine().is_none());
+    }
 
     async fn headers(stream: &mut BufReader<TcpStream>) -> String {
         let mut headers = String::new();

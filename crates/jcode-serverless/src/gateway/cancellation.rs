@@ -26,6 +26,10 @@ pub struct LiveTurnProgress {
     /// coordinator's first accepted inference and updated on account rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_account: Option<String>,
+    /// The selected reverse worker's display name. Empty clears a detached
+    /// worker, absent means unchanged on a delta (or an older gateway).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_machine: Option<String>,
     /// An optional display hint, independent of assistant output and replay safety.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub silent_video_preview: bool,
@@ -232,6 +236,27 @@ pub fn report_live_served_account(route: &jcode_provider_core::VaultAccountRoute
     }
 }
 
+/// Keep the display hint on this turn's authenticated progress only. No
+/// workspace path, worker identity token, or tool input belongs here.
+pub fn live_execution_reporter() -> Option<impl Fn(Option<String>) + Send + Sync + 'static> {
+    let progress = current_progress()?;
+    Some(move |machine: Option<String>| {
+        let machine = machine
+            .filter(|name| {
+                name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
+            .unwrap_or_default();
+        let mut p = progress.lock().unwrap_or_else(|e| e.into_inner());
+        if p.execution_machine.as_deref().unwrap_or_default() != machine {
+            p.execution_machine = Some(machine);
+            p.seq += 1;
+        }
+    })
+}
+
 /// Relay only the known video notice, never arbitrary provider diagnostics.
 pub fn live_video_preview_reporter() -> Option<impl Fn() + Send + Sync + 'static> {
     let progress = LIVE_PROGRESS.try_with(Arc::clone).ok()?;
@@ -432,6 +457,7 @@ impl TurnCancellations {
         let p = progress.lock().unwrap_or_else(|e| e.into_inner());
         Some(LiveTurnProgress {
             served_account: None,
+            execution_machine: None,
             silent_video_preview: p.silent_video_preview,
             text: p.text.clone(),
             events: p.events.clone(),
@@ -733,6 +759,54 @@ mod tests {
         assert!(taken.1.is_empty());
         drop(active);
         assert!(!registry.interleave("a", "s", "t", request("late")));
+    }
+
+    #[tokio::test]
+    async fn execution_machine_is_private_to_the_submitting_turn_and_clears_on_disconnect() {
+        let registry = Arc::new(TurnCancellations::default());
+        let active = registry.register("a", "s", "t").unwrap();
+        let _other = registry.register("b", "s", "t").unwrap();
+        let report = with_live_progress(Arc::clone(&active.progress), async {
+            live_execution_reporter().unwrap()
+        })
+        .await;
+        for invalid in ["/private/dir", "user@example.org", "bad\nname"] {
+            report(Some(invalid.into()));
+        }
+        let snapshot = || registry.progress("a", "s", "t").unwrap();
+        assert_eq!(snapshot(), LiveTurnProgress::default());
+        report(Some("laptop".into()));
+        report(Some("laptop".into()));
+        report(Some("jcode-cloud".into()));
+        assert_eq!(snapshot().execution_machine.as_deref(), Some("jcode-cloud"));
+        assert_eq!(snapshot().seq, 2);
+        assert!(!snapshot().observed_work());
+        assert!(
+            registry
+                .progress("b", "s", "t")
+                .unwrap()
+                .execution_machine
+                .is_none()
+        );
+        assert!(
+            registry
+                .admin_progress("a", "s")
+                .unwrap()
+                .execution_machine
+                .is_none()
+        );
+        report(None);
+        assert_eq!(snapshot().execution_machine.as_deref(), Some(""));
+        drop(active);
+        let _next = registry.register("a", "s", "t2").unwrap();
+        report(Some("stale".into()));
+        assert!(
+            registry
+                .progress("a", "s", "t2")
+                .unwrap()
+                .execution_machine
+                .is_none()
+        );
     }
 
     #[tokio::test]

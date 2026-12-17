@@ -522,9 +522,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let forward_tx = tx.clone();
             let streamed = std::sync::Arc::new(std::sync::Mutex::new(LiveRelay::default()));
             let streamed_fwd = std::sync::Arc::clone(&streamed);
+            let execution_fwd = std::sync::Arc::clone(&execution);
             let local_session = sid.clone();
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
+                    execution_fwd.observe_execution(generation, &p);
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -680,6 +682,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
 
     fn name(&self) -> &str {
         "serverless"
+    }
+
+    fn execution_machine(&self) -> Option<String> {
+        self.execution.machine()
     }
 
     fn model(&self) -> String {
@@ -1436,6 +1442,7 @@ async fn read_turn_events(
         Progress {
             text: Option<String>,
             served_account: Option<String>,
+            execution_machine: Option<String>,
             #[serde(default)]
             seq: u64,
             #[serde(default)]
@@ -1503,6 +1510,7 @@ async fn read_turn_events(
             Some(Event::Progress {
                 text,
                 served_account,
+                execution_machine,
                 seq,
                 vault_sync_requested,
                 silent_video_preview,
@@ -1517,6 +1525,7 @@ async fn read_turn_events(
                 tokens = (input_tokens.or(tokens.0), output_tokens.or(tokens.1));
                 let mut frame = jcode_serverless::gateway::LiveTurnProgress {
                     served_account,
+                    execution_machine,
                     seq,
                     committed,
                     silent_video_preview,

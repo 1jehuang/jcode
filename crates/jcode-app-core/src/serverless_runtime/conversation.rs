@@ -233,6 +233,7 @@ pub(super) async fn execute(
     let report = jcode_serverless::gateway::live_event_reporter();
     let preview = jcode_serverless::gateway::live_video_preview_reporter();
     let report_workers = jcode_serverless::gateway::live_worker_reporter();
+    let report_execution = jcode_serverless::gateway::live_execution_reporter();
     let session_id = agent.session_id().to_owned();
     let mut changes = crate::bus::Bus::global().subscribe();
     let mut drain = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
@@ -262,6 +263,18 @@ pub(super) async fn execute(
             }
             sample_workers()
         };
+        // The submitting device is not necessarily the selected executor.
+        // Follow env switches/reconnections, including during long tools.
+        let sample_execution = || async {
+            if let Some(report) = &report_execution {
+                report(
+                    super::remote_exec::selected_worker_usage(&session_id, None)
+                        .await
+                        .0,
+                );
+            }
+        };
+        sample_execution().await;
         let mut active = refresh();
         // Worker counters replace the previous sample. Only card and tool
         // changes append a Todos event, as required by older clients.
@@ -270,7 +283,10 @@ pub(super) async fn execute(
         tick.reset();
         loop {
             tokio::select! {
-                _ = tick.tick(), if active => active = sample_workers(),
+                _ = tick.tick() => {
+                    if active { active = sample_workers(); }
+                    sample_execution().await;
+                }
                 event = rx.recv() => {
                     let Some(event) = event else { break };
                     if let crate::protocol::ServerEvent::StatusDetail { detail } = &event
@@ -294,6 +310,7 @@ pub(super) async fn execute(
             }
         }
         refresh();
+        sample_execution().await;
     }));
     // Move interleaves the client posts mid-turn into the agent's soft
     // interrupt queue so they land at the next safe point, as in a local turn.
