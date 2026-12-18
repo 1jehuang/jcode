@@ -13,6 +13,10 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, RwLockReadGuard};
 type AgentHandle = Arc<Mutex<Agent>>;
 type AgentMap = HashMap<String, AgentHandle>;
 
+#[path = "last_turn_failure.rs"]
+mod last_turn_failure;
+pub(super) use last_turn_failure::FailureCategory;
+
 #[derive(Default)]
 pub(crate) struct SessionManager {
     agents: RwLock<AgentMap>,
@@ -22,6 +26,9 @@ pub(crate) struct SessionManager {
     // idle agents and expire as soon as the last old handle is gone.
     owners: StdMutex<HashMap<String, Weak<Mutex<Agent>>>>,
     observers: StdMutex<HashMap<String, crate::agent::TurnObserver>>,
+    // Idle EOF removes both the Agent and the swarm member. Keep diagnostics
+    // separate from their lifetimes, never from the lifetime of this daemon.
+    turn_failures: StdMutex<HashMap<String, last_turn_failure::Record>>,
 }
 
 #[cfg(test)]
@@ -157,6 +164,7 @@ impl SessionManager {
             reservations: StdMutex::default(),
             owners: StdMutex::new(owners),
             observers: StdMutex::new(observers),
+            turn_failures: StdMutex::default(),
         }
     }
 
@@ -165,6 +173,7 @@ impl SessionManager {
         self.agents.write().await.clear();
         self.owners.lock().unwrap().clear();
         self.observers.lock().unwrap().clear();
+        self.turn_failures.lock().unwrap().clear();
     }
 
     #[cfg(test)]

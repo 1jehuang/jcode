@@ -38,6 +38,7 @@ fn reload_starting_rejects_new_turn_without_spawning_processing_task() {
         let (swarm_event_tx, _) = broadcast::channel(8);
 
         start_processing_message(
+            &SessionAgents::default(),
             None,
             ProcessingMessage {
                 inline_html: false,

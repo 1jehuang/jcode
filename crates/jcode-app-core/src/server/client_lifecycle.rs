@@ -1115,6 +1115,7 @@ pub(super) async fn handle_client(
                 }
                 let peer_content = content.clone();
                 let reused_input = start_processing_message(
+                    &sessions,
                     Some(&mut account_retry),
                     ProcessingMessage {
                         inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
@@ -1234,6 +1235,7 @@ pub(super) async fn handle_client(
                 if start_idle_turn {
                     let accepted_content = content.clone();
                     start_processing_message(
+                        &sessions,
                         None,
                         ProcessingMessage {
                             inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
@@ -2443,6 +2445,7 @@ pub(super) async fn handle_client(
                                 }
                             }
                             start_processing_message(
+                                &sessions,
                                 None,
                                 ProcessingMessage {
                                     inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),

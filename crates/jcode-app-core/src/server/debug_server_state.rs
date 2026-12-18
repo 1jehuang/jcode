@@ -119,6 +119,7 @@ pub(super) async fn maybe_handle_server_state_command(
         for (sid, agent_arc) in &connected_agents {
             let member_info = members.get(sid);
             let member_status = member_info.map(|m| m.status.as_str());
+            let mut last_turn_failure = None;
             let (provider, model, is_processing, working_dir_str, token_usage): (
                 Option<String>,
                 Option<String>,
@@ -127,6 +128,9 @@ pub(super) async fn maybe_handle_server_state_command(
                 Option<serde_json::Value>,
             ) = if let Ok(agent) = agent_arc.try_lock() {
                 let usage = agent.last_usage();
+                if member_status != Some("running") {
+                    last_turn_failure = sessions.last_turn_failure(sid, &agent);
+                }
                 (
                     Some(agent.provider_name()),
                     Some(agent.provider_model()),
@@ -149,7 +153,7 @@ pub(super) async fn maybe_handle_server_state_command(
                         .map(|p| p.to_string_lossy().to_string())
                 })
             });
-            out.push(serde_json::json!({
+            let mut row = serde_json::json!({
                 "session_id": sid,
                 "friendly_name": member_info.and_then(|m| m.friendly_name.clone()),
                 "provider": provider,
@@ -162,7 +166,11 @@ pub(super) async fn maybe_handle_server_state_command(
                 "token_usage": token_usage,
                 "server_name": server_identity.name,
                 "server_icon": server_identity.icon,
-            }));
+            });
+            if let Some(failure) = last_turn_failure {
+                row["last_turn_failure"] = failure;
+            }
+            out.push(row);
         }
         return Ok(Some(
             serde_json::to_string_pretty(&out).unwrap_or_else(|_| "[]".to_string()),

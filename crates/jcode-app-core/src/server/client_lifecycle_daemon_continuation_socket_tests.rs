@@ -153,10 +153,17 @@ fn daemon_connections(
     provider: ContinuationProvider,
     sessions: SessionAgents,
 ) -> impl Fn() -> TestConnection {
+    daemon_connections_with_state(provider, sessions, Default::default(), Default::default())
+}
+
+fn daemon_connections_with_state(
+    provider: ContinuationProvider,
+    sessions: SessionAgents,
+    client_connections: Arc<RwLock<HashMap<String, ClientConnectionInfo>>>,
+    swarm_members: Arc<RwLock<HashMap<String, SwarmMember>>>,
+) -> impl Fn() -> TestConnection {
     let global_session_id = Arc::new(RwLock::new(String::new()));
     let client_count = Arc::new(RwLock::new(0usize));
-    let client_connections = Arc::new(RwLock::new(HashMap::new()));
-    let swarm_members = Arc::new(RwLock::new(HashMap::new()));
     let swarms_by_id = Arc::new(RwLock::new(HashMap::new()));
     let shared_context = Arc::new(RwLock::new(HashMap::new()));
     let swarm_plans = Arc::new(RwLock::new(HashMap::new()));
@@ -224,6 +231,153 @@ async fn receive_session_id(reader: &mut BufReader<crate::transport::ReadHalf>) 
             _ => {}
         }
     }
+}
+
+#[tokio::test]
+async fn last_turn_failure_survives_idle_eof_and_reattach_without_replay() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let _test = jcode_env::EnvVarGuard::set("JCODE_TEST_SESSION", "1");
+    let _tmp = jcode_env::EnvVarGuard::set("TMPDIR", home._runtime.path());
+    let provider = ContinuationProvider {
+        failures: &["invalid_request (invalid_parameter): sensitive-provider-body"],
+        ..Default::default()
+    };
+    let sessions = SessionAgents::default();
+    let clients = Arc::new(RwLock::new(HashMap::new()));
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    let connect = daemon_connections_with_state(
+        provider.clone(),
+        sessions.clone(),
+        clients.clone(),
+        members.clone(),
+    );
+    let (task, mut reader, mut writer) = connect();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":1, "working_dir":home._home.path()}),
+    )
+    .await;
+    let sid = receive_session_id(&mut reader).await;
+    send(
+        &mut writer,
+        json!({"type":"message", "id":2, "content":"private-original-prompt"}),
+    )
+    .await;
+    loop {
+        match receive(&mut reader).await {
+            ServerEvent::Error { id: 2, message, .. } => {
+                assert!(message.contains("sensitive-provider-body"));
+                break;
+            }
+            ServerEvent::Done { id: 2 } => panic!("expected a terminal failure"),
+            _ => {}
+        }
+    }
+    history_after_terminal(&mut reader, &mut writer).await;
+    assert_eq!(members.read().await[&sid].status, "failed");
+    drop((reader, writer));
+    task.await.unwrap().unwrap();
+    assert!(sessions.read().await.is_empty());
+    assert!(members.read().await.is_empty());
+
+    let (task, mut reader, mut writer) = connect();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":4, "target_session_id":sid}),
+    )
+    .await;
+    assert_eq!(receive_session_id(&mut reader).await, sid);
+    while !matches!(receive(&mut reader).await, ServerEvent::Done { id: 4 }) {}
+    let debug_session = || async {
+        let output = crate::server::debug_server_state::maybe_handle_server_state_command(
+            "sessions",
+            &sessions,
+            &clients,
+            &members,
+            &Default::default(),
+            &crate::server::ServerIdentity {
+                id: "fixture".into(),
+                name: "fixture".into(),
+                icon: "test".into(),
+                git_hash: "test".into(),
+                version: "test".into(),
+            },
+            Instant::now(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &FileTouchService::new(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!output.contains("sensitive-provider-body"));
+        assert!(!output.contains("private-original-prompt"));
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&output).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["session_id"], sid);
+        rows.into_iter().next().unwrap()
+    };
+    let row = debug_session().await;
+    assert_eq!(row["status"], "ready");
+    assert_eq!(row["is_processing"], false);
+    assert_eq!(row["last_turn_failure"]["category"], "stream_error");
+    assert!(row["last_turn_failure"]["age_secs"].is_u64());
+    assert_eq!(
+        provider.calls.load(Ordering::SeqCst),
+        1,
+        "no implicit replay"
+    );
+
+    let owner = sessions.read().await[&sid].clone();
+    let busy = owner.lock().await;
+    let row = tokio::time::timeout(Duration::from_secs(1), debug_session())
+        .await
+        .unwrap();
+    assert!(row.get("last_turn_failure").is_none(), "tail unavailable");
+    drop(busy);
+    drop(owner);
+    send(
+        &mut writer,
+        json!({
+            "type":"message", "id":5, "content":"rejected", "active_skill":"missing-test-skill"
+        }),
+    )
+    .await;
+    loop {
+        match receive(&mut reader).await {
+            ServerEvent::Error { id: 5, message, .. } => {
+                assert!(message.contains("missing-test-skill"));
+                break;
+            }
+            ServerEvent::Done { id: 5 } => panic!("skill should have been rejected"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        debug_session().await["last_turn_failure"]["category"],
+        "stream_error"
+    );
+
+    send(
+        &mut writer,
+        json!({"type":"message", "id":2, "content":"next prompt"}),
+    )
+    .await;
+    while !matches!(receive(&mut reader).await, ServerEvent::Done { id: 2 }) {}
+    history_after_terminal(&mut reader, &mut writer).await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+    assert!(debug_session().await.get("last_turn_failure").is_none());
+    drop((reader, writer));
+    task.await.unwrap().unwrap();
 }
 
 #[tokio::test]
