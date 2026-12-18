@@ -99,11 +99,12 @@ fn test_interrupted_event_decodes_from_json() -> Result<()> {
 #[test]
 fn test_connection_type_event_roundtrip() -> Result<()> {
     let event = ServerEvent::ConnectionType {
+        cache: None,
         connection: "websocket".to_string(),
     };
     let json = encode_event(&event);
     let decoded = parse_event_json(json.trim())?;
-    let ServerEvent::ConnectionType { connection } = decoded else {
+    let ServerEvent::ConnectionType { connection, .. } = decoded else {
         return Err(anyhow!("wrong event type"));
     };
     assert_eq!(connection, "websocket");

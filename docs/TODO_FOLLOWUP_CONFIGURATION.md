@@ -33,6 +33,10 @@ For daemon-backed sessions, the daemon owns the follow-up policy for every clien
 
 The host's configuration supplies the initial default. Per-session `/poke on` and `/poke off` controls are persisted, and attaching another client does not override them. `/poke off` can be sent while the agent is busy and stops subsequent continuation, without cancelling the current model response. Explicit cancellation still stops the current request.
 
+If the provider returns `invalid_request (cyber_policy)` with auto-poke on, the daemon sends one visible `[auto]` reminder to keep going only with permitted work, even without an open todo. It keeps the current model and conversation instead of resending the original prompt. The original request and its todo pokes share that one attempt. A second rejection ends the request and shows the provider error.
+
+Other policy errors, interrupted turns, and non-replayable failures do not trigger this reminder. The daemon also skips it for native agents that can only receive the last visible user prompt.
+
 Standalone `jcode run` creates an in-process Agent rather than submitting its turns to the daemon. It retains its local continuation loop. A daemon started for its swarm tools does not own that Agent.
 
 With auto-poke enabled, actionable unfinished todos keep triggering continuations even if the list stays unchanged. There is no automatic retry limit. Use `/poke off` to stop.

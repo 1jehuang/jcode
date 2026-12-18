@@ -1,6 +1,112 @@
 use super::*;
 
 #[test]
+fn terminal_auth_response_neither_refreshes_nor_retries() {
+    use reqwest::StatusCode;
+    let body = "hosted turn explicitly cancelled: 503 service unavailable";
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        assert!(CopilotApiProvider::should_refresh_bearer(status, "expired"));
+        assert!(!CopilotApiProvider::should_refresh_bearer(status, body));
+    }
+    assert!(!is_retryable_error(body));
+    assert!(is_retryable_error("503 service unavailable"));
+}
+
+// Drive the real request loop over a private socket. Keep incomplete responses
+// open until the loop exits so that EOF cannot mask a stalled cancellation.
+async fn stream_case(responses: bool, reply: &str, cancel: bool) {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut provider = make_test_provider(Vec::new());
+    provider.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    *provider.bearer_token.write().await = Some(copilot_auth::CopilotApiToken {
+        token: "fixture".into(),
+        expires_at: i64::MAX,
+    });
+    let (tx, mut rx) = mpsc::channel(16);
+    let request = provider.stream_request(&base, serde_json::json!({}), responses, true, tx);
+    let observe = async {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut line = String::new();
+        socket.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with(&format!("POST /{} ", copilot_api_path(responses))));
+        loop {
+            line.clear();
+            assert_ne!(socket.read_line(&mut line).await.unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = [0; 2];
+        socket.read_exact(&mut body).await.unwrap();
+        assert_eq!(&body, b"{}");
+        socket.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        if cancel {
+            if reply.starts_with("HTTP/1.1 200") {
+                assert!(matches!(
+                    rx.recv().await,
+                    Some(Ok(StreamEvent::ConnectionType { .. }))
+                ));
+            }
+            drop(rx);
+        } else {
+            let mut stops = Vec::new();
+            while let Some(item) = rx.recv().await {
+                match item {
+                    Ok(StreamEvent::ConnectionType { .. }) => (),
+                    Ok(StreamEvent::Error {
+                        message,
+                        retry_after_secs: None,
+                    }) => stops.push(turn_stop(&message)),
+                    Err(err) => stops.push(turn_stop(&err.to_string())),
+                    other => panic!("unexpected replay, output or completion: {other:?}"),
+                }
+            }
+            assert_eq!(stops, [Some(TurnStop::Unknown)]);
+        }
+        socket
+    };
+    let (_, _held_open) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(request, observe)
+    })
+    .await
+    .expect("Copilot loop waited for EOF or another request");
+    assert_eq!(
+        provider.bearer_token.read().await.as_ref().unwrap().token,
+        "fixture"
+    );
+}
+
+#[tokio::test]
+async fn nested_stop_ends_both_copilot_streams_and_prevents_auth_refresh() {
+    let body = r#"{"type":"error","error":{"message":"503 overloaded","retry_after":1,"details":[{"cause":"tool outcome unknown\u003a missing receipt"}]}}"#;
+    let auth = format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream_case(false, &auth, false).await;
+    let sse = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {body}\n\n");
+    for responses in [false, true] {
+        stream_case(responses, &sse, false).await;
+    }
+}
+
+#[tokio::test]
+async fn consumer_drop_stops_copilot_before_headers_and_during_sse() {
+    stream_case(false, "", true).await;
+    for responses in [false, true] {
+        stream_case(
+            responses,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+            true,
+        )
+        .await;
+    }
+}
+
+#[test]
 fn forced_refresh_with_pinned_model_reports_failure_and_keeps_cache() {
     let _lock = jcode_base::storage::lock_test_env();
     let previous = jcode_env::var_os("JCODE_COPILOT_MODEL");

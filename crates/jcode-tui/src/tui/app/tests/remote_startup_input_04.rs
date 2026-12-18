@@ -25,6 +25,11 @@ fn test_persistent_fallback_status_detail_is_durable_and_deduplicated() {
     assert_durable_status_detail("Persistent unavailable: OpenAI rejected clock. Retrying at Max.");
 }
 
+#[test]
+fn test_silent_video_preview_is_durable_and_deduplicated() {
+    assert_durable_status_detail(crate::message::video::PREVIEW);
+}
+
 fn assert_durable_status_detail(detail: &str) {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();

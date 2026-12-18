@@ -99,8 +99,7 @@ impl App {
         ));
     }
 
-    /// AccountUsage contains named OAuth inventory, not a complete auth catalog.
-    /// Never fill missing/pending remote data from the client's auth store.
+    /// AccountUsage is OAuth-only. Never fill missing data from the client's auth store.
     pub(crate) fn open_remote_account_picker(&mut self, provider_filter: Option<&str>) {
         self.account_picker_overlay = None;
         self.inline_interactive_state = None;
@@ -165,6 +164,7 @@ impl App {
             filter: String::new(),
             preview: false,
         });
+        self.refresh_serverless_account_marker(true);
         self.input.clear();
         self.cursor_pos = 0;
         self.set_status_notice("Remote OAuth accounts: Enter requests switch, Esc closes. Management requires the remote host.");
@@ -320,7 +320,6 @@ impl App {
                 selected = index;
             }
         }
-
         self.inline_view_state = None;
         self.inline_interactive_state = Some(crate::tui::InlineInteractiveState {
             kind: crate::tui::PickerKind::Account,
@@ -331,6 +330,7 @@ impl App {
             filter: String::new(),
             preview: false,
         });
+        self.refresh_serverless_account_marker(true);
         self.input.clear();
         self.cursor_pos = 0;
         self.set_status_notice(format!(

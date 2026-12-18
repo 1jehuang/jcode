@@ -6,6 +6,9 @@ use jcode_serverless::gateway::{
 use jcode_serverless::{SecretString, TenantId};
 use std::sync::Arc;
 
+#[path = "serverless_client/worker_live_tests.rs"]
+mod worker_live_tests;
+
 #[test]
 fn claude_bootstrap_refresh_selects_expired_and_near_expiry_accounts() {
     let now = 1_000_000;
@@ -79,6 +82,41 @@ fn reexec_runtime_mode_is_explicit_even_when_local() {
     }
     for runtime in [Some("serverless"), Some("runtime.jcode.sh")] {
         assert_eq!(runtime_arg_for(runtime), "--serverless");
+    }
+}
+
+#[test]
+fn terminal_receipt_outranks_legacy_quota_and_credential_rewrites() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for stop in [
+        TurnStop::Unknown,
+        TurnStop::CommittedWork,
+        TurnStop::RetryBudget,
+        TurnStop::Cancelled,
+    ] {
+        for body in [
+            format!(
+                "turn execution or persistence failed: Anthropic BYOK error (429 Too Many Requests): {}",
+                stop.marker()
+            ),
+            serde_json::json!({"code":"serverless_hours_exhausted", "reason":stop.marker()})
+                .to_string(),
+        ] {
+            let error = turn_outcome(reqwest::StatusCode::BAD_GATEWAY, body)
+                .err()
+                .unwrap();
+            let message = error.to_string();
+            assert_eq!(turn_stop(&message), Some(stop));
+            assert!(
+                message.starts_with("turn failed (502 Bad Gateway)"),
+                "{message}"
+            );
+            assert!(!is_missing_vault_account(&error));
+            assert!(
+                !jcode_provider_core::classify_failover_error_message(&message).should_failover()
+            );
+            assert!(crate::network_retry::classify_network_interruption(error.as_ref()).is_none());
+        }
     }
 }
 
@@ -355,13 +393,19 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
     };
     todo::save_goals(remote, std::slice::from_ref(&goal)).unwrap();
     let event = serverless_todos::snapshot(remote, &mut last).unwrap();
-    assert!(serverless_todos::apply("../bad", last.as_deref().unwrap()).is_err());
+    assert!(
+        serverless_todos::apply("../bad", last.as_deref().unwrap(), &Default::default()).is_err()
+    );
     assert!(serverless_todos::snapshot(remote, &mut last).is_none());
     let mut p = LiveTurnProgress::default();
     p.events
         .push(serde_json::from_value(serde_json::to_value(event).unwrap()).unwrap());
     let mut relay = LiveRelay::default();
-    assert!(relay.advance(&p, "session-a").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "session-a")
+            .is_empty()
+    );
     assert_eq!(todo::load_todos("session-a").unwrap(), [item]);
     assert_eq!(todo::load_goals("session-a").unwrap(), [goal]);
     assert_eq!(turn_plan_title("session-a").as_deref(), Some("Greetings"));
@@ -369,8 +413,39 @@ fn live_relay_mirrors_gateway_card_only_to_bound_session() {
     todo::save_todos(remote, &[]).unwrap();
     p.events
         .push(serverless_todos::snapshot(remote, &mut last).unwrap());
-    assert!(relay.advance(&p, "session-a").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "session-a")
+            .is_empty()
+    );
     assert!(todo::load_todos("session-a").unwrap().is_empty());
+}
+
+#[test]
+fn silent_video_preview_is_shown_once_without_changing_the_answer() {
+    let mut relay = LiveRelay::default();
+    let mut p = jcode_serverless::gateway::LiveTurnProgress {
+        silent_video_preview: true,
+        ..Default::default()
+    };
+    assert!(
+        matches!(&relay.progress(Progress::Snapshot(p.clone()), "test")[..],
+        [crate::message::StreamEvent::StatusDetail { detail }] if detail.contains("without audio"))
+    );
+    p.seq += 1;
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "test")
+            .is_empty()
+    );
+    assert!(relay.progress(Progress::Handoff, "test").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "test")
+            .is_empty()
+    );
+    assert!(!relay.shown_any);
+    assert_eq!(relay.final_rest("answer".into()), "answer");
 }
 
 #[test]
@@ -383,7 +458,9 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
         text: "Let me ".into(),
         ..Default::default()
     };
-    assert!(matches!(&relay.advance(&p, "test")[..], [S::TextDelta(t)] if t == "Let me "));
+    assert!(
+        matches!(&relay.progress(Progress::Snapshot(p.clone()), "test")[..], [S::TextDelta(t)] if t == "Let me ")
+    );
     p.text.push_str("look.");
     p.events = vec![
         L::Reasoning { text: "hmm".into() },
@@ -411,7 +488,7 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
             text: "Done".into(),
         },
     ];
-    let out = relay.advance(&p, "test");
+    let out = relay.progress(Progress::Snapshot(p.clone()), "test");
     assert!(matches!(&out[0], S::ThinkingDelta(t) if t == "hmm"));
     assert!(matches!(&out[1], S::ThinkingDone { duration_secs } if *duration_secs == 1.5));
     // Only the not-yet-shown part of the text event is emitted.
@@ -425,7 +502,11 @@ fn live_relay_renders_remote_tools_and_reasoning_like_a_local_turn() {
     assert!(matches!(&out[7], S::TextDelta(t) if t == "Done"));
     assert_eq!(out.len(), 8);
     // Replayed snapshots are not re-rendered.
-    assert!(relay.advance(&p, "test").is_empty());
+    assert!(
+        relay
+            .progress(Progress::Snapshot(p.clone()), "test")
+            .is_empty()
+    );
     // The final reply is the last assistant message: no duplicate append.
     assert_eq!(relay.final_rest("Done, all good".into()), ", all good");
 }

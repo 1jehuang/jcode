@@ -2,6 +2,8 @@
 use super::*;
 use unicode_width::UnicodeWidthStr;
 
+mod accounts;
+
 pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     match created
         .filter(|&t| t > 0)
@@ -108,12 +110,12 @@ const COST_COLOR: ratatui::style::Color = WARN;
 /// Separates model and provider inside the shared route cell.
 const ROUTE_SEP: char = '\u{1f}';
 
-struct Columns([usize; 20]);
+struct Columns([usize; 21]);
 
 /// Display order: the runtime kind sits right after session status and the
 /// client build provenance, main-branch and auto-update flags right after versions.
-const ORDER: [usize; 20] = [
-    0, 15, 1, 2, 19, 16, 17, 18, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+const ORDER: [usize; 21] = [
+    0, 15, 1, 2, 19, 16, 17, 18, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 20,
 ];
 
 impl Columns {
@@ -194,23 +196,10 @@ impl Columns {
             main,
             auto,
             resources,
+            0,
         ])
     }
 
-    fn accounts(width: usize) -> Self {
-        let os = if width >= 84 { 7 } else { 0 };
-        let status = if width >= 86 { 13 } else { 0 };
-        let quota = if width >= 55 { 16 } else { 12 };
-        let sub = if width >= 55 { 12 } else { 8 };
-        let hardware = 12;
-        let gaps = 3 + usize::from(os > 0) + usize::from(status > 0);
-        let email = width
-            .saturating_sub(os + status + quota + sub + hardware + gaps)
-            .min(45);
-        Self([
-            status, email, 0, 0, 0, 0, 0, 0, os, 0, quota, sub, 0, hardware, 0, 0, 0, 0, 0, 0,
-        ])
-    }
     fn environments(width: usize) -> Self {
         let status = if width >= 82 { 14 } else { 0 };
         let versions = if width >= 82 { 20 } else { 0 };
@@ -245,12 +234,13 @@ impl Columns {
             0,
             0,
             0,
+            0,
         ])
     }
     fn row(
         &self,
         age: &str,
-        cells: [&str; 20],
+        cells: [&str; 21],
         width: usize,
         heading: bool,
         color: ratatui::style::Color,
@@ -602,7 +592,7 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
             "-",
             [
                 "ok", "", "", tokens, cost, "", "", "", "", "", "", "", "", "", "", "", "", "", "",
-                "",
+                "", "",
             ],
             120,
             false,
@@ -896,6 +886,7 @@ pub(super) fn render_session_rows(
             "MAIN",
             "AUTO",
             "CPU% RAM DISK",
+            "FEEDBACK",
         ],
         width,
         true,
@@ -918,6 +909,20 @@ pub(super) fn render_session_rows(
             .find(|u| u.tenant_id == tenant && u.session_id == session)
             .and_then(|u| u.last_error.as_ref())
     };
+    let feedback = |tenant: &str| {
+        if !matches!(page, SessionPage::Accounts) {
+            return None;
+        }
+        accounts::feedback(snap, tenant)
+    };
+    let selected_feedback = if focused && height >= 2 && matches!(page, SessionPage::Accounts) {
+        live.iter()
+            .chain(offline.iter().map(|(key, _)| key))
+            .nth(selected)
+            .and_then(|(t, _)| feedback(t))
+    } else {
+        None
+    };
     // Selecting a row reveals a full-width preview, also available on narrow screens.
     let detail = (focused && matches!(page, SessionPage::Activity) && height >= 2)
         .then(|| {
@@ -927,7 +932,8 @@ pub(super) fn render_session_rows(
         })
         .flatten()
         .and_then(|(t, s)| last_error(t, s));
-    let height = height.saturating_sub(usize::from(detail.is_some()));
+    let height =
+        height.saturating_sub(usize::from(detail.is_some() || selected_feedback.is_some()));
     let first = (selected + 1).saturating_sub(height);
     for (idx, ((tenant, session), status, age)) in live
         .into_iter()
@@ -1073,6 +1079,7 @@ pub(super) fn render_session_rows(
                 client_flag(usage.and_then(|u| u.client_version.as_deref()), "main"),
                 client_flag(usage.and_then(|u| u.client_version.as_deref()), "au"),
                 &resources,
+                feedback(tenant).as_deref().unwrap_or("-"),
             ],
             width,
             false,
@@ -1099,6 +1106,12 @@ pub(super) fn render_session_rows(
             line = line.style(Style::default().bg(SELECTION));
         }
         lines.push(line);
+    }
+    if let Some(value) = selected_feedback {
+        lines.push(Line::from(s(
+            clip_str(&format!("Feedback: {value}"), width),
+            INK,
+        )));
     }
     if let Some(e) = detail {
         lines.push(Line::from(s(

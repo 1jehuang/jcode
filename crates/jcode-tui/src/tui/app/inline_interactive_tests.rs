@@ -243,14 +243,14 @@ fn favorite_cycle_reaches_every_favorite_across_fresh_picker_sorts() {
 }
 
 #[test]
-fn model_picker_fuzzy_filter_prefers_previously_selected_route() {
+fn model_picker_fuzzy_filter_preserves_release_order_for_equal_matches() {
+    let mut older = picker_entry("claude-opus-4.5", "Anthropic", 150);
+    older.recommended = true;
+    older.recommendation_rank = 0;
     let mut picker = InlineInteractiveState {
         kind: PickerKind::Model,
-        filtered: vec![0, 1],
-        entries: vec![
-            picker_entry("claude-opus-4.6", "Cursor", 0),
-            picker_entry("claude-opus-4.5", "Anthropic", 150),
-        ],
+        filtered: vec![1, 0],
+        entries: vec![picker_entry("claude-opus-4.6", "Cursor", 0), older],
         selected: 0,
         column: 0,
         filter: "opus".to_string(),
@@ -259,7 +259,31 @@ fn model_picker_fuzzy_filter_prefers_previously_selected_route() {
 
     App::apply_inline_interactive_filter(&mut picker);
 
-    assert_eq!(picker.filtered, vec![1, 0]);
+    assert_eq!(picker.filtered, vec![0, 1]);
+}
+
+#[test]
+fn model_picker_exact_bare_id_promotes_effort_rows_in_route_order() {
+    let mut longer = picker_entry("gpt-5.5", "OpenAI", 5000);
+    // Give the longer ID the same exact token score via route metadata.
+    longer.options[0].detail = "upgrade from gpt-5".to_string();
+    let effort_row = |provider, usage| PickerEntry {
+        effort: Some("high".to_string()),
+        ..picker_entry("gpt-5 (high)", provider, usage)
+    };
+    let mut picker = InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered: vec![0, 1, 2],
+        entries: vec![longer, effort_row("OpenAI", 150), effort_row("Copilot", 0)],
+        selected: 0,
+        column: 0,
+        filter: "GPT-5".to_string(),
+        preview: false,
+    };
+
+    App::apply_inline_interactive_filter(&mut picker);
+
+    assert_eq!(picker.filtered, vec![1, 2, 0]);
 }
 
 #[test]

@@ -77,6 +77,8 @@ fn pinned_config_and_app_reset_lock_order_does_not_deadlock() {
     let name = name.split_once("::").unwrap().1;
     let mut child = jcode_env::command(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
+        // A concurrent picker preview may have temporarily disabled pinning.
+        .env_remove("JCODE_PIN_TODOS")
         .env(CHILD, "1")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -453,6 +455,65 @@ fn tiny_panes_draw_without_a_recovered_panic() {
                     terminal_text(&terminal)
                 );
             }
+        }
+    });
+}
+
+#[test]
+#[ignore = "large pinned-plan frame benchmark, run with --ignored --nocapture"]
+fn benchmark_large_pinned_plan_frames() {
+    with_pinned_todos_config(|| {
+        use std::time::Instant;
+        let todos: Vec<_> = (0..3925).map(|i| {
+            let lane = i * 1663 / 3925;
+            serde_json::json!({
+                "id": format!("todo_{i:09}"),
+                "content": format!("Task {i}: {}", "testing ".repeat(10)),
+                "status": if i < 3903 { "completed" } else { "in_progress" },
+                "priority": "high",
+                "group": format!("Build lane {lane:04}"),
+                "stage": if i < 3865 { 1 } else { 2 },
+                "assigned_to": if lane < 100 { format!("gateway-swarm:::{lane:036}") } else { format!("session_finch_1234567890123_{lane:016}") },
+                "details": "validation ".repeat(70),
+            })
+        }).collect();
+        let mut state = TestState {
+            display_messages: vec![
+                DisplayMessage::user("large pinned plan"),
+                DisplayMessage::assistant("body\n".repeat(1200)),
+            ],
+            ..Default::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(102, 55)).unwrap();
+        for revision in 0..3 {
+            let payload = serde_json::json!({"todos": todos, "revision": revision}).to_string();
+            state.pinned_todos_payload = Some(payload);
+            let start = Instant::now();
+            terminal.draw(|frame| draw(frame, &state)).unwrap();
+            let cold = start.elapsed();
+            let start = Instant::now();
+            for _ in 0..10 {
+                terminal.draw(|frame| draw(frame, &state)).unwrap();
+            }
+            let warm = start.elapsed() / 10;
+            let start = Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(messages::todo_blocker_footer(
+                    state.pinned_todos_payload(),
+                    102,
+                ));
+            }
+            let footer = start.elapsed() / 10;
+            let start = Instant::now();
+            for _ in 0..10 {
+                std::hint::black_box(viewport::pinned_todo_band_lines(&state, 100, 52));
+            }
+            let band = start.elapsed() / 10;
+            eprintln!(
+                "revision {revision} bytes={} cold={cold:?} warm={warm:?} footer={footer:?} band={band:?}",
+                state.pinned_todos_payload().unwrap().len()
+            );
+            assert!(terminal_text(&terminal).contains("more (todo)"));
         }
     });
 }

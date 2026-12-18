@@ -119,11 +119,25 @@ pub(super) fn render_overview_usage(
     if startup_usage_pending(data) {
         return super::info_widget::startup_usage_lines(width);
     }
-    data.usage_info
+    let mut rows = data
+        .usage_info
         .as_ref()
         .filter(|info| info.available || info.limit_reached)
         .map(|info| compact_usage_rows(info, width, data.usage_display_used))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // Hosted models can change billing mid-turn. Token counts alone don't
+    // explain why the subscription windows just disappeared.
+    if data.provider_name.as_deref() == Some("serverless")
+        && matches!(
+            data.auth_method,
+            AuthMethod::OpenAIApiKey | AuthMethod::AnthropicApiKey
+        )
+        && let Some(row) = rows.first_mut()
+    {
+        row.spans.insert(0, ratatui::text::Span::raw("API key · "));
+        *row = jcode_tui_render::truncate_line_with_ellipsis_to_width(row, usize::from(width));
+    }
+    rows
 }
 
 fn compact_usage_height(data: &InfoWidgetData) -> u16 {

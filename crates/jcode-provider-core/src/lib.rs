@@ -13,6 +13,7 @@ pub mod models;
 pub mod openai_schema;
 pub mod pricing;
 pub mod reasoning;
+pub mod recovery;
 pub mod request_compression;
 pub mod retry_after;
 pub mod selection;
@@ -22,9 +23,10 @@ pub mod ws_deflate;
 
 pub use account_routing::{
     VAULT_ROUTING_MANIFEST_VERSION, VaultAccountRoute, VaultRoutingManifest, account_routing_rank,
-    order_account_candidates, rotate_account_candidates,
+    oauth_account_label, order_account_candidates, rotate_account_candidates,
 };
 
+pub use jcode_message_types::ServingAuth;
 pub use jcode_usage_types::{ModelUsage, compare_model_usage};
 pub use transport::is_transient_transport_error;
 
@@ -54,7 +56,7 @@ pub use models::{
     DEFAULT_CONTEXT_LIMIT, DEFAULT_OPENAI_MODEL, ModelCapabilities, OPENAI_API_ONLY_PRO_MODELS,
     context_limit_for_model, context_limit_for_model_with_provider,
     context_limit_for_model_with_provider_and_cache, is_listable_model_name,
-    is_openai_api_only_pro_model, normalize_copilot_model_name,
+    is_model_picker_placeholder, is_openai_api_only_pro_model, normalize_copilot_model_name,
     provider_for_model as core_provider_for_model,
     provider_for_model_with_hint as core_provider_for_model_with_hint, provider_key_from_hint,
 };
@@ -181,6 +183,31 @@ pub trait Provider: Send + Sync {
         "unknown".to_string()
     }
 
+    /// Model confirmed by the latest inference, when a relay knows it. This
+    /// is display metadata, never the model to persist, pin or send next.
+    fn serving_model(&self) -> Option<String> {
+        None
+    }
+
+    /// Actual upstream family behind a runtime wrapper, not the transport's
+    /// name and not an inference from the model's spelling.
+    fn serving_provider(&self) -> Option<String> {
+        None
+    }
+
+    /// Non-billing method observed by the executing transport. No credential
+    /// probes here: this can be read on the display path. Dual-auth providers
+    /// already report their authoritative credential via ModelChanged.
+    fn serving_auth_method(&self) -> Option<ServingAuth> {
+        None
+    }
+
+    /// Display name of the workspace executor selected by a relay, when
+    /// confirmed by this session's active worker. Never a routing authority.
+    fn execution_machine(&self) -> Option<String> {
+        None
+    }
+
     /// Human-readable description of the auth method the active provider will
     /// actually use for the next request (e.g. "OAuth" or "API key"), or `None`
     /// when there is no meaningful OAuth-vs-API-key distinction. UI surfaces use
@@ -267,6 +294,11 @@ pub trait Provider: Send + Sync {
         false
     }
 
+    /// Whether this specific model and transport understand native video input.
+    fn supports_video_input(&self) -> bool {
+        false
+    }
+
     /// Whether this provider path natively supports deferred tool definitions
     /// (`ToolDefinition::defer_loading`) loaded by `ContentBlock::ToolReference`
     /// without invalidating the prompt cache. Providers that return false must
@@ -291,8 +323,31 @@ pub trait Provider: Send + Sync {
         self.set_model(&selection.routed_model_spec())
     }
 
-    /// Allow consented account rotation for an automatically selected source route.
+    /// A quality-first onboarding route is not a manual model choice.
+    fn set_onboarding_route(&self, selection: &RouteSelection) -> Result<()> {
+        self.set_route_selection(selection)?;
+        self.set_automatic_model_fallback_for(&selection.model, Some(&selection.api_method));
+        Ok(())
+    }
+
+    /// Tenant policies are independent. Retrying on the same account is not consent to rotate.
     fn set_automatic_account_failover(&self, _enabled: bool) {}
+    /// Some(true) identifies an automatic default. None means a legacy client
+    /// whose choice is unknown, never permission to change models silently.
+    fn set_automatic_model_fallback(&self, _enabled: Option<bool>) {}
+    fn automatic_model_fallback(&self) -> bool {
+        false
+    }
+    fn set_automatic_model_fallback_for(&self, _model: &str, _method: Option<&str>) {}
+    /// Selection intent, independent of the account's current availability.
+    fn automatic_account_failover(&self) -> bool {
+        false
+    }
+    /// Change relay policy only if this model and credential are still active.
+    fn set_account_failover_for(&self, _model: &str, _method: &str, _enabled: bool) -> bool {
+        false
+    }
+    fn set_retry_recoverable_rate_limits(&self, _enabled: bool) {}
 
     /// List available models for this provider.
     fn available_models(&self) -> Vec<&'static str> {
@@ -768,58 +823,10 @@ impl std::error::Error for SimpleCompletionError {
     }
 }
 
-/// Provider-reported usage for a non-agent completion.
-///
-/// Streams may report usage more than once (for example a start event with
-/// input tokens and a final event with output tokens). Each field keeps the
-/// latest value reported, matching how the agent turn loop treats repeated
-/// `TokenUsage` events (they are cumulative snapshots, not deltas).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SimpleCompletionUsage {
-    /// Model requested before the call, including private routing aliases.
-    pub requested_model: Option<String>,
-    /// Actual model explicitly reported by this response, never inferred.
-    pub resolved_model: Option<String>,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub cache_read_input_tokens: Option<u64>,
-    pub cache_creation_input_tokens: Option<u64>,
-}
-
-/// Normalize optional response metadata without falling back to a configured ID.
-pub fn nonempty_response_model(model: Option<&str>) -> Option<&str> {
-    model.map(str::trim).filter(|model| !model.is_empty())
-}
-
-impl SimpleCompletionUsage {
-    pub fn observe(
-        &mut self,
-        input: Option<u64>,
-        output: Option<u64>,
-        cache_read: Option<u64>,
-        cache_creation: Option<u64>,
-    ) {
-        if input.is_some() {
-            self.input_tokens = input;
-        }
-        if output.is_some() {
-            self.output_tokens = output;
-        }
-        if cache_read.is_some() {
-            self.cache_read_input_tokens = cache_read;
-        }
-        if cache_creation.is_some() {
-            self.cache_creation_input_tokens = cache_creation;
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.input_tokens.is_none()
-            && self.output_tokens.is_none()
-            && self.cache_read_input_tokens.is_none()
-            && self.cache_creation_input_tokens.is_none()
-    }
-}
+mod completion_usage;
+pub use completion_usage::{
+    SimpleCompletionUsage, display_response_model, nonempty_response_model,
+};
 
 /// Premium request conservation mode for Copilot-compatible providers.
 /// 0 = normal (every user message is premium)
@@ -1142,19 +1149,6 @@ pub enum ModelRouteApiMethod {
     Current,
     GrokBuild,
     Other(String),
-}
-
-/// Account-qualified OAuth method, preserving the case-sensitive saved label.
-pub fn oauth_account_label(method: &str) -> Option<&str> {
-    let (base, label) = method.trim().split_once('@')?;
-    if !matches!(base, "claude-oauth" | "openai-oauth")
-        || label.is_empty()
-        || label.contains([':', '@'])
-        || label.chars().any(char::is_control)
-    {
-        return None;
-    }
-    Some(label)
 }
 
 impl ModelRouteApiMethod {
@@ -1495,14 +1489,12 @@ impl ResolvedCredential {
     }
 }
 
-#[path = "route_pricing.rs"]
 mod route_pricing;
 pub use route_pricing::{
     RouteBillingKind, RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
 };
 
 #[cfg(test)]
-#[path = "saved_account_route_tests.rs"]
 mod saved_account_route_tests;
 
 #[cfg(test)]

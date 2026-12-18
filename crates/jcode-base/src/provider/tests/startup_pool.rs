@@ -85,6 +85,22 @@ fn startup_pool_hydrates_disk_only_exhaustion_before_route_and_request_guards() 
                 assert!(!error.to_string().contains("does not stream"), "{error}");
                 assert_eq!(router.oauth_account_label().as_deref(), Some("claude-2"));
             }
+            // Desktop's separate usage process wrote a new reading while the
+            // session was running. The next request must not use the old wall.
+            let mut recovered = persisted;
+            let good = &mut recovered["label:claude-2"]["last_good"];
+            good["fetched_unix_ms"] = serde_json::json!(chrono::Utc::now().timestamp_millis());
+            good["five_hour"] = serde_json::json!(0.31);
+            good["seven_day"] = serde_json::json!(0.62);
+            crate::usage::import_limits_snapshot(&serde_json::to_vec(&recovered).unwrap());
+            assert!(crate::usage::account_known_exhausted(kind, "claude-2"));
+            let error = router
+                .complete(&[], &[], "system", None)
+                .await
+                .err()
+                .expect("recovered request should reach the stub runtime");
+            assert!(error.to_string().contains("does not stream"), "{error}");
+            assert!(!crate::usage::account_known_exhausted(kind, "claude-2"));
         });
     });
 }

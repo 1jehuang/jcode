@@ -31,6 +31,56 @@ fn kind(decision: &Decision) -> Option<FollowUpKind> {
     decision.follow_up.as_ref().map(|f| f.kind)
 }
 
+#[test]
+fn related_directions_only_continue_as_real_pending_todos() {
+    let mut state = snapshot(vec![
+        todo("Ship", "completed"),
+        todo("Check readback", "pending"),
+    ]);
+    state.plan.future_work = vec![
+        crate::FutureDirection {
+            name: "Check readback".into(),
+            relevance: crate::IntentRelevance::Related,
+            promoted_in: Some(1),
+        },
+        crate::FutureDirection {
+            name: "Old suggestion".into(),
+            relevance: crate::IntentRelevance::Related,
+            promoted_in: None,
+        },
+    ];
+    let mut legacy = serde_json::json!(FollowUpPolicy::new(true));
+    legacy["related_review"] = serde_json::json!({"anchor":"Ship", "rounds":1, "seen":[]});
+    let mut policy: FollowUpPolicy = serde_json::from_value(legacy).unwrap();
+    assert!(
+        !serde_json::json!(policy)
+            .as_object()
+            .unwrap()
+            .contains_key("related_review")
+    );
+    let poke = policy.decide_after_turn(&state, true).follow_up.unwrap();
+    assert_eq!(poke.kind, FollowUpKind::IncompleteTodos);
+    assert!(poke.message.contains("Check readback"));
+    assert!(!poke.message.contains("Old suggestion"));
+    state.todos[1].status = "completed".into();
+    assert!(policy.decide_after_turn(&state, true).follow_up.is_none());
+    assert_eq!(
+        kind(&FollowUpPolicy::new(true).decide(&state)),
+        Some(FollowUpKind::FinalResponse)
+    );
+}
+
+#[test]
+fn original_related_review_remains_a_synthetic_reminder() {
+    let old = crate::wrap_auto_poke_reminder(
+        "Review these related directions against the original user request. Use the todo tool's add field for unfinished, authorized actions that directly advance it. Keep their names and continue the work. Skip duplicates, optional extras and new scope.\n- [related] \"Check readback\"",
+    );
+    assert_eq!(
+        crate::auto_poke_display_summary(&old),
+        Some(crate::directions::REVIEW_NOTICE)
+    );
+}
+
 fn assert_skipped(decision: Decision, reason: &str) {
     assert!(decision.follow_up.is_none());
     assert!(

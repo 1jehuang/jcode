@@ -11,14 +11,18 @@ use super::live_turn::{
 };
 use super::state::{fanout_live_client_event, queue_soft_interrupt_with_images_for_session};
 use super::{SessionAgents, SessionInterruptQueues};
-use crate::mobile_runner::{LiveSession, LocalSessionHost};
+use crate::mobile_runner::{LiveAccountUsage, LiveSession, LiveSessionContext, LocalSessionHost};
 use crate::protocol::ServerEvent;
 use anyhow::Result;
 use jcode_agent_runtime::SoftInterruptSource;
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+#[path = "mobile_context.rs"]
+mod context;
 
 /// How long an idle-looking session may hold its agent lock (history load,
 /// attach, save) before the message is queued instead of started.
@@ -146,6 +150,18 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 impl LocalSessionHost for DaemonSessions {
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(self.live())
+    }
+
+    fn live_contexts<'a>(
+        &'a self,
+        sessions: &'a [LiveSession],
+        machine: &'a str,
+    ) -> BoxFuture<'a, HashMap<String, LiveSessionContext>> {
+        Box::pin(context::collect(self, sessions, machine))
+    }
+
+    fn cached_account_usage(&self) -> LiveAccountUsage {
+        super::account_usage::cached_mobile_usage()
     }
 
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {

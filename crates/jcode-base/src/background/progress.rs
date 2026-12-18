@@ -73,7 +73,7 @@ impl BackgroundTaskManager {
             &mut status,
             progress_event_record(event_kind, progress.clone()),
         );
-        self.write_status_file(&status_path, &status).await;
+        Self::write_status_file(&status_path, &status).await;
 
         Bus::global().publish(BusEvent::BackgroundTaskProgress(
             BackgroundTaskProgressEvent {

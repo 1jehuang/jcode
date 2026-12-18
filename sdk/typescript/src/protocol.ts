@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 12;
+export const API_VERSION_MINOR = 13;
 
 export type RuntimeCommand = "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout";
 
@@ -140,8 +140,11 @@ export interface RenderedImage {
   history_message_index?: number;
 }
 
-/** Base64 image attachment: [mediaType, base64Data]. */
-export type ImageAttachment = [string, string];
+/** Image or video bytes encoded with standard base64, without a data URL prefix. */
+export type MediaAttachment = [mediaType: string, base64Data: string];
+
+/** Original name retained for compatibility. */
+export type ImageAttachment = MediaAttachment;
 
 /** A tool definition exposed to the model. */
 export interface SessionToolDefinition {
@@ -158,7 +161,7 @@ export interface ToolConfiguration {
 }
 
 export type ApiRequest =
-  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_tool_output_delta?: boolean }
+  | { req: "hello"; min_version: number; max_version: number; client: string; supports_user_response?: boolean; supports_inline_html?: boolean; supports_tool_output_delta?: boolean }
   | { req: "list_sessions"; include_archived?: boolean; limit?: number }
   | { req: "archive_session"; session_id: string }
   | { req: "restore_session"; session_id: string }
@@ -175,7 +178,7 @@ export type ApiRequest =
       req: "send_message";
       session_id: string;
       content: string;
-      images?: ImageAttachment[];
+      images?: MediaAttachment[];
       no_reply?: boolean;
       system_reminder?: string;
     }
@@ -184,7 +187,7 @@ export type ApiRequest =
       req: "soft_interrupt";
       session_id: string;
       content: string;
-      images?: ImageAttachment[];
+      images?: MediaAttachment[];
       urgent?: boolean;
       /** Opaque id echoed in `soft_interrupt_injected` and accepted by a filtered cancel. */
       client_id?: string;

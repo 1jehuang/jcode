@@ -1,3 +1,4 @@
+use crate::tui::reload_notice::reload_notice_rank;
 #[path = "state_ui_messages_tool_durations.rs"]
 mod tool_durations;
 use tool_durations::carry_over_tool_durations;
@@ -116,6 +117,9 @@ fn stored_message_visible_text(message: &crate::session::StoredMessage) -> Strin
             ContentBlock::Image { media_type, .. } => {
                 parts.push(format!("[image:{}]", media_type));
             }
+            ContentBlock::Video { media_type, .. } => {
+                parts.push(format!("[video:{media_type}]"));
+            }
             ContentBlock::OpenAICompaction { .. }
             | ContentBlock::ToolReference { .. }
             | ContentBlock::ProviderNative { .. } => {}
@@ -129,8 +133,12 @@ impl App {
     /// remain transient. Check the current turn to deduplicate replayed notices
     /// even after another detail has replaced the status label.
     pub(super) fn apply_status_detail(&mut self, detail: String) {
-        let mut notices =
-            ["OpenAI reported server overload", "Persistent unavailable:"].into_iter();
+        let mut notices = [
+            "OpenAI reported server overload",
+            "Persistent unavailable:",
+            crate::message::video::PREVIEW,
+        ]
+        .into_iter();
         if let Some(prefix) = notices.find(|prefix| detail.starts_with(prefix))
             && !self
                 .display_messages
@@ -1203,25 +1211,4 @@ impl App {
             compacted_info.hidden_user_prompts,
         );
     }
-}
-
-/// 1 = UI-only reconnect/reload notice, 2 = resume directive/summary.
-fn reload_notice_rank(message: &DisplayMessage) -> Option<u8> {
-    if message.role != "system" || message.title.is_some() || !message.tool_calls.is_empty() {
-        return None;
-    }
-    let content = message.content.as_str();
-    if content.starts_with("✓ Reconnected successfully")
-        || content.starts_with("Reload complete - continuing")
-    {
-        return Some(1);
-    }
-    let stripped = content.strip_prefix("[auto] ").unwrap_or(content);
-    if content.starts_with("[auto] Your session was interrupted by a server reload")
-        || stripped.starts_with("Reload succeeded (")
-        || stripped.starts_with("Reload complete.")
-    {
-        return Some(2);
-    }
-    None
 }

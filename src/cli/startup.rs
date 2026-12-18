@@ -328,12 +328,16 @@ fn parse_and_prepare_args(args: Args) -> Result<Args> {
     output::set_quiet_enabled(args.quiet);
     if args.jarvis || args.jarvis_always_on || args.jarvis_screen {
         anyhow::ensure!(
-            args.command.is_none(),
+            matches!(args.command, None | Some(Command::SelfDev { build: false })),
             "--jarvis currently supports the interactive TUI only"
         );
         // Validate the selected backend before entering raw terminal mode.
         drop(crate::tui::jarvis::create_speech_player()?);
-        crate::tui::jarvis::enable();
+        if args.jarvis_session_only {
+            crate::tui::jarvis::enable_for_session();
+        } else {
+            crate::tui::jarvis::enable();
+        }
         if args.jarvis_always_on {
             crate::tui::jarvis::enable_always_on();
         }
@@ -524,6 +528,11 @@ fn should_spawn_background_update_check(args: &Args) -> bool {
 }
 
 fn should_spawn_background_update_check_with_config(args: &Args, check_updates: bool) -> bool {
+    // An update can exec the client, breaking the bridge's live SDK streams.
+    #[cfg(unix)]
+    if matches!(args.command, Some(Command::ApiBridge { .. })) {
+        return false;
+    }
     check_updates
         && args.ssh.is_none()
         && !args.quiet
@@ -561,7 +570,15 @@ mod tests {
     use clap::Parser;
 
     fn parse_args(argv: &[&str]) -> Args {
-        Args::parse_from(argv)
+        // The debug clap parser outgrows the default libtest thread stack.
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(16 * 1024 * 1024)
+                .spawn_scoped(scope, || Args::parse_from(argv))
+                .unwrap()
+                .join()
+                .unwrap()
+        })
     }
 
     #[test]
@@ -784,6 +801,23 @@ mod tests {
         assert!(matches!(args.command, Some(Command::Update { .. })));
         assert!(!should_spawn_background_update_check(&args));
         assert!(should_auto_install_update(&args));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn api_bridge_skips_background_update_checks() {
+        for argv in [
+            &["jcode", "api-bridge"][..],
+            &["jcode", "api-bridge", "--stdio"],
+            &["jcode", "api", "--api-socket", "/tmp/bridge.sock"],
+        ] {
+            let args = parse_args(argv);
+            assert!(matches!(args.command, Some(Command::ApiBridge { .. })));
+            assert!(
+                !should_spawn_background_update_check_with_config(&args, true),
+                "{argv:?}"
+            );
+        }
     }
 
     #[test]

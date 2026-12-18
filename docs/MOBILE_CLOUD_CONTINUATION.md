@@ -16,6 +16,27 @@ it to Jcode Cloud. The daemon reports live sessions every five seconds. The API
 marks a session offline when its presence report is more than 45 seconds old.
 A saved synced transcript alone is not evidence that a computer is online.
 
+Each live session's `claim-local` heartbeat can include display-only `context`:
+the runtime (`local` or `serverless`), tool execution machine, Git worktree
+basename, model, authentication method, and a masked OAuth email. A serverless
+session normally runs workspace tools on the submitting computer. A compatible
+gateway reports the selected worker when tools switch to another machine, such
+as Jcode Cloud. This does not transfer the conversation or change delivery.
+
+A session's masked identity comes only from its effective local OAuth login or
+an exact uploaded account matching the gateway's serving receipt or named route.
+The daemon never infers a session's identity from the default login. The context
+contains no raw email, account label, key, token or workspace path. Missing
+context does not prevent delivery.
+
+Once per report, the first available context can also include `account_usage`
+for this computer. These are not necessarily the accounts serving that session.
+The daemon reuses the desktop's recent OpenAI and Anthropic OAuth usage and
+cached provider configuration. It can report masked email, remaining percentages,
+reset times, banked resets and a short status. Configured API keys are identified
+only by provider and method. Presence never fetches limits or waits for a usage
+refresh. The array is capped at 16 accounts, six limits per account and 8 KiB total.
+
 A message starts a normal user turn when the session is idle. During an active
 turn it enters the session's user soft-interrupt queue. The existing computer's
 provider, working directory, files, credentials, and tools remain in use. The
@@ -36,6 +57,40 @@ daemon accepted the message, not that the model turn has finished.
 The API migration `2026-11-14-mobile-live-local.sql`, compatible desktop daemon,
 and compatible mobile app are all required. Until all three are installed,
 existing sessions remain available through the separate cloud continuation flow.
+
+### Desktop layout on niri
+
+On Linux under niri, one local reporter per Jcode home maps live TUI clients
+across all daemon sockets. It reads niri's tiled positions, using local Jcode
+terminal titles only to resolve shared terminal processes. Ambiguous or floating
+windows have no reported position. Besides the existing machine and session
+IDs, only the numeric workspace, column, row, monitor ordinal and two flags
+(window focused, workspace active) are sent. Titles, process IDs, monitor names
+and other window details stay local.
+
+This reporter never claims commands or establishes presence. The account API
+only accepts positions for fresh local sessions on the same machine. Changes
+are checked every five seconds, unchanged reports refresh every 15 seconds,
+and positions expire after 45 seconds. Both `jcode mobile disable` and
+`jcode mobile messages off` stop reporting.
+
+New daemons start the reporter automatically. To support already-running
+older daemons without restarting them, optionally install the same reporter
+as a standalone service in a niri systemd user session:
+
+```sh
+cargo build --locked -p jcode-base --no-default-features --bin jcode-niri-layout
+install -Dm755 target/debug/jcode-niri-layout ~/.local/bin/jcode-niri-layout
+install -Dm644 scripts/jcode-niri-layout.service ~/.config/systemd/user/jcode-niri-layout.service
+systemctl --user daemon-reload
+systemctl --user enable --now jcode-niri-layout.service
+```
+
+`jcode-niri-layout --check` prints local counts only. `--verify` also compares
+the positions with the signed-in account's live sessions. Neither sends a
+layout report. The service and newer daemons share one lock. Remove the
+compatibility service with `systemctl --user disable --now jcode-niri-layout.service`
+once the daemons have been upgraded.
 
 ## Move a copy to Jcode Cloud
 

@@ -26,7 +26,7 @@ import {
   type ApiEvent,
   type ApiRequest,
   type HistoryMessage,
-  type ImageAttachment,
+  type MediaAttachment,
   type ModelRouteInfo,
   type PermissionDecision,
   type RenderedImage,
@@ -148,6 +148,8 @@ export interface ConnectOptions {
   clientName?: string;
   /** Enable only when this client renders user_response tool calls inline. */
   supportsUserResponse?: boolean;
+  /** Opt in only with a sandbox for untrusted inline_html documents. */
+  supportsInlineHtml?: boolean;
   /** Supply a custom transport instead of dialing a Unix socket. */
   transport?: Transport;
   /** Milliseconds before a request without a reply rejects. 0 disables. */
@@ -181,7 +183,8 @@ export interface GlobalEventsOptions {
 }
 
 export interface RunOptions {
-  images?: ImageAttachment[];
+  /** Image or video attachments as [MIME type, standard base64] pairs. */
+  images?: MediaAttachment[];
   onEvent?: (event: ApiEvent) => void;
   /**
    * Auto-answer permission prompts.
@@ -193,8 +196,8 @@ export interface RunOptions {
 }
 
 export interface SendMessageOptions {
-  /** Attach images to the persisted user message. */
-  images?: ImageAttachment[];
+  /** Attach images or videos to the persisted user message. */
+  images?: MediaAttachment[];
   /** Persist the message as context without starting a model turn. */
   noReply?: boolean;
   /** Wait for message_accepted when starting a normal model turn. */
@@ -335,6 +338,7 @@ export class JcodeClient extends EventEmitter {
       client: clientName,
       supports_tool_output_delta: true,
       supports_user_response: options.supportsUserResponse ?? false,
+      supports_inline_html: options.supportsInlineHtml ?? false,
     });
     if (frame.ev !== "hello_ok") {
       client.close();
@@ -594,13 +598,13 @@ export class JcodeClient extends EventEmitter {
   async sendMessage(
     sessionId: string,
     content: string,
-    images?: ImageAttachment[],
+    images?: MediaAttachment[],
     options?: Omit<SendMessageOptions, "images">,
   ): Promise<void>;
   async sendMessage(
     sessionId: string,
     content: string,
-    imagesOrOptions: ImageAttachment[] | SendMessageOptions = [],
+    imagesOrOptions: MediaAttachment[] | SendMessageOptions = [],
     legacyOptions: Omit<SendMessageOptions, "images"> = {},
   ): Promise<void> {
     const options: SendMessageOptions = Array.isArray(imagesOrOptions)
@@ -624,8 +628,13 @@ export class JcodeClient extends EventEmitter {
           options.acceptTimeoutMs ?? 10_000,
         )
       : undefined;
-    this.notify({ req: "send_message", session_id: sessionId, content, images });
-    await accepted;
+    try {
+      this.notify({ req: "send_message", session_id: sessionId, content, images });
+    } catch (error) {
+      accepted?.cancel();
+      throw error;
+    }
+    await accepted?.promise;
   }
 
   /** Submit a hidden recovery continuation without awaiting message acceptance. */
@@ -641,7 +650,7 @@ export class JcodeClient extends EventEmitter {
   async sendMessageWithReminder(
     sessionId: string,
     content: string,
-    images: ImageAttachment[] = [],
+    images: MediaAttachment[] = [],
     systemReminder?: string,
     options: Pick<SendMessageOptions, "waitForAccept" | "acceptTimeoutMs"> = {},
   ): Promise<void> {
@@ -653,14 +662,19 @@ export class JcodeClient extends EventEmitter {
           options.acceptTimeoutMs ?? 10_000,
         )
       : undefined;
-    this.notify({
-      req: "send_message",
-      session_id: sessionId,
-      content,
-      images,
-      ...(reminder ? { system_reminder: reminder } : {}),
-    });
-    await accepted;
+    try {
+      this.notify({
+        req: "send_message",
+        session_id: sessionId,
+        content,
+        images,
+        ...(reminder ? { system_reminder: reminder } : {}),
+      });
+    } catch (error) {
+      accepted?.cancel();
+      throw error;
+    }
+    await accepted?.promise;
   }
 
   /** Write a request without expecting a request-level reply. */
@@ -670,13 +684,18 @@ export class JcodeClient extends EventEmitter {
     this.transport.write(encodeFrame({ v: API_VERSION_MAJOR, id, ...request }));
   }
 
-  /** Resolve on the first event matching `predicate`, or on timeout. */
+  /**
+   * Resolve on the first event matching `predicate`, or on timeout.
+   * `cancel()` releases the listeners and timer for a caller that no longer
+   * awaits the promise, such as when the write that would trigger it failed.
+   */
   private waitForEvent(
     predicate: (frame: ServerFrame) => boolean,
     timeoutMs: number,
-  ): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const finish = () => {
+  ): { promise: Promise<void>; cancel: () => void } {
+    let finish!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      finish = () => {
         clearTimeout(timer);
         this.off("event", onEvent);
         this.off("close", finish);
@@ -692,6 +711,7 @@ export class JcodeClient extends EventEmitter {
       this.on("event", onEvent);
       this.once("close", finish);
     });
+    return { promise, cancel: finish };
   }
 
   async cancel(sessionId: string): Promise<void> {
@@ -703,10 +723,11 @@ export class JcodeClient extends EventEmitter {
     await this.softInterruptWithImages(sessionId, content, [], urgent);
   }
 
+  /** Inject images or videos at the next safe point without cancelling the turn. */
   async softInterruptWithImages(
     sessionId: string,
     content: string,
-    images: ImageAttachment[],
+    images: MediaAttachment[],
     urgent = false,
   ): Promise<void> {
     await this.softInterruptWithId(sessionId, content, { images, urgent });
@@ -723,7 +744,7 @@ export class JcodeClient extends EventEmitter {
   async softInterruptWithId(
     sessionId: string,
     content: string,
-    options: { clientId?: string; images?: ImageAttachment[]; urgent?: boolean } = {},
+    options: { clientId?: string; images?: MediaAttachment[]; urgent?: boolean } = {},
   ): Promise<void> {
     const images = options.images ?? [];
     await this.requestOk({
@@ -1368,7 +1389,12 @@ export class JcodeClient extends EventEmitter {
     options: RunOptions = {},
   ): Promise<TurnResult> {
     const stream = this.events(sessionId);
-    await this.sendMessage(sessionId, content, options.images ?? []);
+    try {
+      await this.sendMessage(sessionId, content, options.images ?? []);
+    } catch (error) {
+      await stream.return?.(undefined as never);
+      throw error;
+    }
     const result: TurnResult = {
       text: "", finalText: "", messages: [], reasoning: "", toolCalls: [], usage: undefined,
     };

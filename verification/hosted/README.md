@@ -96,6 +96,15 @@ fault witnesses.
 | Sessions and recovery | Context ownership checks before execution and persistence. Unix scoped file operations pin directories, reject symlinks and check link count before truncating. | Service-owned case-sensitive filesystem, trusted base and host, no hostile mount or rename authority. `resolve` alone is lexical. Raw operator telemetry paths and non-Unix I/O are outside the descriptor checks. |
 | Worker and tool dispatch | Tenant/session keys on attach and dispatch, native concurrent reverse-worker tests and swarm recovery tests. | All task-local propagation, process globals, tool effects, async interleavings and remote worker implementations. |
 
+The [auth proxy test](../../crates/jcode-serverless/src/auth_proxy/credential_tests.rs)
+uses two tenants with distinct credentials in the same slots. For both reads
+and refreshes, it checks that each `anthropic` grant returns its tenant's
+primary or `anthropic#2` credential. It checks **403** for OpenAI slots,
+malformed slots, duplicate grant or provider headers, and an `anthropic#2`
+grant requesting the primary. The absent `anthropic#3` returns **404**.
+This is a native HTTP regression test, not a proof of isolation or a test of
+live OAuth rotation.
+
 Gateway root agents and swarm children opt out of the host session save path.
 The flag is not serialized. It is set again after verifying a handoff, before
 constructing the agent. A temporary-home regression exercises ordinary, forced,
@@ -137,7 +146,7 @@ shared storage failures are independent, or cover disk effects, refresh or impor
 
 ### Form proof of vault traces
 
-Run from the Jcode root with form-lang at `96b8a273549ec6067f503a30fb15c942186dda9e`:
+Run from the Jcode root with form-lang at `07405895463be72f6bf681497982712f8ae1d988`:
 
 ```sh
 proof="$PWD/verification/hosted/Vault.lean"
@@ -172,3 +181,21 @@ proves that the selected tenant's slots and route history match an isolated
 registry that only chooses attached or offline, independent of worker mode
 and the required flag. This models `remote_exec/policy.rs` and atomic slot
 updates, not stream identity, transport, swarm redirection or lock ordering.
+
+### Rust contracts through Form
+
+With JustRust signed in, Lean on PATH and the Form checkout above, run
+`verification/hosted/check-form.sh`. In addition to the two manual models it
+builds the serverless library and runs an explicit export test. The test compiles
+`src/isolation.rs` as an independent Rust library on the hosted builder and
+returns text MIR. This avoids a second implementation of the four policies.
+`check-policy.py` invokes Form's `scripts/form-rust.py` on that fresh artifact,
+then checks that removing tenant comparison and introducing an unknown operation
+both fail. `Policy.lean.in` states the contracts independently of the MIR.
+
+Normal returns only: ownership requires both IDs, credential and turn tuples are
+injective, and session parts have the expected order and delimiter. The compiler,
+MIR bridge, reference/string semantics, and correspondence of this standalone
+module to the gateway build are trusted. The artifact is not extracted from a
+deployed binary. No assertion about all Rust semantics, exceptional paths or
+callers follows. See Form's `docs/RUST-SURFACE.md` for the coverage boundary.

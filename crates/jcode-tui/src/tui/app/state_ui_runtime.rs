@@ -103,14 +103,13 @@ impl App {
     }
 
     pub(super) fn build_turn_footer(&mut self, duration: Option<f32>) -> Option<String> {
+        let duration = duration.map(|secs| self.turn_duration_label(secs));
         if self.streaming.streaming_usage_call_reset_pending {
-            return duration
-                .map(|secs| Message::format_duration((secs.max(0.0) * 1000.0).round() as u64));
+            return duration;
         }
         let mut parts = Vec::new();
-        if let Some(secs) = duration {
-            let duration_ms = (secs.max(0.0) * 1000.0).round() as u64;
-            parts.push(Message::format_duration(duration_ms));
+        if let Some(label) = duration {
+            parts.push(label);
         }
         if let Some(tps) = self.compute_streaming_tps() {
             parts.push(format!("{:.1} tps", tps));
@@ -334,14 +333,10 @@ impl App {
         if let Some(d) = self.replay_elapsed_override {
             return Some(d);
         }
-        if self.is_processing() {
-            let elapsed = self
-                .visible_turn_started
-                .or(self.processing_started)
-                .map(|t| t.elapsed());
-            if elapsed.is_some() {
-                return elapsed;
-            }
+        if self.is_processing()
+            && let Some(elapsed) = self.visible_turn_elapsed()
+        {
+            return Some(elapsed);
         }
         self.split_launch_in_flight()
             .then(|| self.pending_split_started_at.map(|t| t.elapsed()))
@@ -349,14 +344,14 @@ impl App {
     }
 
     pub(super) fn display_turn_duration_secs(&self) -> Option<f32> {
-        self.visible_turn_started
-            .or(self.processing_started)
-            .map(|started| started.elapsed().as_secs_f32())
+        self.visible_turn_elapsed()
+            .map(|elapsed| elapsed.as_secs_f32())
     }
 
     pub(super) fn clear_visible_turn_started(&mut self) {
         self.remember_terminal_title_work();
         self.visible_turn_started = None;
+        self.poke_timing = Default::default();
     }
 
     pub fn provider_name(&self) -> &str {
@@ -487,20 +482,17 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        if let Some((stashed, stashed_cursor)) = self.stashed_input.take() {
-            let current_input = std::mem::replace(&mut self.input, stashed);
-            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed_cursor);
-            if current_input.is_empty() {
-                self.set_status_notice("📋 Input restored from stash");
-            } else {
-                self.stashed_input = Some((current_input, current_cursor));
-                self.set_status_notice("📋 Swapped input with stash");
-            }
-        } else if !self.input.is_empty() {
-            let input = std::mem::take(&mut self.input);
-            let cursor = std::mem::replace(&mut self.cursor_pos, 0);
-            self.stashed_input = Some((input, cursor));
-            self.set_status_notice("📋 Input stashed");
-        }
+        let stash = !self.input.is_empty();
+        let (mut draft, notice) = match (self.stashed_input.take(), stash) {
+            (None, false) => return,
+            (Some(draft), false) => (draft, "📋 Input restored from stash"),
+            (Some(draft), true) => (draft, "📋 Swapped input with stash"),
+            (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
+        };
+        draft.swap(self);
+        self.stashed_input = stash.then_some(draft);
+        self.reset_tab_completion();
+        self.sync_model_picker_preview_from_input();
+        self.set_status_notice(notice);
     }
 }

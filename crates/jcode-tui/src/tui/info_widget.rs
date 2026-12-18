@@ -403,6 +403,8 @@ pub struct UsageInfo {
     pub spark_resets_at: Option<String>,
     /// Total cost in USD - for API-key providers (OpenRouter, direct API key)
     pub total_cost: f32,
+    /// Unreported output only. A display hint, never part of recorded spend.
+    pub estimated_output_cost: f32,
     /// Input tokens used - for cost calculation
     pub input_tokens: u64,
     /// Output tokens used - for cost calculation
@@ -417,8 +419,8 @@ pub struct UsageInfo {
     pub available: bool,
     /// A request was rejected for a usage limit, even without a fresh snapshot.
     pub limit_reached: bool,
-    /// Masked email of the OAuth account these limits belong to
-    /// (e.g. `j***5@gmail.com`). Never holds an unmasked address.
+    /// Masked OAuth email (e.g. `j***5@gmail.com`), or `cached` while the
+    /// first live limits are pending. Never holds an unmasked address.
     pub account_hint: Option<String>,
 }
 
@@ -2212,25 +2214,5 @@ fn format_event_for_expanded(
 }
 
 #[cfg(test)]
-mod tight_rect_tests {
-    use super::tight_rects;
-    use ratatui::layout::Rect;
-
-    #[test]
-    fn border_hugs_shorter_body() {
-        let rect = Rect::new(10, 5, 30, 12);
-        let inner = Rect::new(11, 6, 28, 10);
-        let (outer, body) = tight_rects(rect, inner, 4);
-        assert_eq!(outer, Rect::new(10, 5, 30, 6));
-        assert_eq!(body, Rect::new(11, 6, 28, 4));
-    }
-
-    #[test]
-    fn full_or_overflowing_body_keeps_slot() {
-        let rect = Rect::new(0, 0, 30, 12);
-        let inner = Rect::new(1, 1, 28, 10);
-        assert_eq!(tight_rects(rect, inner, 10), (rect, inner));
-        assert_eq!(tight_rects(rect, inner, 25), (rect, inner));
-        assert_eq!(tight_rects(rect, inner, 0), (rect, inner));
-    }
-}
+#[path = "info_widget/tight_rect_tests.rs"]
+mod tight_rect_tests;

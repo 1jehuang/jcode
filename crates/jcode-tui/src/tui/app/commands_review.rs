@@ -325,6 +325,7 @@ pub(super) fn reset_current_session(app: &mut App) {
     app.queued_messages.clear();
     app.queued_images.clear();
     app.queued_commands.clear();
+    app.queued_command_attachments.clear();
     app.pasted_contents.clear();
     app.pending_images.clear();
     app.clear_inline_image_state();
@@ -687,7 +688,7 @@ fn clone_session_for_review(
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
-fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
+pub(super) fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     let parent_session_id = active_session_id(app);
     let mut child = Session::create(Some(parent_session_id.clone()), None);
     child.replace_messages(app.session.messages.clone());
@@ -696,8 +697,7 @@ fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     child.tool_allowlist = app.session.tool_allowlist.clone();
     child.working_dir = app.session.working_dir.clone();
     child.model = app.session.model.clone();
-    child.provider_key = app.session.provider_key.clone();
-    child.route_api_method = app.session.route_api_method.clone();
+    child.inherit_provider_route(&app.session);
     child.subagent_model = app.session.subagent_model.clone();
     child.autoreview_enabled = app.session.autoreview_enabled;
     child.autojudge_enabled = app.session.autojudge_enabled;
@@ -705,8 +705,7 @@ fn clone_session_for_prompt(app: &App) -> anyhow::Result<(String, String)> {
     // The parent agent keeps ownership of any in-flight request; tell the
     // forked agent so it treats the next prompt as fresh work instead of
     // continuing (and duplicating) the parent's current turn.
-    child.append_fork_notice(&parent_session_id, app.session.display_name());
-    child.save()?;
+    child.save_fork(&parent_session_id, app.session.display_name())?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 

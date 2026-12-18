@@ -3,9 +3,11 @@ use super::*;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
+    failures: &'static [&'static str],
+    recovery_input: Arc<std::sync::OnceLock<String>>,
     session: Arc<std::sync::OnceLock<String>>,
     continuation_started: Arc<tokio::sync::Notify>,
     release_continuation: Arc<tokio::sync::Notify>,
@@ -15,7 +17,7 @@ struct ContinuationProvider {
 impl Provider for ContinuationProvider {
     async fn complete(
         &self,
-        _: &[Message],
+        messages: &[Message],
         _: &[ToolDefinition],
         _: &str,
         _: Option<&str>,
@@ -24,9 +26,26 @@ impl Provider for ContinuationProvider {
         if call == 12 {
             crate::todo::save_todos(self.session.get().unwrap(), &[])?;
         }
-        if call == 1 {
+        if call == 1 && self.failures.is_empty() {
             self.continuation_started.notify_one();
             self.release_continuation.notified().await;
+        } else if call == 1 {
+            let text = messages
+                .iter()
+                .flat_map(|message| message.content.iter())
+                .filter_map(|block| match block {
+                    ContentBlock::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.recovery_input.set(text).unwrap();
+        }
+        if let Some(&message) = self.failures.get(call) {
+            return Ok(Box::pin(stream::iter([Ok(StreamEvent::Error {
+                message: message.into(),
+                retry_after_secs: None,
+            })])));
         }
         Ok(Box::pin(stream::iter([
             Ok(StreamEvent::TextDelta(format!("model turn {}", call + 1))),
@@ -76,17 +95,40 @@ async fn second_socket_can_disable_auto_poke_during_a_continuation() {
     continuation_socket_workflow(true).await;
 }
 
-async fn continuation_socket_workflow(disable_from_observer: bool) {
-    let _lock = crate::storage::lock_test_env();
-    let home = IsolatedReloadRecoveryEnv::new();
-    let provider = ContinuationProvider {
-        calls: Arc::new(AtomicUsize::new(0)),
-        session: Default::default(),
-        continuation_started: Arc::new(tokio::sync::Notify::new()),
-        release_continuation: Arc::new(tokio::sync::Notify::new()),
-    };
-    let sessions: SessionAgents =
-        Arc::new(crate::server::SessionManager::from_agents(HashMap::new()));
+const POLICY_ERROR: &str = "invalid_request (cyber_policy): first request flagged";
+
+#[tokio::test]
+async fn cyber_policy_continues_once_without_todos_in_the_same_history() {
+    policy_socket_workflow(&[POLICY_ERROR], false, 2).await;
+}
+
+#[tokio::test]
+async fn repeated_cyber_policy_returns_only_the_second_error() {
+    const REPEAT: &str = "invalid_request (cyber_policy): continuation flagged";
+    policy_socket_workflow(&[POLICY_ERROR, REPEAT], false, 2).await;
+}
+
+#[tokio::test]
+async fn poke_off_leaves_cyber_policy_terminal() {
+    policy_socket_workflow(&[POLICY_ERROR], true, 1).await;
+}
+
+#[tokio::test]
+async fn unrelated_invalid_request_does_not_trigger_a_policy_poke() {
+    const INVALID: &str = "invalid_request (invalid_parameter): unknown parameter";
+    policy_socket_workflow(&[INVALID], false, 1).await;
+}
+
+type TestConnection = (
+    tokio::task::JoinHandle<Result<()>>,
+    BufReader<crate::transport::ReadHalf>,
+    crate::transport::WriteHalf,
+);
+
+fn daemon_connections(
+    provider: ContinuationProvider,
+    sessions: SessionAgents,
+) -> impl Fn() -> TestConnection {
     let global_session_id = Arc::new(RwLock::new(String::new()));
     let client_count = Arc::new(RwLock::new(0usize));
     let client_connections = Arc::new(RwLock::new(HashMap::new()));
@@ -108,7 +150,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     let shutdown_signals = Arc::new(RwLock::new(HashMap::new()));
     let soft_interrupt_queues: SessionInterruptQueues = Arc::new(RwLock::new(HashMap::new()));
     let mcp_pool = Arc::new(crate::mcp::SharedMcpPool::from_default_config());
-    let connect = || {
+    move || {
         let (server, client) = crate::transport::Stream::pair().unwrap();
         let task = tokio::spawn(handle_client(
             server,
@@ -142,7 +184,202 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         ));
         let (reader, writer) = client.into_split();
         (task, BufReader::new(reader), writer)
+    }
+}
+
+fn connect_fresh() -> TestConnection {
+    let sessions = Arc::new(crate::server::SessionManager::new());
+    daemon_connections(Default::default(), sessions)()
+}
+
+async fn receive_session_id(reader: &mut BufReader<crate::transport::ReadHalf>) -> String {
+    loop {
+        match receive(reader).await {
+            ServerEvent::SessionId { session_id } => return session_id,
+            ServerEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_mobile_execution_persists_blank_sessions_for_cold_attach() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let root = home._home.path();
+    for mode in ["0", "1"] {
+        let _mode = jcode_env::EnvVarGuard::set("JCODE_MOBILE_EXECUTION", mode);
+        let (task, mut reader, mut writer) = connect_fresh();
+        send(
+            &mut writer,
+            json!({"type":"subscribe", "id":1, "working_dir":root, "continue_on_disconnect":true}),
+        )
+        .await;
+        let id = receive_session_id(&mut reader).await;
+        assert_eq!(crate::session::session_exists(&id), mode == "1");
+        drop((reader, writer));
+        task.await.unwrap().unwrap();
+        if mode == "0" {
+            assert!(!crate::session::session_exists(&id));
+            continue;
+        }
+
+        // A replacement container shares only storage, not live agents or cwd.
+        let (task, mut reader, mut writer) = connect_fresh();
+        send(
+            &mut writer,
+            json!({"type":"subscribe", "id":2, "target_session_id":id, "continue_on_disconnect":true}),
+        )
+        .await;
+        assert_eq!(receive_session_id(&mut reader).await, id);
+        send(&mut writer, json!({"type":"split", "id":3})).await;
+        let child = loop {
+            match receive(&mut reader).await {
+                ServerEvent::SplitResponse { new_session_id, .. } => break new_session_id,
+                ServerEvent::Error { message, .. } => panic!("split failed: {message}"),
+                _ => {}
+            }
+        };
+        send(&mut writer, json!({"type":"clear", "id":4})).await;
+        let cleared = receive_session_id(&mut reader).await;
+        assert_ne!(cleared, id);
+        for session_id in [&id, &child, &cleared] {
+            let saved = crate::session::Session::load(session_id).unwrap();
+            assert_eq!(saved.working_dir.as_deref(), root.to_str());
+            assert_eq!(saved.visible_conversation_message_count(), 0);
+        }
+        drop((reader, writer));
+        task.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn mobile_execution_rejects_creation_before_handoff_if_snapshot_fails() {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let _mode = jcode_env::EnvVarGuard::set("JCODE_MOBILE_EXECUTION", "1");
+    std::fs::write(home._home.path().join("sessions"), b"not a directory").unwrap();
+    let (task, mut reader, mut writer) = connect_fresh();
+    send(
+        &mut writer,
+        json!({"type":"subscribe", "id":5, "working_dir":home._home.path(), "continue_on_disconnect":true}),
+    )
+    .await;
+    loop {
+        match receive(&mut reader).await {
+            ServerEvent::Error { id: 5, message, .. } => {
+                assert!(
+                    message.contains("persist new execution session"),
+                    "{message}"
+                );
+                break;
+            }
+            ServerEvent::SessionId { .. } | ServerEvent::Done { id: 5 } => {
+                panic!("acknowledged an unsaved session")
+            }
+            _ => {}
+        }
+    }
+    drop((reader, writer));
+    task.await.unwrap().unwrap();
+}
+
+async fn policy_socket_workflow(
+    failures: &'static [&'static str],
+    disable_poke: bool,
+    expected_calls: usize,
+) {
+    const PROMPT: &str = "Summarize the release notes";
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let provider = ContinuationProvider {
+        failures,
+        ..Default::default()
     };
+    let sessions = Arc::new(crate::server::SessionManager::new());
+    let (task, mut reader, mut writer) = daemon_connections(provider.clone(), sessions)();
+    send(
+        &mut writer,
+        json!({"type":"subscribe","id":1,"working_dir":home._home.path()}),
+    )
+    .await;
+    let session_id = receive_session_id(&mut reader).await;
+    if disable_poke {
+        disable_auto_poke(&mut reader, &mut writer).await;
+    }
+    send(
+        &mut writer,
+        json!({"type":"message","id":2,"content":PROMPT}),
+    )
+    .await;
+
+    let mut reminder = None;
+    let mut reply = String::new();
+    let error = loop {
+        match receive(&mut reader).await {
+            ServerEvent::SoftInterruptInjected {
+                content,
+                display_role,
+                ..
+            } if content.starts_with("[auto]") => {
+                assert_eq!(display_role.as_deref(), Some("system"));
+                assert!(content.contains("cyber_policy"));
+                assert!(content.contains("Keep going only with permitted work"));
+                assert!(reminder.replace(content).is_none(), "duplicate reminder");
+            }
+            ServerEvent::TextDelta { text } => reply.push_str(&text),
+            ServerEvent::Done { id: 2 } => break None,
+            ServerEvent::Error { id: 2, message, .. } => break Some(message),
+            ServerEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    };
+    match failures.get(expected_calls - 1) {
+        Some(&expected) => assert!(
+            error.as_deref().is_some_and(|e| e.contains(expected)),
+            "{error:?}"
+        ),
+        None => {
+            assert_eq!(error, None);
+            assert_eq!(reply, "model turn 2");
+        }
+    }
+
+    let history = history_after_terminal(&mut reader, &mut writer).await;
+    assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
+    assert_eq!(reminder.is_some(), expected_calls == 2);
+    let mut expected = vec![("user", PROMPT)];
+    if let Some(reminder) = reminder.as_deref() {
+        let input = provider.recovery_input.get().unwrap();
+        assert_eq!(input.matches(PROMPT).count(), 1);
+        assert_eq!(input.matches(reminder).count(), 1);
+        assert!(input.find(PROMPT) < input.find(reminder));
+        expected.push(("system", reminder));
+    }
+    let inputs = history
+        .iter()
+        .filter(|m| m.role == "user" || m.content.starts_with("[auto]"))
+        .map(|m| (m.role.as_str(), m.content.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(inputs, expected);
+    let saved = crate::session::Session::load(&session_id).unwrap();
+    let persisted = crate::session::render_messages(&saved);
+    let inputs = persisted
+        .iter()
+        .filter(|m| m.role == "user" || m.content.starts_with("[auto]"))
+        .map(|m| (m.role.as_str(), m.content.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(inputs, expected);
+    drop((reader, writer));
+    task.await.unwrap().unwrap();
+}
+
+async fn continuation_socket_workflow(disable_from_observer: bool) {
+    let _lock = crate::storage::lock_test_env();
+    let home = IsolatedReloadRecoveryEnv::new();
+    let provider = ContinuationProvider::default();
+    let sessions: SessionAgents = Arc::new(crate::server::SessionManager::new());
+    let connect = daemon_connections(provider.clone(), sessions.clone());
     let (task, mut reader, mut writer) = connect();
     // Deliberately omit supports_runtime_continuation and all special capabilities.
     send(
@@ -207,21 +444,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     assert!(saw_notice, "missing continuation notice on the socket");
 
     if let Some((_, observer_reader, observer_writer)) = observer.as_mut() {
-        send(
-            observer_writer,
-            json!({"type":"runtime_command","id":11,"command":"poke","args":["off"]}),
-        )
-        .await;
-        loop {
-            let event = receive(observer_reader).await;
-            assert!(
-                !matches!(event, ServerEvent::Error { id: 11, .. }),
-                "control rejected while busy: {event:?}"
-            );
-            if matches!(event, ServerEvent::RuntimeCommandResult { id: 11, .. }) {
-                break;
-            }
-        }
+        disable_auto_poke(observer_reader, observer_writer).await;
     }
     provider.release_continuation.notify_one();
     let mut saw_off_notice = false;
@@ -241,24 +464,55 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     assert_eq!(saw_off_notice, disable_from_observer);
     let expected = if disable_from_observer { 2 } else { 1 + 12 };
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
-    // An ordered protocol barrier detects queued duplicate terminals without
-    // relying on a sleep or racing the daemon's final event publication.
-    send(&mut writer, json!({"type":"get_history","id":3})).await;
-    loop {
-        let event = receive(&mut reader).await;
-        assert!(
-            !matches!(event, ServerEvent::Done { id: 2 }),
-            "duplicate final Done"
-        );
-        if matches!(event, ServerEvent::History { id: 3, .. }) {
-            break;
-        }
-    }
+    history_after_terminal(&mut reader, &mut writer).await;
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
     task.abort();
     let _ = task.await;
     if let Some((task, _, _)) = observer {
         task.abort();
         let _ = task.await;
+    }
+}
+
+async fn disable_auto_poke(
+    reader: &mut BufReader<crate::transport::ReadHalf>,
+    writer: &mut crate::transport::WriteHalf,
+) {
+    send(
+        writer,
+        json!({"type":"runtime_command","id":11,"command":"poke","args":["off"]}),
+    )
+    .await;
+    loop {
+        match receive(reader).await {
+            ServerEvent::RuntimeCommandResult { id: 11, data, .. } => {
+                assert_eq!(data["poke_enabled"], false);
+                return;
+            }
+            ServerEvent::Error { message, .. } => panic!("/poke off rejected: {message}"),
+            _ => {}
+        }
+    }
+}
+
+async fn history_after_terminal(
+    reader: &mut BufReader<crate::transport::ReadHalf>,
+    writer: &mut crate::transport::WriteHalf,
+) -> Vec<crate::protocol::HistoryMessage> {
+    // An ordered protocol barrier detects queued duplicate terminals without
+    // relying on a sleep or racing the daemon's final event publication.
+    send(writer, json!({"type":"get_history","id":3})).await;
+    loop {
+        let event = receive(reader).await;
+        match event {
+            ServerEvent::History {
+                id: 3, messages, ..
+            } => return messages,
+            ServerEvent::Done { id: 2 }
+            | ServerEvent::Error { .. }
+            | ServerEvent::SoftInterruptInjected { .. }
+            | ServerEvent::TextDelta { .. } => panic!("unexpected event after terminal: {event:?}"),
+            _ => {}
+        }
     }
 }

@@ -329,6 +329,56 @@ fn untouched_session_is_not_persisted_until_real_conversation_starts() -> Result
 }
 
 #[test]
+fn save_fork_inherits_independent_todo_state() -> Result<()> {
+    use crate::todo::*;
+    let _env_lock = lock_env();
+    let temp_home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", temp_home.path().as_os_str());
+    let parent = Session::create(None, None);
+    let item = TodoItem {
+        content: "Finish verification".into(),
+        status: "in_progress".into(),
+        waiting_on: vec!["parent-task".into()],
+        assigned_to: Some("parent-worker".into()),
+        ..Default::default()
+    };
+    save_todos(&parent.id, std::slice::from_ref(&item))?;
+    save_plan(
+        &parent.id,
+        &TodoPlan {
+            title: Some("Verify".into()),
+            ..Default::default()
+        },
+    )?;
+    save_goals(
+        &parent.id,
+        &[TodoGoal {
+            group: Some("checks".into()),
+            ..Default::default()
+        }],
+    )?;
+    update_todo_review_cycle(&parent.id, &[], std::slice::from_ref(&item))?;
+    let mut child = Session::create(Some(parent.id.clone()), None);
+    child.save_fork(&parent.id, parent.display_name())?;
+    for ((_, source), (_, dest)) in fork_sidecars(&parent.id)?
+        .into_iter()
+        .zip(fork_sidecars(&child.id)?)
+    {
+        if source.exists() {
+            assert_eq!(std::fs::read(source)?, std::fs::read(dest)?);
+        }
+    }
+    let todos = load_todos(&child.id)?;
+    assert_eq!(todos[0].content, item.content);
+    assert_eq!(todos[0].status, item.status);
+    assert!(todos[0].waiting_on.is_empty());
+    assert!(todos[0].assigned_to.is_none());
+    save_todos(&child.id, &[])?;
+    assert_eq!(load_todos(&parent.id)?[0].waiting_on, item.waiting_on);
+    Ok(())
+}
+
+#[test]
 fn empty_fork_is_persisted_before_first_visible_message() -> Result<()> {
     let _env_lock = lock_env();
     let temp_home = tempfile::tempdir()?;
@@ -2651,6 +2701,20 @@ fn route_journal_roundtrip(large: bool) -> Result<()> {
     session.save()?;
     let path = storage_paths::session_path(session_id)?;
     let before = std::fs::read(&path)?;
+    // Selecting the very same account manually changes only its policy. It
+    // must still write a journal entry, and old sessions must default to exact.
+    for automatic in [false, true, false] {
+        session.allow_account_failover = automatic;
+        session.save()?;
+        for loaded in [
+            Session::load(session_id)?,
+            Session::load_startup_stub(session_id)?,
+            Session::load_for_remote_startup(session_id)?,
+        ] {
+            assert_eq!(loaded.allow_account_failover, automatic);
+            assert_eq!(loaded.route_api_method, session.route_api_method);
+        }
+    }
     for route in [Some("account:second"), Some("account:third"), None] {
         session.route_api_method = route.map(str::to_string);
         session.save()?;

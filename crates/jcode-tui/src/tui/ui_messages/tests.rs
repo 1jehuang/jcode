@@ -3432,6 +3432,74 @@ fn render_tool_message_mixed_batch_keeps_call_labels_and_nested_failure_reason()
 }
 
 #[test]
+fn compact_batch_distinguishes_source_from_real_shell_errors() {
+    let mut msg = DisplayMessage::tool(
+        "--- [1] bash ---\nstruct Request {\n    error: Option<String>,\n}\n\n--- [2] bash ---\nok\n\nCompleted: 2 succeeded, 0 failed",
+        crate::message::ToolCall {
+            id: "example-batch".into(),
+            name: "batch".into(),
+            input: serde_json::json!({"tool_calls": [
+                {"tool": "bash", "command": "cat example.rs", "intent": "Check fields"},
+                {"tool": "bash", "parameters": {"command": "rg clue", "intent": "Find clue"}}
+            ]}),
+            intent: Some("Check source".into()),
+            thought_signature: None,
+        },
+    );
+    let render = |msg: &DisplayMessage| {
+        render_tool_message(msg, 94, crate::config::DiffDisplayMode::Off)
+            .iter()
+            .map(extract_line_text)
+            .collect::<Vec<_>>()
+    };
+    let rows = render(&msg);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(rows.iter().all(|s| s.trim_start().starts_with('✓')));
+    // The footer counts successful tool invocations, not shell exit codes.
+    msg.content = msg.content.replace("\nok\n", "\nExit code: 1\n");
+    let rows = render(&msg);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows[1].contains("✓ bash"));
+    assert!(rows[2].contains("✗ bash"));
+    assert_eq!(rows[3].trim(), "╰─no matches · exit 1");
+    msg.content = msg.content.replace(
+        "Exit code: 1",
+        "rg: missing.rs: No such file or directory\nExit code: 2",
+    );
+    assert_eq!(
+        render(&msg)[3].trim(),
+        "╰─rg: missing.rs: No such file or directory"
+    );
+}
+
+#[test]
+fn compact_shell_reason_keeps_the_cause_after_a_long_path() {
+    let output = format!(
+        "cat: {}file.rs: Permission denied\nExit code: 1",
+        "文件/".repeat(28)
+    );
+    let msg = DisplayMessage::tool(
+        output.clone(),
+        crate::message::ToolCall {
+            id: "long-path".into(),
+            name: "bash".into(),
+            input: serde_json::json!({"command":"cat file.rs"}),
+            intent: Some("Read source".into()),
+            thought_signature: None,
+        },
+    );
+    let rows = render_tool_message(&msg, 60, crate::config::DiffDisplayMode::Off);
+    assert_eq!(rows.len(), 2);
+    let detail = extract_line_text(&rows[1]);
+    assert!(
+        detail.contains('…') && detail.ends_with("Permission denied"),
+        "{detail}"
+    );
+    assert!(rows[1].width() < 60);
+    assert_eq!(msg.content, output);
+}
+
+#[test]
 fn render_tool_message_batch_level_failure_does_not_invent_successful_children() {
     let msg = DisplayMessage {
         role: "tool".to_string(),
@@ -3476,7 +3544,11 @@ fn compact_error_rows_normalize_logged_wrappers_and_align_under_status() {
         !reason.contains("Error:") && !reason.contains("error:") && !reason.contains("[selfdev]"),
         "{reason}"
     );
-    let wide_reason = extract_line_text(&render_tool_failure_reason(raw, 180, 2));
+    let wide_reason = extract_line_text(&compact_failure_line(
+        &tools_ui::tool_failure_reason(None, raw).unwrap(),
+        180,
+        2,
+    ));
     assert!(
         !wide_reason.contains('…'),
         "wide reasons must not be pre-truncated: {wide_reason}"
@@ -3485,73 +3557,8 @@ fn compact_error_rows_normalize_logged_wrappers_and_align_under_status() {
     assert_eq!(msg.content, raw, "normalization must not change raw logs");
 }
 
-#[test]
-fn background_errors_share_cause_selection_and_deduplicate_exit_codes() {
-    for (preview, expected) in [
-        (
-            "Error: [bash] Error: Command exited with code 101\n[stderr] error[E0308]: mismatched types",
-            "exit 101 · [E0308]: mismatched types",
-        ),
-        (
-            "Error: [bash] Error: Command exited with code 101",
-            "exit 101",
-        ),
-    ] {
-        let msg = DisplayMessage::background_task(format!(
-            "**Background task** `logged-bg` · `bash` · ✗ failed · 1.0s · exit 101\n\n```text\n{preview}\n```\n\n_Full output:_ `bg action=\"output\" task_id=\"logged-bg\"`"
-        ));
-        let lines = render_background_task_message(&msg, 160, crate::config::DiffDisplayMode::Off);
-        let reason = extract_line_text(&lines[1]);
-        assert!(reason.ends_with(expected), "{reason}");
-        assert_eq!(reason.matches("exit 101").count(), 1, "{reason}");
-        assert_eq!(extract_line_text(&lines[0]).find('✗'), reason.find('╰'));
-    }
-}
-
-#[test]
-fn background_explicit_failure_reason_survives_without_prefix_or_preview() {
-    let msg = DisplayMessage::background_task(
-        "**Background task** `reason-only` · `bash` · ✗ failed · 1.0s · exit 1\n\n_Failure:_ permission denied\n\n_No output captured._\n\n_Full output:_ `bg action=\"output\" task_id=\"reason-only\"`",
-    );
-    let lines = render_background_task_message(&msg, 100, crate::config::DiffDisplayMode::Off);
-    assert!(extract_line_text(&lines[1]).ends_with("exit 1 · permission denied"));
-}
-
-#[test]
-fn tool_failure_reason_handles_exit_codes_fallback_and_unicode_widths() {
-    for (content, expected) in [
-        (
-            "details\n--- Command finished with exit code: 17 ---",
-            "exit 17",
-        ),
-        (
-            "[apply_patch] ✗ 文件: Failed to find expected lines\nlarge diff",
-            "Failed to find expected lines",
-        ),
-        (
-            "\u{1b}[31mError: 文件 e\u{301} missing\u{1b}[0m\nmore detail",
-            "文件 e\u{301} missing",
-        ),
-        ("", "Tool call failed"),
-        (
-            "[tool timing: start=2026-10-23T00:00:00Z]\n[stderr] warning: unused variable\n[stderr] error[E0308]: mismatched types\n--- Command finished with exit code: 101 ---",
-            "[E0308]: mismatched types",
-        ),
-        (
-            "[tool timing: start=2026-10-23T00:00:00Z]\n[stderr] Error: permission denied",
-            "permission denied",
-        ),
-    ] {
-        let reason = render_tool_failure_reason(content, 120, 4);
-        let text = extract_line_text(&reason);
-        assert!(text.contains(expected), "{text}");
-        assert!(!text.contains('\u{1b}'));
-        for width in [0, 1, 4, 8, 16, 32] {
-            let line = render_tool_failure_reason(content, width, 4);
-            assert!(UnicodeWidthStr::width(extract_line_text(&line).as_str()) <= width);
-        }
-    }
-}
+#[path = "failure_tests.rs"]
+mod failures;
 
 include!("gmail_drafts_tests.rs");
 
@@ -3567,50 +3574,5 @@ mod additional_pinned_dependency_label_uses_available_width_and_palette;
 #[path = "tests_tool_output_visibility.rs"]
 mod tool_output_visibility;
 
-#[test]
-fn single_line_notice_colors_token_cost_by_severity() {
-    let msg = DisplayMessage::system("573 new MCP tools available via mcp (agentcard) · ~3.2k tok")
-        .with_title("Context notification");
-    let lines = render_system_message(&msg, 120, crate::config::DiffDisplayMode::Off);
-    let token_span = lines[0]
-        .spans
-        .iter()
-        .find(|span| span.content.as_ref() == "~3.2k tok")
-        .expect("token span");
-    assert_eq!(token_span.style.fg, Some(token_cost_color(3_200)));
-    assert_ne!(token_cost_color(3_200), token_cost_color(100));
-}
-
-#[test]
-fn late_mcp_announcement_renders_as_grouped_card() {
-    let msg = DisplayMessage::system(
-        "<system-reminder>\nNew MCP tools are available. Not in your tool list: mcp action=search (query: name) for the schema, then mcp action=call.\n- mcp__agentcard__add_funds\n- mcp__agentcard__buy\n... and 565 more; use mcp action=search to find them.\n</system-reminder>",
-    );
-    let lines = render_system_message(&msg, 80, crate::config::DiffDisplayMode::Off);
-    let text: Vec<String> = lines.iter().map(extract_line_text).collect();
-    assert_eq!(lines.len(), 2, "got: {text:?}");
-    assert!(text[0].contains("567 new MCP tools"), "got: {text:?}");
-    assert!(
-        text[1].contains("agentcard add_funds, buy +565 more"),
-        "got: {text:?}"
-    );
-    assert!(!text.join("\n").contains("system-reminder"));
-}
-
-#[test]
-fn todo_adoption_reminder_fits_one_system_line() {
-    let summary = crate::todo::auto_poke_display_summary(crate::todo::TODO_ADOPTION_NUDGE_MESSAGE)
-        .expect("todo reminder summary");
-    let msg = DisplayMessage::system(summary);
-    for width in [12, 24, 80] {
-        let lines = render_system_message(&msg, width, crate::config::DiffDisplayMode::Off);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].width() <= usize::from(width));
-        if width == 80 {
-            assert!(
-                extract_line_text(&lines[0])
-                    .contains("Todo reminder: asked the agent to start a plan")
-            );
-        }
-    }
-}
+#[path = "system_notice_tests.rs"]
+mod system_notices;

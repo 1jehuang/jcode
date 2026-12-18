@@ -20,78 +20,59 @@ pub(super) fn canonical_request_fields(request: &Value) -> [(&'static str, &Valu
 }
 
 impl OpenAIProvider {
-    // Codex Persistent removes the fixed effort cap and supplies a client-side
-    // time budget. Tool results are user-role messages, not new turns.
-    pub(super) fn apply_codex_budget(request: &mut Value, messages: &[ChatMessage]) {
-        if request["reasoning"]["effort"] != "disabled" {
-            return;
-        }
-        let start = messages
-            .iter()
-            .rev()
-            .find(|m| {
-                m.role == jcode_message_types::Role::User
-                    && !m
-                        .content
-                        .iter()
-                        .any(|b| matches!(b, jcode_message_types::ContentBlock::ToolResult { .. }))
-            })
-            .and_then(|m| m.timestamp)
-            .unwrap_or_else(chrono::Utc::now);
-        let deadline = start + chrono::Duration::hours(24);
-        let Some(input) = request.get_mut("input").and_then(Value::as_array_mut) else {
-            return;
-        };
-        let pos = input
-            .iter()
-            .rposition(|item| item["role"] == "user")
-            .unwrap_or(0);
-        input.insert(pos, serde_json::json!({"role":"developer", "content":format!(
-            "<persistent_mode>\nKeep working on the requested task until complete. Verify the result and follow through on useful in-scope next steps. Respect user boundaries. The task deadline is {}. Use the clock if available to check time. Finish promptly once done, without waiting out the budget.\n</persistent_mode>", deadline.to_rfc3339()
-        )}));
-    }
-
     /// Shared request settings keep speculative warmup and foreground generation
     /// identical even when reasoning, tools, cache policy, or service tier change.
-    pub(super) async fn response_request<'a>(
+    pub(super) async fn response_request(
         &self,
-        input: impl Into<std::borrow::Cow<'a, [Value]>>,
+        messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
-    ) -> Value {
+    ) -> (Value, Option<persistent_reasoning::Fallback>) {
         let model_id = self.model_id().await;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
-        self.response_request_for_model(&model_id, input, tools, system, is_chatgpt_mode)
+        self.prepare_response_request(&model_id, messages, tools, system, is_chatgpt_mode)
     }
 
-    pub(super) fn response_request_for_model<'a>(
+    pub(super) fn response_request_for_model(
         &self,
         model_id: &str,
-        input: impl Into<std::borrow::Cow<'a, [Value]>>,
+        messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
         is_chatgpt_mode: bool,
     ) -> Value {
+        self.prepare_response_request(model_id, messages, tools, system, is_chatgpt_mode)
+            .0
+    }
+
+    pub(super) fn prepare_response_request(
+        &self,
+        model_id: &str,
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        system: &str,
+        is_chatgpt_mode: bool,
+    ) -> (Value, Option<persistent_reasoning::Fallback>) {
         let hosted_tools =
             native_web_search::hosted_tools_for_request(model_id, is_chatgpt_mode, tools);
-        let tools = native_web_search::without_local_websearch(tools, &hosted_tools);
-        let mut api_tools = build_tools(&tools);
-        api_tools.extend(hosted_tools);
-        let reasoning_effort = self
-            .reasoning_effort
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
-            // No explicit user effort: fall back to the model's jcode-side
-            // default (e.g. `low` for GPT-5.6 Sol).
-            .or_else(|| Self::default_reasoning_effort_for_model(model_id));
+        let reasoning_effort = self.effective_effort_for_model(model_id);
         // Map the `swarm` sentinel (and any future aliases) to the real effort
         // value the API understands.
         let api_reasoning_effort = self.api_reasoning_effort(reasoning_effort.as_deref());
+        let input = Self::response_input(
+            messages,
+            tools,
+            hosted_tools.is_empty(),
+            !is_chatgpt_mode
+                && persistent_reasoning::supported(model_id, api_reasoning_effort.as_deref()),
+        );
+        let tools = native_web_search::without_local_websearch(tools, &hosted_tools);
+        let mut api_tools = build_tools(&tools);
+        api_tools.extend(hosted_tools);
         let service_tier = self.effective_service_tier(model_id);
         let native_compaction_threshold =
             self.native_compaction_threshold_for_context_window(self.context_window());
-        Self::build_response_request(
+        let request = Self::build_response_request(
             model_id,
             system.to_string(),
             input,
@@ -103,7 +84,29 @@ impl OpenAIProvider {
             Some(&self.cache_routing_key()),
             self.prompt_cache_retention.as_deref(),
             native_compaction_threshold,
+        );
+        persistent_reasoning::finish_request(
+            request,
+            messages,
+            &api_tools,
+            api_reasoning_effort.as_deref(),
         )
+    }
+
+    pub(super) fn response_input(
+        messages: &[ChatMessage],
+        tools: &[ToolDefinition],
+        downgrade_search: bool,
+        persistent: bool,
+    ) -> Vec<Value> {
+        let mut input = jcode_base::provider::openai_request::build_responses_input_for_route(
+            messages, persistent, true,
+        );
+        insert_additional_tools(&mut input, messages, tools);
+        if downgrade_search {
+            native_web_search::downgrade_web_search_calls(&mut input);
+        }
+        input
     }
 
     #[expect(
@@ -124,12 +127,7 @@ impl OpenAIProvider {
         native_compaction_threshold: Option<usize>,
     ) -> Value {
         let mut tools = api_tools.to_vec();
-        let persistent = reasoning_effort == Some("persistent")
-            && jcode_provider_core::reasoning::supports_openai_persistent(model_id);
-        if persistent && !is_chatgpt_mode {
-            tools.retain(|t| t["type"] != "function" || t["name"] != "clock");
-            tools.push(serde_json::json!({"type":"clock"}));
-        }
+        let persistent = persistent_reasoning::supported(model_id, reasoning_effort);
         // The hosted `image_generation` tool is only available to general
         // ChatGPT/GPT models on the Responses backend. Codex models
         // (`*-codex*`) reject unknown hosted tools, so don't attach it for them.
@@ -158,6 +156,18 @@ impl OpenAIProvider {
         } else {
             instructions
         };
+        // Persistent is a Jcode mode, never a wire effort, even during model switches.
+        let reasoning = if persistent && is_chatgpt_mode {
+            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
+            // "disabled". The ChatGPT gateway rejects a hosted clock.
+            Some(openai_stream_runtime::reasoning_payload("disabled"))
+        } else if persistent {
+            persistent_reasoning::configure(input.to_mut(), &mut tools)
+        } else {
+            reasoning_effort
+                .filter(|e| *e != "persistent")
+                .map(openai_stream_runtime::reasoning_payload)
+        };
         // Move the input and tool arrays directly into the envelope. json!
         // would serialize owned Values and clone the entire history.
         let mut request = Value::Object(
@@ -184,17 +194,8 @@ impl OpenAIProvider {
             request["max_output_tokens"] = serde_json::json!(max_output_tokens);
         }
 
-        // Persistent is a Jcode mode, never a wire effort, even during model switches.
-        if persistent && is_chatgpt_mode {
-            // Codex ModelInfo::resolve_reasoning_effort maps Persistent to
-            // "disabled". The ChatGPT gateway rejects a hosted clock.
-            request["reasoning"] = openai_stream_runtime::reasoning_payload("disabled");
-        } else if persistent {
-            request["reasoning"] = serde_json::json!({
-                "experimental": {"persistent": {"deadline": "24h"}}
-            });
-        } else if let Some(effort) = reasoning_effort.filter(|e| *e != "persistent") {
-            request["reasoning"] = openai_stream_runtime::reasoning_payload(effort);
+        if let Some(reasoning) = reasoning {
+            request["reasoning"] = reasoning;
         }
 
         // The provider filters against the actual request model before building.

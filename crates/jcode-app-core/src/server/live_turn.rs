@@ -106,6 +106,7 @@ pub(super) struct LiveTurnInput {
     pub message: String,
     pub images: Vec<(String, String)>,
     pub system_reminder: Option<String>,
+    /// None is a peer user prompt, with or without attachments.
     pub display_role: Option<crate::session::StoredDisplayRole>,
     pub status_detail: Option<String>,
 }
@@ -133,7 +134,9 @@ pub(super) async fn spawn_tracked_live_turn(
             message,
             images: Vec::new(),
             system_reminder,
-            display_role,
+            // Only server wakes default to a system notice. Mobile sends
+            // bypass this wrapper and already fan out a PeerUserMessage.
+            display_role: Some(display_role.unwrap_or(crate::session::StoredDisplayRole::System)),
             status_detail,
         },
         swarm,
@@ -194,7 +197,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         let start_message_index = agent.message_count();
         let pending_queue = agent.soft_interrupt_queue();
         let (result, stop_reason) = catch_live_turn_panic(async {
-            if !images.is_empty() {
+            let Some(display_role) = display_role else {
                 return super::turn_failover::process_reserved_locked_message_with_server_failover(
                     &mut agent,
                     &turn_lease,
@@ -204,13 +207,13 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
                     event_tx.clone(),
                 )
                 .await;
-            }
+            };
             process_reserved_locked_context_with_server_failover(
                 &mut agent,
                 &turn_lease,
                 &message,
                 system_reminder,
-                display_role.unwrap_or(crate::session::StoredDisplayRole::System),
+                display_role,
                 event_tx.clone(),
             )
             .await

@@ -1,4 +1,7 @@
 #![deny(unsafe_code)]
+mod openai_credits;
+pub use openai_credits::OpenAiCredits;
+
 /// Read-only banked reset metadata from the ChatGPT usage response, pinned to
 /// the login whose usage was fetched. `None` label denotes the default scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +34,7 @@ pub struct ProviderUsage {
     pub limits: Vec<UsageLimit>,
     pub extra_info: Vec<(String, String)>,
     pub hard_limit_reached: bool,
+    pub openai_credits: Option<OpenAiCredits>,
     pub openai_reset_credits: Option<OpenAiResetCredits>,
     pub anthropic_limit_reset: Option<AnthropicLimitResetOffer>,
     pub error: Option<String>,

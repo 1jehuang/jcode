@@ -486,9 +486,8 @@ pub fn is_enabled() -> bool {
 }
 
 /// Marker file recording that the user opted out of anonymous usage telemetry.
-/// Its presence is equivalent to setting `JCODE_NO_TELEMETRY=1`, but persists
-/// across shells so the onboarding "Telemetry settings" screen can honor the
-/// choice without asking the user to edit their environment.
+/// `/telemetry none` uses this marker to persist the equivalent of
+/// `JCODE_NO_TELEMETRY=1` across shells.
 fn opt_out_marker_path() -> Option<std::path::PathBuf> {
     storage::jcode_dir().ok().map(|d| d.join("no_telemetry"))
 }
@@ -581,8 +580,8 @@ fn emit_telemetry_opt_out() {
 /// Marker file recording that the user opted in to sharing prompt and
 /// transcript content with telemetry. This is a separate, more sensitive
 /// consent than the anonymous usage metrics gated by [`is_enabled`], so it is
-/// off by default and only enabled when the user explicitly opts in (e.g. via
-/// the first-run onboarding flow).
+/// off by default and only enabled when the user explicitly opts in, for
+/// example with `/telemetry content on`.
 fn share_content_marker_path() -> Option<std::path::PathBuf> {
     storage::jcode_dir()
         .ok()

@@ -163,7 +163,7 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
     let dir = tempfile::tempdir().unwrap();
     let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
     let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
-    let worker = tokio::spawn(run_worker(worker_in, worker_out));
+    let worker = tokio::spawn(run_worker_inner(worker_in, worker_out, false));
     let mut from_worker = BufReader::new(from_worker).lines();
 
     let wrote = call(
@@ -221,7 +221,6 @@ async fn worker_runs_workspace_tools_and_refuses_runtime_tools() {
 
     drop(to_worker);
     worker.await.unwrap().unwrap();
-    WORKER_MODE.store(false, Ordering::Relaxed);
 }
 
 #[tokio::test]
@@ -229,7 +228,7 @@ async fn worker_probes_env_and_runs_shell_hooks() {
     let dir = tempfile::tempdir().unwrap();
     let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
     let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
-    let worker = tokio::spawn(run_worker(worker_in, worker_out));
+    let worker = tokio::spawn(run_worker_inner(worker_in, worker_out, false));
     let mut from_worker = BufReader::new(from_worker).lines();
 
     let probe = Frame::ProbeEnv {
@@ -269,12 +268,10 @@ async fn worker_probes_env_and_runs_shell_hooks() {
 
     drop(to_worker);
     worker.await.unwrap().unwrap();
-    WORKER_MODE.store(false, Ordering::Relaxed);
 }
 
 #[tokio::test]
 async fn per_session_worker_registration_isolates_routing() {
-    WORKER_MODE.store(false, Ordering::Relaxed);
     assert!(!has_remote_worker("session-local-only"));
     register_session_worker("session-remote-1", "cat", Some(PathBuf::from("/tmp/w1")));
     assert!(has_remote_worker("session-remote-1"));
@@ -310,7 +307,7 @@ async fn worker_call_can_be_moved_to_background_by_session_signal() {
     crate::server::register_background_tool_signal_for_tests(session, signal.clone());
     let (mut to_worker, worker_in) = tokio::io::duplex(1 << 16);
     let (worker_out, from_worker) = tokio::io::duplex(1 << 16);
-    let _worker = tokio::spawn(run_worker(worker_in, worker_out));
+    let _worker = tokio::spawn(run_worker_inner(worker_in, worker_out, false));
     let mut from_worker = BufReader::new(from_worker).lines();
     let frame = Frame::Call {
         id: 1,

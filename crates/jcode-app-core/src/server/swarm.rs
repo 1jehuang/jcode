@@ -1842,16 +1842,21 @@ pub(super) async fn run_swarm_task(
     prompt: &str,
 ) -> Result<String> {
     let started = Instant::now();
-    let (provider, registry, session_id, working_dir, coordinator_model, provider_key, route) = {
+    let (provider, registry, session_id, working_dir, selection) = {
         let agent = agent.lock().await;
+        let provider = agent.provider_fork();
+        let selection = super::comm_session::SwarmSpawnSelection {
+            model: Some(agent.provider_model()),
+            provider_key: agent.session_provider_key(),
+            route_api_method: agent.session_route_api_method(),
+            allow_account_failover: provider.automatic_account_failover(),
+        };
         (
-            agent.provider_fork(),
+            provider,
             agent.registry(),
-            agent.session_id().to_string(),
+            agent.session_id().to_owned(),
             agent.working_dir().map(PathBuf::from),
-            agent.provider_model(),
-            agent.session_provider_key(),
-            agent.session_route_api_method(),
+            selection,
         )
     };
     let parent_session_id = session_id.clone();
@@ -1860,12 +1865,7 @@ pub(super) async fn run_swarm_task(
         Some(format!("{} (@{} swarm)", description, subagent_type)),
     );
     let child_session_id = session.id.clone();
-    session.model = Some(coordinator_model);
-    // Inherit the coordinator's exact auth identity so the forked worker keeps
-    // the same provider/auth route (OAuth vs API, openai-compatible profile)
-    // instead of silently falling back to the config default on persistence.
-    session.provider_key = provider_key;
-    session.route_api_method = route;
+    selection.apply_to(&mut session);
     if let Some(dir) = working_dir {
         session.working_dir = Some(dir.display().to_string());
     }

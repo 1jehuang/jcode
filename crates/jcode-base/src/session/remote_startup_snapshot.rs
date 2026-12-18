@@ -28,6 +28,10 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) route_api_method: Option<String>,
     #[serde(default)]
+    pub(super) allow_account_failover: bool,
+    #[serde(default)]
+    pub(super) allow_model_fallback: bool,
+    #[serde(default)]
     pub(super) reasoning_effort: Option<String>,
     #[serde(default)]
     pub(super) context_cap: Option<usize>,

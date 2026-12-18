@@ -3,9 +3,9 @@
 //! Same chrome as the operator dashboard, but the body is a people list on the
 //! left and the selected person's full onboarding timeline on the right.
 //! `View.tabs[0]` holds the state filter, `View.cursor[0]` the selected person
-//! and `View.cursor[1]` the timeline scroll offset.
+//! and `View.cursor[1]` the selected timeline event, newest first.
 use super::*;
-use jcode_serverless::gateway::TenantOnboardingSnapshot;
+use jcode_serverless::gateway::{OnboardingEvent, TenantOnboardingSnapshot};
 
 pub(crate) const FILTERS: [&str; 4] = ["All", "Stuck", "No prompt", "Done"];
 
@@ -16,7 +16,7 @@ pub(crate) const HELP: &str = "Jcode Onboarding Dashboard (jcode-onboarding-tui)
   jcode-onboarding-tui --dump [WxH]      print one frame as plain text and exit
 
 Also reachable as `jcode-serverless-tui --onboarding`.
-Keys: j/k person · h/l filter · tab timeline · enter view session · r refresh · q quit";
+Keys: j/k person/event · h/l filter · tab panel · enter view session · r refresh · q quit";
 
 /// True when launched under an onboarding name or with `--onboarding`.
 pub(crate) fn requested(args: &[String]) -> bool {
@@ -72,20 +72,33 @@ pub(crate) fn people(
     people
 }
 
-/// The session Enter opens: the latest event's session, else the newest onboarding session.
+fn timeline_cursor(o: &TenantOnboardingSnapshot, view: &View) -> usize {
+    view.cursor[1].min(o.events.len().saturating_sub(1))
+}
+
+fn event_session(event: &OnboardingEvent) -> Option<&str> {
+    event
+        .session_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+}
+
+/// People opens the latest session. Timeline opens only the highlighted event's session.
 pub(crate) fn selected_session(
     snap: &GatewayStatusSnapshot,
     view: &View,
 ) -> Option<(String, String)> {
     let list = people(snap, view.tabs[0]);
     let o = list.get(view.cursor[0].min(list.len().checked_sub(1)?))?;
-    let session = o
-        .events
-        .iter()
-        .rev()
-        .find_map(|e| e.session_id.clone())
-        .or_else(|| o.onboarding_sessions.last().cloned())?;
-    Some((o.tenant_id.clone(), session))
+    let mut events = o.events.iter().rev();
+    let session = if view.focus == Panel::Runtime {
+        events.nth(timeline_cursor(o, view)).and_then(event_session)
+    } else {
+        events
+            .find_map(event_session)
+            .or_else(|| o.onboarding_sessions.last().map(String::as_str))
+    }?;
+    Some((o.tenant_id.clone(), session.to_owned()))
 }
 
 /// Returns false to quit.
@@ -142,14 +155,19 @@ pub(crate) fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
         Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).split(root[1]);
     render_people(frame, body[0], view, state);
     render_timeline(frame, body[1], view, state);
+    let (row, next_panel) = if view.focus == Panel::Runtime {
+        (" event · ", " people · ")
+    } else {
+        (" person · ", " timeline · ")
+    };
     let line = fit_line(
         vec![
             bold("j/k", HEADER),
-            s(" person · ", MUTED),
+            s(row, MUTED),
             bold("h/l", HEADER),
             s(" filter · ", MUTED),
             bold("tab", HEADER),
-            s(" timeline · ", MUTED),
+            s(next_panel, MUTED),
             bold("enter", HEADER),
             s(" view session · ", MUTED),
             bold("r", HEADER),
@@ -320,7 +338,8 @@ fn event_color(kind: &str) -> ratatui::style::Color {
 }
 
 fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
-    let block = card(vec![bold("Timeline", HEADER)], view.focus == Panel::Runtime);
+    let focused = view.focus == Panel::Runtime;
+    let block = card(vec![bold("Timeline", HEADER)], focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let w = inner.width as usize;
@@ -372,41 +391,45 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
         ));
     }
     lines.push(Line::from(""));
+    // Keep at least one event visible even when the summary fills a short pane.
+    lines.truncate(inner.height.saturating_sub(1) as usize);
+    let rows = inner.height as usize - lines.len();
+    let cursor = timeline_cursor(o, view);
+    let first = cursor.saturating_sub(rows.saturating_sub(1));
     let now = now_unix_s();
-    let events: Vec<Line<'static>> = o
-        .events
-        .iter()
-        .rev()
-        .map(|e| {
-            let ago = if e.at_unix_s == 0 {
-                "?".into()
-            } else {
-                fmt_uptime(now.saturating_sub(e.at_unix_s))
-            };
-            let session = e
-                .session_id
-                .as_deref()
-                .map(|id| format!("{} ", &id[..id.len().min(16)]))
-                .unwrap_or_default();
-            fit_line(
-                vec![
-                    s(format!("{ago:>7} ago  "), MUTED),
-                    s(
-                        format!("{:<10} ", e.kind.replace('_', " ")),
-                        event_color(&e.kind),
-                    ),
-                    s(session, FAINT),
-                    s(e.detail.clone(), INK),
-                ],
-                w,
-            )
-        })
-        .collect();
-    if events.is_empty() {
+    for (i, e) in o.events.iter().rev().enumerate().skip(first).take(rows) {
+        let selected = focused && i == cursor;
+        let ago = if e.at_unix_s == 0 {
+            "?".into()
+        } else {
+            fmt_uptime(now.saturating_sub(e.at_unix_s))
+        };
+        let session = match event_session(e) {
+            Some(id) => format!("{} ", clip_str(id, 16)),
+            None if selected => "no session · ".into(),
+            None => String::new(),
+        };
+        let mut line = fit_line(
+            vec![
+                bold(if selected { "›" } else { " " }, ACCENT),
+                s(format!("{ago:>7} ago "), MUTED),
+                s(
+                    format!("{:<10} ", e.kind.replace('_', " ")),
+                    event_color(&e.kind),
+                ),
+                s(session, FAINT),
+                s(e.detail.clone(), INK),
+            ],
+            w,
+        );
+        if selected {
+            line = line.style(Style::default().bg(SELECTION));
+        }
+        lines.push(line);
+    }
+    if o.events.is_empty() {
         lines.push(fit_line(vec![s("No events recorded yet.", MUTED)], w));
     }
-    let skip = view.cursor[1].min(events.len().saturating_sub(1));
-    lines.extend(events.into_iter().skip(skip));
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -428,6 +451,11 @@ mod tests {
         }
     }
 
+    fn press(view: &mut View, code: KeyCode) {
+        let mut refresh = false;
+        assert!(on_key(view, code, KeyModifiers::NONE, &mut refresh));
+    }
+
     #[test]
     fn onboarding_dump_shows_people_and_timeline() {
         let out = dump(&View::default(), &demo_state(), 140, 20).unwrap();
@@ -445,16 +473,82 @@ mod tests {
             selected_session(snap, &view),
             Some(("jeremy".into(), "sess_previous".into()))
         );
-        let mut refresh = false;
         for _ in 0..3 {
-            on_key(
-                &mut view,
-                KeyCode::Char('l'),
-                KeyModifiers::NONE,
-                &mut refresh,
-            );
+            press(&mut view, KeyCode::Char('l'));
         }
         assert_eq!(FILTERS[view.tabs[0]], "Done");
         assert_eq!(selected_session(snap, &view), None);
+    }
+
+    #[test]
+    fn timeline_enter_opens_the_highlighted_earlier_session_without_clipping_its_id() {
+        let mut state = demo_state();
+        let earlier = "sess_1234567890界尾";
+        let events = &mut state.snapshot.as_mut().unwrap().onboarding[0].events;
+        events.insert(
+            1,
+            OnboardingEvent {
+                at_unix_s: events[0].at_unix_s + 1,
+                kind: "submitted".into(),
+                session_id: Some(earlier.into()),
+                detail: String::new(),
+            },
+        );
+        let snap = state.snapshot.as_ref().unwrap();
+        let mut view = View::default();
+        press(&mut view, KeyCode::Tab);
+        press(&mut view, KeyCode::Char('j'));
+        // Only one event fits. The clipped label and full Enter target must agree.
+        let out = dump(&view, &state, 82, 11).unwrap();
+        assert!(
+            out.lines()
+                .any(|l| l.contains('›') && l.contains("sess_1234567890…")),
+            "{out}"
+        );
+        assert_eq!(
+            selected_session(snap, &view),
+            Some(("jeremy".into(), earlier.into()))
+        );
+
+        press(&mut view, KeyCode::BackTab);
+        assert_eq!(
+            selected_session(snap, &view),
+            Some(("jeremy".into(), "sess_previous".into()))
+        );
+        assert!(!dump(&view, &state, 120, 20).unwrap().contains('›'));
+    }
+
+    #[test]
+    fn timeline_enter_never_falls_back_from_a_sessionless_event() {
+        let state = demo_state();
+        let snap = state.snapshot.as_ref().unwrap();
+        let mut view = View::default();
+        press(&mut view, KeyCode::Tab);
+        press(&mut view, KeyCode::Down);
+        assert_eq!(selected_session(snap, &view), None);
+        let out = dump(&view, &state, 120, 20).unwrap();
+        assert!(
+            out.lines()
+                .any(|l| l.contains('›') && l.contains("grant") && l.contains("no session")),
+            "{out}"
+        );
+        press(&mut view, KeyCode::Up);
+        assert_eq!(
+            selected_session(snap, &view),
+            Some(("jeremy".into(), "sess_previous".into()))
+        );
+    }
+
+    #[test]
+    fn only_people_uses_the_onboarding_session_when_the_timeline_is_empty() {
+        let mut snap = demo_snapshot();
+        snap.onboarding[0].events.clear();
+        let mut view = View::default();
+        assert_eq!(
+            selected_session(&snap, &view),
+            Some(("jeremy".into(), "sess_previous".into()))
+        );
+        press(&mut view, KeyCode::Tab);
+        assert_eq!(selected_session(&snap, &view), None);
     }
 }

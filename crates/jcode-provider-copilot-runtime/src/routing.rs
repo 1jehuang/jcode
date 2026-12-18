@@ -34,6 +34,9 @@ pub(crate) fn copilot_api_path(uses_responses_api: bool) -> &'static str {
 }
 
 pub(crate) fn is_retryable_error(error_str: &str) -> bool {
+    if jcode_provider_core::recovery::turn_stop(error_str).is_some() {
+        return false;
+    }
     jcode_provider_core::is_transient_transport_error(error_str)
         || error_str.contains("500 internal server error")
         || error_str.contains("502 bad gateway")

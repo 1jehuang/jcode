@@ -893,6 +893,7 @@ impl App {
             rebuild_session: self.rebuild_requested.take(),
             update_session: self.update_requested.take(),
             restart_session: self.restart_requested.take(),
+            restart_local_session: None,
             hibernate_session: self.hibernate_exit_requested.take(),
             cloud_handoff: self.cloud_handoff_requested.take(),
             exit_code: self.requested_exit_code,

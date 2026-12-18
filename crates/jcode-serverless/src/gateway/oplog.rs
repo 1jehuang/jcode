@@ -26,11 +26,10 @@ static RING: Mutex<Ring> = Mutex::new(Ring {
     lines: VecDeque::new(),
 });
 
-/// Write to stderr (journal) and keep a redacted copy for the admin API.
+/// Redact before writing either stderr (journal) or the admin API ring.
 pub fn log(line: impl Into<String>) {
-    let line = line.into();
+    let mut line = redact(&line.into());
     eprintln!("{line}");
-    let mut line = redact(&line);
     if line.len() > MAX_LINE_BYTES {
         let mut end = MAX_LINE_BYTES;
         while !line.is_char_boundary(end) {
@@ -78,6 +77,7 @@ pub fn parse_query(query: &str) -> (u64, usize) {
 }
 
 fn redact(line: &str) -> String {
+    let line = jcode_provider_metadata::redact_key_tokens(line);
     let mut out = Vec::new();
     let mut hide_next = false;
     for word in line.split(' ') {

@@ -49,12 +49,24 @@ or signing credentials to build workers. No hosted speedup is claimed here.
 
 ### Release authorization and frozen dependencies
 
+`scripts/remote_release.py publish` requests missing CI before waiting for
+approval. For `scripts/quick-release.sh` or a direct tag push, request it first
+with `python3 scripts/remote_release.py request-ci --sha <full-commit-sha>`.
+Do this while the candidate is still the `master` head. Once started, its CI
+can finish even if the branch advances. The request never creates tags or
+retries a failed run. If the branch moved before dispatch, choose a new
+candidate rather than substituting CI from a different commit.
+
+The gate checks the newest `ci.yml` run for that SHA on `master` or `main`,
+including input-free workflow dispatches and historical push runs. PR runs
+and the lightweight nightly request itself cannot authorize a release.
+
 Normal tag pushes and unpatched dispatches require a successful main CI run on
 the **exact resolved tag commit**, not a green moving branch or another SHA.
 The authorization step waits up to three hours for pending CI, and rejects
 failed, cancelled, missing or incomplete approval at the deadline. Quality
-Guardrails, Linux/macOS/Windows Build & Test, and Windows ARM64 Release
-Configuration are mandatory successful jobs. A pushed tag must also still match
+Guardrails, Linux Release Build, Linux/macOS/Windows Build & Test, and Windows
+ARM64 Release Configuration are mandatory successful jobs. A pushed tag must also still match
 the triggering event SHA. This gate can deliberately block releases while old
 quality debt remains unresolved. It does not reset budgets or waive CI failures.
 
@@ -128,11 +140,10 @@ fetches full tag history and runs the recovery regressions. Run locally with:
 
 ```bash
 python3 tests/test_release_recovery.py
-actionlint -ignore 'SC2129' .github/workflows/release.yml .github/workflows/windows-companion.yml .github/workflows/release-recovery.yml
+actionlint .github/workflows/release.yml .github/workflows/windows-companion.yml .github/workflows/release-recovery.yml
 ```
 
-The SC2129 suppression is the pre-existing AUR redirect style warning. Recovery
-tests exercise both actual tag trees in disposable clones, genuine CRLF checkout,
+Recovery tests exercise both actual tag trees in disposable clones, genuine CRLF checkout,
 clean no-repair metadata, helper executability and provenance, invalid input and
 dirty-source rejection. A controlled `gh` stub tests draft/newer-release/API-error
 guards. These are not substitutes for successful remote platform builds.
@@ -161,8 +172,7 @@ client has passed native Windows acceptance.
 ## Validation
 
 Run `python3 tests/test_install_justrust_ci.py`, `bash -n` on both installer and
-compatibility scripts, and `actionlint .github/workflows/release.yml` (the existing
-SC2129 style warning in a separate publication step is unrelated). A Linux smoke
+compatibility scripts, and `actionlint .github/workflows/release.yml`. A Linux smoke
 check installed the actual alpha.17 published client and built/launched an isolated
 release fixture at level 3 and a selfdev fixture at level 0. This does not replace
 full GitHub Actions acceptance on the other operating systems or in Docker.

@@ -426,7 +426,7 @@ fn builds_semantic_text_from_relevant_content() {
 }
 
 #[test]
-fn builds_emergency_summary_with_tools_and_files() {
+fn local_summaries_keep_previous_summary_tools_and_files() {
     let messages = vec![
         Message {
             role: Role::Assistant,
@@ -443,12 +443,27 @@ fn builds_emergency_summary_with_tools_and_files() {
         Message::user("Edited src/compaction.rs and Cargo.toml, ignored https://example.com"),
     ];
 
-    let summary = build_emergency_summary_text(Some("previous"), 2, 201_000, 200_000, &messages);
-    assert!(summary.contains("previous"));
-    assert!(summary.contains("2 messages were dropped"));
-    assert!(summary.contains("Tools used: read"));
-    assert!(summary.contains("Files referenced: Cargo.toml, src/compaction.rs"));
-    assert!(!summary.contains("https://example.com"));
+    // The reason, not the soft token budget, determines whether this is recovery.
+    for (reason, expected) in [
+        (LocalCompactionReason::Manual, "Manual checkpoint"),
+        (
+            LocalCompactionReason::Threshold,
+            "make room for the next turn",
+        ),
+        (LocalCompactionReason::Critical, "critical threshold"),
+        (
+            LocalCompactionReason::ContextOverflow,
+            "2 messages were dropped",
+        ),
+    ] {
+        let summary =
+            build_local_summary_text(Some("previous"), &messages, reason, 201_000, 200_000);
+        assert!(summary.starts_with("previous\n\n"));
+        assert!(summary.contains(expected), "{summary}");
+        assert!(summary.contains("Tools used: read"));
+        assert!(summary.contains("Files referenced: Cargo.toml, src/compaction.rs"));
+        assert!(!summary.contains("https://example.com"));
+    }
 }
 
 #[test]

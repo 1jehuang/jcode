@@ -1,22 +1,44 @@
 //! Owns a reverse execution connection for exactly one application session/workspace.
+use crate::tool::remote_exec::{WorkerLifecycle, connect_worker_to_gateway_controlled};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
-struct Worker(JoinHandle<Result<()>>);
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+// Bound even rapid rotations with long-running calls on every socket. Refuse a
+// saturated turn before submission rather than drop an outstanding receipt.
+const MAX_DRAINING_WORKERS: usize = 32;
+
+struct Worker {
+    task: AbortOnDropHandle<Result<()>>,
+    retire: CancellationToken,
+    // Progress polling may have overtaken a buffered SSE update. Keep the
+    // sequence and display name tied to this attachment, never a fork or reload.
+    machine: Option<(u64, String)>,
+}
+
+enum Attach<'a> {
+    Reuse,
+    NewTurn,
+    Recover { session: &'a str, generation: u64 },
 }
 
 struct State {
     session_id: String,
     working_dir: PathBuf,
     worker: Option<Worker>,
+    draining: Vec<AbortOnDropHandle<Result<()>>>,
     generation: u64,
     attachment: Option<(String, String)>,
+}
+
+impl State {
+    fn abort_workers(&mut self) {
+        self.worker = None;
+        self.draining.clear();
+        self.attachment = None;
+    }
 }
 
 pub(super) struct ExecutionWorker {
@@ -33,6 +55,7 @@ impl ExecutionWorker {
                 session_id: format!("sess_{}", uuid::Uuid::new_v4()),
                 working_dir,
                 worker: None,
+                draining: Vec::new(),
                 generation: 0,
                 attachment: None,
             }),
@@ -47,6 +70,51 @@ impl ExecutionWorker {
             .generation
     }
 
+    pub(super) fn session_binding(&self) -> (String, u64) {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        (state.session_id.clone(), state.generation)
+    }
+
+    pub(super) fn machine(&self) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let worker = state.worker.as_ref()?;
+        let (_, name) = worker.machine.as_ref()?;
+        (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+    }
+
+    pub(super) fn observe_execution(&self, generation: u64, progress: &super::Progress) {
+        use super::Progress;
+        let update = match progress {
+            Progress::Handoff => None,
+            Progress::Snapshot(frame) | Progress::Delta { frame, .. } => {
+                let Some(name) = frame.execution_machine.as_ref() else {
+                    return;
+                };
+                Some((frame.seq, name))
+            }
+            Progress::Connection(..) => return,
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != generation {
+            return;
+        }
+        let Some(worker) = state.worker.as_mut() else {
+            return;
+        };
+        match update {
+            None => worker.machine = None,
+            Some((seq, name))
+                if worker
+                    .machine
+                    .as_ref()
+                    .is_none_or(|(prior, _)| *prior < seq) =>
+            {
+                worker.machine = Some((seq, name.clone()));
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn fork(&self) -> Arc<Self> {
         Self::new(
             self.state
@@ -57,31 +125,30 @@ impl ExecutionWorker {
         )
     }
 
-    pub(super) fn set_session_id(&self, session_id: &str) {
+    pub(super) fn set_session_id(&self, session_id: &str) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.session_id != session_id {
-            state.worker.take();
-            state.attachment = None;
-            state.generation = state.generation.wrapping_add(1);
-            state.session_id = session_id.to_string();
+        if state.session_id == session_id {
+            return false;
         }
+        state.abort_workers();
+        state.generation = state.generation.wrapping_add(1);
+        state.session_id = session_id.to_string();
+        true
     }
 
     pub(super) fn set_working_dir(&self, dir: &Path) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.working_dir != dir {
-            state.worker.take();
-            state.attachment = None;
+            state.abort_workers();
             state.generation = state.generation.wrapping_add(1);
             state.working_dir = dir.to_path_buf();
         }
     }
 
-    /// No turn is submitted until the upgrade and local tool registry are ready.
-    /// Failed or dead connections are replaced on the next completion attempt.
-    #[cfg(test)]
+    /// Recheck after a capability probe or account sync. A dead connection
+    /// can still be safely replaced before submitting the request.
     pub(super) async fn ensure_ready(&self, gateway: &str, grant: &str) -> Result<String> {
-        self.ensure_ready_inner(gateway, grant, false).await
+        self.ensure_ready_inner(gateway, grant, Attach::Reuse).await
     }
 
     /// A surviving TCP socket can still point to a draining gateway generation.
@@ -89,14 +156,37 @@ impl ExecutionWorker {
     /// discovering missing tools after inference has already started. Never
     /// retry or replay an already submitted turn here.
     pub(super) async fn ensure_ready_for_turn(&self, gateway: &str, grant: &str) -> Result<String> {
-        self.ensure_ready_inner(gateway, grant, true).await
+        self.ensure_ready_inner(gateway, grant, Attach::NewTurn)
+            .await
+    }
+
+    /// The gateway may still be waiting for this device for its next tool.
+    /// Never put an old turn's grant back after a rebind, or replace a live
+    /// socket that might be delivering a receipt for work already dispatched.
+    pub(super) async fn reconnect_pending(
+        &self,
+        gateway: &str,
+        grant: &str,
+        session: &str,
+        generation: u64,
+    ) -> Result<()> {
+        self.ensure_ready_inner(
+            gateway,
+            grant,
+            Attach::Recover {
+                session,
+                generation,
+            },
+        )
+        .await
+        .map(|_| ())
     }
 
     async fn ensure_ready_inner(
         &self,
         gateway: &str,
         grant: &str,
-        new_turn: bool,
+        mode: Attach<'_>,
     ) -> Result<String> {
         let _startup = self.startup.lock().await;
         let (session_id, working_dir, generation) = {
@@ -105,19 +195,38 @@ impl ExecutionWorker {
                 .attachment
                 .as_ref()
                 .is_some_and(|(url, token)| url == gateway && token == grant);
-            if !new_turn
-                && same_attachment
-                && state
-                    .worker
-                    .as_ref()
-                    .is_some_and(|worker| !worker.0.is_finished())
+            if let Attach::Recover {
+                session,
+                generation,
+            } = mode
             {
-                return Ok(state.session_id.clone());
+                anyhow::ensure!(
+                    same_attachment
+                        && state.generation == generation
+                        && state.session_id == session,
+                    "original execution workspace is no longer attached"
+                );
             }
-            // A renewed grant or endpoint is a new connection generation even
-            // when an earlier socket still looks live. Never reuse its binding.
-            state.worker.take();
-            state.attachment = None;
+            let new_turn = matches!(mode, Attach::NewTurn);
+            state.draining.retain(|task| !task.is_finished());
+            state.worker.take_if(|worker| worker.task.is_finished());
+            if !same_attachment {
+                // A renewed grant or endpoint revokes every prior generation.
+                state.abort_workers();
+            } else if !new_turn && state.worker.is_some() {
+                return Ok(state.session_id.clone());
+            } else if new_turn {
+                anyhow::ensure!(
+                    state.worker.is_none() || state.draining.len() < MAX_DRAINING_WORKERS,
+                    "too many execution workers still returning results before turn submission"
+                );
+                if let Some(worker) = state.worker.take() {
+                    worker.retire.cancel();
+                    state.draining.push(worker.task);
+                }
+                // Keep the binding even if the next upgrade fails. A later
+                // change of grant/URL must still revoke these retiring tasks.
+            }
             (
                 state.session_id.clone(),
                 state.working_dir.clone(),
@@ -131,27 +240,33 @@ impl ExecutionWorker {
         let sid = session_id.clone();
         let dir = working_dir.clone();
         let client_env = self.client_env;
-        let mut worker = Worker(tokio::spawn(async move {
-            crate::tool::remote_exec::connect_worker_to_gateway_ready(
+        let retire = CancellationToken::new();
+        let lifecycle = WorkerLifecycle {
+            ready: Some(ready_tx),
+            retire: retire.clone(),
+        };
+        let mut task = AbortOnDropHandle::new(tokio::spawn(async move {
+            connect_worker_to_gateway_controlled(
                 &gateway,
                 &sid,
                 &grant,
                 Some(&dir),
                 client_env,
-                Some(ready_tx),
+                lifecycle,
             )
             .await
         }));
         match tokio::time::timeout(std::time::Duration::from_secs(15), ready_rx).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => {
-                let outcome = (&mut worker.0)
-                    .await
-                    .context("execution worker task failed")?;
+                let outcome = (&mut task).await.context("execution worker task failed")?;
                 outcome.context("execution worker failed before readiness")?;
                 anyhow::bail!("execution worker closed before readiness");
             }
-            Err(_) => anyhow::bail!("execution worker attachment timed out after 15 seconds"),
+            Err(error) => {
+                return Err(error)
+                    .context("execution worker attachment timed out after 15 seconds");
+            }
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.generation != generation
@@ -160,10 +275,18 @@ impl ExecutionWorker {
         {
             anyhow::bail!("session or workspace changed during execution worker attachment");
         }
-        if worker.0.is_finished() {
-            anyhow::bail!("execution worker disconnected before turn submission");
+        if task.is_finished() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "execution worker disconnected before turn submission",
+            )
+            .into());
         }
-        state.worker = Some(worker);
+        state.worker = Some(Worker {
+            task,
+            retire,
+            machine: None,
+        });
         state.attachment = Some(attachment);
         Ok(session_id)
     }
@@ -172,8 +295,48 @@ impl ExecutionWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::{Message, StreamEvent, ToolDefinition};
+    use crate::provider::{EventStream, NativeToolResult, NativeToolResultSender, Provider};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::{Duration, timeout};
+
+    #[tokio::test]
+    async fn execution_machine_cannot_cross_handoff_or_attachment_boundaries() {
+        use super::super::Progress;
+        let execution = ExecutionWorker::new(PathBuf::new());
+        let attach = || {
+            execution.state.lock().unwrap().worker = Some(Worker {
+                task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
+                retire: CancellationToken::new(),
+                machine: None,
+            });
+        };
+        let frame = |seq, machine: &str| {
+            Progress::Snapshot(jcode_serverless::gateway::LiveTurnProgress {
+                seq,
+                execution_machine: Some(machine.into()),
+                ..Default::default()
+            })
+        };
+        attach();
+        let generation = execution.generation();
+        execution.observe_execution(generation, &frame(4, "desk"));
+        execution.observe_execution(generation, &frame(3, "stale"));
+        assert_eq!(execution.machine().as_deref(), Some("desk"));
+        execution.observe_execution(generation, &Progress::Handoff);
+        assert!(execution.machine().is_none());
+        execution.observe_execution(generation, &frame(1, "jcode-cloud"));
+        assert_eq!(execution.machine().as_deref(), Some("jcode-cloud"));
+        execution.set_session_id("another-session");
+        attach();
+        execution.observe_execution(generation, &frame(5, "stale"));
+        execution.observe_execution(
+            execution.generation(),
+            &Progress::Snapshot(Default::default()),
+        );
+        assert!(execution.machine().is_none());
+    }
 
     async fn headers(stream: &mut BufReader<TcpStream>) -> String {
         let mut headers = String::new();
@@ -238,7 +401,26 @@ mod tests {
             let mut line = String::new();
             assert_eq!(previous.unwrap().read_line(&mut line).await.unwrap(), 0);
         });
-        execution.ensure_ready(&gateway, grants[0]).await.unwrap();
+        let sid = execution.ensure_ready(&gateway, grants[0]).await.unwrap();
+        let generation = execution.generation();
+        // Recovery must reuse the live socket. The server accepts exactly
+        // two connections, with the second reserved for normal rotation.
+        execution
+            .reconnect_pending(&gateway, grants[0], &sid, generation)
+            .await
+            .unwrap();
+        for (url, grant, session, epoch) in [
+            (gateway.as_str(), grants[0], "other", generation),
+            (&gateway, grants[0], &sid, generation + 1),
+            (&gateway, "different-grant", &sid, generation),
+            ("other-gateway", grants[0], &sid, generation),
+        ] {
+            let error = execution
+                .reconnect_pending(url, grant, session, epoch)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no longer attached"));
+        }
         if fresh_turn {
             execution
                 .ensure_ready_for_turn(&gateway, grants[1])
@@ -391,7 +573,7 @@ mod tests {
         // Wait on task completion, not an arbitrary reconnect delay.
         let worker = execution.state.lock().unwrap().worker.take().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !worker.0.is_finished() {
+            while !worker.task.is_finished() {
                 tokio::task::yield_now().await;
             }
         })
@@ -413,6 +595,237 @@ mod tests {
             .write_all(format!("{frame}\n").as_bytes())
             .await
             .unwrap();
+    }
+
+    async fn turn_socket(
+        execution: &ExecutionWorker,
+        listener: &TcpListener,
+        grant: &str,
+    ) -> BufReader<TcpStream> {
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let upgrade = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            headers(&mut stream).await;
+            stream
+                .get_mut()
+                .write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                .await
+                .unwrap();
+            stream
+        };
+        let (ready, socket) = tokio::join!(
+            execution.ensure_ready_for_turn(&gateway, grant),
+            timeout(Duration::from_secs(10), upgrade),
+        );
+        ready.unwrap();
+        socket.expect("each turn needs a new worker socket")
+    }
+
+    async fn reply(peer: &mut BufReader<TcpStream>) -> Option<serde_json::Value> {
+        let mut line = String::new();
+        let n = timeout(Duration::from_secs(5), peer.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        (n > 0).then(|| serde_json::from_str(&line).unwrap())
+    }
+
+    // A callback is an observable acceptance barrier and stays pending until
+    // its receipt or cancellation. No shell, timing delays or live provider.
+    #[derive(Clone)]
+    struct Callback(NativeToolResultSender);
+
+    #[async_trait::async_trait]
+    impl Provider for Callback {
+        fn name(&self) -> &str {
+            "drain-test"
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        fn handles_tools_internally(&self) -> bool {
+            true
+        }
+        fn native_result_sender(&self) -> Option<NativeToolResultSender> {
+            Some(self.0.clone())
+        }
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            use jcode_message_types::cache::{CacheObservation, WireInput};
+            Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::CacheObservation(CacheObservation::Input(
+                    WireInput {
+                        system: Some(1),
+                        tools: Some(2),
+                        items: vec![3],
+                    },
+                ))),
+                Ok(StreamEvent::NativeToolCall {
+                    request_id: "pending".into(),
+                    tool_name: "read".into(),
+                    input: serde_json::json!({}),
+                }),
+            ])))
+        }
+    }
+
+    async fn pending_callback(
+        execution: &ExecutionWorker,
+        peer: &mut BufReader<TcpStream>,
+        id: u64,
+    ) -> tokio::sync::mpsc::Receiver<NativeToolResult> {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let provider: Arc<dyn Provider> = Arc::new(Callback(tx));
+        let session = execution.state.lock().unwrap().session_id.clone();
+        let (models, _) = tokio::sync::watch::channel(Default::default());
+        let binding = super::super::inference::Binding::new(&session, &provider, models);
+        worker_write_frame(
+            peer,
+            serde_json::json!({
+                "type": "infer", "id": id, "binding": binding.0, "messages": [], "tools": [],
+                "system": "", "callback_v1": {"owns_loop": false, "handles_tools": true}
+            }),
+        )
+        .await;
+        // The provider's input hashes must not precede the callback on the wire.
+        let frame = reply(peer).await.unwrap();
+        assert_eq!(frame["type"], "infer_callback", "{frame}");
+        assert_eq!(frame["id"], id);
+        rx
+    }
+
+    #[tokio::test]
+    async fn rotation_drains_only_accepted_rpcs_and_keeps_cancels_on_the_old_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let execution = ExecutionWorker::new(dir.path().into());
+        let mut old = turn_socket(&execution, &listener, "grant").await;
+        let mut first = pending_callback(&execution, &mut old, 1).await;
+        let cancelled = pending_callback(&execution, &mut old, 2).await;
+        let mut new = turn_socket(&execution, &listener, "grant").await;
+        // The same IDs can be active on both sockets. No late work is allowed
+        // on the old connection, even with a previously unused ID.
+        let mut current = pending_callback(&execution, &mut new, 2).await;
+        worker_write_frame(
+            &mut old,
+            serde_json::json!({
+                "type": "call", "id": 3, "name": "write", "session_id": "s",
+                "message_id": "m", "tool_call_id": "t",
+                "input": {"file_path": "late", "content": "must not run"}
+            }),
+        )
+        .await;
+        worker_write_frame(&mut old, serde_json::json!({"type":"cancel","id":2})).await;
+        let receipt = |id, content| {
+            serde_json::json!({
+                "type": "infer_receipt", "id": id, "request_id": "pending", "content": content, "is_error": false
+            })
+        };
+        worker_write_frame(&mut old, receipt(1, "original")).await;
+        let end = reply(&mut old).await.unwrap();
+        assert_eq!(end["type"], "infer_end", "{end}");
+        assert_eq!(end["id"], 1);
+        assert!(end["error"].is_null());
+        assert!(reply(&mut old).await.is_none());
+        assert_eq!(
+            first.try_recv().unwrap().result.output.as_deref(),
+            Some("original")
+        );
+        assert!(cancelled.is_closed() && cancelled.is_empty());
+        assert!(!dir.path().join("late").exists());
+        worker_write_frame(&mut new, receipt(2, "current")).await;
+        assert_eq!(reply(&mut new).await.unwrap()["type"], "infer_end");
+        assert_eq!(
+            current.try_recv().unwrap().result.output.as_deref(),
+            Some("current")
+        );
+    }
+
+    #[tokio::test]
+    async fn binding_change_or_drop_aborts_active_and_draining_sockets() {
+        for change in ["session", "workspace", "grant", "endpoint", "owner"] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let execution = ExecutionWorker::new(dir.path().into());
+            let mut old = turn_socket(&execution, &listener, "grant").await;
+            let mut prior = pending_callback(&execution, &mut old, 1).await;
+            let mut active = turn_socket(&execution, &listener, "grant").await;
+            let mut current = pending_callback(&execution, &mut active, 1).await;
+            assert!(!prior.is_closed());
+            match change {
+                "session" => assert!(execution.set_session_id("different")),
+                "workspace" => execution.set_working_dir(&dir.path().join("different")),
+                "grant" => drop(turn_socket(&execution, &listener, "renewed").await),
+                "endpoint" => {
+                    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    drop(turn_socket(&execution, &other, "grant").await);
+                }
+                "owner" => drop(execution),
+                _ => unreachable!(),
+            }
+            assert!(reply(&mut old).await.is_none(), "{change}");
+            assert!(reply(&mut active).await.is_none(), "{change}");
+            for channel in [&mut prior, &mut current] {
+                assert!(
+                    timeout(Duration::from_secs(5), channel.recv())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_timeout_bounds_a_stalled_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
+        let mut old = turn_socket(&execution, &listener, "grant").await;
+        let mut prior = pending_callback(&execution, &mut old, 1).await;
+        let _active = turn_socket(&execution, &listener, "grant").await;
+        let mut task = execution.state.lock().unwrap().draining.pop().unwrap();
+        tokio::time::pause();
+        assert!(timeout(Duration::from_secs(600), &mut task).await.is_err());
+        let error = timeout(Duration::from_secs(31), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        tokio::time::resume();
+        assert!(error.to_string().contains("drain timed out"));
+        assert!(reply(&mut old).await.is_none());
+        assert!(
+            timeout(Duration::from_secs(5), prior.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn saturated_drain_set_rejects_turn_without_evicting_any_worker() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
+        let _active = turn_socket(&execution, &listener, "grant").await;
+        execution.state.lock().unwrap().draining = (0..MAX_DRAINING_WORKERS)
+            .map(|_| AbortOnDropHandle::new(tokio::spawn(std::future::pending())))
+            .collect();
+        let error = execution
+            .ensure_ready_for_turn(&gateway, "grant")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("before turn submission"));
+        let state = execution.state.lock().unwrap();
+        assert!(!state.worker.as_ref().unwrap().retire.is_cancelled());
+        assert_eq!(state.draining.len(), MAX_DRAINING_WORKERS);
+        assert!(state.draining.iter().all(|task| !task.is_finished()));
     }
 
     #[tokio::test]
@@ -469,11 +882,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn provider_attaches_before_turn_and_uses_application_session() {
-        use crate::provider::Provider;
+    async fn provider_reattaches_after_preflight_disconnect_before_only_turn() {
         use futures::StreamExt;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = format!("http://{}", listener.local_addr().unwrap());
+        let execution = ExecutionWorker::new(std::env::current_dir().unwrap());
+        let check = Arc::clone(&execution);
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut worker = BufReader::new(stream);
@@ -492,8 +906,35 @@ mod tests {
             let (stream, _) = listener.accept().await.unwrap();
             let mut health = BufReader::new(stream);
             assert!(headers(&mut health).await.starts_with("GET /health "));
+            // Hold the preflight response until the initial worker has exited.
+            drop(worker);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !check
+                    .state
+                    .lock()
+                    .unwrap()
+                    .worker
+                    .as_ref()
+                    .unwrap()
+                    .task
+                    .is_finished()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            drop(check);
             let body = r#"{"capabilities":["turn_context.v1","turns.cancel.v1"]}"#;
             health.get_mut().write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut worker = BufReader::new(stream);
+            assert!(
+                headers(&mut worker)
+                    .await
+                    .starts_with("POST /v1/sessions/mobile_session/worker ")
+            );
+            worker.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: jcode-exec-worker\r\nConnection: Upgrade\r\n\r\n").await.unwrap();
             let (stream, _) = listener.accept().await.unwrap();
             let mut turn = BufReader::new(stream);
             assert!(
@@ -514,9 +955,9 @@ mod tests {
             selection: std::sync::Mutex::new(super::super::exact_route::Selection::new(
                 "anthropic".into(),
             )),
-            served_account: Default::default(),
+            serving: Default::default(),
             interrupts: Default::default(),
-            execution: ExecutionWorker::new(std::env::current_dir().unwrap()),
+            execution,
         };
         provider.set_session_id("mobile_session");
         assert!(provider.owns_agent_loop());

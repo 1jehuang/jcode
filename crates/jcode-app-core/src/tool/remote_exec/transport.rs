@@ -1,0 +1,294 @@
+//! A connection owns one request table. Registration, cancellation, terminal
+//! delivery and disconnect all use the same lock. A stale reply can never be
+//! routed to the currently selected worker or to a different kind of RPC.
+use super::*;
+use std::collections::HashSet;
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+
+const MAX_FRAME: u64 = 128 * 1024 * 1024;
+const WRITE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Do not interpret a valid JSON prefix from a dropped connection as a receipt.
+pub(super) async fn read_frame<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+) -> Result<Option<Frame>> {
+    let mut line = Vec::new();
+    let bytes = reader.take(MAX_FRAME).read_until(b'\n', &mut line).await?;
+    if bytes == 0 {
+        return Ok(None);
+    }
+    anyhow::ensure!(
+        line.last() == Some(&b'\n'),
+        "oversized or incomplete worker frame"
+    );
+    // Do not include raw tool data, provider input or grant values in diagnostics.
+    serde_json::from_slice(&line)
+        .map(Some)
+        .map_err(|_| anyhow::anyhow!("invalid worker frame"))
+}
+
+pub(super) async fn write_frames<W: AsyncWrite + Unpin>(
+    mut writer: W,
+    mut outgoing: mpsc::UnboundedReceiver<Frame>,
+) -> Result<()> {
+    while let Some(frame) = outgoing.recv().await {
+        let mut bytes = serde_json::to_vec(&frame).context("serialize worker frame")?;
+        bytes.push(b'\n');
+        anyhow::ensure!(bytes.len() as u64 <= MAX_FRAME, "oversized worker frame");
+        timeout(WRITE_LIMIT, async {
+            writer.write_all(&bytes).await?;
+            writer.flush().await
+        })
+        .await
+        .context("worker frame write deadline")??;
+    }
+    Ok(())
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Kind {
+    Tool,
+    Probe,
+    Hook,
+    Inference,
+}
+
+impl Frame {
+    fn request(&self) -> Option<(u64, Kind)> {
+        match *self {
+            Self::Call { id, .. } => Some((id, Kind::Tool)),
+            Self::ProbeEnv { id, .. } => Some((id, Kind::Probe)),
+            Self::RunHook { id, .. } => Some((id, Kind::Hook)),
+            Self::Infer { id, .. } => Some((id, Kind::Inference)),
+            _ => None,
+        }
+    }
+    pub(super) fn request_id(&self) -> Option<u64> {
+        self.request().map(|(id, _)| id)
+    }
+
+    fn reply(&self) -> Result<(u64, Kind, bool)> {
+        Ok(match *self {
+            Self::Result { id, .. } => (id, Kind::Tool, true),
+            Self::OutputChunk { id, .. } => (id, Kind::Tool, false),
+            Self::EnvInfo { id, .. } => (id, Kind::Probe, true),
+            Self::HookResult { id, .. } => (id, Kind::Hook, true),
+            Self::InferEvent { id, .. } | Self::InferCallback { id, .. } => {
+                (id, Kind::Inference, false)
+            }
+            Self::InferEnd { id, .. } => (id, Kind::Inference, true),
+            _ => anyhow::bail!("unexpected worker request on response channel"),
+        })
+    }
+}
+
+struct Slot {
+    kind: Kind,
+    replies: mpsc::UnboundedSender<Frame>,
+    closed: CancellationToken,
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    active: HashMap<u64, Slot>,
+    // A cancellation can race with already queued frames. Only these IDs are
+    // allowed to produce a late reply. IDs are never reused on a connection.
+    cancelled: HashSet<u64>,
+}
+
+pub(super) struct Client {
+    pub(super) announced_name: Option<String>,
+    pub(super) client_env: Option<String>,
+    pub(super) frames: mpsc::UnboundedSender<Frame>,
+    pub(super) alive: AtomicBool,
+    pending: StdMutex<Pending>,
+}
+
+pub(super) struct Request {
+    pub(super) id: u64,
+    // Replacing the dispatch slot must not drop the issuing socket while a
+    // returned stream still owns a request. The I/O pump holds only a Weak.
+    client: Arc<Client>,
+    pub(super) closed: CancellationToken,
+    replies: mpsc::UnboundedReceiver<Frame>,
+}
+
+impl Client {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(super) fn submit(self: &Arc<Self>, frame: Frame) -> Result<Request> {
+        let (id, kind) = frame.request().context("not a worker request")?;
+        let mut pending = self.lock();
+        anyhow::ensure!(
+            self.alive.load(Ordering::Acquire),
+            "execution worker disconnected before dispatch"
+        );
+        anyhow::ensure!(
+            id != 0 && !pending.active.contains_key(&id) && !pending.cancelled.contains(&id),
+            "duplicate worker request"
+        );
+        let (replies, rx) = mpsc::unbounded_channel();
+        let closed = CancellationToken::new();
+        self.frames
+            .send(frame)
+            .map_err(|_| anyhow::anyhow!("execution worker disconnected before dispatch"))?;
+        pending.active.insert(
+            id,
+            Slot {
+                kind,
+                replies,
+                closed: closed.clone(),
+            },
+        );
+        Ok(Request {
+            id,
+            client: Arc::clone(self),
+            closed,
+            replies: rx,
+        })
+    }
+
+    fn deliver(&self, frame: Frame) -> Result<()> {
+        let (id, kind, terminal) = frame.reply()?;
+        let mut pending = self.lock();
+        if pending.cancelled.contains(&id) {
+            if terminal {
+                pending.cancelled.remove(&id);
+            }
+            return Ok(());
+        }
+        let slot = pending.active.get(&id).context("unknown worker reply ID")?;
+        anyhow::ensure!(kind == slot.kind, "worker reply kind mismatch");
+        if let Frame::OutputChunk { data, .. } = frame {
+            crate::logging::debug(&format!(
+                "Execution worker chunk call={id} bytes={}",
+                data.len()
+            ));
+        } else if slot.replies.send(frame).is_err() {
+            anyhow::bail!("worker reply receiver closed");
+        }
+        if terminal {
+            pending.active.remove(&id);
+        }
+        Ok(())
+    }
+
+    fn disconnect(&self) {
+        let mut pending = self.lock();
+        self.alive.store(false, Ordering::Release);
+        pending.active.clear();
+        pending.cancelled.clear();
+        ENV_CHANGED.notify_waiters();
+    }
+
+    #[cfg(test)]
+    pub(super) fn pending_count(&self) -> usize {
+        self.lock().active.len()
+    }
+}
+
+impl Request {
+    pub(super) fn send_receipt(
+        &self,
+        request_id: String,
+        content: String,
+        is_error: bool,
+    ) -> Result<()> {
+        let client = &self.client;
+        let pending = client.lock();
+        anyhow::ensure!(
+            pending
+                .active
+                .get(&self.id)
+                .is_some_and(|slot| slot.kind == Kind::Inference),
+            "inference no longer active"
+        );
+        client
+            .frames
+            .send(Frame::InferReceipt {
+                id: self.id,
+                request_id,
+                content,
+                is_error,
+            })
+            .map_err(|_| anyhow::anyhow!("inference worker disconnected"))
+    }
+    pub(super) async fn recv(&mut self, limit: Duration) -> Result<Frame> {
+        timeout(limit, self.replies.recv())
+            .await
+            .context("worker reply deadline expired")?
+            .context("execution worker disconnected")
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        let client = &self.client;
+        let mut pending = client.lock();
+        if pending.active.remove(&self.id).is_some() {
+            pending.cancelled.insert(self.id);
+            if client.frames.send(Frame::Cancel { id: self.id }).is_err() {
+                crate::logging::debug("Worker already disconnected during cancellation");
+            }
+        }
+    }
+}
+
+pub(super) fn spawn_client_io<R, W>(
+    reader: R,
+    writer: W,
+    child: Option<tokio::process::Child>,
+    announced_name: Option<String>,
+    client_env: Option<String>,
+) -> (Arc<Client>, oneshot::Receiver<()>)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (frames, outgoing) = mpsc::unbounded_channel();
+    let client = Arc::new(Client {
+        announced_name,
+        client_env,
+        frames,
+        alive: AtomicBool::new(true),
+        pending: StdMutex::default(),
+    });
+    let weak = Arc::downgrade(&client);
+    let (eof, disconnected) = oneshot::channel();
+    tokio::spawn(async move {
+        let _child = child;
+        let read = async {
+            let mut reader = BufReader::new(reader);
+            while let Some(frame) = read_frame(&mut reader).await? {
+                let Some(client) = weak.upgrade() else {
+                    break;
+                };
+                client.deliver(frame)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        // Losing either half must wake *all* waiters, even if the peer keeps
+        // the other half open. Never detach a stuck writer or a child process.
+        let result = tokio::select! {
+            result = read => result,
+            result = write_frames(writer, outgoing) => result,
+        };
+        if let Some(client) = weak.upgrade() {
+            client.disconnect();
+        }
+        if let Err(error) = result {
+            crate::logging::warn(&format!("Closing worker connection: {error}"));
+        }
+        drop(eof);
+    });
+    (client, disconnected)
+}

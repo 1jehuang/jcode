@@ -85,26 +85,62 @@ class WorkflowGuardTests(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         self.assertNotRegex(workflow, r'(?m)^\s+if: .*secrets\.')
         self.assertIn("JCODE_CI_HAS_JUSTRUST: ${{ secrets.JUSTRUST_API_KEY != '' }}", workflow)
-        self.assertEqual(workflow.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 1)
-        self.assertIn("if: ${{ runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST == 'true' }}", workflow)
-        self.assertIn("if: ${{ runner.os == 'macOS' || env.JCODE_CI_HAS_JUSTRUST != 'true' }}", workflow)
-        self.assertIn("if: runner.os == 'Linux' && env.JCODE_CI_HAS_JUSTRUST != 'true'", workflow)
+        self.assertEqual(workflow.count("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}"), 2)
+        linux = workflow.split('\n  linux-release:\n', 1)[1].split('\n  build:\n', 1)[0]
+        self.assertIn('runs-on: ubuntu-latest', linux)
+        self.assertIn("if: ${{ env.JCODE_CI_HAS_JUSTRUST == 'true' }}", linux)
+        self.assertIn("if: ${{ env.JCODE_CI_HAS_JUSTRUST != 'true' }}", linux)
+        self.assertIn('bash scripts/justrust_ci_run.sh build --locked --release --target x86_64-unknown-linux-gnu', linux)
+        self.assertNotIn('continue-on-error:', linux)
+        self.assertNotIn('needs:', linux)
+        self.assertNotIn('if:', linux.split('    steps:', 1)[0])
+        self.assertNotIn('if:', linux.split('- name: Build Linux release', 1)[1])
 
-    def test_macos_tests_run_on_native_runner_even_without_hosted_credentials(self):
+    def test_debug_cohorts_share_native_cache_and_do_not_wait_for_linux_release(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         build = workflow.split('\n  build:\n', 1)[1].split('\n  windows-build-test:', 1)[0]
         self.assertIn('runs-on: ${{ matrix.os }}', build)
-        self.assertIn("JUSTRUST_CI_DISABLE: ${{ matrix.os == 'macos-latest' && '1' || '0' }}", build)
-        for cohort in ('Compile library and binary tests', 'Run stdin-forwarding cohort',
+        self.assertNotIn('needs:', build)
+        self.assertNotIn('justrust_ci_run.sh', build)
+        self.assertNotIn('JUSTRUST_API_KEY', build)
+        self.assertIn('uses: Swatinem/rust-cache@v2\n        with:', build)
+        self.assertIn("Install mold linker (Linux)\n        if: runner.os == 'Linux'", build)
+        self.assertIn("Build macOS release\n        if: runner.os == 'macOS'", build)
+        self.assertIn('"$CARGO_BIN" build --locked --release --target ${{ matrix.target }}', build)
+        for cohort in ('Compile library and binary tests', 'Run deterministic retention-readiness cohort',
+                       'Check shared hosted agent and reverse-worker isolation', 'Run secret-input pty cohort',
+                       'Run browser session liveness', 'Run stdin-forwarding cohort', 'Run TUI library tests',
                        'Run provider matrix tests', 'Run e2e tests'):
             self.assertIn(f'- name: {cohort}', build)
+            step = build.split(f'- name: {cohort}', 1)[1].split('\n      - ', 1)[0]
+            self.assertIn('test --locked --target ${{ matrix.target }}', step)
 
-    def test_exact_source_ci_can_be_manually_retried_after_bot_push(self):
+    def test_full_ci_runs_for_prs_or_input_free_dispatch_not_pushes(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         triggers = workflow.split('\non:\n', 1)[1].split('\nconcurrency:', 1)[0]
-        self.assertIn('\n  workflow_dispatch:\n', triggers)
-        self.assertIn('\n  push:\n    branches: [main, master]', triggers)
+        self.assertEqual(re.findall(r'^  (\w+):', triggers, re.M), ['workflow_dispatch', 'pull_request'])
+        self.assertIn('  pull_request:\n    branches: [main, master]', triggers)
         self.assertNotIn('inputs:', triggers)
+
+    def test_nightly_request_is_not_a_push_or_pr_workflow(self):
+        workflow = (ROOT / '.github/workflows/ci-nightly.yml').read_text()
+        triggers = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+        self.assertEqual(re.findall(r'^  (\w+):', triggers, re.M), ['schedule'])
+        self.assertEqual(triggers.count('cron:'), 1)
+        self.assertIn("github.repository == '1jehuang/jcode' && github.ref == 'refs/heads/master'", workflow)
+        self.assertIn('persist-credentials: false', workflow)
+        self.assertIn('python3 scripts/remote_release.py request-ci --sha "$GITHUB_SHA"', workflow)
+        self.assertNotIn('contents: write', workflow)
+
+    def test_broad_acceptance_and_proofs_are_batched_not_per_push(self):
+        for name in ('cloud-acceptance', 'session-formal-verification'):
+            with self.subTest(name=name):
+                workflow = (ROOT / f'.github/workflows/{name}.yml').read_text()
+                triggers = workflow.split('\non:\n', 1)[1].split('\npermissions:', 1)[0]
+                self.assertCountEqual(re.findall(r'^  (\w+):', triggers, re.M),
+                                      ['schedule', 'workflow_dispatch', 'pull_request'])
+                self.assertIn('paths:', triggers)
+                self.assertIn('cancel-in-progress: true', workflow)
 
     def test_ci_builds_and_tests_cannot_silently_refresh_the_lockfile(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()

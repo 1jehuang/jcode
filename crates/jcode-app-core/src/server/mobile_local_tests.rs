@@ -98,6 +98,57 @@ async fn idle_session_is_reported_live_and_a_phone_message_starts_a_turn() {
     let transcript = transcript(&f.agent).await;
     assert!(transcript.contains("phone: run the tests"), "{transcript}");
     assert!(transcript.contains("on it"), "{transcript}");
+    let agent = f.agent.lock().await;
+    let stored = agent
+        .messages()
+        .iter()
+        .find(|message| {
+            message.content.iter().any(|block| matches!(
+            block,
+            crate::message::ContentBlock::Text { text, .. } if text == "phone: run the tests"
+        ))
+        })
+        .expect("persisted phone prompt");
+    assert_eq!(stored.role, crate::message::Role::User);
+    assert_eq!(
+        stored.display_role, None,
+        "phone prompts must sync as user, not system"
+    );
+}
+
+#[tokio::test]
+async fn busy_context_uses_this_sessions_provider_and_worktree_without_waiting() -> Result<()> {
+    use crate::server::{SessionControlHandle, state::remove_background_tool_signal};
+    let f = fixture().await;
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("worktree");
+    let cwd = repo.join("crates/private-subdir");
+    std::fs::create_dir_all(&cwd)?;
+    std::fs::write(repo.join(".git"), "gitdir: /private/other/path")?;
+    {
+        let mut members = f.host.swarm.members.write().await;
+        let member = members.get_mut(&f.session_id).unwrap();
+        member.status = "running".into();
+        member.working_dir = Some(cwd);
+        member.runtime.provider = Some("serverless".into()); // stale
+    }
+    let busy = f.agent.lock().await;
+    let _control = SessionControlHandle::new(
+        &f.session_id,
+        busy.soft_interrupt_queue(),
+        busy.background_tool_signal(),
+        busy.graceful_shutdown_signal(),
+    )
+    .with_provider(busy.provider_handle());
+    let live = f.host.live_sessions().await;
+    let contexts = timeout(Duration::from_secs(1), f.host.live_contexts(&live, "desk")).await?;
+    remove_background_tool_signal(&f.session_id);
+    assert_eq!(
+        serde_json::to_value(&contexts[&f.session_id])?,
+        serde_json::json!({"runtime":"local", "execution_machine":"desk", "repo":"worktree"})
+    );
+    drop(busy);
+    Ok(())
 }
 
 #[tokio::test]
@@ -135,6 +186,10 @@ async fn message_for_a_session_mid_turn_is_queued_behind_that_turn() {
     let queued = queue.lock().unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].content, "phone: also update the docs");
+    assert_eq!(
+        queued[0].source,
+        jcode_agent_runtime::SoftInterruptSource::User
+    );
     assert!(!queued[0].urgent);
     drop(running_turn);
 }

@@ -8,7 +8,7 @@
 //! serverless session hours. Local sessions remain unrestricted. Tools still
 //! run on the user's own computer by default.
 //!
-//! Skipping is allowed but labelled "not recommended". The choice is saved to
+//! There is no skip or local-only path on this page. The choice is saved to
 //! `features.serverless` so the page never shows again. Rehearsals
 //! (`--onboarding-sim`, Alt+5) never send email, call the account API, or save.
 
@@ -96,8 +96,6 @@ pub(crate) enum ServerlessOption {
     OtherEmail,
     /// Sign in with Google in the browser (device approval page).
     Google,
-    /// Keep sessions local only.
-    Skip,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +144,6 @@ impl ServerlessPage {
             options.push(ServerlessOption::OtherEmail);
             options.push(ServerlessOption::Google);
         }
-        options.push(ServerlessOption::Skip);
         Self {
             step: ServerlessStep::Choose,
             options,
@@ -188,11 +185,6 @@ impl ServerlessPage {
                     ServerlessOption::Google => {
                         ("Continue with Google".into(), "opens browser".into(), false)
                     }
-                    ServerlessOption::Skip => (
-                        "No, keep everything local".into(),
-                        "(not recommended)".into(),
-                        true,
-                    ),
                 })
                 .collect(),
             cursor: self.cursor,
@@ -298,7 +290,7 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab | KeyCode::Right => {
                     page.cursor = (page.cursor + 1) % page.options.len();
                 }
-                KeyCode::Esc => self.onboarding_finish_serverless(false, None),
+                // No skip path: the account chooser requires a choice.
                 KeyCode::Enter | KeyCode::Char(' ') => {
                     page.error = None;
                     match page.current().clone() {
@@ -313,7 +305,6 @@ impl App {
                             page.input.clear();
                         }
                         ServerlessOption::Google => self.serverless_start_browser(sim),
-                        ServerlessOption::Skip => self.onboarding_finish_serverless(false, None),
                     }
                 }
                 _ => {}
@@ -501,8 +492,7 @@ impl App {
             };
             if !App::open_auth_browser(flow.auth_url()) {
                 return ServerlessAsync::Failed(
-                    "Could not open the sign-in page. Choose email sign-in or keep sessions local."
-                        .into(),
+                    "Could not open the browser. Try again or sign in by email.".into(),
                 );
             }
             loop {
@@ -626,5 +616,20 @@ mod tests {
     #[test]
     fn serverless_free_allowance_is_fifty_session_hours_per_month() {
         assert_eq!(SERVERLESS_FREE_HOURS_PER_MONTH, 50);
+    }
+}
+
+#[cfg(test)]
+mod no_skip_tests {
+    use super::*;
+
+    #[test]
+    fn account_chooser_has_no_local_only_option() {
+        for signed_in in [None, Some("a@b.c".to_string())] {
+            let page = ServerlessPage::new(signed_in, vec![("x@y.z".into(), "git".into())]);
+            assert!(page.view().options.iter().all(|(label, _, skip)| {
+                !skip && !label.to_lowercase().contains("local")
+            }));
+        }
     }
 }

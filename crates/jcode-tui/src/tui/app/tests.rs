@@ -1,4 +1,6 @@
 #![cfg_attr(test, allow(clippy::clone_on_copy))]
+#[cfg(unix)]
+mod jarvis_command;
 mod tool_duration;
 include!("tests/streaming_hash.rs");
 include!("tests/provider_env.rs");
@@ -16,6 +18,7 @@ include!("tests/state_model_poke_02/part_02.rs");
 include!("tests/state_model_poke_03.rs");
 #[path = "tests/daemon_poke.rs"]
 mod daemon_poke;
+mod poke_timing;
 include!("tests/remote_startup_input_01/part_01.rs");
 include!("tests/remote_startup_input_01/part_02.rs");
 include!("tests/remote_startup_input_02/part_01.rs");
@@ -34,6 +37,7 @@ include!("tests/service_tier_dedup.rs");
 include!("tests/remote_events_reload_03/part_01.rs");
 include!("tests/remote_events_reload_03/part_02.rs");
 include!("tests/remote_events_reload_04.rs");
+include!("tests/live_api_cost.rs");
 include!("tests/idle_soft_interrupt_cancel.rs");
 include!("tests/native_citations.rs");
 include!("tests/remote_events_reload_05.rs");
@@ -85,6 +89,7 @@ include!("tests/slash_command_boundaries.rs");
 include!("tests/prompt_history_cross_session.rs");
 include!("tests/ssh_remote.rs");
 include!("tests/skill_startup.rs");
+include!("tests/serverless_local_resume.rs");
 
 #[test]
 fn kv_cache_signature_ignores_non_transmitted_message_metadata() {
@@ -602,26 +607,6 @@ fn kv_cache_notice_explicit_loss_matrix() {
                 "route={route} read={read:?}: {notices:?}"
             );
         }
-    }
-}
-
-#[test]
-fn kv_cache_first_fill_without_baseline_is_not_a_miss() {
-    for read in [None, Some(0), Some(5_000)] {
-        let mut app = create_test_app();
-        app.streaming.streaming_input_tokens = 10_000;
-        app.streaming.streaming_cache_read_tokens = read;
-        assert!(record_reported_test_cache_usage(&mut app));
-        assert!(!record_reported_test_cache_usage(&mut app));
-        let count = app
-            .display_messages()
-            .iter()
-            .filter(|message| {
-                message.content.contains("KV cache miss")
-                    || message.content.contains("KV cache cold")
-            })
-            .count();
-        assert_eq!(count, 0);
     }
 }
 

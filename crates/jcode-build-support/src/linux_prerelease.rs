@@ -58,24 +58,6 @@ pub fn read_linux_release_status_from(path: &Path) -> Option<LinuxReleaseStatus>
     }
 }
 
-/// Snapshot eligibility before compiling. A feature branch pointing to master is not master.
-pub fn linux_prerelease_candidate(repo: &Path, source: &SourceState) -> bool {
-    let matches = |args: &[&str], expected: &str| {
-        jcode_env::command("git")
-            .current_dir(repo)
-            .args(args)
-            .output()
-            .is_ok_and(|out| {
-                out.status.success() && String::from_utf8_lossy(&out.stdout).trim_end() == expected
-            })
-    };
-    source.full_hash.len() == 40
-        && source.full_hash.bytes().all(|b| b.is_ascii_hexdigit())
-        && matches(&["config", "--bool", "jcode.linuxPrerelease"], "true")
-        && matches(&["symbolic-ref", "-q", "HEAD"], "refs/heads/master")
-        && matches(&["rev-parse", "HEAD"], &source.full_hash)
-}
-
 const DISPATCH_SCRIPT: &str = include_str!("linux_prerelease.sh");
 
 /// Network I/O happens in a child process so build/reload can finish independently.
@@ -121,6 +103,7 @@ pub fn dispatch_linux_prerelease(repo: &Path, source: &SourceState, release_note
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::linux_prerelease_candidate;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 

@@ -126,6 +126,11 @@ fn test_remote_error_with_retryable_pending_schedules_retry() {
 #[test]
 fn hosted_turn_uncertainty_does_not_replay_pending_input() {
     for message in [
+        "hosted turn outcome unknown: could not verify original turn result: error sending request for url (https://example.org/sessions/private-id/turns/123/result): client",
+        "hosted turn outcome unknown: turn stream interrupted: https://example.org/sessions/private-id",
+        "hosted turn outcome unknown: turn stream ended without a result",
+        "hosted turn outcome unknown: turn stream interrupted: tool outcome unknown: SDK callback timed out",
+        "tool outcome unknown: SDK callback timed out after 120s. HTTP 429",
         "hosted turn outcome unknown: lost submission response",
         "turn failed (409 Conflict): session already has an active turn",
         "turn failed (409 Conflict): session already owned or unavailable",
@@ -137,6 +142,7 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         app.rate_limit_pending_message =
             Some(test_pending_remote_message("original", true, true, 0));
+        let before = app.display_messages().len();
         app.handle_server_event(
             crate::protocol::ServerEvent::Error {
                 id: 11,
@@ -148,6 +154,17 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
         assert!(app.pending_fallback_offer.is_none());
+        let messages = app.display_messages();
+        let notices = &messages[before..];
+        if message.contains("private-id") || message.ends_with("without a result") {
+            assert_eq!(notices.len(), 1);
+            let text = &notices[0].content;
+            assert!(text.contains("Could not confirm"));
+            assert!(text.contains("did not resend"));
+            assert!(!text.contains("https://") && !text.contains("private-id"));
+        } else {
+            assert!(notices.iter().any(|m| m.content.contains(message)));
+        }
         assert!(
             app.display_messages()
                 .iter()
@@ -157,8 +174,61 @@ fn hosted_turn_uncertainty_does_not_replay_pending_input() {
 }
 
 #[test]
+fn hosted_terminal_failure_is_not_a_whole_turn_retry_or_poke_off() {
+    for marker in [
+        crate::network_retry::HOSTED_NO_REPLAY,
+        crate::network_retry::HOSTED_RETRIES_EXHAUSTED,
+    ] {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.auto_poke_incomplete_todos = true;
+        app.auto_poke_default_on = true;
+        app.rate_limit_pending_message =
+            Some(test_pending_remote_message("original", false, true, 0));
+        app.handle_server_event(crate::protocol::ServerEvent::Error {
+            id: 11,
+            message: format!("turn failed (429 Too Many Requests): turn execution or persistence failed: {marker} connection reset"),
+            retry_after_secs: Some(1),
+        }, &mut remote);
+        assert!(app.auto_poke_default_on && app.auto_poke_incomplete_todos);
+        assert!(app.rate_limit_pending_message.is_none());
+        assert!(app.rate_limit_reset.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert_eq!(app.input, "original");
+    }
+}
+
+#[test]
+fn committed_inference_cannot_start_payload_context_or_account_recovery() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for reason in [
+        "413 Payload Too Large",
+        "context_length_exceeded: prompt is too long",
+        "429 Too Many Requests",
+    ] {
+        let mut app = create_test_app();
+        let error = format!("{}: {reason}", crate::network_retry::INFERENCE_NO_REPLAY);
+        assert!(!is_request_payload_too_large_error(&error));
+        assert!(!is_context_limit_error(&error));
+        assert!(!app.offer_fallback_after_error(&error));
+        app.last_submitted_input = Some("original".into());
+        app.queued_messages.push("user follow-up".into());
+        app.handle_turn_error(error);
+        assert_eq!(app.input, "original");
+        assert_eq!(app.queued_messages, ["user follow-up"]);
+        assert!(app.pending_provider_failover.is_none());
+        assert!(app.pending_fallback_offer.is_none());
+        assert!(app.rate_limit_reset.is_none());
+    }
+}
+
+#[test]
 fn hosted_stop_and_failed_vault_repair_restore_input_without_replay() {
     for message in [
+        "turn failed (502 Bad Gateway): turn execution or persistence failed: hosted inference retries exhausted: connection reset by peer",
         "turn failed (409 Conflict): turn execution or persistence failed: turn explicitly cancelled",
         "The selected account is missing from the cloud vault. Check /login.",
         "No AI provider account is signed in on this machine.",
@@ -1573,20 +1643,10 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.remote_provider_model = Some("claude-opus-4-6".to_string());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
 
-    // Each TokenUsage below simulates a separate completed API call, so reset
-    // the per-call usage bookkeeping between them (a real session does this at
-    // call start).
-    let reset_call_state = |app: &mut App| {
-        app.kv_cache.current_api_usage_recorded = false;
-        app.streaming.streaming_input_tokens = 0;
-        app.streaming.streaming_output_tokens = 0;
-        app.streaming.streaming_cache_read_tokens = None;
-        app.streaming.streaming_cache_creation_tokens = None;
-    };
-
+    // Each TokenUsage below simulates a separate provider request.
     // Standard tier first: 1k in / 1k out = $0.005 + $0.025 = $0.030.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             effective_budget: None,
@@ -1605,7 +1665,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode on: same usage now bills $0.030 + $0.150 = $0.180.
     app.remote_service_tier = Some("auto".to_string());
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
             effective_budget: None,
@@ -1624,7 +1684,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
 
     // Fast mode off again: pricing drops back to standard rates.
     app.remote_service_tier = None;
-    reset_call_state(&mut app);
+    app.mark_stream_usage_call_boundary();
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {

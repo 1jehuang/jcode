@@ -22,6 +22,21 @@ fn test_stream() -> OpenRouterStream {
 }
 
 #[test]
+fn only_error_frames_promote_nested_terminal_causes() {
+    let mut stream = test_stream();
+    stream.buffer = concat!(
+        "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"hosted turn explicitly cancelled\"}}]}\n\n",
+        "data: {\"error\":{\"message\":\"503 overloaded\",\"details\":[{\"cause\":\"tool outcome unknown\\u003a missing receipt\"}]}}\n\n",
+    ).into();
+    assert!(
+        matches!(stream.parse_next_event(), Some(StreamEvent::TextDelta(text)) if text == "hosted turn explicitly cancelled")
+    );
+    assert!(
+        matches!(stream.parse_next_event(), Some(StreamEvent::Error { message, retry_after_secs: None }) if message == jcode_tool_types::recovery::HOSTED_UNKNOWN)
+    );
+}
+
+#[test]
 fn resolved_model_reports_actual_alias_target_once_per_attempt() {
     for _attempt in 0..2 {
         let mut stream = test_stream();

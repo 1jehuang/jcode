@@ -1,4 +1,5 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
+pub mod cache;
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;
@@ -196,6 +197,12 @@ pub enum ContentBlock {
         media_type: String,
         data: String,
     },
+    /// An original video, not an image or a path on the submitting machine.
+    /// The data is standard base64, without a data URL prefix.
+    Video {
+        media_type: String,
+        data: String,
+    },
     /// Hidden OpenAI Responses compaction item used to preserve native
     /// compaction state across turns/saves when jcode explicitly triggers it.
     OpenAICompaction {
@@ -225,6 +232,18 @@ pub enum ContentBlock {
     },
 }
 
+impl ContentBlock {
+    /// The legacy `images` field on the wire carries MIME-tagged attachments.
+    /// Split them here, before any thumbnailing or image normalization.
+    pub fn attachment(media_type: String, data: String) -> Self {
+        if media_type.starts_with("video/") {
+            Self::Video { media_type, data }
+        } else {
+            Self::Image { media_type, data }
+        }
+    }
+}
+
 impl Message {
     pub fn user(text: &str) -> Self {
         Self {
@@ -242,7 +261,7 @@ impl Message {
     pub fn user_with_images(text: &str, images: Vec<(String, String)>) -> Self {
         let mut content: Vec<ContentBlock> = images
             .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+            .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
             .collect();
         content.push(ContentBlock::Text {
             text: text.to_string(),
@@ -598,7 +617,7 @@ fn is_fresh_user_text_message(message: &Message) -> bool {
                     saw_user_text = true;
                 }
             }
-            ContentBlock::Image { .. } => {}
+            ContentBlock::Image { .. } | ContentBlock::Video { .. } => {}
             _ => return false,
         }
     }
@@ -804,14 +823,33 @@ impl std::fmt::Display for ConnectionPhase {
     }
 }
 
+/// Display-only access method. It carries no credential material or billing
+/// policy, and is never a request to change the next route.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ServingAuth {
+    Oauth,
+    ApiKey,
+    NoAuth,
+    EntraId,
+    Oidc,
+    Subscription,
+    AwsSdk,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
     /// Text content delta
     TextDelta(String),
-    /// A queued user message was injected into a remote agent loop mid-turn.
+    /// A queued message or notice was injected into a remote agent loop mid-turn.
     SoftInterruptRelayed {
         content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_role: Option<String>,
+        #[serde(default)]
         client_ids: Vec<String>,
     },
     /// Correct a completed message using late provider metadata. Only replace
@@ -872,8 +910,8 @@ pub enum StreamEvent {
     /// about to retry the same request from the top. Consumers must discard
     /// any partial output accumulated for the current attempt (text, tool
     /// calls, reasoning) so the replayed stream renders cleanly instead of
-    /// duplicating. Safe for jcode HTTP providers because tools only execute
-    /// after the stream completes, so a partial attempt has no side effects.
+    /// duplicating. Only uncommitted drafts may roll back. Generated files,
+    /// native actions and tool receipts cannot be discarded or replayed.
     RetryRollback { attempt: u32, max: u32 },
     /// Token usage update
     TokenUsage {
@@ -881,6 +919,18 @@ pub enum StreamEvent {
         output_tokens: Option<u64>,
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
+    },
+    /// Process-local diagnostics, never content or evidence of an accepted request.
+    /// Only the compared CacheEvidence may be sent to another process.
+    #[serde(skip)]
+    CacheObservation(cache::CacheObservation),
+    /// The executor's accepted request, before any response alias refinement.
+    /// Local only, so another worker cannot supply our authentication method.
+    /// Unlike ResolvedModel this is not input to usage accounting.
+    #[serde(skip)]
+    ServingRoute {
+        model: String,
+        auth_method: ServingAuth,
     },
     /// Active transport/connection type for this stream
     ConnectionType { connection: String },
@@ -893,6 +943,9 @@ pub enum StreamEvent {
         tier: String,
         requested: Option<String>,
     },
+    /// Confirmed serving route, not a selection request. `account_key` is a
+    /// non-secret vault identifier such as `openai-api` or `claude:work`.
+    ServingAccount { account_key: String },
     /// Error occurred
     Error {
         message: String,

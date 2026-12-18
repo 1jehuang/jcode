@@ -90,6 +90,40 @@ async fn creation_policy_rejects_native_agent_before_dispatch() {
 }
 
 #[tokio::test]
+async fn unsupported_video_is_not_dispatched_or_lost_on_model_switch() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let provider = Arc::new(NativeAgentProvider::default());
+        let mut agent = Agent::new(provider.clone(), Registry::empty());
+        let clip =
+            Message::user_with_images("watch", vec![("video/webm".into(), "GkXfow==".into())]);
+        agent.add_message(Role::User, clip.content.clone());
+        let err = if streaming {
+            agent
+                .run_turn_streaming_mpsc(tokio_mpsc::unbounded_channel().0)
+                .await
+                .unwrap_err()
+        } else {
+            agent.run_turn(false).await.unwrap_err()
+        };
+        assert!(err.to_string().contains("does not accept video"), "{err}");
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        let history = [
+            clip,
+            Message::assistant_text("done"),
+            Message::user("follow up"),
+        ];
+        let outbound = crate::message::video::for_provider(&history, provider.as_ref()).unwrap();
+        assert!(
+            matches!(&outbound[0].content[0], ContentBlock::Text { text, .. } if text.contains("Video omitted"))
+        );
+        assert!(
+            matches!(&history[0].content[0], ContentBlock::Video { data, .. } if data == "GkXfow==")
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_acp_agent_route_has_no_inference_prompt_or_tool_loop() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let workspace = tempfile::tempdir().unwrap();
@@ -160,6 +194,7 @@ async fn native_acp_agent_errors_do_not_replay_tasks() {
 
 #[derive(Default)]
 struct ServerlessRelayProvider {
+    overflow: bool,
     requests: Mutex<Vec<(Vec<Message>, String)>>,
 }
 
@@ -189,6 +224,11 @@ impl Provider for ServerlessRelayProvider {
             .lock()
             .unwrap()
             .push((messages.to_vec(), system.to_string()));
+        if self.overflow {
+            anyhow::bail!(
+                "turn failed (502 Bad Gateway): prompt is too long: 1514615 tokens > 1000000 maximum"
+            );
+        }
         Ok(Box::pin(futures::stream::iter([
             Ok(StreamEvent::TextDelta("relay final answer".into())),
             Ok(StreamEvent::MessageEnd {
@@ -196,6 +236,97 @@ impl Provider for ServerlessRelayProvider {
             }),
         ])))
     }
+}
+
+#[tokio::test]
+async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        // Ordinary preflight, critical preflight, then a real rejection below budget.
+        for (usage, emergency) in [(Some(919_103), false), (Some(960_000), true), (None, true)] {
+            let overflow = usage.is_none();
+            let provider = Arc::new(ServerlessRelayProvider {
+                overflow,
+                ..Default::default()
+            });
+            let mut agent = Agent::new(provider.clone(), Registry::empty());
+            for _ in 0..20 {
+                agent.add_message(Role::User, user_text("prior user"));
+                agent.add_message(Role::Assistant, user_text("prior reply"));
+            }
+            agent.add_message(Role::User, user_text("latest task"));
+            let before = agent.session.messages.len();
+            if let Some(usage) = usage {
+                agent
+                    .registry
+                    .compaction()
+                    .write()
+                    .await
+                    .set_budget(1_000_000);
+                agent.update_compaction_usage_from_stream(usage, None, None);
+            }
+            let result = if streaming {
+                let (tx, _rx) = tokio_mpsc::unbounded_channel();
+                agent.run_turn_streaming_mpsc(tx).await
+            } else {
+                agent.run_turn(false).await.map(|_| ())
+            };
+            assert_eq!(result.is_err(), overflow);
+            let requests = provider.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].0.len() < before, !overflow);
+            let summary = &agent.session.compaction.as_ref().unwrap().summary_text;
+            assert_eq!(
+                summary.contains("Emergency compaction"),
+                emergency,
+                "{summary}"
+            );
+            assert_eq!(summary.contains("provider rejected"), overflow, "{summary}");
+            assert_eq!(summary.contains("context overflow"), overflow, "{summary}");
+            if !overflow {
+                assert!(
+                    matches!(&requests[0].0[0].content[0], ContentBlock::Text { text, .. } if text.contains(summary))
+                );
+            }
+            if !emergency {
+                assert!(summary.contains("earlier messages"), "{summary}");
+                assert!(summary.contains("full transcript"), "{summary}");
+            }
+            assert!(agent.session.messages.len() >= before);
+            agent.add_message(Role::User, user_text("continue"));
+            assert!(agent.native_agent_messages().len() < before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn serverless_relay_manual_compaction_does_not_execute_another_turn() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = Arc::new(ServerlessRelayProvider::default());
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    for _ in 0..20 {
+        agent.add_message(Role::User, user_text("prior user"));
+        agent.add_message(Role::Assistant, user_text("prior reply"));
+    }
+    let before = agent.session.messages.len();
+    assert!(agent.request_manual_compaction().1);
+    assert!(provider.requests.lock().unwrap().is_empty());
+    assert_eq!(agent.session.messages.len(), before);
+    let checkpoint = agent.session.compaction.clone().unwrap();
+    let summary = &checkpoint.summary_text;
+    assert!(!summary.contains("Emergency compaction"), "{summary}");
+    assert!(!summary.contains("provider rejected"), "{summary}");
+    assert!(!summary.contains("context overflow"), "{summary}");
+    assert!(summary.contains("Manual checkpoint"), "{summary}");
+    agent.add_message(Role::User, user_text("resume now"));
+    let messages = agent.native_agent_messages();
+    assert!(messages.len() < before);
+    assert!(
+        matches!(&messages[0].content[0], ContentBlock::Text { text, .. } if text.contains(summary))
+    );
+    assert!(
+        matches!(&messages.last().unwrap().content[0], ContentBlock::Text {text, ..} if text == "resume now")
+    );
 }
 
 #[tokio::test]

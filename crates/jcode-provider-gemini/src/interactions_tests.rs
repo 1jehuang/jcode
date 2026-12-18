@@ -41,6 +41,31 @@ fn supported_models_are_3_6_and_newer() {
 }
 
 #[test]
+fn deferred_tool_request_keeps_video_distinct_from_images() {
+    let message = Message::user_with_images(
+        "Compare these",
+        vec![
+            ("video/mp4".into(), "+/8=".into()),
+            ("image/png".into(), "aW1n".into()),
+        ],
+    );
+    let body = build_interaction_request(
+        "gemini-4-hydrogen",
+        &[message],
+        &[def("mcp__x__t", true)],
+        None,
+    );
+    assert_eq!(
+        body["input"],
+        json!([{"type":"user_input", "content":[
+            {"type":"video", "mime_type":"video/mp4", "data":"+/8="},
+            {"type":"image", "mime_type":"image/png", "data":"aW1n"},
+            {"type":"text", "text":"Compare these"}
+        ]}])
+    );
+}
+
+#[test]
 fn deferred_tools_add_tool_search_and_defer_loading() {
     let tools = vec![def("bash", false), def("mcp__x__future_tool", true)];
     let built = build_interaction_tools(&tools, &[]);

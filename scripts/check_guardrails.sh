@@ -92,7 +92,7 @@ run_gate "wildcard re-export ratchet" python3 scripts/check_wildcard_reexport_bu
 
 # Onboarding state-space invariants. The onboarding flow is a graph, and the
 # properties that keep users unstuck (no dead ends, every failure has a recovery
-# edge, an escape hatch everywhere, bounded keystrokes to a settled state) are
+# edge, explicit forward actions, bounded keystrokes to a settled state) are
 # checkable in microseconds. Every onboarding bug we have shipped was a violated
 # invariant that nobody could see by reading one screen's code, so this gate is
 # cheap insurance against the whole class.

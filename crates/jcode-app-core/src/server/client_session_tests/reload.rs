@@ -466,6 +466,53 @@ fn handle_reload_queues_signal_for_canary_session() -> Result<()> {
 }
 
 #[tokio::test]
+async fn forced_peer_reload_queues_without_interrupting_hosted_turn() -> Result<()> {
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir()?;
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
+    let _hosted = jcode_env::EnvVarGuard::set(
+        crate::serverless_client::SERVERLESS_RUNTIME_ENV,
+        "serverless",
+    );
+    let mut signals = crate::server::subscribe_reload_signal_for_tests();
+    signals.borrow_and_update();
+    let interrupt = InterruptSignal::new();
+    // The active peer need not be present in this window's swarm snapshot.
+    let _peer = crate::turn_cancel_registry::register_active_turn("hosted-peer", interrupt.clone());
+    let agent = Arc::new(Mutex::new(build_test_agent(
+        Arc::new(MockProvider),
+        Registry::empty(),
+        Vec::new(),
+    )));
+    let _busy = agent.lock().await;
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let members = Arc::new(RwLock::new(HashMap::new()));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        handle_reload(12, true, "initiator", &agent, &members, &tx),
+    )
+    .await?;
+    assert!(
+        matches!(events.try_recv()?, ServerEvent::ReloadProgress { step, .. } if step == "deferred")
+    );
+    assert!(matches!(events.try_recv()?, ServerEvent::Done { id: 12 }));
+    assert!(events.try_recv().is_err());
+    assert!(!crate::server::reload_marker_exists());
+    assert!(!interrupt.is_set());
+    assert!(signals.has_changed()?);
+    assert_eq!(
+        signals
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .triggering_session
+            .as_deref(),
+        Some("initiator")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn handle_reload_does_not_wait_for_busy_agent_lock() -> Result<()> {
     let _guard = crate::storage::lock_test_env();
     let temp = tempfile::TempDir::new().map_err(|e| anyhow!(e))?;

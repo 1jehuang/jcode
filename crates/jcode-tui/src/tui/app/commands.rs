@@ -315,7 +315,7 @@ pub(super) fn activate_auto_poke_local(app: &mut App) {
             app.streaming.streaming_tps_observed_output_tokens = 0;
             app.streaming.streaming_tps_observed_elapsed = std::time::Duration::ZERO;
             app.processing_started = Some(Instant::now());
-            app.visible_turn_started = Some(Instant::now());
+            app.start_visible_turn();
             app.pending_turn = true;
         }
     }
@@ -353,13 +353,6 @@ pub(super) fn create_transfer_session_from_parent(
     parent: &crate::session::Session,
     compaction: Option<crate::session::StoredCompactionState>,
 ) -> anyhow::Result<(String, String)> {
-    let mut todos = crate::todo::load_todos(parent_session_id).unwrap_or_default();
-    // Background task IDs belong to the parent session. Transfer the work,
-    // not foreign dependencies, and leave the parent's durable todos intact.
-    for todo in &mut todos {
-        todo.waiting_on.clear();
-        todo.waiting_reason = None;
-    }
     let mut child = crate::session::Session::create(Some(parent_session_id.to_string()), None);
     child.messages.clear();
     child.compaction = compaction.map(std::sync::Arc::new);
@@ -377,7 +370,7 @@ pub(super) fn create_transfer_session_from_parent(
     child.status = crate::session::SessionStatus::Closed;
     child.provider_session_id = None;
     child.save()?;
-    crate::todo::save_todos(&child.id, &todos)?;
+    crate::todo::copy_fork_todo_state(parent_session_id, &child.id)?;
     Ok((child.id.clone(), child.display_name().to_string()))
 }
 
@@ -2636,6 +2629,9 @@ pub(super) fn active_working_dir(app: &App) -> Option<std::path::PathBuf> {
 }
 
 pub(super) fn handle_dictation_command(app: &mut App, trimmed: &str) -> bool {
+    if app.handle_jarvis_command(trimmed, None) {
+        return true;
+    }
     if let Some(rest) = slash_command_rest(trimmed, "/voice history") {
         let notice = app.jarvis_listener.queue_history(rest);
         app.set_status_notice(notice);
@@ -3551,9 +3547,15 @@ pub(super) fn handle_feedback_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
-/// `/telemetry [all|none|<category> on|off]` - show or change the same
-/// per-category telemetry choices offered by the onboarding "Telemetry settings"
-/// page, so the promise made there ("change this later with /telemetry") holds.
+fn telemetry_status_label(checked: [bool; 6]) -> String {
+    match checked.iter().filter(|&&on| on).count() {
+        0 => "Telemetry: off".to_string(),
+        on if on == checked.len() => "Telemetry: sharing everything, thank you".to_string(),
+        on => format!("Telemetry: {on} of {} categories on", checked.len()),
+    }
+}
+
+/// `/telemetry [all|none|<category> on|off]` shows or changes telemetry preferences.
 pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
     let Some(rest) = trimmed.strip_prefix("/telemetry") else {
         return false;
@@ -3569,7 +3571,6 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     use crate::telemetry::TelemetryCategory;
-    use crate::tui::app::onboarding_flow::status_label_for;
     let args: Vec<String> = rest
         .split_whitespace()
         .map(|a| a.to_ascii_lowercase())
@@ -3598,7 +3599,7 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
             }
             text.push_str(usage);
             app.push_display_message(DisplayMessage::system(text));
-            app.set_status_notice(status_label_for(checked));
+            app.set_status_notice(telemetry_status_label(checked));
             return true;
         }
         [all] if matches!(all.as_str(), "all" | "everything" | "on") => checked = [true; 6],
@@ -3623,7 +3624,7 @@ pub(super) fn handle_telemetry_command(app: &mut App, trimmed: &str) -> bool {
         }
     }
     crate::telemetry::set_category_settings(checked);
-    let label = status_label_for(checked);
+    let label = telemetry_status_label(checked);
     app.push_display_message(DisplayMessage::system(label.clone()));
     app.set_status_notice(label);
     true

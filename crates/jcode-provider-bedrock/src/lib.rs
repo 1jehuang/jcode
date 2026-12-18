@@ -35,7 +35,6 @@ use jcode_provider_core::{
     DEFAULT_CONTEXT_LIMIT, EventStream, ModelCatalogRefreshSummary, ModelRoute, Provider,
     RouteCheapnessEstimate, RouteCostConfidence, RouteCostSource,
 };
-use serde::{Deserialize, Serialize};
 #[cfg(feature = "aws-sdk")]
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -80,20 +79,6 @@ struct BedrockModelInfo {
     supports_vision: bool,
     supports_reasoning: bool,
     pricing: Option<(u64, u64)>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct PersistedCatalog {
-    models: Vec<String>,
-    inference_profiles: Vec<String>,
-    #[serde(default)]
-    profile_required_models: Vec<String>,
-    #[serde(default)]
-    inference_profile_routes: HashMap<String, String>,
-    #[serde(default)]
-    legacy_models: Vec<String>,
-    region: Option<String>,
-    fetched_at_rfc3339: String,
 }
 
 pub struct BedrockProvider {
@@ -173,16 +158,21 @@ impl BedrockProvider {
     }
 
     #[cfg(feature = "aws-sdk")]
-    async fn runtime_client() -> BedrockRuntimeClient {
+    async fn runtime_client() -> (BedrockRuntimeClient, jcode_provider_core::ServingAuth) {
+        use jcode_provider_core::ServingAuth;
         let sdk_config = Self::sdk_config().await;
         let mut config = aws_sdk_bedrockruntime::config::Builder::from(&sdk_config);
-        if let Some(token) = Self::configured_bearer_token_for_runtime() {
+        let method = if let Some(token) = Self::configured_bearer_token_for_runtime() {
             // Configure bearer authentication on this client only. Mutating the
             // process environment races with concurrent provider construction
             // and can leak one account's credential choice into another route.
             config = config.bearer_token(Token::new(token, None));
-        }
-        BedrockRuntimeClient::from_conf(config.build())
+            ServingAuth::ApiKey
+        } else {
+            // The SDK owns the chain (profile, SSO, role, etc.). Don't guess a key.
+            ServingAuth::AwsSdk
+        };
+        (BedrockRuntimeClient::from_conf(config.build()), method)
     }
 
     #[cfg(feature = "aws-sdk")]
@@ -1148,7 +1138,7 @@ impl Provider for BedrockProvider {
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
         Self::validate_credentials_if_requested().await?;
-        let client = Self::runtime_client().await;
+        let (client, auth_method) = Self::runtime_client().await;
         let model = Self::opus_default_route(
             &self.model(),
             client.config().region().map(|region| region.as_ref()),
@@ -1231,6 +1221,13 @@ impl Provider for BedrockProvider {
                     return;
                 }
             };
+            if tx
+                .send(Ok(StreamEvent::ServingRoute { model, auth_method }))
+                .await
+                .is_err()
+            {
+                return;
+            }
             let mut stream = resp.stream;
             let mut current_tool: Option<(String, String, String)> = None;
             loop {

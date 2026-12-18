@@ -28,14 +28,6 @@ impl App {
         remote::begin_remote_send(self, remote, content, images, is_system, None, false, 0).await
     }
 
-    pub(super) fn schedule_pending_remote_retry(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_retry_with_limit(reason, Self::AUTO_RETRY_MAX_ATTEMPTS)
-    }
-
-    pub(super) fn schedule_pending_remote_network_wait(&mut self, reason: &str) -> bool {
-        self.schedule_pending_remote_network_wait_with_force(reason, false)
-    }
-
     /// Hold the in-flight remote turn until the network recovers, then resume it.
     ///
     /// Connectivity failures (DNS, connection reset, no route, transient TLS,
@@ -236,12 +228,7 @@ impl App {
         let mcp_manager = Arc::new(RwLock::new(McpManager::with_config(
             crate::mcp::McpConfig::default(),
         )));
-        if session.model.is_none() {
-            session.model = Some(provider.model());
-        }
-        if session.provider_key.is_none() {
-            session.provider_key = crate::session::derive_session_provider_key(provider.name());
-        }
+        session.initialize_provider(provider.as_ref());
         let display = config().display.clone();
         let features = config().features.clone();
         let autoreview_enabled = session
@@ -320,6 +307,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
             connection_type: None,
@@ -350,6 +338,7 @@ impl App {
             batch_progress: None,
             processing_started: None,
             visible_turn_started: None,
+            poke_timing: Default::default(),
             last_api_completed: None,
             last_api_completed_provider: None,
             last_api_completed_model: None,
@@ -372,6 +361,7 @@ impl App {
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
+            local_resume_offer: None,
             pending_fallback_resend: None,
             pending_merge_offer: None,
             session_save_pending: false,
@@ -401,6 +391,7 @@ impl App {
             background_client_action: None,
             pending_background_client_reload: None,
             restart_requested: None,
+            restart_local_requested: None,
             hibernate_exit_requested: None,
             cloud_handoff_requested: None,
             cloud_job: None,
@@ -426,7 +417,6 @@ impl App {
             onboarding_startup_checked: false,
             onboarding_import_in_progress: None,
             onboarding_import_error: None,
-            onboarding_telemetry_choice_made: false,
             onboarding_import_failed_provider: None,
             onboarding_pending_model_validation: None,
             onboarding_recent_project_prefetch: None,
@@ -446,12 +436,15 @@ impl App {
             replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
+            remote_serverless_account_confirmed: false,
+            serving_route: None,
             remote_provider_oauth_email: None,
             remote_provider_oauth_account_label: None,
             oauth_notice_displayed_at: None,
             remote_session_facts_provisional: false,
             remote_startup_phase: None,
             remote_startup_phase_started: None,
+            experience: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -497,6 +490,7 @@ impl App {
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
             remote_session_id: None,
+            accept_startup_pastes: true,
             cloud_environment: Default::default(),
             jarvis_speech: None,
             jarvis_listener: Default::default(),
@@ -566,6 +560,7 @@ impl App {
             remote_todos_cache: Default::default(),
             remote_todos_requested_at: None,
             remote_todos_pushed: false,
+            live_todo_worker_session: None,
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
@@ -745,8 +740,7 @@ impl App {
         let mcp_manager = Arc::new(RwLock::new(McpManager::new()));
         let mut session = Session::create(None, None);
         session.mark_active();
-        session.model = Some(provider.model());
-        session.provider_key = crate::session::derive_session_provider_key(provider.name());
+        session.initialize_provider(provider.as_ref());
         session.ensure_initial_session_context_message();
         let display = config().display.clone();
         let features = config().features.clone();
@@ -856,6 +850,7 @@ impl App {
             queued_messages: Vec::new(),
             queued_images: Vec::new(),
             queued_commands: Vec::new(),
+            queued_command_attachments: Vec::new(),
             hidden_queued_system_messages: Vec::new(),
             upstream_provider: None,
             connection_type: None,
@@ -886,6 +881,7 @@ impl App {
             batch_progress: None,
             processing_started: None,
             visible_turn_started: None,
+            poke_timing: Default::default(),
             last_api_completed: None,
             last_api_completed_provider: None,
             last_api_completed_model: None,
@@ -908,6 +904,7 @@ impl App {
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
+            local_resume_offer: None,
             pending_fallback_resend: None,
             pending_merge_offer: None,
             session_save_pending: false,
@@ -937,6 +934,7 @@ impl App {
             background_client_action: None,
             pending_background_client_reload: None,
             restart_requested: None,
+            restart_local_requested: None,
             hibernate_exit_requested: None,
             cloud_handoff_requested: None,
             cloud_job: None,
@@ -962,7 +960,6 @@ impl App {
             onboarding_startup_checked: false,
             onboarding_import_in_progress: None,
             onboarding_import_error: None,
-            onboarding_telemetry_choice_made: false,
             onboarding_import_failed_provider: None,
             onboarding_pending_model_validation: None,
             onboarding_recent_project_prefetch: None,
@@ -982,12 +979,15 @@ impl App {
             replay_facts: None,
             remote_model_catalog_generation: 0,
             remote_resolved_credential: None,
+            remote_serverless_account_confirmed: false,
+            serving_route: None,
             remote_provider_oauth_email: None,
             remote_provider_oauth_account_label: None,
             oauth_notice_displayed_at: None,
             remote_session_facts_provisional: false,
             remote_startup_phase: None,
             remote_startup_phase_started: None,
+            experience: Default::default(),
             pending_startup_transcript: None,
             pending_history_base: None,
             startup_display_snapshot: None,
@@ -1033,6 +1033,7 @@ impl App {
             tool_result_ids: HashSet::new(),
             tool_output_scan_index: 0,
             remote_session_id: None,
+            accept_startup_pastes: true,
             cloud_environment: Default::default(),
             jarvis_speech: None,
             jarvis_listener: Default::default(),
@@ -1102,6 +1103,7 @@ impl App {
             remote_todos_cache: Default::default(),
             remote_todos_requested_at: None,
             remote_todos_pushed: false,
+            live_todo_worker_session: None,
             todo_card_rendered_hash: 0,
             todo_completion_report: Default::default(),
             pinned_todos_payload: None,
@@ -1425,13 +1427,7 @@ impl App {
         }
     }
 
-    /// Create an App instance for remote mode (connecting to server)
-    pub fn new_for_remote(resume_session: Option<String>) -> Self {
-        Self::new_for_remote_with_options(resume_session, false)
-    }
-
-    /// Mark that a server was just spawned - run_remote will retry initial connection
-    /// instead of failing fatally, allowing the TUI to show while the server starts.
+    /// Keep the TUI interactive and retry the connection while the spawned server starts.
     pub fn set_server_spawning(&mut self) {
         self.server_spawning = true;
         self.remote_startup_phase = Some(super::RemoteStartupPhase::StartingServer);

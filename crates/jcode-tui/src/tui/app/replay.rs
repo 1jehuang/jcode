@@ -18,6 +18,9 @@ mod live;
 /// whoever exported it (e.g. the serverless dashboard). Optional and display only.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct ReplayFacts {
+    /// A dashboard opens a scrollable transcript, not a timed animation.
+    #[serde(default)]
+    pub snapshot: bool,
     /// Where the session ran, shown as the machine badge (e.g. "serverless").
     #[serde(default)]
     pub machine: Option<String>,
@@ -56,14 +59,15 @@ pub(super) async fn run_replay(
 
     let mut replay_events = crate::replay::timeline_to_replay_events(&timeline);
     let mut updates = None;
-    if app
-        .replay_facts()
-        .is_some_and(|f| f.live_progress.is_some())
+    if let Some(facts) = app.replay_facts()
+        && (facts.snapshot || facts.live_progress.is_some())
     {
-        // Dashboard snapshots are already in progress. Do not animate all the
-        // historical deltas before showing the current state.
+        if facts.live_progress.is_some() {
+            updates = jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE").map(std::path::PathBuf::from);
+        }
+        // Even at maximum speed the timed loop would draw once per delta.
+        // Apply all history before the first frame, including closed sessions.
         live::render(&mut app, std::mem::take(&mut replay_events));
-        updates = jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE").map(std::path::PathBuf::from);
     }
     let mut last_update = None;
     let mut poll = interval(Duration::from_millis(400));
@@ -139,6 +143,7 @@ pub(super) async fn run_replay(
         rebuild_session: None,
         update_session: None,
         restart_session: None,
+        restart_local_session: None,
         hibernate_session: None,
         cloud_handoff: None,
         exit_code: None,
@@ -465,13 +470,11 @@ pub(super) fn apply_replay_event(
 ) {
     match replay_event {
         ReplayEvent::UserMessage { text } => {
-            app.push_display_message(DisplayMessage {
-                role: "user".to_string(),
-                content: text.clone(),
-                tool_calls: vec![],
-                duration_secs: None,
-                title: None,
-                tool_data: None,
+            // Timelines carry the provider role, not the stored display role.
+            // Keep synthetic reminders consistent with live chat and resume.
+            app.push_display_message(match crate::todo::auto_poke_display_summary(text) {
+                Some(summary) => DisplayMessage::system(summary),
+                None => DisplayMessage::user(text),
             });
         }
         ReplayEvent::StartProcessing => {

@@ -114,6 +114,8 @@ mod remote;
 mod remote_header_hint;
 mod remote_notifications;
 mod replay;
+mod serverless_recovery;
+mod serverless_serving;
 mod timed_loop;
 pub use replay::ReplayFacts;
 mod replay_export;
@@ -148,12 +150,14 @@ mod todo_completion;
 mod todos_view;
 mod wake_stats;
 pub(crate) use todos_view::pinned_todos_payload_for_session;
+mod experience;
 mod tui_lifecycle;
 mod tui_lifecycle_runtime;
 mod tui_state;
 mod turn;
 mod turn_memory;
 mod turn_notify;
+mod turn_timing;
 mod ui_prefs;
 
 pub(crate) use self::state_ui_storage::compact_display_messages_for_storage;
@@ -225,6 +229,7 @@ struct PendingRemoteRewindNotice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::tui::app) struct KvCacheRequestSignature {
+    wire: crate::kv_cache_monitor::RequestWire,
     pub(in crate::tui::app) system_static_hash: u64,
     pub(in crate::tui::app) tools_hash: u64,
     pub(in crate::tui::app) messages_hash: u64,
@@ -451,7 +456,7 @@ struct FallbackResendPayload {
     retry_attempts: u8,
     /// Expanded message content that was sent to the server.
     content: String,
-    /// Inline image attachments that accompanied the message.
+    /// Image and video attachments that accompanied the message.
     images: Vec<(String, String)>,
     /// Whether the failed send was a system continuation (poke/reminder).
     is_system: bool,
@@ -574,27 +579,10 @@ pub(super) fn reload_persisted_background_tasks_note(session_id: &str) -> String
     crate::tool::selfdev::persisted_background_tasks_note(session_id)
 }
 
-#[derive(Clone, Default)]
-pub struct CopyBadgeUiState {
-    pub alt_active: bool,
-    pub shift_active: bool,
-    pub alt_pulse_until: Option<Instant>,
-    pub shift_pulse_until: Option<Instant>,
-    pub key_active: Option<(char, Instant)>,
-    pub copied_feedback: Option<CopyBadgeFeedback>,
-    pub expand_feedback_until: Option<Instant>,
-    pub expand_feedback_line: Option<usize>,
-}
-
-#[derive(Clone)]
-pub struct CopyBadgeFeedback {
-    pub key: char,
-    pub success: bool,
-    pub expires_at: Instant,
-}
-
 #[path = "app/copy_badge_state.rs"]
 mod copy_badge_state;
+pub use copy_badge_state::{CopyBadgeFeedback, CopyBadgeUiState};
+
 /// Result from running the TUI
 #[derive(Debug, Default)]
 pub struct RunResult {
@@ -606,6 +594,8 @@ pub struct RunResult {
     pub update_session: Option<String>,
     /// Session ID to restart (exec into current binary, no build)
     pub restart_session: Option<String>,
+    /// Resume the same saved conversation on the local daemon, not its serverless socket.
+    pub restart_local_session: Option<String>,
     /// Idle hibernation exited the client: wait for a key, then resume this session
     pub hibernate_session: Option<String>,
     /// After `/cloud` or `/local`: exec into the session at its new location.
@@ -941,15 +931,32 @@ struct StreamingProgress {
     streaming_tps_observed_elapsed: Duration,
 }
 
+/// A provider request can outlive both the render buffer and the KV cache
+/// baseline. Only a real request boundary resets these cumulative counters.
+#[derive(Debug, Default)]
+struct RemoteCallCost {
+    usage: jcode_provider_core::SimpleCompletionUsage,
+    /// Fixed before the first priced report, so even very small increments
+    /// are rounded once, not on every update to a large session total.
+    prior_total: Option<f32>,
+    /// Already included in `total_cost`, but still subject to correction.
+    amount: f32,
+    /// Captured at pricing time. Hosted, OAuth and replay never have a key.
+    spend_key: Option<String>,
+    closed: bool,
+}
+
 /// Accumulated session cost and cached per-model pricing.
 ///
 /// Grouped out of [`App`]. `total_cost` accrues across the session; the cached
 /// price fields memoize the active model's pricing so they are re-resolved only
 /// when `cached_price_model` no longer matches the current model.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct CostState {
     // Total cost in USD (for API-key providers)
     total_cost: f32,
+    remote_call: RemoteCallCost,
+    spend_writes: Vec<std::thread::JoinHandle<()>>,
     // Cached pricing (input $/1M tokens, output $/1M tokens)
     cached_prompt_price: Option<f32>,
     cached_completion_price: Option<f32>,
@@ -1024,9 +1031,13 @@ pub struct App {
     /// Slash (`/...`) and shell (`!...`) commands queued with Ctrl+Enter while
     /// a turn was running. They run as real commands once the turn ends.
     queued_commands: Vec<String>,
+    // Each command runs as an independent prompt with its own marker indices.
+    queued_command_attachments: Vec<Vec<(String, String)>>,
     hidden_queued_system_messages: Vec<String>,
     // Upstream provider (e.g., which provider OpenRouter routed to)
     upstream_provider: Option<String>,
+    // Display-only inference facts. Never write these back to the selection.
+    serving_route: Option<serverless_serving::ServingRoute>,
     // Active stream connection type (websocket/https/etc.)
     connection_type: Option<String>,
     // Provider-supplied human-readable transport detail for the current stream
@@ -1091,9 +1102,9 @@ pub struct App {
     // Batch progress (shown during batch tool execution)
     batch_progress: Option<crate::bus::BatchProgress>,
     processing_started: Option<Instant>,
-    // User-visible turn timer. Preserved across synthetic auto-poke follow-ups so elapsed time
-    // reflects the original user turn rather than only the latest poke resend.
+    // Start of the current live segment, retained across transport recovery.
     visible_turn_started: Option<Instant>,
+    poke_timing: turn_timing::PokeTiming,
     // When the last API response completed (for cache TTL tracking)
     last_api_completed: Option<Instant>,
     // Provider/model that produced the last completed API response. A warm cache is only
@@ -1157,6 +1168,8 @@ pub struct App {
     // Interactive "switch to next best model/method and resend" offer surfaced
     // after a provider turn error; accepted with a keypress.
     pending_fallback_offer: Option<PendingFallbackOffer>,
+    // A local resume is tied to the failed session, never to a resend payload.
+    local_resume_offer: Option<String>,
     // Remote sessions: the failed turn payload staged by an accepted fallback
     // offer, dispatched once the server confirms the route switch.
     pending_fallback_resend: Option<FallbackResendPayload>,
@@ -1238,6 +1251,7 @@ pub struct App {
     pending_background_client_reload: Option<(String, crate::bus::ClientMaintenanceAction)>,
     // Restart: if set, exec into current binary with this session ID (no build)
     restart_requested: Option<String>,
+    restart_local_requested: Option<String>,
     // Exit-mode idle hibernation: quit and leave a waiter that resumes this session
     hibernate_exit_requested: Option<String>,
     // `/cloud` or `/local` finished: reattach at the new location on quit.
@@ -1256,9 +1270,9 @@ pub struct App {
     cloud_recovery_auto_attempted: std::collections::HashSet<(String, String)>,
     // Pasted content storage (displayed as placeholders, expanded on submit)
     pasted_contents: Vec<String>,
-    // Pending pasted images (media_type, base64_data) attached to next message
+    // Image/video attachments use the same (media_type, base64_data) wire list.
     pending_images: Vec<(String, String)>,
-    // Payloads of images whose `[image N]` marker left the composer, keyed by
+    // Payloads whose `[image N]` or `[video N]` marker left the composer, keyed by
     // slot index, so restoring the marker (Ctrl+Z after Esc) reattaches them.
     detached_images: std::collections::HashMap<usize, (String, String)>,
     // Expanded prompt history (Alt+E) backfill: (transcript rows when the last
@@ -1315,10 +1329,6 @@ pub struct App {
     /// to target the agent repair brief (`jcode auth-test --provider X`). `None`
     /// when unknown.
     onboarding_import_failed_provider: Option<String>,
-    /// Whether the user explicitly committed a choice on the onboarding
-    /// "Telemetry settings" page. When true, the post-login default write is
-    /// skipped so it cannot clobber an explicit "send everything" opt-in.
-    onboarding_telemetry_choice_made: bool,
     /// Pending first-run model-validation request for the new-session screen.
     /// In remote/client mode the live default model is reported by the server
     /// asynchronously, so we record that a validation is wanted and let the
@@ -1367,6 +1377,8 @@ pub struct App {
     /// subscription vs cost-based usage display for remote sessions without
     /// re-deriving it from the provider name.
     remote_resolved_credential: Option<jcode_provider_core::ResolvedCredential>,
+    /// A hosted inference confirmed this identity, not just a route preference.
+    remote_serverless_account_confirmed: bool,
     remote_provider_oauth_email: Option<crate::protocol::ProviderOAuthEmail>,
     /// Daemon-selected saved account identity, independent of telemetry/email sharing.
     remote_provider_oauth_account_label: Option<String>,
@@ -1384,6 +1396,7 @@ pub struct App {
     /// CLI-requested `--provider`/`--model` spec to apply once after connecting
     /// to an already-running shared server.
     pending_initial_model_spec: Option<String>,
+    experience: experience::Survey,
     pending_startup_transcript: Option<std::sync::mpsc::Receiver<StartupTranscript>>,
     /// Fingerprint of the locally rendered startup transcript, delivered by
     /// the startup transcript thread before display conversion so the
@@ -1476,8 +1489,8 @@ pub struct App {
     tool_result_ids: HashSet<String>,
     // Number of provider messages already indexed for missing tool-output repair
     tool_output_scan_index: usize,
-    // Current session ID (from server in remote mode)
     remote_session_id: Option<String>,
+    accept_startup_pastes: bool,
     cloud_environment: cloud_environment::CloudEnvironment,
     jarvis_speech: Option<jcode_voice::speech::SpeechPlayer>,
     jarvis_listener: jarvis_listen::AlwaysListening,
@@ -1598,6 +1611,8 @@ pub struct App {
     /// periodic poll is needed. Learned from the snapshots themselves and
     /// cleared on reconnect, since the next server may be an older build.
     remote_todos_pushed: bool,
+    /// Session with an active hosted lane. Keep redraw scheduling O(1).
+    live_todo_worker_session: Option<String>,
     /// Hash of the todo payload rendered into the inline chat todo card, used
     /// to keep the card live-updating while it stays in the transcript.
     todo_card_rendered_hash: u64,
@@ -1759,7 +1774,7 @@ pub struct App {
     // Scroll bookmark: stashed scroll position for quick teleport back
     scroll_bookmark: Option<usize>,
     // Stashed input: saved via Ctrl+S for later retrieval
-    stashed_input: Option<(String, usize)>,
+    stashed_input: Option<input::ComposerDraft>,
     // Undo history for in-progress input editing (Ctrl+Z)
     input_undo_stack: Vec<(String, usize)>,
     input_typing_undo: Option<(Instant, usize)>,
@@ -1798,11 +1813,12 @@ pub struct App {
     active_experimental_feature_notice: Option<String>,
     // Message to interleave during processing (set via Ctrl+Enter in queue mode)
     interleave_message: Option<String>,
-    // Image attachments associated with the staged interleave message.
+    // Attachments associated with the staged interleave message.
     interleave_images: Vec<(String, String)>,
     // Message sent as soft interrupt but not yet injected (shown in queue preview until injected)
     pending_soft_interrupts: Vec<String>,
-    pending_soft_interrupt_images: Vec<(String, Vec<(String, String)>)>,
+    // Key by request ID, since distinct videos can have identical marker text.
+    pending_soft_interrupt_images: Vec<(u64, Vec<(String, String)>)>,
     // Soft interrupts written to the socket but not yet acknowledged by the server.
     pending_soft_interrupt_requests: Vec<(u64, String)>,
     // Every soft interrupt still shown as pending, by request id. Unlike the
@@ -1962,54 +1978,8 @@ pub struct App {
     persisted_prompt_history: Option<Vec<String>>,
 }
 
-/// Inert provider used by runtime modes whose output is supplied by another source.
-///
-/// Remote clients render server events. Replay renders recorded events. Neither mode may call a
-/// live provider from the TUI process.
-struct InertRuntimeProvider {
-    runtime_mode: AppRuntimeMode,
-}
-
-impl InertRuntimeProvider {
-    fn new(runtime_mode: AppRuntimeMode) -> Self {
-        Self { runtime_mode }
-    }
-
-    fn provider_label(&self) -> &'static str {
-        match self.runtime_mode {
-            AppRuntimeMode::RemoteClient => "remote",
-            AppRuntimeMode::Replay => "replay",
-            AppRuntimeMode::TestHarness => "test-harness",
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl Provider for InertRuntimeProvider {
-    fn name(&self) -> &str {
-        self.provider_label()
-    }
-    fn model(&self) -> String {
-        "unknown".to_string()
-    }
-
-    async fn complete(
-        &self,
-        _messages: &[Message],
-        _tools: &[crate::message::ToolDefinition],
-        _system: &str,
-        _session_id: Option<&str>,
-    ) -> Result<std::pin::Pin<Box<dyn futures::Stream<Item = Result<StreamEvent>> + Send>>> {
-        Err(anyhow::anyhow!(
-            "{} runtime does not allow live provider completion from the TUI",
-            self.provider_label()
-        ))
-    }
-
-    fn fork(&self) -> Arc<dyn Provider> {
-        Arc::new(InertRuntimeProvider::new(self.runtime_mode))
-    }
-}
+mod inert_provider;
+use inert_provider::InertRuntimeProvider;
 
 impl App {
     const AUTO_RETRY_BASE_DELAY_SECS: u64 = 2;
@@ -2076,7 +2046,6 @@ impl App {
             baseline.as_ref(),
         );
         self.pause_streaming_tps(false);
-        self.kv_cache.current_api_usage_recorded = false;
         self.mark_stream_usage_call_boundary();
         self.kv_cache.pending_kv_cache_request = Some(PendingKvCacheRequest {
             started_at: Some(Instant::now()),
@@ -2500,20 +2469,16 @@ impl App {
             return;
         }
 
-        let prefix_tag = if matches!(
+        let agent_matched = matches!(
             reason,
             KvCacheMissReason::LowRead | KvCacheMissReason::ZeroRead
-        ) && Self::kv_cache_checked_prefix_unchanged(request)
-        {
-            " [prefix unchanged]"
-        } else {
-            ""
-        };
+        ) && Self::kv_cache_checked_prefix_unchanged(request);
+        let tags = request.wire().tags(agent_matched);
         self.push_kv_cache_notice(format!(
             "{} KV cache miss [{}]{} {}: ~{} tokens resent ({}). See KV_CACHE_USAGE in logs.",
             if harness_change { "⚠️" } else { "ℹ️" },
             reason.label(),
-            prefix_tag,
+            tags,
             usage,
             token_label,
             detail,
@@ -2550,6 +2515,9 @@ impl App {
             KvCacheMissReason::ZeroRead => M::ZeroRead,
             KvCacheMissReason::LowRead => M::LowRead,
         };
+        if let Some(detail) = request.wire().change_detail(shared) {
+            return detail.into();
+        }
         let baseline = request.baseline.as_ref();
         let first_changed_message = baseline
             .and_then(|baseline| baseline.signature.as_ref())
@@ -2637,6 +2605,13 @@ impl App {
             }
         }
 
+        use crate::kv_cache_monitor::MissReason;
+        match request.wire().changed() {
+            Some(MissReason::SystemChanged) => return KvCacheMissReason::HarnessSystemChanged,
+            Some(MissReason::ToolsChanged) => return KvCacheMissReason::HarnessToolsChanged,
+            Some(MissReason::PrefixChanged) => return KvCacheMissReason::HarnessPrefixChanged,
+            _ => {}
+        }
         if request.baseline_messages_prefix_matches == Some(false) {
             return KvCacheMissReason::HarnessPrefixChanged;
         }
@@ -2699,6 +2674,9 @@ impl App {
     /// OAuth account serving requests, so an account failover (e.g. after a
     /// 429) is attributed instead of looking like an unexplained eviction.
     fn kv_cache_account(&self) -> Option<String> {
+        if self.is_serverless_session() {
+            return crate::tui::TuiState::startup_oauth_account_label(self);
+        }
         if self.is_remote
             && let Some(label) = self.remote_provider_oauth_account_label.as_deref()
             && !label.is_empty()

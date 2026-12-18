@@ -1,0 +1,420 @@
+#[test]
+fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
+    use crate::protocol::{ServerEvent, TurnIdentity};
+
+    with_temp_jcode_home(|| {
+        let _render = scroll_render_test_lock();
+        let mut app = provisional_facts_app(HOSTED_IDENTITY_MODEL);
+        app.remote_provider_name = Some("serverless".into());
+        app.clear_remote_startup_phase();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 40)).unwrap();
+        let identity = TurnIdentity {
+            runtime_generation: "live".into(),
+            turn_id: 1,
+        };
+        app.handle_server_event(
+            ServerEvent::TurnStarted {
+                identity: identity.clone(),
+            },
+            &mut remote,
+        );
+        let scoped = |event| ServerEvent::TurnEvent {
+            identity: identity.clone(),
+            event: Box::new(event),
+        };
+        app.handle_server_event(scoped(serverless_identity_event(0, None)), &mut remote);
+        // Price the observed response, not the requested hosted model.
+        let served = serde_json::from_value(serde_json::json!({
+            "type": "upstream_provider", "provider": "openai", "model": "gpt-5.4"
+        }))
+        .unwrap();
+        app.handle_server_event(scoped(served), &mut remote);
+        let usage = |input, output| {
+            scoped(ServerEvent::TokenUsage {
+                input,
+                output,
+                cache_read_input: None,
+                cache_creation_input: None,
+                effective_budget: None,
+            })
+        };
+
+        // At $15/M, each 400-byte chunk adds a $0.0015 preview. Even a
+        // duplicate report replaces that preview instead of billing it.
+        let chunk = || {
+            scoped(ServerEvent::TextDelta {
+                text: "word".repeat(100),
+            })
+        };
+        for (event, price) in [
+            (chunk(), "~$0.0015"),
+            // The server can flush a response with no prompt count. A
+            // subsequent prompt report must not bill that output again.
+            (usage(0, 1_000), "$0.0150"),
+            (usage(0, 1_000), "$0.0150"),
+            (usage(1_000, 1_000), "$0.0175"),
+            (chunk(), "~$0.0190"),
+            (usage(1_000, 2_000), "$0.0325"),
+            (chunk(), "~$0.0340"),
+            (usage(1_000, 2_000), "$0.0325"),
+        ] {
+            app.handle_server_event(event, &mut remote);
+            let frame = render_and_snap(&app, &mut terminal);
+            let footer = frame.lines().last().unwrap();
+            assert!(footer.contains("API key"), "{footer}");
+            assert!(
+                footer.split_whitespace().any(|s| s == price),
+                "expected {price} in {footer}"
+            );
+        }
+        assert_eq!(app.token_accounting.total_output_tokens, 2_000);
+        assert!((app.cost.total_cost - 0.0325).abs() < 1e-6);
+
+        app.handle_server_event(
+            scoped(serverless_identity_event(0, Some("work"))),
+            &mut remote,
+        );
+        app.handle_server_event(usage(1_000, 3_000), &mut remote);
+        app.handle_server_event(chunk(), &mut remote);
+        assert!((app.cost.total_cost - 0.0325).abs() < 1e-6);
+        let frame = render_and_snap(&app, &mut terminal);
+        let footer = frame.lines().last().unwrap();
+        assert!(
+            footer.contains("OAuth") && !footer.contains('$'),
+            "{footer}"
+        );
+    });
+}
+
+#[test]
+fn direct_live_api_cost_drops_drafts_and_keeps_reported_calls() {
+    use crate::protocol::ServerEvent;
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("openai".into());
+        app.remote_provider_model = Some("gpt-5.4".into());
+        app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
+        app.clear_remote_startup_phase();
+        app.is_processing = true;
+        app.current_message_id = Some(42);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let report = || ServerEvent::TokenUsage {
+            input: 1_000,
+            output: 1_000,
+            cache_read_input: None,
+            cache_creation_input: None,
+            effective_budget: None,
+        };
+        app.handle_server_event(report(), &mut remote);
+        app.handle_server_event(
+            ServerEvent::ReasoningDelta {
+                text: "test".repeat(100),
+            },
+            &mut remote,
+        );
+        let info = app.info_widget_data().usage_info.unwrap();
+        assert!((info.estimated_output_cost - 0.0015).abs() < 1e-6);
+        assert!((info.total_cost - 0.0175).abs() < 1e-6);
+        app.handle_server_event(
+            ServerEvent::RetryRollback { attempt: 2, max: 3 },
+            &mut remote,
+        );
+        assert_eq!(
+            app.info_widget_data()
+                .usage_info
+                .unwrap()
+                .estimated_output_cost,
+            0.0
+        );
+        app.handle_server_event(report(), &mut remote);
+        app.handle_server_event(report(), &mut remote);
+        assert!((app.cost.total_cost - 0.035).abs() < 1e-6);
+        app.begin_remote_kv_cache_request(App::kv_cache_request_signature(&[], &[], "system", ""));
+        app.handle_server_event(report(), &mut remote);
+        app.handle_server_event(
+            ServerEvent::TextDelta {
+                text: "tail".repeat(100),
+            },
+            &mut remote,
+        );
+        app.handle_server_event(ServerEvent::Done { id: 42 }, &mut remote);
+        assert!(!app.is_processing);
+        let info = app.info_widget_data().usage_info.unwrap();
+        assert_eq!(info.estimated_output_cost, 0.0);
+        assert!((info.total_cost - 0.0525).abs() < 1e-6);
+        assert_eq!(info.output_tokens, 3_000);
+        app.clear_live_usage_state();
+        assert_eq!(app.cost.total_cost, 0.0);
+    });
+}
+
+#[test]
+fn local_live_api_cost_settles_split_reports_once_per_call() {
+    with_temp_jcode_home(|| {
+        let _env = EnvRestoreGuard::capture(["JCODE_RUNTIME_PROVIDER"]);
+        crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-api");
+        let mut app = create_named_provider_test_app("openai", "gpt-5.4");
+        app.is_processing = true;
+        let mut usage = jcode_provider_core::SimpleCompletionUsage::default();
+        usage.observe(Some(1_000), None, None, None);
+        app.preview_local_usage(&usage);
+        app.note_output_for_cost(&"word".repeat(100));
+        let info = app.info_widget_data().usage_info.unwrap();
+        assert!((info.total_cost - 0.0025).abs() < 1e-6);
+        assert!((info.estimated_output_cost - 0.0015).abs() < 1e-6);
+        assert_eq!(app.cost.total_cost, 0.0);
+        let mut observed = 0;
+        for _ in 0..2 {
+            usage.observe(None, Some(1_000), None, None);
+            app.preview_local_usage(&usage);
+            app.accumulate_streaming_output_tokens(1_000, &mut observed);
+        }
+        let info = app.info_widget_data().usage_info.unwrap();
+        assert_eq!(info.estimated_output_cost, 0.0);
+        assert!((info.total_cost - 0.0175).abs() < 1e-6);
+        app.settle_local_call(&usage);
+        app.streaming.response_output.reset();
+        app.preview_local_usage(&usage);
+        app.settle_local_call(&usage);
+        app.note_output_for_cost("no provider usage on the final call");
+        app.settle_local_call(&Default::default());
+        super::local::finish_turn(&mut app);
+        assert!((app.cost.total_cost - 0.035).abs() < 1e-6);
+        assert_eq!(app.token_accounting.total_input_tokens, 2_000);
+        assert_eq!(app.token_accounting.total_output_tokens, 2_000);
+    });
+}
+
+fn live_cost_report(
+    input: u64,
+    output: u64,
+    read: Option<u64>,
+    write: Option<u64>,
+) -> crate::protocol::ServerEvent {
+    crate::protocol::ServerEvent::TokenUsage {
+        input,
+        output,
+        cache_read_input: read,
+        cache_creation_input: write,
+        effective_budget: None,
+    }
+}
+
+#[test]
+fn live_api_cost_reprices_late_cache_and_settles_only_at_request_boundaries() {
+    use crate::protocol::ServerEvent;
+    with_temp_jcode_home(|| {
+        let mut app = cache_accounting_openai_app();
+        app.remote_provider_model = Some("gpt-5.4".into());
+        app.current_message_id = Some(42);
+        app.is_processing = true;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        // 10k prompt + 1k output. The provider only classifies the cached
+        // part of the prompt after MessageEnd, with another 1k output.
+        app.handle_server_event(live_cost_report(10_000, 1_000, None, None), &mut remote);
+        assert!((app.cost.total_cost - 0.040).abs() < 1e-6);
+        app.handle_server_event(ServerEvent::MessageEnd { stop_reason: None }, &mut remote);
+        app.handle_server_event(ServerEvent::Done { id: 41 }, &mut remote);
+        for _ in 0..2 {
+            app.handle_server_event(
+                live_cost_report(10_000, 2_000, Some(8_000), None),
+                &mut remote,
+            );
+            assert!((app.cost.total_cost - 0.037).abs() < 1e-6);
+        }
+        app.note_output_for_cost(&"word".repeat(100));
+        app.handle_server_event(live_cost_report(10_000, 1_000, Some(0), None), &mut remote);
+        app.handle_server_event(live_cost_report(0, 0, None, None), &mut remote);
+        assert!((app.cost.total_cost - 0.037).abs() < 1e-6);
+        assert_eq!(app.streaming.response_output.unreported_bytes, 400);
+        app.handle_compaction_event(crate::compaction::CompactionEvent {
+            trigger: "semantic".into(),
+            pre_tokens: Some(10_000),
+            post_tokens: Some(1_000),
+            tokens_saved: None,
+            duration_ms: None,
+            messages_dropped: None,
+            messages_compacted: Some(10),
+            summary_chars: Some(100),
+            active_messages: Some(3),
+        });
+        // Output-only update on the *same* call, even after compaction.
+        app.handle_server_event(live_cost_report(0, 3_000, None, None), &mut remote);
+        assert!((app.cost.total_cost - 0.052).abs() < 1e-6);
+        assert_eq!(app.token_accounting.total_input_tokens, 10_000);
+        assert_eq!(app.token_accounting.total_output_tokens, 3_000);
+        assert_eq!(app.token_accounting.total_cache_read_tokens, 8_000);
+        assert!(app.kv_cache.kv_cache_baseline.is_none());
+        assert!(app.cost.spend_writes.is_empty());
+
+        app.begin_remote_kv_cache_request(App::kv_cache_request_signature(&[], &[], "system", ""));
+        // No cache read carried over. Late OpenAI writes replace fresh input
+        // at 1.25x rather than adding another 1.25x to the full price.
+        app.handle_server_event(live_cost_report(4_000, 1_000, None, None), &mut remote);
+        assert!((app.cost.total_cost - 0.077).abs() < 1e-6);
+        app.handle_server_event(
+            live_cost_report(4_000, 1_000, None, Some(2_000)),
+            &mut remote,
+        );
+        assert!((app.cost.total_cost - 0.07825).abs() < 1e-6);
+        app.note_output_for_cost(&"word".repeat(100));
+        app.handle_server_event(ServerEvent::Done { id: 42 }, &mut remote);
+        app.handle_server_event(live_cost_report(4_000, 2_000, None, None), &mut remote);
+        app.handle_server_event(ServerEvent::Done { id: 42 }, &mut remote);
+        assert!(app.cost.remote_call.closed);
+        assert!((app.cost.total_cost - 0.07825).abs() < 1e-6);
+        drop(app);
+        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
+        assert!((spend.all_time_usd - 0.07825).abs() < 1e-6, "{spend:?}");
+    });
+}
+
+#[test]
+fn live_api_cost_keeps_history_and_rounds_only_the_latest_report() {
+    use crate::protocol::{ServerEvent, TokenUsageTotals};
+    with_temp_jcode_home(|| {
+        let mut app = cache_accounting_openai_app();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let history = || {
+            let mut event = delta_history_event("ses_live_usage", vec![], None);
+            if let ServerEvent::History {
+                provider_name,
+                provider_model,
+                resolved_credential,
+                token_usage_totals,
+                ..
+            } = &mut event
+            {
+                *provider_name = Some("openai".into());
+                *provider_model = Some("gpt-5.4".into());
+                *resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
+                *token_usage_totals = Some(TokenUsageTotals {
+                    messages_with_token_usage: 10,
+                    input_tokens: 40_000_000,
+                    ..Default::default()
+                });
+            }
+            event
+        };
+        app.handle_server_event(history(), &mut remote);
+        assert_eq!(app.cost.total_cost, 100.0);
+        app.is_processing = true;
+        app.current_message_id = Some(42);
+        for output in 1_000..=2_000 {
+            app.handle_server_event(live_cost_report(10_000, output, None, None), &mut remote);
+        }
+        assert_eq!(format!("{:.4}", app.cost.total_cost), "100.0550");
+        app.handle_server_event(history(), &mut remote);
+        assert_eq!(format!("{:.4}", app.cost.total_cost), "100.0550");
+        app.handle_server_event(
+            live_cost_report(10_000, 3_000, Some(8_000), None),
+            &mut remote,
+        );
+        assert_eq!(format!("{:.4}", app.cost.total_cost), "100.0520");
+        assert_eq!(app.token_accounting.total_input_tokens, 10_000);
+        assert_eq!(app.token_accounting.total_output_tokens, 3_000);
+        drop(app);
+        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
+        assert!((spend.all_time_usd - 0.052).abs() < 1e-6, "{spend:?}");
+    });
+}
+
+#[test]
+fn live_api_cost_ignores_stale_turns_and_settles_unfinished_request_on_exit() {
+    use crate::protocol::{ServerEvent, TurnIdentity};
+    with_temp_jcode_home(|| {
+        let mut app = cache_accounting_openai_app();
+        app.remote_provider_model = Some("gpt-5.4".into());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let identity = |turn_id| TurnIdentity {
+            runtime_generation: "live".into(),
+            turn_id,
+        };
+        let scoped = |turn_id, event| ServerEvent::TurnEvent {
+            identity: identity(turn_id),
+            event: Box::new(event),
+        };
+        for event in [
+            ServerEvent::TurnStarted {
+                identity: identity(1),
+            },
+            scoped(1, live_cost_report(10_000, 1_000, None, None)),
+            scoped(
+                1,
+                ServerEvent::Error {
+                    id: 1,
+                    message: "provider failed".into(),
+                    retry_after_secs: None,
+                },
+            ),
+            ServerEvent::TurnStarted {
+                identity: identity(2),
+            },
+            scoped(2, live_cost_report(0, 1_000, None, None)),
+            scoped(1, live_cost_report(10_000, 9_000, None, None)),
+            live_cost_report(10_000, 9_000, None, None),
+            ServerEvent::TurnStarted {
+                identity: identity(2),
+            },
+            scoped(2, live_cost_report(0, 1_000, None, None)),
+        ] {
+            app.handle_server_event(event, &mut remote);
+        }
+        app.note_output_for_cost(&"word".repeat(100));
+        assert!((app.cost.total_cost - 0.055).abs() < 1e-6);
+        drop(app);
+        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
+        assert!((spend.all_time_usd - 0.055).abs() < 1e-6, "{spend:?}");
+    });
+}
+
+#[test]
+fn local_live_api_cost_reprices_split_cache_without_rewinding_output() {
+    with_temp_jcode_home(|| {
+        let _env = EnvRestoreGuard::capture(["JCODE_RUNTIME_PROVIDER"]);
+        crate::env::set_var("JCODE_RUNTIME_PROVIDER", "openai-api");
+        let mut app = create_named_provider_test_app("openai", "gpt-5.4");
+        let mut usage = jcode_provider_core::SimpleCompletionUsage::default();
+        for (input, output, read, expected) in [
+            (Some(10_000), Some(1_000), None, 0.040),
+            (None, None, Some(8_000), 0.022),
+            (None, Some(2_000), None, 0.037),
+            (None, Some(1_000), Some(0), 0.037),
+        ] {
+            if super::misc_ui::observe_call_usage(&mut usage, input, output, read, None) {
+                app.preview_local_usage(&usage);
+            }
+            assert!((app.streaming.response_output.pending_cost - expected).abs() < 1e-6);
+        }
+        app.settle_local_call(&usage);
+        assert!((app.cost.total_cost - 0.037).abs() < 1e-6);
+    });
+}

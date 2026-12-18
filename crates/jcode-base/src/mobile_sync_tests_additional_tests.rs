@@ -373,6 +373,13 @@ async fn persistence_notifications_upload_under_one_second_and_retain_inflight_w
                 .unwrap();
         }
     });
+    // Explicitly disabled, so the startup entitlement check must not contact
+    // the upload-only fixture before manual enablement.
+    save_state(&MobileSyncState {
+        opted_out: true,
+        ..Default::default()
+    })
+    .unwrap();
     let background = tokio::spawn(background_sync());
     // Consume the initial reconciliation while disabled.
     tokio::time::sleep(Duration::from_millis(30)).await;

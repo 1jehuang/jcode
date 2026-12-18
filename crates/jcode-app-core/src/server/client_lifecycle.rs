@@ -86,7 +86,11 @@ use subscribe_context::*;
 mod transport_events;
 use transport_events::event_for_transport;
 
+#[path = "client_account_retry.rs"]
+mod account_retry;
+
 struct ProcessingMessage {
+    inline_html: bool,
     jarvis_voice: bool,
     id: u64,
     content: String,
@@ -96,15 +100,6 @@ struct ProcessingMessage {
     /// Retry on the next pool account after a usage limit (API clients).
     server_failover: bool,
 }
-
-// A client request ID is not a turn identity: clients can reuse it after cancel.
-type ProcessingCompletion = (
-    u64,
-    Result<()>,
-    Option<String>,
-    tokio::task::Id,
-    Option<crate::agent::TurnPublicationPin>,
-);
 
 struct ProcessingState<'a> {
     client_is_processing: &'a mut bool,
@@ -297,6 +292,7 @@ pub(super) async fn handle_client(
     let mut recent_history_messages = None;
     let mut supports_user_response = false;
     let mut supports_server_failover = false;
+    let mut account_retry = account_retry::AccountRetry::default();
     // Client selfdev status is determined by Subscribe request, not server's env
     let mut client_selfdev = false;
 
@@ -1091,6 +1087,7 @@ pub(super) async fn handle_client(
                 no_reply,
             } => {
                 if no_reply {
+                    account_retry = Default::default();
                     append_context_message(
                         id,
                         &content,
@@ -1117,8 +1114,10 @@ pub(super) async fn handle_client(
                     }
                 }
                 let peer_content = content.clone();
-                start_processing_message(
+                let reused_input = start_processing_message(
+                    Some(&mut account_retry),
                     ProcessingMessage {
+                        inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                         jarvis_voice,
                         id,
                         content,
@@ -1150,7 +1149,7 @@ pub(super) async fn handle_client(
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.
-                if processing_message_id == Some(id) && !peer_content.trim().is_empty() {
+                if !reused_input && processing_message_id == Some(id) && !peer_content.trim().is_empty() {
                     super::state::fanout_peer_client_event(
                         &swarm_members,
                         &client_session_id,
@@ -1235,7 +1234,9 @@ pub(super) async fn handle_client(
                 if start_idle_turn {
                     let accepted_content = content.clone();
                     start_processing_message(
+                        None,
                         ProcessingMessage {
+                            inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                             jarvis_voice,
                             id,
                             content,
@@ -1716,7 +1717,17 @@ pub(super) async fn handle_client(
                     }
                 } else {
                     if provisional_session {
-                        agent.lock().await.activate_concurrency_tracking();
+                        let mut guard = agent.lock().await;
+                        guard.activate_concurrency_tracking();
+                        if let Err(error) = super::client_session::persist_new_execution_session(&mut guard) {
+                            drop(guard);
+                            write_direct_event(&writer, &ServerEvent::Error {
+                                id,
+                                message: format!("Failed to persist new execution session: {error:#}"),
+                                retry_after_secs: None,
+                            }).await?;
+                            break;
+                        }
                     }
                     handle_subscribe(
                         id,
@@ -1977,10 +1988,12 @@ pub(super) async fn handle_client(
             }
 
             Request::SetModel { id, model } => {
+                account_retry = Default::default();
                 handle_set_model(id, model, &agent, &client_event_tx).await;
             }
 
             Request::SetRoute { id, selection, automatic_failover } => {
+                account_retry.select(&selection, automatic_failover);
                 handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
             }
 
@@ -2430,7 +2443,9 @@ pub(super) async fn handle_client(
                                 }
                             }
                             start_processing_message(
+                                None,
                                 ProcessingMessage {
+                                    inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                                     jarvis_voice: false,
                                     id, content, images: Vec::new(), system_reminder: None,
                                     active_skill: None, server_failover: true,
@@ -3439,10 +3454,10 @@ mod model_catalog_retry_tests;
 #[path = "client_processing.rs"]
 mod client_processing;
 use client_processing::{
-    append_context_message, cancel_processing_message, cancel_soft_interrupts_by_id,
-    clear_soft_interrupts, move_tool_to_background, queue_soft_interrupt,
-    reconcile_processing_completions, record_processing_completion, start_processing_message,
-    try_available_models_snapshot,
+    ProcessingCompletion, append_context_message, cancel_processing_message,
+    cancel_soft_interrupts_by_id, clear_soft_interrupts, move_tool_to_background,
+    queue_soft_interrupt, reconcile_processing_completions, record_processing_completion,
+    start_processing_message, try_available_models_snapshot,
 };
 
 /// Process a message and stream events (mpsc channel - per-client)
@@ -3455,24 +3470,9 @@ pub(super) async fn process_message_streaming_mpsc(
     event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
 ) -> Result<()> {
     let mut agent = agent.lock().await;
-    process_locked_message_streaming_mpsc(&mut agent, content, images, system_reminder, event_tx)
-        .await
-}
-
-/// Same as [`process_message_streaming_mpsc`] for a caller that already holds
-/// the agent lock (e.g. a wake turn that reserved the idle agent up front, see
-/// #1152).
-#[cfg(test)]
-pub(super) async fn process_locked_message_streaming_mpsc(
-    agent: &mut Agent,
-    content: &str,
-    images: Vec<(String, String)>,
-    system_reminder: Option<String>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<ServerEvent>,
-) -> Result<()> {
     let lease = agent.claim_server_turn()?;
     process_reserved_message_streaming_mpsc(
-        agent,
+        &mut agent,
         &lease,
         content,
         images,

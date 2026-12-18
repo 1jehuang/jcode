@@ -29,6 +29,7 @@ impl App {
         app.queued_messages.clear();
         app.queued_images.clear();
         app.queued_commands.clear();
+        app.queued_command_attachments.clear();
         app.hidden_queued_system_messages.clear();
         app.status_notice = None;
         // Historical replay must never show today's on-disk todo state.
@@ -139,6 +140,20 @@ impl App {
             is_canary,
         );
         self.set_terminal_title_base(session_id, window_title);
+    }
+
+    /// Both SessionId and History can be the first message to identify the
+    /// draft. Only a later switch invalidates reads started before attachment.
+    pub(super) fn bind_remote_session(&mut self, session_id: &str) {
+        self.jarvis_session_changed(session_id);
+        self.cloud_environment_session_changed(session_id);
+        if self.remote_session_id.as_deref() != Some(session_id) {
+            self.remote_available_service_tiers = None;
+            if self.remote_session_id.is_some() {
+                self.accept_startup_pastes = false;
+            }
+            self.remote_session_id = Some(session_id.to_owned());
+        }
     }
 
     pub(super) fn reconnect_target_session_id(&self) -> Option<String> {
@@ -402,6 +417,7 @@ impl App {
                     &model,
                     self.session.provider_key.as_deref(),
                     self.session.route_api_method.as_deref(),
+                    self.session.allow_account_failover,
                 ) {
                     Err(e) => {
                         self.push_display_message(DisplayMessage {
@@ -414,6 +430,8 @@ impl App {
                         });
                     }
                     Ok(restore) => {
+                        self.session.allow_account_failover =
+                            self.provider.automatic_account_failover();
                         if let Some(healed) = restore.healed_route {
                             self.session.provider_key = healed.provider_key;
                             self.session.route_api_method = healed.route_api_method;
@@ -635,7 +653,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
                     "off"
                 };
                 app.push_display_message(DisplayMessage::system(format!(
-                    "Onboarding rehearsal is {status}. Alt+5 starts it over; Cmd+5 toggles it; `/onboarding-sim on` / `off` also work. It runs the real first-run flow as if jcode were new on this machine. Esc skips onboarding, as it does for new users."
+                    "Onboarding rehearsal is {status}. Alt+5 starts it over. Cmd+5 toggles it. `/onboarding-sim on` and `/onboarding-sim off` also work. It runs the real first-run flow as if jcode were new on this machine."
                 )));
             }
             "" | "on" => {

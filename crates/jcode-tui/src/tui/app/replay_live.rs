@@ -44,6 +44,13 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
     }
     for event in progress.events {
         let event = match event {
+            L::Retrying { attempt, max, .. } => E::ConnectionPhase {
+                phase: crate::message::ConnectionPhase::Retrying { attempt, max }.to_string(),
+            },
+            L::RetryRollback { attempt, max } => {
+                tools.clear();
+                E::RetryRollback { attempt, max }
+            }
             L::Text { text } => E::TextDelta { text },
             L::Reasoning { text } => E::ReasoningDelta { text },
             L::ReasoningDone { duration_secs } => E::ReasoningDone { duration_secs },
@@ -72,11 +79,12 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
             }
             L::Interleaved {
                 content,
+                display_role,
                 client_ids,
             } => E::SoftInterruptInjected {
                 content,
                 client_ids,
-                display_role: None,
+                display_role,
                 point: String::new(),
                 tools_skipped: None,
             },
@@ -138,7 +146,40 @@ mod tests {
     use crate::serverless::gateway::LiveTurnProgress;
 
     #[tokio::test]
+    async fn live_replay_retains_interleave_roles_for_identical_text() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "typed_replay".into(),
+            None,
+            None,
+        ));
+        let roles = ["system", "background_task", "user"];
+        app.set_replay_facts(ReplayFacts {
+            live_progress: Some(LiveTurnProgress {
+                events: roles
+                    .map(|role| L::Interleaved {
+                        content: "same text".into(),
+                        display_role: Some(role.into()),
+                        client_ids: vec![],
+                    })
+                    .into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        render(&mut app, vec![]);
+        assert_eq!(
+            app.display_messages()
+                .iter()
+                .filter(|m| m.content == "same text")
+                .map(|m| m.role.as_str())
+                .collect::<Vec<_>>(),
+            roles
+        );
+    }
+
+    #[tokio::test]
     async fn live_replay_pins_gateway_todos_and_renders_worker_reply() {
+        let receipt = "Swarm wait 1b182cd1-cb68-4341-9b3f-7ec3744add06 satisfied";
         let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
             "gateway_test".into(),
             None,
@@ -152,6 +193,12 @@ mod tests {
                     },
                     L::Interleaved {
                         content: "Agent Todo-hello completed their work.\n\nFinal response:\nHi! 👋".into(),
+                        display_role: None,
+                        client_ids: vec![],
+                    },
+                    L::Interleaved {
+                        content: receipt.into(),
+                        display_role: None,
                         client_ids: vec![],
                     },
                 ],
@@ -164,6 +211,11 @@ mod tests {
             app.display_messages()
                 .iter()
                 .any(|m| m.role == "swarm" && m.title.as_deref() == Some("Swarm · Todo-hello"))
+        );
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.role == "background_task" && m.content == receipt)
         );
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
@@ -181,6 +233,42 @@ mod tests {
             screen.contains("Say hello") && screen.contains("Hi!"),
             "{screen}"
         );
+        assert!(
+            !screen.contains("1b182cd1") && !screen.contains("satisfied"),
+            "{screen}"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_replay_rolls_back_only_the_failed_draft() {
+        let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
+            "retry_test".into(),
+            None,
+            None,
+        ));
+        app.set_replay_facts(ReplayFacts {
+            live_progress: Some(LiveTurnProgress {
+                events: vec![
+                    L::Text {
+                        text: "discard".into(),
+                    },
+                    L::RetryRollback { attempt: 2, max: 3 },
+                    L::Retrying {
+                        attempt: 2,
+                        max: 3,
+                        delay_ms: 1000,
+                    },
+                    L::Text {
+                        text: "replacement".into(),
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        render(&mut app, vec![]);
+        assert_eq!(app.streaming_text(), "replacement");
+        assert!(app.is_processing);
     }
 
     #[tokio::test]
@@ -207,6 +295,8 @@ mod tests {
 
     #[tokio::test]
     async fn live_replay_keeps_current_turn_processing_after_history() {
+        let reminder = crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE;
+        let summary = crate::todo::auto_poke_display_summary(reminder).unwrap();
         let mut app = App::new_for_replay_silent(crate::session::Session::create_with_id(
             "live_test".into(),
             None,
@@ -215,9 +305,16 @@ mod tests {
         app.set_replay_facts(ReplayFacts {
             live_progress: Some(LiveTurnProgress {
                 text: "partial".into(),
-                events: vec![L::Text {
-                    text: "partial".into(),
-                }],
+                events: vec![
+                    L::Interleaved {
+                        content: reminder.into(),
+                        display_role: Some("system".into()),
+                        client_ids: vec![],
+                    },
+                    L::Text {
+                        text: "partial".into(),
+                    },
+                ],
                 ..Default::default()
             }),
             turn_started_at: Some(chrono::Utc::now().timestamp() as u64 - 30),
@@ -252,7 +349,7 @@ mod tests {
             .map(|c| c.symbol())
             .collect();
         assert!(
-            screen.contains("hello") && screen.contains("partial"),
+            screen.contains("hello") && screen.contains(summary) && screen.contains("partial"),
             "{screen}"
         );
         assert!(screen.chars().any(|c| ('⠁'..='⣿').contains(&c)), "{screen}");
@@ -264,13 +361,23 @@ mod tests {
             "created_at": "2026-12-10T10:00:00Z", "updated_at": "2026-12-10T10:01:00Z",
             "messages": [
                 {"id":"msg_00000","role":"user","content":[{"type":"text","text":"hello"}]},
-                {"id":"msg_00001","role":"assistant","content":[{"type":"text","text":"finished"}]}
+                {"id":"msg_00001","role":"user","content":[{"type":"text","text":reminder}]},
+                {"id":"msg_00002","role":"assistant","content":[{"type":"text","text":"finished"}]}
             ]
         });
         std::fs::write(&path, snapshot.to_string()).unwrap();
         assert!(refresh(&mut app, &path));
         assert!(!app.is_processing);
         assert!(matches!(app.status, ProcessingStatus::Idle));
+        let rows = app.display_messages();
+        assert_eq!(rows.iter().filter(|m| m.role == "user").count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|m| m.role == "system" && m.content == summary)
+                .count(),
+            1
+        );
+        assert!(!rows.iter().any(|m| m.content.contains(reminder)));
         assert_eq!(
             app.display_messages
                 .iter()

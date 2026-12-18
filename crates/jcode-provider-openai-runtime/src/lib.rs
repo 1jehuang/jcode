@@ -42,8 +42,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 mod model_selection;
 mod openai_ws_connect;
+mod persistent_reasoning;
 mod response_endpoints;
 mod response_request;
+mod video;
 use openai_ws_connect::connect_ws;
 mod native_compaction;
 mod openai_retry_diagnostics;
@@ -71,11 +73,8 @@ use model_capabilities::{
 };
 mod model_capabilities;
 
-/// Maximum number of retries for transient errors
-const MAX_RETRIES: u32 = 3;
+use jcode_provider_core::transport::{MAX_ATTEMPTS as MAX_RETRIES, RETRY_BASE_DELAY_MS};
 
-/// Base delay for exponential backoff (in milliseconds)
-const RETRY_BASE_DELAY_MS: u64 = 1000;
 const WEBSOCKET_UPGRADE_REQUIRED_ERROR: StatusCode = StatusCode::UPGRADE_REQUIRED;
 const WEBSOCKET_CONNECT_TIMEOUT_SECS: u64 = 8;
 /// Maximum age of a persistent WebSocket connection before forcing reconnect
@@ -156,10 +155,7 @@ impl OpenAITransportMode {
     fn for_request(self, request: &Value) -> Self {
         // Only the HTTP path can recover a rejected hosted clock before
         // streaming. Apply this before both socket reuse and fresh connects.
-        if request
-            .pointer("/reasoning/experimental/persistent")
-            .is_some()
-        {
+        if persistent_reasoning::enabled(request) {
             Self::HTTPS
         } else {
             self
@@ -193,18 +189,8 @@ impl OpenAITransportMode {
     }
 }
 
-#[derive(Debug)]
-enum OpenAIStreamFailure {
-    OpaqueWsRejection,
-    FallbackToHttps(anyhow::Error),
-    Other(anyhow::Error),
-}
-
-impl From<anyhow::Error> for OpenAIStreamFailure {
-    fn from(err: anyhow::Error) -> Self {
-        Self::Other(err)
-    }
-}
+mod stream_failure;
+use stream_failure::OpenAIStreamFailure;
 
 #[expect(
     clippy::upper_case_acronyms,
@@ -901,8 +887,7 @@ impl OpenAIProvider {
     }
 
     fn refresh_account_label(&self) -> Option<String> {
-        self.oauth_account_label()
-            .or_else(jcode_base::auth::codex::active_account_label)
+        self.serving_oauth_account_label()
     }
 
     pub(crate) fn reload_credentials_now(&self) {
@@ -1145,15 +1130,46 @@ impl OpenAIProvider {
         }
     }
 
-    /// Default reasoning effort to apply when the user has *not* explicitly
-    /// configured one. GPT-5.6 Sol defaults to `low`: it is strong enough at
-    /// low effort for day-to-day coding/agentic work, and users can cycle up
-    /// when they want deeper reasoning. Every other model keeps the model's
-    /// own API-side default (no forced effort).
+    fn efforts_for_model(&self, model: &str) -> Vec<&'static str> {
+        let model = jcode_provider_core::model_id::canonical(model);
+        // Platform-API-only GPT Pro models never appear in the Codex catalog,
+        // so their ladders are pinned from live Responses API behavior:
+        // gpt-5-pro accepts only `high`; newer pro generations accept
+        // medium/high/xhigh.
+        if jcode_provider_core::is_openai_api_only_pro_model(&model) {
+            return if model.starts_with("gpt-5-pro") {
+                vec!["high", "swarm"]
+            } else {
+                vec!["medium", "high", "xhigh", "swarm"]
+            };
+        }
+        let advertised = self
+            .model_reasoning_efforts
+            .read()
+            .map(|efforts| efforts.get(&model).cloned())
+            .unwrap_or_else(|poisoned| poisoned.into_inner().get(&model).cloned());
+        jcode_provider_core::reasoning::openai_model_efforts(&model, advertised.as_deref())
+    }
+
+    // Resolve defaults on use, never storing them as user choices across model changes.
+    fn effective_effort_for_model(&self, model: &str) -> Option<String> {
+        let selected = self
+            .reasoning_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        selected.or_else(|| {
+            jcode_provider_core::reasoning::preferred_openai_effort(&self.efforts_for_model(model))
+                .map(str::to_owned)
+        })
+    }
+
     fn default_reasoning_effort_for_model(model: &str) -> Option<String> {
         let key = jcode_provider_core::model_id::canonical(model);
-        if key.starts_with("gpt-5.6-sol") {
-            Some("low".to_string())
+        if jcode_provider_core::reasoning::supports_openai_persistent(&key) {
+            Some("persistent".into())
+        } else if key.starts_with("gpt-5.6-sol") {
+            Some("low".into())
         } else {
             None
         }
@@ -1398,9 +1414,11 @@ impl OpenAIProvider {
 #[path = "openai/stream.rs"]
 mod stream;
 
+use self::openai_stream_runtime::{
+    PersistentWsResult, is_retryable_error_with_hint, openai_access_token,
+};
 #[cfg(test)]
-use self::openai_stream_runtime::try_persistent_ws_continuation;
-use self::openai_stream_runtime::{PersistentWsResult, is_retryable_error, openai_access_token};
+use self::openai_stream_runtime::{is_retryable_error, try_persistent_ws_continuation};
 
 #[cfg(test)]
 use self::stream::handle_openai_output_item;

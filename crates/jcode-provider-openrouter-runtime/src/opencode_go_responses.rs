@@ -355,15 +355,11 @@ impl ResponsesStream {
                     self.pending.push(StreamEvent::ThinkingEnd);
                     self.thinking = false;
                 }
-                let message = value
-                    .get("error")
-                    .and_then(|error| error.get("message"))
-                    .and_then(Value::as_str)
-                    .or_else(|| value.get("message").and_then(Value::as_str))
-                    .unwrap_or("OpenCode Go Responses API error");
+                let (message, retry_after_secs) =
+                    jcode_provider_openai::stream::extract_error_with_retry(&value);
                 self.pending.push(StreamEvent::Error {
-                    message: message.to_string(),
-                    retry_after_secs: None,
+                    message,
+                    retry_after_secs,
                 });
                 self.ended = true;
             }

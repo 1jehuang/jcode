@@ -30,8 +30,8 @@ use jcode_serverless::gateway::{
 };
 use ratatui::backend::TestBackend;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
+use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
 use std::io::{IsTerminal, Read, Write};
@@ -347,6 +347,7 @@ pub fn demo_snapshot() -> GatewayStatusSnapshot {
         }],
         onboarding: vec![jcode_serverless::gateway::TenantOnboardingSnapshot {
             tenant_id: "jeremy".into(),
+            feedback: None,
             state: "stuck".into(),
             tracked_since_unix_s: Some(now.saturating_sub(600)),
             first_completed_turn_unix_s: None,

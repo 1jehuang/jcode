@@ -71,8 +71,32 @@ pub struct TurnCheckpoint {
     pub session_id: String,
     pub prompt: String,
     pub provider: String,
+    // Old gateways treated every in_flight=true as permission to execute.
+    // Read that format, but never write records they could replay on downgrade.
+    #[serde(rename = "unfinished", alias = "in_flight")]
     pub in_flight: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_turn_id: Option<String>,
+    /// A random queue identity, cleared durably before handing control to an
+    /// executor. Legacy in-flight records cannot prove tools haven't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_dispatch: Option<String>,
     pub updated_at_unix_s: u64,
+}
+
+impl TurnCheckpoint {
+    pub(super) fn can_dispatch(&self) -> bool {
+        self.in_flight
+            && self.provider != "worker"
+            && self.context.as_ref().is_none_or(|c| {
+                c.inference_binding.is_none() && !c.worker_owns_loop && !c.worker_handles_tools
+            })
+            && self.pending_turn_id.as_deref().is_none_or(valid_session_id)
+            && self
+                .pending_dispatch
+                .as_deref()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+    }
 }
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]

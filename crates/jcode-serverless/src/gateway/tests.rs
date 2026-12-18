@@ -141,6 +141,18 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
     let grant_a = signer.issue(&TenantId::remote("tenant-a").unwrap(), "gateway", 60);
     let grant_b = signer.issue(&TenantId::remote("tenant-b").unwrap(), "gateway", 60);
 
+    let invite = "/v1/feedback/invite/s1";
+    assert!(
+        http_call(gw.addr(), "POST", invite, None, "")
+            .await
+            .contains("401 Unauthorized")
+    );
+    assert!(
+        http_call(gw.addr(), "POST", invite, Some(grant_a.expose()), "")
+            .await
+            .ends_with("false")
+    );
+
     // A transcript upload must not be able to forge a gateway checkpoint.
     for id in ["s1.checkpoint", "s1%2echeckpoint"] {
         let forged = http_call(
@@ -195,6 +207,78 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
         get_b.contains("404 Not Found") && !get_b.contains(r#"{"secret":"A"}"#),
         "{get_b}"
     );
+}
+
+#[tokio::test]
+async fn chat_keys_never_reach_checkpoints_or_turn_dispatch() {
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("guard-test-signer"));
+    let grant = signer.issue(&TenantId::remote("guard").unwrap(), "openai", 60);
+    let gateway = ServerlessGateway::start(
+        "127.0.0.1:0".parse().unwrap(),
+        root.path().to_owned(),
+        "http://127.0.0.1:0".into(),
+        signer,
+    )
+    .await
+    .unwrap();
+    let key = "hf_0123456789abcdefghijklmnopqrstuvwxyz";
+    let turn = "/v1/sessions/start/turn";
+    for (path, body) in [
+        (turn, json!({"provider":"openai", "prompt":key})),
+        (
+            turn,
+            json!({"provider":"openai", "prompt":"", "context":{
+                "current_message":{"role":"user", "content":[{"type":"text", "text":key}]}
+            }}),
+        ),
+        (
+            "/v1/sessions/start/turns/first/interleave",
+            json!({"content":key}),
+        ),
+    ] {
+        let reply = http_call(
+            gateway.addr(),
+            "POST",
+            path,
+            Some(grant.expose()),
+            &body.to_string(),
+        )
+        .await;
+        assert!(
+            reply.contains("400 Bad Request") && reply.contains("/login key"),
+            "{reply}"
+        );
+        assert!(!reply.contains(key));
+    }
+    let store = root.path().join("tenants/guard");
+    assert!(!store.join("sessions/start.checkpoint.json").exists());
+    assert!(!store.join("onboarding.json").exists());
+    assert!(super::turn_log::read(root.path(), "guard", "start").is_empty());
+    let status = http_call(gateway.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(status.contains(r#""total_turns":0"#));
+}
+
+#[test]
+fn chat_keys_in_legacy_failed_history_do_not_block_the_next_message() {
+    use serde_json::json;
+    let key = "hf_0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut request: TurnRequest = serde_json::from_value(json!({
+        "prompt": "hello", "context": {"history":[
+            {"role":"user", "content":[{"type":"text", "text":key}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"code sample"}]},
+            {"role":"user", "content":[{"type":"tool_result", "text":key}]}
+        ]}
+    }))
+    .unwrap();
+    request.guard_chat_keys().unwrap();
+    let history = &request.context.as_ref().unwrap().history;
+    assert_eq!(history[0]["content"][0]["text"], "[redacted key]");
+    assert_eq!(history[1]["content"][0]["text"], "code sample");
+    assert_eq!(history[2]["content"][0]["text"], key);
+    assert_eq!(request.prompt, "hello");
 }
 
 #[tokio::test]
@@ -636,6 +720,27 @@ async fn jcode_account_exchange_imports_byok_credentials_into_auth_proxy_and_run
     assert_eq!(policy["routing"]["routes"][0]["auto_switch"], false);
     assert_eq!(policy["routing"]["failover_enabled"], false);
 
+    let empty = http_call(
+        gw.addr(), "POST", "/v1/auth/exchange", None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{},"routing":{"version":1,"failover_enabled":true,"routes":[]}}"#,
+    ).await;
+    assert!(empty.starts_with("HTTP/1.1 400 Bad Request"));
+    let renewal = http_call(
+        gw.addr(),
+        "POST",
+        "/v1/auth/exchange",
+        None,
+        r#"{"account_token":"jcode-acct-alice","provider":"anthropic","credentials":{}}"#,
+    )
+    .await;
+    assert!(renewal.starts_with("HTTP/1.1 200 OK"));
+    let unchanged = http_call(proxy.addr(), "GET", "/v1/vault/routing", Some(grant), "").await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(unchanged.split_once("\r\n\r\n").unwrap().1)
+            .unwrap(),
+        policy
+    );
+
     // Legacy clients defaulted to Anthropic even with only Gemini slots.
     // Reject during bootstrap without replacing Alice's working vault.
     let unsupported = http_call(
@@ -687,6 +792,8 @@ async fn gateway_recovers_inflight_checkpoints_on_boot_and_handles_event_driven_
         prompt: "finish refactor".to_string(),
         provider: "anthropic".to_string(),
         in_flight: true,
+        pending_turn_id: Some("original-turn".into()),
+        pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: now_unix_s(),
     };
     ctx.store()
@@ -835,6 +942,24 @@ async fn admin_logs_require_token_and_return_recent_lines() {
         "{resp}"
     );
     assert!(!resp.contains("sk-secret"));
+}
+
+#[test]
+fn admin_replay_masks_both_completed_and_abandoned_key_pastes() {
+    let key = "hf_0123456789abcdefghijklmnop";
+    let saved = serde_json::to_vec(
+        &serde_json::json!({"turns":[{"prompt":format!("line one\n{key}"),"response":"ok"}]}),
+    )
+    .unwrap();
+    let cp = serde_json::to_vec(&serde_json::json!({"prompt":key, "in_flight":false})).unwrap();
+    for view in [
+        admin_transcript_view(Some(saved.clone()), None, None),
+        admin_transcript_view(None, Some(cp), None),
+    ] {
+        let text = String::from_utf8(view.unwrap()).unwrap();
+        assert!(!text.contains(key));
+        assert!(text.contains("hf_[redacted]"));
+    }
 }
 
 #[test]

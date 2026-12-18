@@ -5,12 +5,13 @@ use crate::plan::PlanItem;
 use crate::protocol::{
     AgentInfo, AgentStatusSnapshot, AwaitedMemberStatus, CommDeliveryMode, ContextEntry,
     HistoryMessage, PlanGraphStatus, Request, ServerEvent, SwarmChannelInfo, ToolCallSummary,
-    comm_cleanup_candidate_session_ids, default_comm_await_target_statuses,
-    default_comm_cleanup_target_statuses, format_comm_awaited_members_with_reports,
-    format_comm_channels, format_comm_context_entries, format_comm_context_history,
-    format_comm_members, format_comm_plan_followup, format_comm_plan_status,
-    format_comm_status_snapshot, format_comm_tool_summary, latest_assistant_comm_report,
-    resolve_optional_comm_target_session,
+    comm_cleanup_candidate_session_ids as cleanup_candidate_session_ids,
+    default_comm_await_target_statuses,
+    default_comm_cleanup_target_statuses as default_cleanup_target_statuses,
+    format_comm_awaited_members_with_reports, format_comm_channels, format_comm_context_entries,
+    format_comm_context_history, format_comm_members, format_comm_plan_followup,
+    format_comm_plan_status, format_comm_status_snapshot, format_comm_tool_summary,
+    latest_assistant_comm_report, resolve_optional_comm_target_session,
 };
 use anyhow::Result;
 use async_trait::async_trait;
@@ -23,6 +24,36 @@ const REQUEST_ID: u64 = 1;
 
 mod transport;
 use transport::{send_request, send_request_with_timeout};
+
+fn prepare_spawn_lane(
+    session_id: &str,
+    label: &str,
+    phase: Option<u32>,
+    prompt: Option<&str>,
+    tasks: &[String],
+) -> Result<(String, usize)> {
+    let write = crate::todo::TodoWrite::lock(session_id)?;
+    let todos = write.load()?;
+    let title = derive_swarm_task_label(label).unwrap_or_else(|| label.to_owned());
+    let mut n = todos.len() + 1;
+    while todos.iter().any(|t| t.id == format!("lane-{n}")) {
+        n += 1;
+    }
+    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane_with_tasks(
+        &todos,
+        label,
+        phase,
+        &title,
+        prompt,
+        &format!("lane-{n}"),
+        tasks,
+    );
+    if updated != todos {
+        write.save_lane(&updated, &lane_id)?;
+    }
+    let count = crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
+    Ok((lane_id, count))
+}
 
 fn fresh_spawn_request_nonce(ctx: &ToolContext) -> String {
     let now_ms = std::time::SystemTime::now()
@@ -65,26 +96,6 @@ async fn fetch_plan_status(session_id: &str) -> Result<PlanGraphStatus> {
 
 fn format_plan_followup(summary: &PlanGraphStatus) -> String {
     format_comm_plan_followup(summary)
-}
-
-fn default_cleanup_target_statuses() -> Vec<String> {
-    default_comm_cleanup_target_statuses()
-}
-
-fn cleanup_candidate_session_ids(
-    owner_session_id: &str,
-    members: &[AgentInfo],
-    target_status: &[String],
-    requested_session_ids: &[String],
-    force: bool,
-) -> Vec<String> {
-    comm_cleanup_candidate_session_ids(
-        owner_session_id,
-        members,
-        target_status,
-        requested_session_ids,
-        force,
-    )
 }
 
 fn auto_assignment_needs_spawn(response: &ServerEvent) -> bool {
@@ -1239,36 +1250,18 @@ impl Tool for CommunicateTool {
                 // named after the label, with the prompt as its details. The
                 // worker's own todo list is that lane and syncs only it.
                 let prompt = params.spawn_initial_message();
-                let (lane_id, seeded_count) = {
-                    let todos = crate::todo::load_todos(&ctx.session_id).unwrap_or_default();
-                    let title = derive_swarm_task_label(&label).unwrap_or_else(|| label.clone());
-                    let (updated, lane_id) = crate::todo::stages::ensure_spawn_lane_with_tasks(
-                        &todos,
-                        &label,
-                        params.phase,
-                        &title,
-                        prompt.as_deref(),
-                        &{
-                            let mut n = todos.len() + 1;
-                            while todos.iter().any(|t| t.id == format!("lane-{n}")) {
-                                n += 1;
-                            }
-                            format!("lane-{n}")
-                        },
-                        params.tasks.as_deref().unwrap_or_default(),
-                    );
-                    if updated != todos {
-                        crate::todo::save_todos(&ctx.session_id, &updated)?;
-                    }
-                    let seeded_count =
-                        crate::todo::stages::lane_todos_for_worker(&updated, &lane_id).len();
-                    (lane_id, seeded_count)
-                };
+                let (lane_id, seeded_count) = prepare_spawn_lane(
+                    &ctx.session_id,
+                    &label,
+                    params.phase,
+                    prompt.as_deref(),
+                    params.tasks.as_deref().unwrap_or_default(),
+                )?;
                 let request = Request::CommSpawn {
                     id: REQUEST_ID,
                     session_id: ctx.session_id.clone(),
                     working_dir: params.working_dir.clone(),
-                    initial_message: params.spawn_initial_message(),
+                    initial_message: prompt,
                     request_nonce: None,
                     spawn_mode: params.spawn_mode.clone(),
                     model: params.model.clone(),

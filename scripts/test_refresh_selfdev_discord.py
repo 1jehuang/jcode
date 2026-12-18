@@ -98,15 +98,24 @@ class RefreshTest(unittest.TestCase):
             refresh.refresh(**stable_args)
         self.assertEqual(self.methods(), ['GET'])
 
-        # 4. Multi-part override cannot be patched into one message ID.
+        # 4. Multiple authored sections can refresh the one acknowledged post.
         self.http.reset_mock()
         self.message['content'] = f'## {tag}\nOld body'
-        with (
-            patch.object(refresh.announcements, 'load_announcement', return_value=['part 1', 'part 2']),
-            self.assertRaises(ValueError),
-        ):
+        receipt = refresh.announcements.multipart_marker(tag, 'digest', 1, f'sent:{self.mid}')
+        self.fetch.return_value = {**release, 'body': release['body'] + '\n' + receipt}
+        with patch.object(refresh.announcements, 'load_announcement', return_value=['first', 'second']):
             refresh.refresh(**stable_args)
-        self.assertEqual(self.methods(), ['GET'])
+        self.assertEqual(self.methods(), ['GET', 'PATCH'])
+        self.assertEqual(json.loads(self.http.call_args.args[0].data)['content'], 'first\n\nsecond')
+
+        # Never rewrite one piece of a historical split post or a different ID.
+        self.http.reset_mock()
+        other = refresh.announcements.multipart_marker(tag, 'digest', 2, 'sent:123')
+        for records in [receipt + '\n' + other, receipt.replace(self.mid, '123')]:
+            self.fetch.return_value = {**release, 'body': release['body'] + '\n' + records}
+            with self.assertRaises(ValueError):
+                refresh.refresh(**stable_args)
+        self.http.assert_not_called()
 
         # 5. Stable tag with prerelease=True must be rejected.
         self.http.reset_mock()

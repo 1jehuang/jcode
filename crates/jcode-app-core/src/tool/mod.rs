@@ -21,7 +21,7 @@ mod debug_socket;
 mod desktop_selfdev;
 mod edit;
 mod edit_stats;
-mod feedback;
+pub(crate) mod feedback;
 mod file_diff;
 pub(crate) mod file_lock;
 mod gmail;
@@ -35,6 +35,7 @@ mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
+pub(crate) mod inline_html;
 pub mod mcp;
 mod mcp_registration;
 mod memory;
@@ -844,6 +845,8 @@ impl Registry {
         }
         let tool: Arc<dyn Tool> = if is_custom {
             Arc::new(sdk::CallbackTool(resolved_name.into()))
+        } else if resolved_name == inline_html::NAME && inline_html::enabled(&ctx.session_id) {
+            Arc::new(inline_html::InlineHtml)
         } else {
             match tools.get(resolved_name) {
                 Some(tool) => tool.clone(),
@@ -937,7 +940,7 @@ impl Registry {
                 fields.push(("elapsed_ms".to_string(), latency_ms.to_string()));
                 fields.push(("error".to_string(), crate::util::format_error_chain(&error)));
                 crate::logging::event_warn("TOOL_LIFECYCLE", fields);
-                if gate_context.is_empty() {
+                if gate_context.is_empty() || error.is::<remote_exec::UnknownToolOutcome>() {
                     return Err(error);
                 }
                 return Err(anyhow::anyhow!(

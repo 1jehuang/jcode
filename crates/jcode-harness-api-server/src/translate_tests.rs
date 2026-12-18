@@ -786,25 +786,24 @@ fn acking_the_pending_message_reports_acceptance() {
 }
 
 #[test]
-fn image_soft_interrupt_preserves_pending_message_correlation() {
+fn video_attachments_survive_translation_and_keep_pending_message_correlation() {
     let mut state = state_with_session();
-    let normal = state.api_request_to_legacy(
-        &json!({"req": "send_message", "id": 2, "session_id": "s1", "content": "first"}),
-    );
-    let Outbound::Legacy(normal) = &normal[0] else {
-        panic!("expected legacy message");
-    };
+    let images = json!([["image/png", "aW1hZ2U="], ["video/webm", "GkXfow=="]]);
+    let normal = state.api_request_to_legacy(&json!({
+        "req": "send_message", "id": 2, "session_id": "s1", "content": "first",
+        "images": images
+    }));
+    let normal = legacy_out(&normal);
     let normal_id = normal["id"].as_u64().unwrap();
+    assert_eq!(normal["images"], images);
 
     let interrupt = state.api_request_to_legacy(&json!({
         "req": "soft_interrupt", "id": 3, "session_id": "s1", "content": "look",
-        "images": [["image/png", "aW1hZ2U="]], "urgent": true
+        "images": images, "urgent": true
     }));
-    let Outbound::Legacy(interrupt) = &interrupt[0] else {
-        panic!("expected legacy soft interrupt");
-    };
+    let interrupt = legacy_out(&interrupt);
     assert_eq!(interrupt["type"], "soft_interrupt");
-    assert_eq!(interrupt["images"], json!([["image/png", "aW1hZ2U="]]));
+    assert_eq!(interrupt["images"], images);
     let interrupt_id = interrupt["id"].as_u64().unwrap();
 
     let interrupt_ack = state.legacy_event_to_api(&json!({"type": "ack", "id": interrupt_id}));

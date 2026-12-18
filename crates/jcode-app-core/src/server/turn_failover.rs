@@ -21,7 +21,12 @@ use tokio::sync::{Mutex, mpsc};
 const MAX_SERVER_FAILOVERS: usize = 3;
 
 /// Whether `error` is the kind of failure the account router should handle.
-fn error_wants_failover(error: &str) -> bool {
+pub(super) fn error_wants_failover(error: &str) -> bool {
+    if crate::network_retry::hosted_turn_stop(error).is_some()
+        || crate::network_retry::is_cyber_policy_error(error)
+    {
+        return false;
+    }
     if crate::provider::parse_failover_prompt_message(error).is_some() {
         return true;
     }
@@ -41,6 +46,67 @@ pub(super) struct FailoverTarget {
 fn describe_route(route: &crate::provider::ModelRoute) -> String {
     let method = crate::provider::ModelRouteApiMethod::parse(&route.api_method).display_label();
     format!("{} via {} ({})", route.model, method, route.provider)
+}
+
+/// A daemon countdown must not undo a same-provider pin enforced by the
+/// vault. Cross-provider offers still require their own separate consent.
+pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
+    let provider = agent.provider_handle();
+    if provider.name() != "serverless" {
+        return true;
+    }
+    let family = |method: &str| {
+        let prefix = method.split(['@', ':']).next()?;
+        jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
+    };
+    let Some(method) = agent.session_route_api_method() else {
+        return false;
+    };
+    let (Some(source), Some(target)) = (family(&method), family(spec)) else {
+        return false;
+    };
+    if target != source {
+        return true;
+    }
+    // Never rotate back to the same billing identity, even if a stale
+    // catalog or an older client presents it under another display label.
+    if let Some(current) = jcode_provider_core::route_pool_key(&method)
+        && let Some((next, _)) = spec.split_once(':')
+        && jcode_provider_core::route_pool_key(next).as_ref() == Some(&current)
+    {
+        return false;
+    }
+    // Legacy configured defaults specified OAuth but not a particular login.
+    // Allow an approved sibling, not a change to metered credentials. An
+    // explicitly named account still requires its own automatic policy.
+    let unnamed_subscription = matches!(method.as_str(), "openai-oauth" | "claude-oauth")
+        && provider.oauth_account_label().is_none()
+        && spec
+            .split_once(':')
+            .is_some_and(|(target, _)| jcode_provider_core::oauth_account_label(target).is_some());
+    (provider.automatic_account_failover() || unnamed_subscription)
+        && crate::config::Config::load()
+            .provider
+            .same_provider_account_failover
+}
+
+fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
+    relay_target_allowed(agent, spec)
+        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
+}
+
+pub(super) fn automatic_switch_denial(agent: &Agent, spec: &str) -> Option<&'static str> {
+    jcode_provider_core::AutomaticFailoverEligibility {
+        automatic_consent: crate::config::Config::load()
+            .provider
+            .cross_provider_failover
+            == crate::config::CrossProviderFailoverMode::Countdown,
+        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
+            agent,
+        ),
+        target_pool_approved: automatic_target_allowed(agent, spec),
+    }
+    .denial_reason()
 }
 
 /// Pick the next pool-approved route for `agent` after `error`, or `None`
@@ -70,7 +136,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     // The provider router already chose an exact target. Honor it.
     if let Some(prompt) = crate::provider::parse_failover_prompt_message(error)
         && let Some(spec) = prompt.target_route.as_deref()
-        && crate::provider::MultiProvider::is_failover_route_pool_approved(spec)
+        && automatic_target_allowed(agent, spec)
     {
         let route = route_for_spec(spec);
         return Some(FailoverTarget {
@@ -104,7 +170,7 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         .map(|index| &routes[index])
         .find(|route| {
             let spec = RouteSelection::from_model_route(route).routed_model_spec();
-            crate::provider::MultiProvider::is_failover_route_pool_approved(&spec)
+            automatic_target_allowed(agent, &spec)
                 && jcode_provider_core::route_pool_key_for_provider(
                     &route.api_method,
                     &route.provider,
@@ -120,34 +186,35 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         })
 }
 
+/// Both the client countdown and the daemon must recheck consent at dispatch.
+/// An automatically chosen login is not a manual `/model` account pin.
+pub(super) fn apply_automatic_switch(
+    agent: &mut Agent,
+    spec: &str,
+    selection: Option<&RouteSelection>,
+) -> anyhow::Result<()> {
+    if let Some(reason) = automatic_switch_denial(agent, spec) {
+        anyhow::bail!("Auto-switch canceled: {reason}.");
+    }
+    if agent.provider_handle().name() == "serverless"
+        && let Some((method, _)) = spec.split_once(':')
+        && jcode_provider_core::oauth_account_label(method).is_some()
+    {
+        return agent.set_inherited_model(spec, Some(method));
+    }
+    match selection {
+        Some(selection) => agent.set_route_selection(selection),
+        None => agent.set_model(spec),
+    }
+}
+
 /// Apply `target` to the agent and tell every attached client.
 pub(super) fn apply_failover_target(
     agent: &mut Agent,
     target: &FailoverTarget,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
-    // Selection and application can be separated by other work. A user may
-    // withdraw consent, exclude an account or remove its login in between.
-    if let Some(reason) = (jcode_provider_core::AutomaticFailoverEligibility {
-        automatic_consent: crate::config::Config::load()
-            .provider
-            .cross_provider_failover
-            == crate::config::CrossProviderFailoverMode::Countdown,
-        source_pool_member: super::provider_control::automatic_failover_source_is_pool_member(
-            agent,
-        ),
-        target_pool_approved: crate::provider::MultiProvider::is_failover_route_pool_approved(
-            &target.spec,
-        ),
-    })
-    .denial_reason()
-    {
-        anyhow::bail!("Auto-switch canceled: {reason}.");
-    }
-    match target.selection.as_ref() {
-        Some(selection) => agent.set_route_selection(selection)?,
-        None => agent.set_model(&target.spec)?,
-    }
+    apply_automatic_switch(agent, &target.spec, target.selection.as_ref())?;
     agent.reset_provider_session();
     crate::telemetry::record_model_switch();
     crate::logging::event_info(
@@ -195,6 +262,7 @@ pub(super) async fn process_message_with_server_failover(
         system_reminder,
         event_tx,
         enabled,
+        false,
         None,
     )
     .await
@@ -209,10 +277,20 @@ pub(super) async fn process_reserved_message_with_server_failover(
     system_reminder: Option<String>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     enabled: bool,
+    reuse_input: bool,
     display_role: Option<crate::session::StoredDisplayRole>,
 ) -> anyhow::Result<()> {
-    let reminder = system_reminder.clone();
     let mut guard = agent.lock().await;
+    if reuse_input {
+        let result = guard
+            .continue_turn_after_failover(lease, system_reminder, event_tx.clone())
+            .await;
+        return super::runtime_ssh_loops::run_reserved_followups(
+            &mut guard, lease, result, event_tx,
+        )
+        .await;
+    }
+    let reminder = system_reminder.clone();
     if display_role.is_none()
         && !crate::todo::is_auto_poke_message(content)
         && let Err(error) = super::runtime_ssh_loops::rearm_on_user_turn(guard.session_id())
@@ -229,11 +307,12 @@ pub(super) async fn process_reserved_message_with_server_failover(
         display_role,
     )
     .await;
-    if !enabled && result.is_err() {
-        return result;
-    }
-    retry_turn_with_server_failover(&mut guard, lease, result, reminder, event_tx.clone()).await?;
-    super::runtime_ssh_loops::run_reserved_followups(&mut guard, lease, event_tx).await
+    let result = if enabled {
+        retry_turn_with_server_failover(&mut guard, lease, result, reminder, event_tx.clone()).await
+    } else {
+        result
+    };
+    super::runtime_ssh_loops::run_reserved_followups(&mut guard, lease, result, event_tx).await
 }
 
 /// Server-initiated turn (swarm spawn/assign, wake, headless reload recovery)
@@ -278,8 +357,9 @@ pub(super) async fn process_reserved_locked_message_with_server_failover(
         event_tx.clone(),
     )
     .await;
-    retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await?;
-    super::runtime_ssh_loops::run_reserved_followups(agent, lease, event_tx).await
+    let result =
+        retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await;
+    super::runtime_ssh_loops::run_reserved_followups(agent, lease, result, event_tx).await
 }
 
 /// A server wake has no local user echo. Persist it as a context entry and
@@ -320,8 +400,9 @@ pub(super) async fn process_reserved_locked_context_with_server_failover(
             std::time::Duration::from_secs(30),
         );
     }
-    retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await?;
-    super::runtime_ssh_loops::run_reserved_followups(agent, lease, event_tx).await
+    let result =
+        retry_turn_with_server_failover(agent, lease, result, reminder, event_tx.clone()).await;
+    super::runtime_ssh_loops::run_reserved_followups(agent, lease, result, event_tx).await
 }
 
 /// [`process_locked_message_with_server_failover`] for callers holding an
@@ -392,6 +473,17 @@ mod tests {
 
     #[test]
     fn usage_limits_and_router_prompts_want_failover() {
+        for marker in [
+            jcode_tool_types::UnknownToolOutcome::MARKER,
+            crate::network_retry::INFERENCE_NO_REPLAY,
+            "hosted turn outcome unknown:",
+            crate::network_retry::HOSTED_NO_REPLAY,
+            crate::network_retry::HOSTED_RETRIES_EXHAUSTED,
+        ] {
+            assert!(!error_wants_failover(&format!(
+                "{marker} HTTP 429 Too Many Requests"
+            )));
+        }
         assert!(error_wants_failover(
             "The usage limit has been reached (usage_limit_reached)"
         ));

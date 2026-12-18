@@ -2,15 +2,20 @@
 use super::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct Registration {
     _guard: crate::turn_cancel_registry::remote::RemoteCancelGuard,
-    fired: Arc<AtomicBool>,
+    stop: CancellationToken,
 }
 
 impl Registration {
     pub(super) fn cancelled(&self) -> bool {
-        self.fired.load(Ordering::Acquire)
+        self.stop.is_cancelled()
+    }
+
+    pub(super) async fn stopped(&self) {
+        self.stop.cancelled().await;
     }
 }
 
@@ -27,14 +32,16 @@ pub(super) fn register(
     );
     let client = client.clone();
     let grant = grant.to_string();
-    let fired = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&fired);
+    let fired = AtomicBool::new(false);
+    let stop = CancellationToken::new();
+    let signal = stop.clone();
     let guard = crate::turn_cancel_registry::remote::register(
         session_id,
         Arc::new(move || {
-            if signal.swap(true, Ordering::AcqRel) {
+            if fired.swap(true, Ordering::AcqRel) {
                 return;
             }
+            signal.cancel();
             let client = client.clone();
             let grant = grant.clone();
             let url = url.clone();
@@ -64,7 +71,7 @@ pub(super) fn register(
     );
     Registration {
         _guard: guard,
-        fired,
+        stop,
     }
 }
 
@@ -158,11 +165,16 @@ mod tests {
                 "anthropic",
                 "run",
                 Some(TurnContext {
+                    jarvis: None,
                     worker_owns_loop: false,
+                    worker_handles_tools: false,
                     inference_binding: None,
+                    feedback_enabled: false,
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
+                    allow_model_fallback: None,
+                    retry_recoverable_rate_limits: false,
                     reasoning_effort: None,
                     history: Vec::new(),
                     system: None,
@@ -195,8 +207,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            checkpoint["in_flight"], false,
+            checkpoint["unfinished"], false,
             "stopped turns must not resume on runtime restart"
         );
+        assert!(checkpoint.get("pending_dispatch").is_none());
+        assert!(checkpoint.get("in_flight").is_none());
     }
 }

@@ -68,18 +68,23 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-fn resolve_composer_script(repo_dir: Option<&Path>) -> Result<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(dir) = repo_dir {
-        candidates.push(dir.join("scripts").join("compose_before_after.py"));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("scripts").join("compose_before_after.py"));
-    }
-    candidates
-        .into_iter()
-        .find(|path| path.is_file())
-        .ok_or_else(|| anyhow::anyhow!("scripts/compose_before_after.py not found in repo"))
+fn composer(repo_dir: Option<&Path>) -> Result<tokio::process::Command> {
+    const MANIFEST: &str = "crates/jcode-compose/Cargo.toml";
+    let manifest = match repo_dir.map(|root| root.join(MANIFEST)) {
+        Some(path) if path.is_file() => path,
+        _ => {
+            let path = std::env::current_dir()
+                .context("cannot resolve repo directory for jcode-compose")?
+                .join(MANIFEST);
+            anyhow::ensure!(path.is_file(), "jcode-compose not found in repo");
+            path
+        }
+    };
+    let mut cmd = jcode_env::tokio_command("cargo");
+    cmd.args(["run", "--quiet", "--locked", "--manifest-path"])
+        .arg(manifest)
+        .arg("--");
+    Ok(cmd)
 }
 
 async fn capture_cells_to_file(
@@ -122,10 +127,8 @@ pub(super) async fn do_screenshot(
     let synthetic = args.synthetic.unwrap_or(true);
     capture_cells_to_file(&ctx.session_id, &size, synthetic, &cells_path).await?;
 
-    let script = resolve_composer_script(repo_dir.as_deref())?;
-    let mut cmd = jcode_env::tokio_command("python3");
-    cmd.arg(&script)
-        .arg("--cells")
+    let mut cmd = composer(repo_dir.as_deref())?;
+    cmd.arg("--cells")
         .arg(&cells_path)
         .arg("--output")
         .arg(&png_path);
@@ -135,13 +138,10 @@ pub(super) async fn do_screenshot(
     if args.sanitize.unwrap_or(true) {
         cmd.arg("--sanitize");
     }
-    let output = cmd
-        .output()
-        .await
-        .context("failed to run scripts/compose_before_after.py")?;
+    let output = cmd.output().await.context("failed to run jcode-compose")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("compose_before_after.py failed: {}", stderr.trim());
+        anyhow::bail!("jcode-compose failed: {}", stderr.trim());
     }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok(ToolOutput::new(format!(
@@ -188,12 +188,11 @@ pub(super) async fn do_before_after(
     let png_path = if let Some(explicit) = args.output {
         PathBuf::from(explicit)
     } else if attach_to_discord {
-        let root = repo_dir
-            .clone()
-            .or_else(|| std::env::current_dir().ok())
-            .ok_or_else(|| {
-                anyhow::anyhow!("cannot resolve repo directory for attach_to_discord")
-            })?;
+        let root = match &repo_dir {
+            Some(root) => root.clone(),
+            None => std::env::current_dir()
+                .context("cannot resolve repo directory for attach_to_discord")?,
+        };
         let slug = sanitize_slug(
             args.label
                 .as_deref()
@@ -206,7 +205,6 @@ pub(super) async fn do_before_after(
     } else {
         base_dir.join("before-after.png")
     };
-    let script = resolve_composer_script(repo_dir.as_deref())?;
 
     let is_json = before_path
         .extension()
@@ -217,8 +215,7 @@ pub(super) async fn do_before_after(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("json"));
 
-    let mut cmd = jcode_env::tokio_command("python3");
-    cmd.arg(&script);
+    let mut cmd = composer(repo_dir.as_deref())?;
     if is_json {
         cmd.arg("--before-cells")
             .arg(&before_path)
@@ -268,13 +265,10 @@ pub(super) async fn do_before_after(
     }
     cmd.arg("--output").arg(&png_path);
 
-    let output = cmd
-        .output()
-        .await
-        .context("failed to run scripts/compose_before_after.py")?;
+    let output = cmd.output().await.context("failed to run jcode-compose")?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("compose_before_after.py failed: {}", stderr.trim());
+        anyhow::bail!("jcode-compose failed: {}", stderr.trim());
     }
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let discord_note = if attach_to_discord {

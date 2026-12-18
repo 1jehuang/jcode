@@ -13,6 +13,53 @@ fn context(root: &std::path::Path) -> TenantContext {
     .unwrap()
 }
 
+fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
+    StdMutex::new(GatewayMetrics::new("http://unused".into(), root.to_owned()))
+}
+
+#[tokio::test]
+async fn boot_never_dispatches_a_legacy_credential_paste() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let mut cp = checkpoint();
+    cp.prompt = "hf_0123456789abcdefghijklmnop".into();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let metrics = recovery_metrics(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let error = resume_checkpoint(ctx, cp, &executor, None, &metrics)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("/login key"));
+    assert!(!error.to_string().contains("hf_"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[tokio::test]
+async fn boot_honors_stop_for_the_original_turn_before_admission() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let metrics = recovery_metrics(root.path());
+    let registry = metrics.lock().unwrap().cancellations.clone();
+    registry
+        .cancel("test-tenant", "session", "original-turn")
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let admission: TurnAdmission = Arc::new(|_, _| panic!("cancelled before admission"));
+    let executor = successful_executor(calls.clone());
+    let error = resume_checkpoint(ctx, cp, &executor, Some(&admission), &metrics)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("cancelled"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(registry.working_sessions().is_empty());
+    assert_eq!(metrics.lock().unwrap().active_turns, 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
 fn checkpoint() -> TurnCheckpoint {
     TurnCheckpoint {
         context: None,
@@ -21,6 +68,8 @@ fn checkpoint() -> TurnCheckpoint {
         prompt: "retry this turn".into(),
         provider: "anthropic".into(),
         in_flight: true,
+        pending_turn_id: Some("original-turn".into()),
+        pending_dispatch: Some(uuid::Uuid::new_v4().to_string()),
         updated_at_unix_s: 1,
     }
 }
@@ -54,7 +103,7 @@ fn transcript_loading_only_defaults_when_the_file_is_missing() {
 }
 
 #[tokio::test]
-async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript() {
+async fn recovery_failure_cannot_redispatch_and_preserves_transcript() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
     let cp = checkpoint();
@@ -65,8 +114,31 @@ async fn recovery_failure_leaves_checkpoint_in_flight_and_preserves_transcript()
         .unwrap();
     let executor: TurnExecutor =
         Arc::new(|_, _, _| Box::pin(async { anyhow::bail!("upstream unavailable") }));
-    assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
-    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp.clone(),
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    let calls = Arc::new(AtomicUsize::new(0));
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp,
+            &successful_executor(calls.clone()),
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         ctx.store().read_scoped("sessions/session.json").unwrap(),
         original
@@ -84,7 +156,17 @@ async fn recovery_refuses_to_overwrite_a_corrupt_transcript_or_execute_again() {
         .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let executor = successful_executor(calls.clone());
-    assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp,
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     assert_eq!(
@@ -100,7 +182,15 @@ async fn recovery_clears_checkpoint_only_after_appending_the_result() {
     let cp = checkpoint();
     store_checkpoint(&ctx, &cp).unwrap();
     let executor = successful_executor(Arc::new(AtomicUsize::new(0)));
-    resume_checkpoint(ctx.clone(), cp, &executor).await.unwrap();
+    resume_checkpoint(
+        ctx.clone(),
+        cp,
+        &executor,
+        None,
+        &recovery_metrics(root.path()),
+    )
+    .await
+    .unwrap();
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     let saved = load_transcript(&ctx, "session").unwrap();
     assert_eq!(saved.turns.len(), 1);
@@ -139,9 +229,15 @@ async fn recovery_preserves_native_request_and_commits_native_result() {
             })
         })
     });
-    resume_checkpoint(ctx.clone(), recovered, &executor)
-        .await
-        .unwrap();
+    resume_checkpoint(
+        ctx.clone(),
+        recovered,
+        &executor,
+        None,
+        &recovery_metrics(root.path()),
+    )
+    .await
+    .unwrap();
     let saved = load_transcript(&ctx, "session").unwrap();
     let baseline = saved.relay_history.as_ref().unwrap();
     assert_eq!(baseline.len(), 5);
@@ -160,8 +256,60 @@ fn old_prompt_only_requests_and_checkpoints_still_decode() {
     assert!(request.context.is_none());
     let mut value = serde_json::to_value(checkpoint()).unwrap();
     value.as_object_mut().unwrap().remove("context");
+    let object = value.as_object_mut().unwrap();
+    assert!(object.remove("in_flight").is_none());
+    let legacy = object.remove("unfinished").unwrap();
+    object.insert("in_flight".into(), legacy);
+    object.remove("pending_dispatch");
+    object.remove("pending_turn_id");
     let checkpoint: TurnCheckpoint = serde_json::from_value(value).unwrap();
     assert!(checkpoint.context.is_none());
+    assert!(!checkpoint.can_dispatch());
+}
+
+#[tokio::test]
+async fn boot_dispatch_requires_the_current_unclaimed_queue_entry_and_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let lease = handoff::Lease::acquire(&ctx, "session").unwrap().unwrap();
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            cp.clone(),
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    drop(lease);
+    assert!(
+        resume_checkpoint(
+            ctx.clone(),
+            checkpoint(),
+            &executor,
+            None,
+            &recovery_metrics(root.path())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    // Simulate a crash immediately after permission to execute was consumed.
+    seal_dispatch(&ctx, &cp, true).unwrap();
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    assert!(
+        resume_checkpoint(ctx, cp, &executor, None, &recovery_metrics(root.path()))
+            .await
+            .is_err()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 async fn live_turn(
@@ -176,7 +324,7 @@ async fn live_turn_with(
     executor: Option<TurnExecutor>,
     stream_events: bool,
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
-    admitted_turn(ctx, executor, stream_events, None).await
+    admitted_turn(ctx, executor, stream_events, None, br#"{"prompt":"hello"}"#).await
 }
 
 async fn admitted_turn(
@@ -184,6 +332,7 @@ async fn admitted_turn(
     executor: Option<TurnExecutor>,
     stream_events: bool,
     admission: Option<TurnAdmission>,
+    body: &'static [u8],
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
     let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
         "http://unused".into(),
@@ -200,14 +349,15 @@ async fn admitted_turn(
             &mut server,
             &ctx,
             "session",
-            br#"{"prompt":"hello"}"#,
-            None,
+            body,
+            Some("live-turn"),
             None,
             None,
             admission,
             executor,
             false,
             stream_events,
+            true,
             Default::default(),
             task_metrics,
         )
@@ -245,6 +395,7 @@ async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
         Some(successful_executor(calls.clone())),
         true,
         Some(admission),
+        br#"{"prompt":"hello"}"#,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(5), waiting.notified())
         .await
@@ -252,6 +403,7 @@ async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let ledger = ctx.store().root().join("serverless-usage/usage.json");
     assert!(!ledger.exists());
+    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
     gate.notify_one();
     let (response, _) = task.await.unwrap();
     assert!(response.contains("answer"), "{response}");
@@ -330,7 +482,44 @@ async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metri
     assert_eq!(metrics.recent_turns.len(), 1);
     assert!(!metrics.recent_turns[0].ok);
     assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
-    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[tokio::test]
+async fn only_an_unambiguous_missing_worker_slot_is_a_setup_conflict() {
+    const OLD: &str = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: Anthropic: not configured Use `/usage` to check limits and `/login <provider>` to re-authenticate.";
+    let root = tempfile::tempdir().unwrap();
+    for message in [OLD, jcode_provider_core::failover::MISSING_PROVIDER] {
+        let wrapped = anyhow::anyhow!("{message}").context("hosted turn not replayable");
+        assert!(!missing_worker_login(&wrapped));
+        for stream in [false, true] {
+            let executor: TurnExecutor =
+                Arc::new(move |_, _, _| Box::pin(async move { anyhow::bail!("{message}") }));
+            let (wire, metrics) = admitted_turn(
+                context(root.path()),
+                Some(executor),
+                stream,
+                None,
+                br#"{"prompt":"hello","provider":"worker"}"#,
+            )
+            .await;
+            assert!(wire.contains("409 Conflict"), "{wire}");
+            assert!(wire.contains("/login") && wire.contains("/model"), "{wire}");
+            assert!(!wire.contains("exhausted"));
+            let metrics = metrics.lock().unwrap();
+            assert_eq!(metrics.recent_turns[0].status, "409 Conflict");
+            assert_eq!(metrics.total_turns, 1);
+            assert_eq!(metrics.active_turns, 0);
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        }
+    }
+    let mixed = OLD.replace("Details: ", "Details: OpenAI: usage limit reached | ");
+    let error = anyhow::anyhow!(mixed);
+    assert!(!missing_worker_login(&error));
+    assert_eq!(upstream_failure_status(&error), "429 Too Many Requests");
+    let native: TurnExecutor = Arc::new(|_, _, _| Box::pin(async { anyhow::bail!(OLD) }));
+    let (wire, _) = live_turn(context(root.path()), Some(native)).await;
+    assert!(wire.starts_with("HTTP/1.1 502"));
 }
 
 #[tokio::test]
@@ -385,7 +574,7 @@ async fn proxy_connection_failure_returns_502_and_settles_metrics() {
     let metrics = metrics.lock().unwrap();
     assert_eq!(metrics.active_turns, 0);
     assert_eq!(metrics.failed_turns, 1);
-    assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
 }
 
 #[tokio::test]
@@ -419,7 +608,9 @@ async fn exhausted_hours_returns_structured_402_without_invoking_executor_or_rec
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(metrics.lock().unwrap().active_turns, 0);
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
-    let error = resume_checkpoint(ctx, checkpoint(), &executor)
+    let cp = checkpoint();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let error = resume_checkpoint(ctx, cp, &executor, None, &recovery_metrics(root.path()))
         .await
         .unwrap_err();
     assert!(
@@ -441,6 +632,45 @@ fn sse_events(response: &str) -> Vec<serde_json::Value> {
         .filter_map(|line| line.strip_prefix("data: "))
         .map(|data| serde_json::from_str(data).unwrap())
         .collect()
+}
+
+#[tokio::test]
+async fn plain_receipt_persists_only_safe_native_models_and_clears_stale_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    for (model, expected) in [
+        ("claude-actual", Some("claude-actual")),
+        ("bad\nmodel", None),
+    ] {
+        let executor: TurnExecutor = Arc::new(move |_, _, _| {
+            Box::pin(async move {
+                Ok(TurnResult {
+                    response: "reply".into(),
+                    context: None,
+                    served_account: Some("claude:work".into()),
+                    usage: Some(TurnUsage {
+                        model: model.into(),
+                        tokens: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                        api_cost_usd: None,
+                        execution_env: Some("private".into()),
+                        execution_env_local: None,
+                    }),
+                })
+            })
+        });
+        let (response, _) = live_turn(ctx.clone(), Some(executor)).await;
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(headers.starts_with("HTTP/1.1 200"), "{response}");
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body.get("served_model").and_then(|v| v.as_str()), expected);
+        assert_eq!(body["served_account"], "claude:work");
+        assert!(body.get("usage").is_none() && !response.contains("private"));
+        let saved = load_transcript(&ctx, "session").unwrap();
+        assert_eq!(saved.last_served_model.as_deref(), expected);
+    }
+    assert!(receipt_model("worker", "gpt-client-supplied").is_none());
 }
 
 #[tokio::test]
@@ -481,6 +711,203 @@ async fn streaming_turn_sends_live_text_then_the_plain_result() {
 }
 
 #[tokio::test]
+async fn late_vault_conflicts_preserve_completed_tools_and_do_not_masquerade_as_502() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for streaming in [false, true] {
+        for fault in [
+            VaultRouteError::Missing,
+            VaultRouteError::Exhausted,
+            VaultRouteError::CoolingDown,
+            VaultRouteError::PoolUnavailable,
+            VaultRouteError::RevisionChanged,
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                Box::pin(async move {
+                    let sync = LiveVaultSync::capture();
+                    assert!(!sync.request());
+                    live_event_reporter().unwrap()(LiveTurnEvent::ToolDone {
+                        id: "write".into(),
+                        output: "applied".into(),
+                        is_error: false,
+                    });
+                    if fault == VaultRouteError::Missing {
+                        assert!(sync.request());
+                        assert!(sync.request());
+                    }
+                    Err(fault.into())
+                })
+            });
+            let (response, metrics) =
+                live_turn_with(context(root.path()), Some(executor), streaming).await;
+            let body = if streaming {
+                let frames = sse_events(&response);
+                let end = frames.last().unwrap();
+                assert_eq!(end["status"], "409 Conflict");
+                assert_eq!(
+                    frames
+                        .iter()
+                        .filter(|event| event["vault_sync_requested"] == true)
+                        .count(),
+                    usize::from(fault == VaultRouteError::Missing)
+                );
+                end["body"].as_str().unwrap().to_owned()
+            } else {
+                assert!(response.starts_with("HTTP/1.1 409 Conflict"));
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            };
+            assert_eq!(turn_stop(&body), Some(TurnStop::CommittedWork));
+            assert!(body.ends_with(fault.message()));
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+            assert_eq!(
+                metrics.lock().unwrap().recent_turns[0].status,
+                "409 Conflict"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn typed_missing_tool_receipts_are_conflicts_not_transient_upstream_failures() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    use jcode_tool_types::{ToolOutput, UnknownToolOutcome};
+    for streaming in [false, true] {
+        for committed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                Box::pin(async move {
+                    if committed {
+                        live_event_reporter().unwrap()(LiveTurnEvent::ToolExec {
+                            id: "inspect".into(),
+                        });
+                    }
+                    Err(anyhow::Error::new(
+                        UnknownToolOutcome::new(if committed {
+                            "execution worker disconnected"
+                        } else {
+                            "Missing batch receipts for 3 (bg). Do not repeat the batch."
+                        })
+                        .with_partial(ToolOutput::new("private completed sibling")),
+                    )
+                    .context("tool completion"))
+                })
+            });
+            let (response, metrics) =
+                live_turn_with(context(root.path()), Some(executor), streaming).await;
+            let body = if streaming {
+                let end = sse_events(&response).pop().unwrap();
+                assert_eq!(end["status"], "409 Conflict");
+                end["body"].as_str().unwrap().to_owned()
+            } else {
+                assert!(response.starts_with("HTTP/1.1 409 Conflict"));
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            };
+            assert_eq!(turn_stop(&body), Some(TurnStop::Unknown));
+            assert!(body.contains(HOSTED_NO_REPLAY));
+            assert!(body.contains(if committed {
+                "execution worker disconnected"
+            } else {
+                "Do not repeat the batch"
+            }));
+            assert!(!body.contains("private completed sibling"));
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+            assert_eq!(
+                metrics.lock().unwrap().recent_turns[0].status,
+                "409 Conflict"
+            );
+        }
+    }
+    let imitation = UnknownToolOutcome::new("execution worker disconnected").to_string();
+    for committed in [false, true] {
+        assert_eq!(
+            execution_failure(anyhow::Error::msg(imitation.clone()), committed).0,
+            "502 Bad Gateway"
+        );
+    }
+}
+
+#[tokio::test]
+async fn failure_after_tool_is_never_a_preflight_rejection() {
+    for streaming in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = context(root.path());
+        let executor: TurnExecutor = Arc::new(|ctx, _, _| {
+            Box::pin(async move {
+                let saved: TurnCheckpoint = serde_json::from_slice(
+                    &ctx.store()
+                        .read_scoped("sessions/session.checkpoint.json")?,
+                )?;
+                assert!(!saved.can_dispatch());
+                let report = live_event_reporter().unwrap();
+                report(LiveTurnEvent::ToolDone {
+                    id: "done".into(),
+                    output: "applied".into(),
+                    is_error: false,
+                });
+                anyhow::bail!("429 Too Many Requests")
+            })
+        });
+        let (response, _) = live_turn_with(ctx, Some(executor), streaming).await;
+        assert!(response.contains("502 Bad Gateway"), "{response}");
+        assert!(response.contains(HOSTED_NO_REPLAY), "{response}");
+        assert!(scan_inflight_checkpoints(root.path()).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn terminal_failure_outranks_quota_even_without_a_live_progress_packet() {
+    use jcode_provider_core::recovery::{TurnStop, turn_stop};
+    for streaming in [false, true] {
+        for after_tool in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let executor: TurnExecutor = Arc::new(move |_, _, _| {
+                Box::pin(async move {
+                    if after_tool {
+                        live_event_reporter().unwrap()(LiveTurnEvent::ToolExec {
+                            id: "wrote".into(),
+                        });
+                        return Err(super::super::usage::Exhausted {
+                            code: "serverless_hours_exhausted",
+                            used_seconds: 1.0,
+                            limit_seconds: 1.0,
+                            remaining_seconds: 0.0,
+                            reset_at_unix_s: 42,
+                            upgrade_url: "https://jcode.sh/pricing",
+                        }
+                        .into());
+                    }
+                    anyhow::bail!(
+                        "429 Too Many Requests: sk-private {} tool outcome unknown: lost reply",
+                        "provider detail ".repeat(100)
+                    )
+                })
+            });
+            let (response, _) =
+                live_turn_with(context(root.path()), Some(executor), streaming).await;
+            let body = if streaming {
+                let end = sse_events(&response).pop().unwrap();
+                assert_eq!(end["status"], "502 Bad Gateway");
+                end["body"].as_str().unwrap().to_owned()
+            } else {
+                assert!(
+                    response.starts_with("HTTP/1.1 502 Bad Gateway"),
+                    "{response}"
+                );
+                response.split_once("\r\n\r\n").unwrap().1.to_owned()
+            };
+            let expected = if after_tool {
+                TurnStop::CommittedWork
+            } else {
+                TurnStop::Unknown
+            };
+            assert_eq!(turn_stop(&body), Some(expected), "{body}");
+            assert!(!body.contains("sk-private"));
+            assert!(body.len() < 700);
+        }
+    }
+}
+
+#[tokio::test]
 async fn streaming_turn_reports_failures_in_the_end_event() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());
@@ -513,14 +940,24 @@ async fn recovery_rejects_foreign_and_completed_checkpoints_before_execution() {
     let mut completed = checkpoint();
     completed.in_flight = false;
     for cp in [foreign, completed] {
-        assert!(resume_checkpoint(ctx.clone(), cp, &executor).await.is_err());
+        assert!(
+            resume_checkpoint(
+                ctx.clone(),
+                cp,
+                &executor,
+                None,
+                &recovery_metrics(root.path())
+            )
+            .await
+            .is_err()
+        );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!ctx.store().root().exists());
 }
 
-#[test]
-fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
+#[tokio::test]
+async fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let root = tempfile::tempdir().unwrap();
     let a = context(root.path());
     let b = TenantContext::remote(
@@ -534,29 +971,28 @@ fn lease_rejects_foreign_receipts_without_consuming_even_expired_state() {
     let lease_a = handoff::Lease::acquire(&a, "shared").unwrap().unwrap();
     let lease_b = handoff::Lease::acquire(&b, "shared").unwrap().unwrap();
     let secret = serde_json::json!({"owner":"a"});
+    let body = serde_json::to_vec(&request).unwrap();
     let token = lease_a
-        .publish("turn", &request, secret.clone(), None)
+        .publish("turn", &request, &body, secret.clone(), None)
+        .await
         .unwrap();
+    let resume = Some((token.as_str(), body.as_slice()));
     let path = "handoffs/shared.json";
     let bytes = a.store().read_scoped(path).unwrap();
     b.store().replace_scoped(path, &bytes).unwrap();
-    assert!(lease_b.admit("turn", &request, Some(&token)).is_err());
+    assert!(lease_b.admit("turn", resume).await.is_err());
     assert_eq!(b.store().read_scoped(path).unwrap(), bytes);
     let mut stale: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     stale["expires"] = 0.into();
     let stale = serde_json::to_vec(&stale).unwrap();
     b.store().replace_scoped(path, &stale).unwrap();
-    assert!(lease_b.admit("new", &request, None).is_err());
+    assert!(lease_b.admit("new", None).await.is_err());
     assert_eq!(b.store().read_scoped(path).unwrap(), stale);
     assert_eq!(
-        lease_a
-            .admit("turn", &request, Some(&token))
-            .unwrap()
-            .unwrap()
-            .0,
+        lease_a.admit("turn", resume).await.unwrap().unwrap().state,
         secret
     );
-    assert!(lease_a.admit("turn", &request, Some(&token)).is_err());
+    assert!(lease_a.admit("turn", resume).await.is_err());
 }
 
 #[test]
@@ -576,4 +1012,38 @@ fn recovery_inventory_requires_matching_directory_and_filename() {
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
     store_checkpoint(&ctx, &cp).unwrap();
     assert_eq!(scan_inflight_checkpoints(root.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn result_lookup_only_returns_the_exact_committed_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (response, metrics) = live_turn_with(
+        context(root.path()),
+        Some(successful_executor(calls.clone())),
+        true,
+    )
+    .await;
+    assert!(response.contains("X-Jcode-Turn-Result: v1"));
+    for (session, id, status) in [
+        ("session", "live-turn", 200),
+        ("session", "other", 404),
+        ("other", "live-turn", 404),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        handle_result(&mut server, &ctx, "GET", session, id, false, &metrics)
+            .await
+            .unwrap();
+        drop(server);
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).await.unwrap();
+        assert!(wire.starts_with(&format!("HTTP/1.1 {status} ")), "{wire}");
+        assert_eq!(wire.contains("answer"), status == 200);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }

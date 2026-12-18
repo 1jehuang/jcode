@@ -23,18 +23,11 @@ impl MultiProvider {
             return;
         };
 
-        self.post_auth_refreshes_pending
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        let pending = Arc::clone(&self.post_auth_refreshes_pending);
-
+        // Own the reservation before spawning. Even a task dropped before
+        // its first poll must decrement the counter and release waiters.
+        let pending = catalog_scheduler::AuthRefreshGuard::start(&self.post_auth_refreshes_pending);
         handle.spawn(async move {
-            struct PendingGuard(Arc<std::sync::atomic::AtomicUsize>);
-            impl Drop for PendingGuard {
-                fn drop(&mut self) {
-                    self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-                }
-            }
-            let _pending_guard = PendingGuard(pending);
+            let _pending_guard = pending;
             let refresh_started = std::time::Instant::now();
             crate::logging::auth_event("post_auth_model_refresh_started", provider_label, &[]);
             provider.invalidate_credentials().await;

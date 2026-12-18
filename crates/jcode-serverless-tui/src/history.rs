@@ -24,6 +24,15 @@ fn saved() -> std::sync::MutexGuard<'static, Saved> {
     SAVED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+pub(super) fn selected_session(cursor: usize) -> Option<(String, String)> {
+    let saved = saved();
+    let row = saved
+        .sessions
+        .get(cursor)
+        .or_else(|| saved.sessions.last())?;
+    Some((row.tenant_id.clone(), row.session_id.clone()))
+}
+
 #[cfg(test)]
 pub(super) fn set_for_test(sessions: Vec<SavedSessionSummary>) {
     let mut s = saved();
@@ -289,6 +298,10 @@ mod tests {
             ],
         }]);
         let backend = TestBackend::new(120, 20);
+        assert_eq!(
+            selected_session(usize::MAX),
+            Some(("t1".into(), "session_fox_1".into()))
+        );
         let mut terminal = Terminal::new(backend).unwrap();
         let snap = demo_snapshot();
         terminal

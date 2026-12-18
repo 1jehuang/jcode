@@ -1,6 +1,6 @@
 [package]
 name = "jcode"
-version = "1.7.0"
+version = "1.10.0"
 description = "Possibly the greatest coding agent ever built — blazing-fast TUI, multi-model, swarm coordination, 30+ tools"
 edition = "2024"
 autobins = false
@@ -27,6 +27,7 @@ members = [
     "crates/jcode-batch-types",
     "crates/jcode-build-support",
     "crates/jcode-compaction-core",
+    "crates/jcode-compose",
     "crates/jcode-config-types",
     "crates/jcode-command-risk",
     "crates/jcode-core",

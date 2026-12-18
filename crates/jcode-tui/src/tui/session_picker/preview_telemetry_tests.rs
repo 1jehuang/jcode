@@ -25,6 +25,8 @@ fn fixture() -> (Session, SessionTelemetry) {
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(0.25),
             secondary_label: Some("Weekly".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(0.5),
             resets_at: None,
             error: None,

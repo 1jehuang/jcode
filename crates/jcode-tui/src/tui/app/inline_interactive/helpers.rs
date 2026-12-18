@@ -104,15 +104,16 @@ pub(super) fn save_agent_model_override(
 }
 
 pub(super) fn model_entry_base_name(entry: &PickerEntry) -> String {
-    if entry.effort.is_some() {
-        entry
-            .name
-            .rsplit_once(" (")
-            .map(|(base, _)| base.to_string())
-            .unwrap_or_else(|| entry.name.clone())
-    } else {
-        entry.name.clone()
+    model_entry_base_name_ref(entry).to_owned()
+}
+
+pub(super) fn model_entry_base_name_ref(entry: &PickerEntry) -> &str {
+    if entry.effort.is_some()
+        && let Some((base, _)) = entry.name.rsplit_once(" (")
+    {
+        return base;
     }
+    &entry.name
 }
 
 pub(super) fn openrouter_route_model_id(model: &str) -> String {
@@ -294,12 +295,13 @@ impl App {
             }
         } else {
             let query = picker.filter.trim();
+            let runtime_model = picker_is_runtime_model_picker(picker);
             // Prepare the query once per keystroke instead of re-parsing and
             // re-lowercasing it for every entry.
             let prepared = jcode_fuzzy::PreparedTokenQuery::new(&picker.filter);
             let query_words: Vec<String> =
                 query.split_whitespace().map(|w| w.to_lowercase()).collect();
-            let mut scored: Vec<(usize, bool, i32)> = picker
+            let mut scored: Vec<_> = picker
                 .entries
                 .iter()
                 .enumerate()
@@ -307,41 +309,35 @@ impl App {
                     if matches!(m.action, crate::tui::PickerAction::ExpandLoginProviders) {
                         return None;
                     }
-                    let filter_text = picker.filter_text(m);
-                    prepared.score(&filter_text).map(|s| {
-                        // Usage and recommendation only nudge ranking. They
-                        // must never outweigh match quality, otherwise a
-                        // frequently used model that loosely matches the
-                        // query buries the model the user is typing.
-                        let usage_bonus = (m.usage_score / 10).min(30) as i32;
-                        let name_lower = m.name.to_lowercase();
-                        let literal_name_bonus =
-                            if query_words.iter().all(|w| name_lower.contains(w.as_str())) {
-                                80
-                            } else {
-                                0
-                            };
-                        let bonus =
-                            usage_bonus + literal_name_bonus + if m.recommended { 5 } else { 0 };
-                        (
-                            i,
-                            m.name.eq_ignore_ascii_case(query),
-                            s.saturating_add(bonus),
-                        )
-                    })
+                    let score = prepared.score(&picker.filter_text(m))?;
+                    let exact = m.name.eq_ignore_ascii_case(query);
+                    let name_lower = m.name.to_lowercase();
+                    let literal = query_words.iter().all(|w| name_lower.contains(w.as_str()));
+                    if runtime_model {
+                        let exact = exact
+                            || (m.effort.is_some()
+                                && model_entry_base_name_ref(m).eq_ignore_ascii_case(query));
+                        return Some((i, (exact, literal, score)));
+                    }
+                    let bonus = (m.usage_score / 10).min(30) as i32
+                        + if literal { 80 } else { 0 }
+                        + if m.recommended { 5 } else { 0 };
+                    Some((i, (exact, false, score.saturating_add(bonus))))
                 })
                 .collect();
-            scored.sort_by(|a, b| {
-                b.1.cmp(&a.1)
-                    .then(b.2.cmp(&a.2))
-                    .then(
-                        picker.entries[a.0]
-                            .recommendation_rank
-                            .cmp(&picker.entries[b.0].recommendation_rank),
-                    )
-                    .then(picker.entries[a.0].name.cmp(&picker.entries[b.0].name))
-            });
-            picker.filtered = scored.into_iter().map(|(i, _, _)| i).collect();
+            if runtime_model {
+                // /model is already ranked. Keep its order for equal-quality matches.
+                scored.sort_unstable_by_key(|&(i, quality)| (std::cmp::Reverse(quality), i));
+            } else {
+                scored.sort_by(|a, b| {
+                    let left = &picker.entries[a.0];
+                    let right = &picker.entries[b.0];
+                    b.1.cmp(&a.1)
+                        .then_with(|| left.recommendation_rank.cmp(&right.recommendation_rank))
+                        .then_with(|| left.name.cmp(&right.name))
+                });
+            }
+            picker.filtered = scored.into_iter().map(|(i, _)| i).collect();
         }
         if picker.filtered.is_empty() {
             picker.selected = 0;

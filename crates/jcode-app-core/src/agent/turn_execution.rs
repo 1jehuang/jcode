@@ -15,32 +15,28 @@ mod session_lease_check;
 impl Agent {
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
-        let _turn = self.claim_server_turn()?;
+        self.run_once_with_attachments(user_message, Vec::new())
+            .await
+    }
+
+    pub async fn run_once_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<()> {
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+        self.append_user_context_message_with_display_role(user_message, attachments, None, false)?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn(true).await.map(|_| ());
+        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
         // `jcode run` uses this path, so headless turns fire the same
         // lifecycle hooks as streaming turns (docs/HOOKS.md).
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
@@ -57,30 +53,51 @@ impl Agent {
         user_message: &str,
         display_role: Option<crate::session::StoredDisplayRole>,
     ) -> Result<String> {
-        let _turn = self.claim_server_turn()?;
+        self.run_once_capture_observed(user_message, display_role, None)
+            .await
+    }
+
+    pub(crate) async fn run_once_capture_observed(
+        &mut self,
+        user_message: &str,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
+        self.capture_with_attachments(user_message, Vec::new(), display_role, status)
+            .await
+    }
+
+    pub async fn run_once_capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<String> {
+        self.capture_with_attachments(user_message, attachments, None, None)
+            .await
+    }
+
+    async fn capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+        display_role: Option<crate::session::StoredDisplayRole>,
+        status: Option<&crate::server::CaptureStatus>,
+    ) -> Result<String> {
+        let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
         self.announce_late_mcp_tools().await;
         self.announce_late_skills();
-        let input_id = self.add_message_with_display_role(
-            Role::User,
-            vec![ContentBlock::Text {
-                text: crate::prompt::with_swarm_user_message_reminder(
-                    user_message,
-                    self.provider.reasoning_effort().as_deref(),
-                ),
-                cache_control: None,
-            }],
+        self.append_user_context_message_with_display_role(
+            user_message,
+            attachments,
             display_role,
-        );
-        if !user_message.trim().is_empty() {
-            self.begin_model_usage_turn(&input_id);
-        }
-        self.session.save()?;
+            false,
+        )?;
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
-        self.run_turn(false).await
+        self.run_turn_observed(&lease, false, status).await
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)
@@ -202,7 +219,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("chat");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -227,7 +244,7 @@ impl Agent {
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("failover");
-        let result = self.run_turn_streaming_mpsc(event_tx).await;
+        let result = self.run_reserved_turn_streaming_mpsc(lease, event_tx).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -317,9 +334,14 @@ impl Agent {
         // turn, so it must not start a new model-usage turn.
         continues_turn: bool,
     ) -> Result<()> {
+        for (mime, data) in &images {
+            if mime.starts_with("video/") {
+                crate::message::video::validate(mime, data)?;
+            }
+        }
         let mut blocks: Vec<ContentBlock> = images
             .into_iter()
-            .map(|(media_type, data)| ContentBlock::Image { media_type, data })
+            .map(|(media_type, data)| ContentBlock::attachment(media_type, data))
             .collect();
         let text = if continues_turn {
             user_message.to_string()
@@ -336,7 +358,7 @@ impl Agent {
 
         if blocks.len() > 1 {
             crate::logging::info(&format!(
-                "Agent received message with {} image(s)",
+                "Agent received message with {} attachment(s)",
                 blocks.len() - 1
             ));
         }
@@ -541,10 +563,20 @@ impl Agent {
     pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
         use crate::tool::Tool;
         let mut tools = self.cached_tool_definitions().await;
-        // Effort can change without resetting the locked tool prefix.
+        // Apply after the locked snapshot so another client resuming this
+        // session neither inherits nor misses the issuing client's renderer.
+        use crate::tool::inline_html;
+        if inline_html::enabled(&self.session.id)
+            && self.validate_tool_allowed(inline_html::NAME).is_ok()
+            && !tools.iter().any(|tool| tool.name == inline_html::NAME)
+        {
+            tools.push(inline_html::InlineHtml.to_definition());
+        }
+        // Offer the client clock for Persistent, including API sessions that
+        // can no longer add hosted tools after compaction. The provider drops
+        // the function whenever it can use a native clock instead.
         if self.provider.reasoning_effort().as_deref() == Some("persistent")
             && jcode_provider_core::reasoning::supports_openai_persistent(&self.provider.model())
-            && self.provider.credential_mode() != jcode_provider_core::CredentialMode::ApiKey
             && self.validate_tool_allowed("clock").is_ok()
             && !tools.iter().any(|tool| tool.name == "clock")
         {
@@ -729,9 +761,10 @@ impl Agent {
             .map(|names| names.iter().cloned().collect());
         let allowed = enabled.as_ref().or(self.allowed_tools.as_ref());
         let mut tools = self.registry.definitions(allowed).await;
-        if sdk
-            .as_ref()
-            .is_some_and(|config| self.is_jarvis_root(config))
+        if (self.hosted_jarvis.is_some()
+            || sdk
+                .as_ref()
+                .is_some_and(|config| self.is_jarvis_root(config)))
             && let Some(swarm) = tools.iter_mut().find(|tool| tool.name == "swarm")
         {
             // Replace only the stock policy. Preserve a user's swarm-prompt.md

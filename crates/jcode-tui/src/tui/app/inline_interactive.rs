@@ -21,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "inline_interactive/helpers.rs"]
 mod helpers;
+#[path = "inline_interactive/model_release.rs"]
+mod model_release;
 #[path = "inline_interactive/openers.rs"]
 mod openers;
 #[path = "inline_interactive/preview.rs"]
@@ -332,11 +334,12 @@ fn next_model_favorite_after_current(picker: &InlineInteractiveState) -> Option<
 }
 
 fn picker_is_runtime_model_picker(picker: &InlineInteractiveState) -> bool {
-    picker.kind == PickerKind::Model
-        && picker
-            .entries
-            .iter()
-            .any(|entry| matches!(entry.action, PickerAction::Model))
+    picker.is_loading_model_picker()
+        || (picker.kind == PickerKind::Model
+            && picker
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.action, PickerAction::Model)))
 }
 
 /// Which `/agents` view is open, if any.
@@ -472,18 +475,6 @@ fn model_picker_provider_hint_from_model_spec(model_spec: &str) -> Option<(&str,
     }
 }
 
-fn model_picker_route_provider_matches_key(
-    route_provider_key: Option<&str>,
-    route_provider_label: &str,
-    desired_provider: &str,
-) -> bool {
-    jcode_provider_core::model_route_provider_matches_key(
-        route_provider_key,
-        route_provider_label,
-        desired_provider,
-    )
-}
-
 /// Whether an effort-qualified picker entry matches the persisted reasoning
 /// effort for its route's provider family. Entries without an effort always
 /// match. When no effort is persisted for the family, every variant matches
@@ -534,7 +525,7 @@ fn model_picker_route_is_default(
         return default_model == selection.model_spec;
     }
     let provider_matches = |provider: &str| {
-        model_picker_route_provider_matches_key(
+        jcode_provider_core::model_route_provider_matches_key(
             selection.provider_key.as_deref(),
             &route.provider,
             provider,
@@ -673,6 +664,10 @@ impl App {
         // must not wipe the catalog this client already knows.
         let catalog_absent =
             snapshot.model_routes.is_empty() && snapshot.available_models.is_empty();
+        if provider_meta_changed {
+            self.remote_serverless_account_confirmed = false;
+            self.serving_route = None;
+        }
         if catalog_absent && !provider_name_changed {
             if provider_meta_changed {
                 self.invalidate_model_picker_cache();
@@ -1104,45 +1099,6 @@ impl App {
         }
     }
 
-    fn open_loading_model_picker(&mut self, current_model: &str) {
-        let model_label = if current_model.trim().is_empty() || current_model == "unknown" {
-            "Loading models…".to_string()
-        } else {
-            current_model.to_string()
-        };
-        self.inline_view_state = None;
-        self.inline_interactive_state = Some(InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: vec![0],
-            entries: vec![PickerEntry {
-                name: model_label,
-                options: vec![PickerOption {
-                    provider: self.provider.name().to_string(),
-                    api_method: "current".to_string(),
-                    available: true,
-                    detail: "updating model list…".to_string(),
-                    estimated_reference_cost_micros: None,
-                }],
-                action: PickerAction::Model,
-                selected_option: 0,
-                is_current: true,
-                is_default: false,
-                is_favorite: false,
-                recommended: false,
-                recommendation_rank: usize::MAX,
-                usage_score: 0,
-                old: false,
-                created_date: None,
-                effort: None,
-            }],
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        });
-        self.set_status_notice("Updating model list…");
-    }
-
     fn start_model_picker_route_load(
         &mut self,
         signature: ModelPickerCacheSignature,
@@ -1415,7 +1371,11 @@ impl App {
                 selection.provider_key.as_deref(),
                 effort,
                 config_anthropic_effort.as_deref(),
-                config_openai_effort.as_deref(),
+                config_openai_effort.as_deref().or_else(|| {
+                    jcode_provider_core::reasoning::preferred_openai_effort(
+                        &jcode_provider_core::reasoning::openai_model_efforts(name, None),
+                    )
+                }),
             )
         };
 
@@ -1435,6 +1395,8 @@ impl App {
             routes
         };
         let mut routes = crate::provider::dedupe_model_routes(routes);
+        // Older clients may have saved a loading label as the current model.
+        routes.retain(|route| jcode_provider_core::is_listable_model_name(&route.model));
         if !is_remote {
             crate::model_usage::enrich_routes(&mut routes);
         }
@@ -1507,32 +1469,11 @@ impl App {
         }
 
         let timestamp_started = std::time::Instant::now();
-        let openrouter_created_timestamps =
-            crate::provider::openrouter::load_model_timestamp_index();
+        let releases = model_release::model_releases(
+            &model_order,
+            &crate::provider::openrouter::load_model_timestamp_index(),
+        );
         let timestamp_ms = timestamp_started.elapsed().as_millis();
-        let openrouter_created_timestamp = |model: &str| {
-            crate::provider::openrouter::model_created_timestamp_from_index(
-                model,
-                &openrouter_created_timestamps,
-            )
-        };
-
-        let latest_recommended_ts: Option<u64> = RECOMMENDED_MODELS
-            .iter()
-            .filter_map(|m| openrouter_created_timestamp(m))
-            .max();
-        let old_threshold_secs = latest_recommended_ts
-            .map(|ts| ts.saturating_sub(30 * 86400))
-            .unwrap_or(0);
-
-        fn format_created(ts: u64) -> String {
-            use chrono::{TimeZone, Utc};
-            if let Some(dt) = Utc.timestamp_opt(ts as i64, 0).single() {
-                dt.format("%b %Y").to_string()
-            } else {
-                String::new()
-            }
-        }
 
         let recent_auth_provider = recent_authenticated_provider.as_deref();
 
@@ -1544,6 +1485,8 @@ impl App {
             .then(crate::provider::cached_openai_reasoning_efforts)
             .flatten();
         for name in &model_order {
+            let release = &releases[name.as_str()];
+            let created_date = release.created_date();
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
             let recently_authenticated = recent_auth_provider
@@ -1621,7 +1564,6 @@ impl App {
                     let display_name = format!("{} ({})", name, effort_label);
                     let effort_matches_current =
                         *name == current_model && current_effort.as_deref() == Some(*effort);
-                    let or_created = openrouter_created_timestamp(name);
                     for (route, route_efforts) in &effort_routes {
                         if !route_efforts.contains(effort) {
                             continue;
@@ -1649,9 +1591,8 @@ impl App {
                                 route,
                                 Some(effort),
                             ),
-                            old: old_threshold_secs > 0
-                                && or_created.map(|t| t < old_threshold_secs).unwrap_or(false),
-                            created_date: or_created.map(format_created),
+                            old: release.old,
+                            created_date: created_date.clone(),
                             effort: Some(effort.to_string()),
                             is_default: is_config_default(name, route, Some(effort)),
                             is_favorite: model_picker_is_favorite(
@@ -1665,9 +1606,6 @@ impl App {
                 }
             }
             {
-                let or_created = openrouter_created_timestamp(name);
-                let is_old = old_threshold_secs > 0
-                    && or_created.map(|t| t < old_threshold_secs).unwrap_or(false);
                 for route in plain_routes {
                     let is_recommended = model_picker_route_is_recommended(name, &route);
                     let is_current = model_picker_route_is_current(
@@ -1687,8 +1625,8 @@ impl App {
                         recommended: is_recommended,
                         recommendation_rank: model_picker_recommendation_rank(name),
                         usage_score: model_picker_usage_score(&usage_store, name, &route, None),
-                        old: is_old,
-                        created_date: or_created.map(format_created),
+                        old: release.old,
+                        created_date: created_date.clone(),
                         effort: None,
                         is_default,
                         is_favorite: model_picker_is_favorite(&favorites_store, name, &route, None),
@@ -1702,19 +1640,20 @@ impl App {
         // every comparison, which dominated picker open time on large
         // catalogs (~11k entries => ~1M String allocations).
         struct EntrySortKey<'u, U> {
-            prefix: (u8, u8, u8),
+            prefix: (bool, bool, bool, bool, model_release::ReleaseRank),
             usage: Option<&'u U>,
-            rest: (std::cmp::Reverse<u64>, u8, usize, u8, u8),
+            rest: (std::cmp::Reverse<u32>, bool, usize),
         }
         let sort_keys: Vec<_> = entries
             .iter()
             .map(|entry| {
+                let name = helpers::model_entry_base_name_ref(entry);
                 let usage = if shared_usage.is_empty() {
                     None
                 } else {
                     entry.active_option().and_then(|route| {
                         shared_usage.get(&(
-                            model_entry_base_name(entry),
+                            name.to_owned(),
                             route.provider.clone(),
                             route.api_method.clone(),
                         ))
@@ -1726,22 +1665,24 @@ impl App {
                     .any(|option| option.detail.contains("recently added"));
                 let avail = entry.options.first().map(|r| r.available).unwrap_or(false);
                 EntrySortKey {
+                    // Keep explicit pins and the post-login boost. Within each
+                    // group, usage should not bury a newly released model.
                     prefix: (
-                        u8::from(!entry.is_current),
-                        u8::from(!entry.is_favorite),
-                        u8::from(!recent),
+                        !entry.is_current,
+                        !entry.is_favorite,
+                        !recent,
+                        !avail,
+                        releases[name].rank,
                     ),
                     usage,
                     rest: (
-                        std::cmp::Reverse(entry.usage_score as u64),
-                        u8::from(!entry.recommended),
+                        std::cmp::Reverse(entry.usage_score),
+                        !entry.recommended,
                         if entry.recommended {
                             entry.recommendation_rank
                         } else {
                             usize::MAX
                         },
-                        u8::from(!avail),
-                        u8::from(entry.old),
                     ),
                 }
             })
@@ -2208,7 +2149,12 @@ impl App {
             KeyCode::Enter => {
                 if let Some(ref mut picker) = self.inline_interactive_state {
                     if picker.filtered.is_empty() {
-                        self.inline_interactive_state = None;
+                        if picker.is_loading_model_picker() {
+                            // Focus the picker so the catalog can replace it in place.
+                            picker.preview = false;
+                        } else {
+                            self.inline_interactive_state = None;
+                        }
                         self.input.clear();
                         self.cursor_pos = 0;
                         return Ok(true);
@@ -3797,8 +3743,7 @@ impl App {
                             // fallback picks know which credential path the
                             // active route uses (remote sessions have no other
                             // route bookkeeping).
-                            self.session.route_api_method =
-                                Some(route_selection.api_method.clone());
+                            self.session.pin_route(route_selection.api_method.clone());
                             self.pending_route_selection = Some(route_selection);
                             self.pending_model_switch = Some(spec);
                             // In remote mode `self.provider` is a local
@@ -3826,8 +3771,7 @@ impl App {
                                         self.session.provider_key.as_deref(),
                                     );
                                     self.session.model = Some(active_model.clone());
-                                    self.session.route_api_method =
-                                        Some(route_selection.api_method.clone());
+                                    self.session.pin_route(route_selection.api_method.clone());
                                     let _ = self.session.save();
                                     crate::logging::event_info(
                                         "model_picker_select_applied",

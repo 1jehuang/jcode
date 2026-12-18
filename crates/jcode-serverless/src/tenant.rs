@@ -235,6 +235,7 @@ impl TenantStore {
 pub struct TenantContext {
     store: TenantStore,
     transport: CredentialTransport,
+    vault_routes: crate::gateway::LiveVaultRoutes,
 }
 
 impl TenantContext {
@@ -246,6 +247,9 @@ impl TenantContext {
     }
     pub fn transport(&self) -> &CredentialTransport {
         &self.transport
+    }
+    pub fn vault_routes(&self) -> &crate::gateway::LiveVaultRoutes {
+        &self.vault_routes
     }
 
     pub fn hosted(
@@ -264,6 +268,7 @@ impl TenantContext {
         Self {
             store: TenantStore::local(jcode_home),
             transport: CredentialTransport::Direct,
+            vault_routes: Default::default(),
         }
     }
 
@@ -287,6 +292,7 @@ impl TenantContext {
         anyhow::ensure!(!tenant_id.is_local(), "expected hosted tenant");
         let store = TenantStore::for_tenant(base_dir, tenant_id)?;
         Ok(Self {
+            vault_routes: crate::gateway::LiveVaultRoutes::hosted(&store),
             store,
             transport: CredentialTransport::AuthProxy {
                 endpoint: proxy_endpoint.into(),

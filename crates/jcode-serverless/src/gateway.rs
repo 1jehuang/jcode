@@ -28,18 +28,27 @@ mod inventory;
 mod metrics;
 mod onboarding;
 pub mod oplog;
-pub use onboarding::{OnboardingEvent, TenantOnboardingSnapshot};
+pub use onboarding::{
+    ExperienceFeedback, OnboardingEvent, TenantOnboardingSnapshot, submit_feedback,
+};
+mod serving;
 pub mod session_index;
 mod session_usage;
+pub use serving::{live_serving_reporter, report_live_served_account, valid_served_model};
 mod turn_log;
 pub use session_usage::{SessionErrorSnapshot, SessionUsageSnapshot, TurnUsage};
 pub use turn_log::TurnLogEntry;
 mod turn_stream;
 mod turns;
+pub use turns::VaultRouteError;
 mod usage;
+mod vault_exchange;
+mod vault_routes;
 pub use cancellation::{
-    InterleaveRequest, LiveTurnEvent, LiveTurnProgress, live_event_reporter, live_interleave_taker,
-    live_text_reporter, live_usage_reporter, report_live_usage,
+    InterleaveRequest, LiveInterleaves, LiveTurnEvent, LiveTurnProgress, LiveVaultSync,
+    live_event_reporter, live_execution_reporter, live_interleave_receiver, live_interleave_taker,
+    live_text_reporter, live_usage_reporter, live_video_preview_reporter, live_worker_reporter,
+    report_live_usage,
 };
 pub use disk::DiskProfile;
 pub use metrics::{
@@ -51,6 +60,7 @@ use metrics::{GatewayMetrics, now_unix_s};
 use turns::handle_live_turn;
 pub use usage::meter as meter_worker;
 pub use usage::{TenantEntitlementSnapshot, set_verified_account, set_verified_allowance};
+pub use vault_routes::{LiveVaultRoutes, account_oauth_mode};
 
 pub const WORKER_UPGRADE_PROTOCOL: &str = "jcode-exec-worker";
 /// Lifetime of gateway-minted Auth Proxy grants used while executing a turn.
@@ -95,15 +105,24 @@ fn admin_transcript_view(
 ) -> Option<Vec<u8>> {
     let checkpoint: Option<serde_json::Value> =
         checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
+    let unfinished = checkpoint
+        .as_ref()
+        .and_then(|c| c.get("unfinished").or_else(|| c.get("in_flight")))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or_default();
     let pending = checkpoint
         .as_ref()
-        .filter(|c| c["in_flight"].as_bool().unwrap_or(false) || transcript.is_none());
-    let Some(cp) = pending else {
-        return transcript;
-    };
+        .filter(|_| unfinished || transcript.is_none());
     let mut saved: serde_json::Value = match &transcript {
         Some(bytes) => serde_json::from_slice(bytes).ok()?,
         None => serde_json::json!({ "turns": [] }),
+    };
+    let encode = |mut view| {
+        session_index::redact_replay(&mut view);
+        serde_json::to_vec(&view).ok()
+    };
+    let Some(cp) = pending else {
+        return transcript.and_then(|_| encode(saved));
     };
     let prompt = cp["prompt"].as_str().unwrap_or_default();
     let mut history = cp["context"]["history"]
@@ -126,19 +145,19 @@ fn admin_transcript_view(
         message => history.push(message.clone()),
     }
     if history.is_empty() {
-        return transcript;
+        return transcript.and_then(|_| encode(saved));
     }
     // The viewer prefers `context.history`; drop the stale one so the merged
     // relay history (which includes the pending turn) is shown.
     if let Some(obj) = saved.as_object_mut() {
         obj.remove("context");
         obj.insert("relay_history".into(), serde_json::Value::Array(history));
-        obj.insert("in_flight".into(), cp["in_flight"].clone());
+        obj.insert("in_flight".into(), unfinished.into());
         // An abandoned checkpoint still has a prompt, but no running agent.
         obj.insert("live_progress".into(), serde_json::json!(progress));
         obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
     }
-    serde_json::to_vec(&saved).ok()
+    encode(saved)
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -166,69 +185,22 @@ pub const SUPERSEDE_STALE_TURN_HEADER: &str = "x-jcode-supersede-stale-turn";
 /// events, then one terminal `done` or `error` event. Older gateways ignore it
 /// and reply with plain JSON, which clients detect by content type.
 pub const STREAM_TURN_HEADER: &str = "x-jcode-stream-turn";
+/// Older /result clients reject unknown receipt fields. Only a value of `1`
+/// opts this read into serving-model metadata. POST and /progress are additive.
+pub const SERVING_MODEL_HEADER: &str = "x-jcode-serving-model";
 
-pub const CAP_TURNS_V1: &str = "turns.v1";
-pub const CAP_WORKER_INFERENCE_V1: &str = "worker_inference.v1";
-pub const CAP_ACCOUNT_ROUTING_V1: &str = "account_routing.v1";
-/// Exact model and saved-account pins are honored rather than silently dropped.
-pub const CAP_EXACT_ROUTE_V1: &str = "exact_route.v1";
-pub const CAP_TURN_CONTEXT_V1: &str = "turn_context.v1";
-pub const CAP_TURN_CONTROLS_V1: &str = "turn_controls.v1";
-pub const CAP_TURN_CANCEL_V1: &str = "turns.cancel.v1";
-pub const CAP_IDLE_CLOSE_V1: &str = "worker.idle_close.v1";
-pub const CAP_EXEC_WORKER_V1: &str = "exec_worker.v1";
-pub const CAP_OUTPUT_CHUNK_V1: &str = "output_chunk.v1";
-pub const CAP_PROBE_ENV_V1: &str = "probe_env.v1";
-pub const CAP_RUN_HOOK_V1: &str = "run_hook.v1";
-pub const CAP_TURN_PROGRESS_V1: &str = "turns.progress.v1";
-pub const CAP_TURN_STREAM_V1: &str = "turns.stream.v1";
-
-pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
-    CAP_TURNS_V1,
-    "handoff.v1",
-    CAP_TURN_CONTEXT_V1,
-    CAP_TURN_CONTROLS_V1,
-    CAP_ACCOUNT_ROUTING_V1,
-    CAP_WORKER_INFERENCE_V1,
-    CAP_EXACT_ROUTE_V1,
-    CAP_TURN_CANCEL_V1,
-    CAP_EXEC_WORKER_V1,
-    CAP_OUTPUT_CHUNK_V1,
-    CAP_PROBE_ENV_V1,
-    CAP_RUN_HOOK_V1,
-    CAP_TURN_PROGRESS_V1,
-    CAP_TURN_STREAM_V1,
-];
-
-/// Verify that a client advertising `X-Jcode-Capabilities` supports all
-/// `required` capabilities. Clients that do not send the header are treated as
-/// unspecified (legacy/curl) so basic tooling keeps working.
-pub fn check_capabilities(
-    header: Option<&str>,
-    required: &[&str],
-) -> std::result::Result<(), Vec<String>> {
-    let Some(raw) = header else {
-        return Ok(());
-    };
-    let offered: HashSet<&str> = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let missing: Vec<String> = required
-        .iter()
-        .filter(|req| !offered.contains(**req))
-        .map(|s| (*s).to_string())
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
-}
+mod capabilities;
+pub use capabilities::{
+    CAP_ACCOUNT_ROUTING_V1, CAP_EXACT_ROUTE_V1, CAP_EXEC_WORKER_V1, CAP_IDLE_CLOSE_V1,
+    CAP_JARVIS_V1, CAP_LIVE_OAUTH_V1, CAP_LIVE_VAULT_ROUTES_V1, CAP_OUTPUT_CHUNK_V1,
+    CAP_PROBE_ENV_V1, CAP_RUN_HOOK_V1, CAP_TURN_CANCEL_V1, CAP_TURN_CONTEXT_V1,
+    CAP_TURN_CONTROLS_V1, CAP_TURN_PROGRESS_V1, CAP_TURN_RECOVERY_V1, CAP_TURN_STREAM_V1,
+    CAP_TURNS_V1, CAP_VIDEO_INPUT_V1, CAP_WORKER_CALLBACKS_V1, CAP_WORKER_INFERENCE_V1,
+    HOSTED_NO_REPLAY, SERVER_SUPPORTED_CAPABILITIES, check_capabilities,
+};
 
 mod turn_types;
-pub use turn_types::{TurnContext, TurnRequest, TurnResult, TurnRoute};
+pub use turn_types::{JarvisMode, TurnContext, TurnRequest, TurnResult, TurnRoute};
 
 /// Acquire executor resources after session admission but before charging usage.
 /// The returned guard stays alive until execution completes or is cancelled.
@@ -418,11 +390,10 @@ impl ServerlessGateway {
             .take()
             .map(|executor| initial_metrics.hardware.wrap(executor));
         initial_metrics.idle = idle.clone();
-        initial_metrics.resumed_on_boot = recovered.len();
         let metrics = Arc::new(StdMutex::new(initial_metrics));
 
-        // Like local Jcode reload, automatically resume any in-flight turns left
-        // behind by the previous binary generation.
+        // Only unclaimed queue records can be recovered. An interrupted agent
+        // may already have sent a tool request before reporting any progress.
         if !recovered.is_empty()
             && let Some(executor) = handlers.turn_executor.clone()
         {
@@ -430,6 +401,7 @@ impl ServerlessGateway {
             let proxy_endpoint_bg = proxy_endpoint.clone();
             let signer_bg = signer.clone();
             let recovery_metrics = metrics.clone();
+            let admission = handlers.turn_admission.clone();
             tokio::spawn(async move {
                 for cp in recovered {
                     let tid = match TenantId::remote(&cp.tenant_id) {
@@ -458,7 +430,15 @@ impl ServerlessGateway {
                         }
                     };
                     let _turn = idle.track(ctx.tenant_id().as_key(), &cp.session_id, true);
-                    match turns::resume_checkpoint(ctx, cp, &executor).await {
+                    match turns::resume_checkpoint(
+                        ctx,
+                        cp,
+                        &executor,
+                        admission.as_ref(),
+                        &recovery_metrics,
+                    )
+                    .await
+                    {
                         Ok(turn) => recovery_metrics
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -566,6 +546,7 @@ async fn handle_request(
     let mut turn_id_header: Option<String> = None;
     let mut supersede_stale_turn = false;
     let mut stream_turn = false;
+    let mut serving_model = false;
     let mut migration = handoff::Headers::default();
     let mut content_length: usize = 0;
     let mut header_count: usize = 0;
@@ -653,6 +634,8 @@ async fn handle_request(
                 supersede_stale_turn = val == "1";
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
+            } else if key == SERVING_MODEL_HEADER {
+                serving_model = val == "1";
             } else if key == "content-length" {
                 content_length = val.parse().unwrap_or(0);
             }
@@ -1045,12 +1028,40 @@ async fn handle_request(
             )
             .await;
         };
+        // A grant exchange is not an explicit logout. Older relays can submit
+        // an empty manifest at startup. Forwarding that to AuthProxy would
+        // revoke every credential, including those in use by other sessions.
+        // Credential-free renewals and worker grants omit routing entirely.
+        if req.routing.is_some() && req.credentials.is_empty() {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"Cannot replace the vault with an empty account snapshot during sign-in.",
+            )
+            .await;
+        }
         if let Err(error) = validate_byok_snapshot(&req.credentials) {
             return respond(
                 &mut stream,
                 "400 Bad Request",
                 "text/plain",
                 error.to_string().as_bytes(),
+            )
+            .await;
+        }
+        if crate::auth_proxy::validate_upload(
+            &req.credentials,
+            req.routing.as_ref(),
+            &req.oauth_credentials,
+        )
+        .is_err()
+        {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"Invalid account routing or credential metadata. Sync your logins again. No credentials changed.",
             )
             .await;
         }
@@ -1062,61 +1073,39 @@ async fn handle_request(
         let proxy_addr = proxy_endpoint
             .strip_prefix("http://")
             .unwrap_or(proxy_endpoint.as_str());
-        if !req.oauth_credentials.is_empty() && req.routing.is_none() {
-            return respond(
-                &mut stream,
-                "400 Bad Request",
-                "text/plain",
-                b"OAuth metadata requires exact account routing",
-            )
-            .await;
-        }
         if !req.credentials.is_empty() || req.routing.is_some() {
-            let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await else {
-                return respond(
+            // An exchange replaces the entire vault, even when the caller
+            // only has one login. Hold the gate through AuthProxy's reply.
+            let import = match vault_routes::begin_import(&store, &req).await {
+                Ok(Some(guard)) => guard,
+                Ok(None) => return respond(
                     &mut stream,
-                    "502 Bad Gateway",
+                    "409 Conflict",
                     "text/plain",
-                    b"auth proxy unreachable",
-                )
-                .await;
+                    b"Sign-in would remove an account in use by a hosted turn. Sync all active logins or wait for the turn to finish. No credentials changed.",
+                ).await,
+                Err(_) => return respond(
+                    &mut stream,
+                    "503 Service Unavailable",
+                    "text/plain",
+                    b"Could not verify active hosted accounts. No credentials changed.",
+                ).await,
             };
-            let cred_json = req.vault_import_payload()?;
-            let http_req = format!(
-                "POST /v1/vault/import HTTP/1.1\r\nHost: {proxy_addr}\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                GRANT_HEADER,
-                grant.expose(),
-                cred_json.len(),
-                cred_json
-            );
-            proxy_sock.write_all(http_req.as_bytes()).await?;
-            proxy_sock.flush().await?;
-            let mut raw = String::new();
-            proxy_sock.read_to_string(&mut raw).await?;
-            if !raw.starts_with("HTTP/1.1 200") {
-                onboarding::record_event(
-                    &store,
-                    "vault_import_failed",
-                    None,
-                    &format!("{} · {}", req.provider, raw.lines().next().unwrap_or("")),
-                );
-                return respond(
-                    &mut stream,
-                    "502 Bad Gateway",
-                    "text/plain",
-                    b"vault import failed",
-                )
-                .await;
-            }
-            if let Some((_, body_str)) = raw.split_once("\r\n\r\n")
-                && let Ok(v) = serde_json::from_str::<serde_json::Value>(body_str)
-                && let Some(arr) = v["providers"].as_array()
-            {
-                stored_providers = arr
-                    .iter()
-                    .filter_map(|p| p.as_str().map(String::from))
-                    .collect();
-            }
+            let published = vault_exchange::publish(proxy_addr, &grant, &req, import).await;
+            stored_providers = match published {
+                Ok(providers) => providers,
+                Err(error) => {
+                    let message = error.message();
+                    onboarding::record_event(&store, "vault_import_failed", None, &message);
+                    return respond(
+                        &mut stream,
+                        error.status(),
+                        "text/plain",
+                        message.as_bytes(),
+                    )
+                    .await;
+                }
+            };
             imported_providers = req.credentials.len();
         } else if let Ok(mut proxy_sock) = TcpStream::connect(proxy_addr).await {
             let http_req = format!(
@@ -1192,7 +1181,7 @@ async fn handle_request(
         )
         .await;
     };
-    let Ok((tenant_key, grant_provider)) = signer.verify(&token) else {
+    let Ok((tenant_key, grant_provider, grant_expires)) = signer.verify_with_expiry(&token) else {
         metrics
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1240,7 +1229,35 @@ async fn handle_request(
         .await;
     };
 
+    if method == "POST"
+        && let Some(session) = path.strip_prefix("/v1/feedback/invite/")
+        && valid_session_id(session)
+    {
+        let invited = onboarding::claim_invitation(ctx.store(), session).unwrap_or(false);
+        return respond(
+            &mut stream,
+            "200 OK",
+            "application/json",
+            if invited { b"true" } else { b"false" },
+        )
+        .await;
+    }
+
     if let Some(rest) = path.strip_prefix("/v1/sessions/") {
+        if let Some((session_id, tail)) = rest.split_once("/turns/")
+            && let Some(turn_id) = tail.strip_suffix("/result")
+        {
+            return turns::handle_result(
+                &mut stream,
+                &ctx,
+                method,
+                session_id,
+                turn_id,
+                serving_model,
+                &metrics,
+            )
+            .await;
+        }
         if let Some((session_id, tail)) = rest.split_once("/turns/")
             && let Some(turn_id) = tail.strip_suffix("/progress")
         {
@@ -1470,6 +1487,7 @@ async fn handle_request(
                     )
                     .await;
             }
+            migration.grant_expires = grant_expires;
             return handle_live_turn(
                 &mut stream,
                 &ctx,
@@ -1482,6 +1500,9 @@ async fn handle_request(
                 handlers.turn_executor,
                 supersede_stale_turn,
                 stream_turn,
+                capabilities_header.as_deref().is_some_and(|caps| {
+                    check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()
+                }),
                 migration,
                 metrics,
             )

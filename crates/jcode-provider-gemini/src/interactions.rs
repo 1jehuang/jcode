@@ -133,6 +133,13 @@ pub fn build_interaction_steps(messages: &[Message]) -> Vec<Value> {
                                 "data": data,
                             }));
                         }
+                        ContentBlock::Video { media_type, data } => {
+                            content.push(json!({
+                                "type": "video",
+                                "mime_type": crate::inline_mime_type(media_type),
+                                "data": data,
+                            }));
+                        }
                         ContentBlock::ToolResult {
                             tool_use_id,
                             content: result,

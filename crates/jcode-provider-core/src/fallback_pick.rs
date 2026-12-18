@@ -112,14 +112,15 @@ pub struct FallbackPickOptions {
 /// same credential would fail identically.
 pub fn error_looks_like_credential_failure(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
+    if crate::recovery::turn_stop_lowercase(&lower).is_some() {
+        return false;
+    }
     let markers = [
         "token refresh failed",
-        "refresh_token_invalidated",
         "refresh token was previously rejected",
         "re-authenticate",
         "session has ended",
         "authentication_error",
-        "invalid_grant",
         "invalid x-api-key",
         "invalid api key",
         "incorrect api key",
@@ -138,7 +139,8 @@ pub fn error_looks_like_credential_failure(error: &str) -> bool {
         "selected serverless account is not in the uploaded vault",
         "selected serverless account is cooling down",
     ];
-    markers.iter().any(|marker| lower.contains(marker))
+    crate::transport::has_rejected_oauth_grant(&lower)
+        || markers.iter().any(|marker| lower.contains(marker))
 }
 
 /// Pick the index of the best alternative route to fall back to, given the
@@ -551,9 +553,17 @@ pub fn rank_fallback_routes(
                 &route.provider,
                 current_api_method,
                 current_provider,
-            ) && crate::oauth_account_label(&route.api_method)
-                .zip(crate::oauth_account_label(current_api_method))
-                .is_none_or(|(a, b)| a == b);
+            ) && match (
+                crate::oauth_account_label(&route.api_method),
+                crate::oauth_account_label(current_api_method),
+            ) {
+                (Some(a), Some(b)) => a == b,
+                // An unlabeled serverless source is the relay's default vault
+                // account. A spent default must still account-route to an
+                // explicitly named sibling instead of leaving the provider.
+                (Some(_), None) => !current_provider.eq_ignore_ascii_case("serverless"),
+                _ => true,
+            };
             let same_provider =
                 model_route_provider_labels_match(&route.provider, current_provider)
                     || models_match(&route.provider, current_provider);
@@ -892,5 +902,37 @@ mod missing_credential_tests {
         assert!(error_looks_like_credential_failure(
             "Cursor login expired (refresh failed). Run `cursor-agent login` or `/login cursor`."
         ));
+    }
+}
+
+#[cfg(test)]
+mod serverless_default_account_routing_tests {
+    use super::*;
+
+    #[test]
+    fn spent_serverless_default_routes_to_named_same_provider_account() {
+        let route = |model: &str, provider: &str, method: &str| ModelRoute {
+            model: model.to_string(),
+            provider: provider.to_string(),
+            api_method: method.to_string(),
+            available: true,
+            detail: String::new(),
+            usage: None,
+            cheapness: None,
+        };
+        let routes = vec![
+            route("claude-opus-5-5", "Claude (claude-otter)", "claude-oauth@claude-otter"),
+            route("gpt-6.3-astra", "OpenAI (openai-otter)", "openai-oauth@openai-otter"),
+        ];
+        let pool = vec!["openai:openai-otter".to_string(), "claude:claude-otter".to_string()];
+        let ranked = rank_fallback_routes(
+            &routes,
+            "gpt-6.3-astra",
+            "serverless",
+            "openai-oauth",
+            FallbackPickOptions { credential_failure: true },
+            &pool,
+        );
+        assert_eq!(ranked.first(), Some(&1));
     }
 }

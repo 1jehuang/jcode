@@ -64,6 +64,7 @@ pub enum Request {
         /// Out-of-band client provenance for rendering. Never part of provider input.
         #[serde(default, skip_serializing_if = "is_false")]
         jarvis_voice: bool,
+        /// Images and videos as `(MIME type, standard base64)` pairs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +95,7 @@ pub enum Request {
         /// Out-of-band client provenance for rendering. Never part of provider input.
         #[serde(default, skip_serializing_if = "is_false")]
         jarvis_voice: bool,
+        /// Images and videos as `(MIME type, standard base64)` pairs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<(String, String)>,
         /// If true, can skip remaining tools at injection point C

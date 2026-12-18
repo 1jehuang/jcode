@@ -16,13 +16,7 @@ const TODO_CARD_ROLE: &str = "todos";
 pub(super) mod remote_cache;
 
 impl App {
-    fn current_todo_state(
-        &self,
-    ) -> std::sync::Arc<(
-        Vec<TodoItem>,
-        crate::todo::TodoPlan,
-        Vec<crate::todo::TodoGoal>,
-    )> {
+    fn current_todo_state(&self) -> std::sync::Arc<remote_cache::TodoState> {
         // A session-bound remote snapshot can arrive before History. SSH still
         // never reads local todo files, including for the requested resume id.
         let session_id = self
@@ -40,6 +34,7 @@ impl App {
             load_current_session_todos(session_id),
             load_current_session_plan(session_id),
             load_current_session_goals(session_id),
+            Vec::new(),
         ))
     }
 
@@ -113,18 +108,45 @@ impl App {
         {
             return false;
         }
-        self.remote_todos_payload = Some((session_id, payload));
+        self.remote_todos_payload = Some((session_id.clone(), payload));
+        let state = self.current_todo_state();
+        self.live_todo_worker_session = state
+            .3
+            .iter()
+            .any(|worker| {
+                worker.status == "running"
+                    && state.0.iter().any(|todo| {
+                        matches!(todo.status.as_str(), "in_progress" | "pending")
+                            && todo.blocked_by.is_empty()
+                            && !crate::todo::todo_requires_user_auth(todo)
+                            && todo.assigned_to.as_deref() == Some(worker.session_id.as_str())
+                    })
+            })
+            .then_some(session_id);
         self.refresh_todo_card_if_needed();
         self.refresh_todos_view_now();
         self.refresh_pinned_todos_now();
         true
     }
 
+    /// Keep the last plan visible offline, but do not animate obsolete telemetry.
+    pub(super) fn disconnect_todo_workers(&mut self) {
+        self.remote_todos_pushed = false;
+        self.request_remote_todos_refresh_soon();
+        if let Some((id, raw)) = &self.remote_todos_payload
+            && let Ok(serde_json::Value::Object(mut card)) = serde_json::from_str(raw)
+            && card.remove("workers").is_some()
+        {
+            card.remove("worker_live");
+            self.receive_remote_todos(id.clone(), serde_json::Value::Object(card).to_string());
+        }
+    }
+
     pub(super) fn todos_view_enabled(&self) -> bool {
         self.todos_view_enabled
     }
 
-    fn latest_todo_card_index(&self) -> Option<usize> {
+    pub(super) fn latest_todo_card_index(&self) -> Option<usize> {
         self.display_messages
             .iter()
             .rposition(|message| message.role == TODO_CARD_ROLE)
@@ -149,11 +171,15 @@ impl App {
     pub(super) fn show_todo_card(&mut self) {
         let session_id = self.active_client_session_id().map(str::to_string);
         let state = self.current_todo_state();
-        let (todos, plan, goals) = &*state;
+        let (todos, plan, goals, agents) = &*state;
         let tasks = self.todo_card_background_tasks(todos);
-        let content = with_background_tasks(todo_card_payload_json(todos, plan, goals), &tasks);
+        let content = with_background_tasks(
+            todo_card_payload_json_with_agents(todos, plan, goals, agents),
+            &tasks,
+        );
         self.todo_card_rendered_hash =
             hash_todos_payload(session_id.as_deref(), todos, plan, goals)
+                ^ hash_todo_card_agents(agents)
                 ^ hash_background_tasks(&tasks);
 
         if let Some(idx) = self.latest_todo_card_index() {
@@ -175,15 +201,19 @@ impl App {
         };
         let session_id = self.active_client_session_id().map(str::to_string);
         let state = self.current_todo_state();
-        let (todos, plan, goals) = &*state;
+        let (todos, plan, goals, agents) = &*state;
         let tasks = self.todo_card_background_tasks(todos);
         let next_hash = hash_todos_payload(session_id.as_deref(), todos, plan, goals)
+            ^ hash_todo_card_agents(agents)
             ^ hash_background_tasks(&tasks);
         if next_hash == self.todo_card_rendered_hash {
             return false;
         }
         self.todo_card_rendered_hash = next_hash;
-        let content = with_background_tasks(todo_card_payload_json(todos, plan, goals), &tasks);
+        let content = with_background_tasks(
+            todo_card_payload_json_with_agents(todos, plan, goals, agents),
+            &tasks,
+        );
         self.replace_display_message_content(idx, content)
     }
 
@@ -213,7 +243,7 @@ impl App {
         self.pinned_todos_checked_at = Some(Instant::now());
         let session_id = self.active_client_session_id().map(str::to_string);
         let state = self.current_todo_state();
-        let (todos, plan, goals) = &*state;
+        let (todos, plan, goals, hosted) = &*state;
         if todos.is_empty() {
             if self.pinned_todos_payload.is_some() {
                 self.pinned_todos_payload = None;
@@ -222,7 +252,13 @@ impl App {
             }
             return false;
         }
-        let agents = self.todo_card_agents(todos);
+        let mut agents = self.todo_card_agents(todos);
+        agents.retain(|agent| {
+            !hosted
+                .iter()
+                .any(|worker| worker.session_id == agent.session_id)
+        });
+        agents.extend_from_slice(hosted);
         let tasks = self.todo_card_background_tasks(todos);
         let next_hash = hash_todos_payload(session_id.as_deref(), todos, plan, goals)
             ^ hash_todo_card_agents(&agents)
@@ -425,7 +461,7 @@ impl App {
     fn refresh_todos_view_cache(&mut self, force: bool) -> bool {
         let session_id = self.active_client_session_id();
         let state = self.current_todo_state();
-        let (todos, plan, goals) = &*state;
+        let (todos, plan, goals, _) = &*state;
         let next_hash = hash_todos_payload(session_id, todos, plan, goals);
         if !force && self.todos_view_rendered_hash == next_hash {
             return false;
@@ -892,6 +928,7 @@ fn hash_todos_payload(
     }
     plan.user_intention.hash(&mut hasher);
     plan.understands_user_intent.hash(&mut hasher);
+    plan.future_work.hash(&mut hasher);
     for goal in goals {
         goal.group.hash(&mut hasher);
         goal.closed_feedback_loop.hash(&mut hasher);

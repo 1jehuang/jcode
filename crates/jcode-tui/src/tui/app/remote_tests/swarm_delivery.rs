@@ -369,12 +369,20 @@ fn history_restore_renders_swarm_deliveries_as_one_row() {
 
 #[test]
 fn todo_adoption_reminder_is_a_compact_system_row_live() {
+    assert_compact_reminder_live(crate::todo::TODO_ADOPTION_NUDGE_MESSAGE);
+}
+
+#[test]
+fn swarm_parallelism_reminder_is_a_compact_system_row_live() {
+    assert_compact_reminder_live(crate::todo::SWARM_PARALLELISM_NUDGE_MESSAGE);
+}
+
+fn assert_compact_reminder_live(reminder: &str) {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut remote = crate::tui::backend::RemoteConnection::dummy();
     remote.mark_history_loaded();
-    let reminder = crate::todo::TODO_ADOPTION_NUDGE_MESSAGE;
     let tagged = format!("<system-reminder>{reminder}</system-reminder>");
     for (body, role) in [
         (reminder, Some("system")),

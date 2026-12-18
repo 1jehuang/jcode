@@ -2,6 +2,31 @@
 
 use super::*;
 
+/// Presence, catalog and telemetry traffic must not defeat idle hibernation.
+/// Other events may mutate the transcript or start active work.
+pub(super) fn wake_reason(event: &ServerEvent) -> Option<&'static str> {
+    match event {
+        ServerEvent::Pong { .. }
+        | ServerEvent::Ack { .. }
+        | ServerEvent::SwarmStatus { .. }
+        | ServerEvent::SidePanelState { .. }
+        | ServerEvent::Todos { .. }
+        | ServerEvent::AccountUsage { .. }
+        | ServerEvent::ModelUsageUpdated { .. }
+        | ServerEvent::AvailableModelsUpdated { .. }
+        | ServerEvent::MemoryActivity { .. }
+        | ServerEvent::McpReady { .. }
+        | ServerEvent::McpStatus { .. } => None,
+        ServerEvent::History { .. } => Some("server_history"),
+        ServerEvent::SidePaneImages { .. } => Some("server_images"),
+        ServerEvent::SwarmPlan { .. } => Some("server_swarm_plan"),
+        ServerEvent::Notification { .. } => Some("server_notification"),
+        ServerEvent::ModelChanged { .. } => Some("server_model_changed"),
+        ServerEvent::AgentModelsChanged { .. } => Some("server_agent_models_changed"),
+        _ => Some("server_event"),
+    }
+}
+
 pub(in crate::tui::app) fn handle_server_event(
     app: &mut App,
     event: ServerEvent,
@@ -10,17 +35,21 @@ pub(in crate::tui::app) fn handle_server_event(
     // Local capability registration is control traffic, even when a turn is
     // active. Process its acknowledgment before the scoped-turn terminal fence.
     if let ServerEvent::Ack { id } = &event
-        && remote.finish_local_tools_request(*id, true)
+        && let Some(jarvis) = remote.finish_local_tools_request(*id, true)
     {
-        if crate::tui::jarvis::enabled() {
+        if jarvis && crate::tui::jarvis::enabled() {
             app.set_status_notice("Jarvis voice replies ready");
             return true;
         }
         return false;
     }
     if let ServerEvent::Error { id, message, .. } = &event
-        && remote.finish_local_tools_request(*id, false)
+        && let Some(jarvis) = remote.finish_local_tools_request(*id, false)
     {
+        // Do not spin on a rejected registration (e.g. another owner).
+        if jarvis && crate::tui::jarvis::enabled() {
+            app.disable_jarvis();
+        }
         app.push_display_message(DisplayMessage::error(format!(
             "Local tool registration failed: {message}. Voice replies are not ready."
         )));
@@ -41,12 +70,19 @@ pub(in crate::tui::app) fn handle_server_event(
             turn_id,
             latest_turn_id,
         } => {
+            let previous = app.remote_turn_fence.active.clone();
             if app.remote_turn_fence.bootstrap(
                 session_id,
                 runtime_generation,
                 latest_turn_id,
                 turn_id,
             ) {
+                if previous != app.remote_turn_fence.active
+                    && app.remote_turn_fence.active.is_some()
+                {
+                    app.mark_stream_usage_call_boundary();
+                    remote.reset_call_output_tokens_seen();
+                }
                 if !app
                     .deferred_stream_done_identity
                     .as_ref()
@@ -60,6 +96,7 @@ pub(in crate::tui::app) fn handle_server_event(
                     && app.deferred_stream_done_id.is_none()
                 {
                     let changed = app.is_processing;
+                    app.cost.settle_remote_call();
                     app.is_processing = false;
                     app.status = ProcessingStatus::Idle;
                     app.processing_started = None;
@@ -75,6 +112,11 @@ pub(in crate::tui::app) fn handle_server_event(
                 return false;
             }
             if !same_turn {
+                app.streaming.response_output.reset();
+                app.mark_stream_usage_call_boundary();
+                remote.reset_call_output_tokens_seen();
+                app.serving_route = None;
+                app.upstream_provider = None;
                 app.deferred_stream_done_id = None;
                 app.deferred_stream_done_identity = None;
             }
@@ -108,6 +150,28 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         event => (event, None),
     };
+    // The gateway confirms which credential actually served this inference.
+    // Unlike a control reply, this must not release a queued prompt or consume
+    // an account/model acknowledgement. Unscoped idle id=0 is a resume sync.
+    if (identity.is_some() || (!app.remote_turn_fence.scoped() && app.is_processing))
+        && let ServerEvent::ModelChanged {
+            id: 0,
+            model,
+            provider_name: Some(provider),
+            error: None,
+            resolved_credential: Some(credential),
+            provider_oauth_account_label,
+            ..
+        } = &event
+        && provider == "serverless"
+        && app.is_serverless_session()
+        && app.remote_provider_model.as_ref() == Some(model)
+    {
+        return app.confirm_remote_serverless_account(
+            *credential,
+            provider_oauth_account_label.as_deref(),
+        );
+    }
     if identity.is_none()
         && app.remote_turn_fence.scoped()
         && matches!(
@@ -116,6 +180,9 @@ pub(in crate::tui::app) fn handle_server_event(
                 | ServerEvent::TextDelta { .. }
                 | ServerEvent::TextReplace { .. }
                 | ServerEvent::TextSuffixReplace { .. }
+                | ServerEvent::RetryRollback { .. }
+                | ServerEvent::TokenUsage { .. }
+                | ServerEvent::KvCacheRequest { .. }
                 | ServerEvent::ReasoningDelta { .. }
                 | ServerEvent::ReasoningDone { .. }
                 | ServerEvent::ToolStart { .. }
@@ -125,6 +192,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 | ServerEvent::BatchProgress { .. }
                 | ServerEvent::ConnectionPhase { .. }
                 | ServerEvent::StatusDetail { .. }
+                | ServerEvent::UpstreamProvider { model: Some(_), .. }
         )
     {
         return false;
@@ -184,7 +252,11 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         return false;
     }
-    let redraw = handle_server_event_inner(app, event, remote);
+    let is_error = matches!(&event, ServerEvent::Error { .. });
+    let mut redraw = handle_server_event_inner(app, event, remote);
+    if is_error {
+        redraw |= app.offer_local_resume();
+    }
     if let Some(identity) = identity
         && terminal
     {
@@ -238,4 +310,45 @@ pub(super) fn should_defer_history_for_runtime_identity_with_allow(
         Some(false) => false,
         None => false,
     }
+}
+
+// These gateway rejections require a different route or a later attempt, not
+// another copy of the same prompt. Keep structured failover offers separate.
+pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
+    let (_, failure) = message.split_once("turn failed (")?;
+    let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
+    match detail.trim() {
+        "selected serverless account is cooling down" => Some(
+            "Jcode received your message, but this account is temporarily unavailable. Changing models on the same account won't clear the cooldown. Check /account or choose another account with /model.",
+        ),
+        "selected serverless account has exhausted its usage quota" => {
+            Some(App::HOSTED_QUOTA_NOTICE)
+        }
+        detail
+            if detail.starts_with("OpenAI API error 400 ")
+                && detail.contains("not supported when using Codex with a ChatGPT account") =>
+        {
+            Some(
+                "Jcode received your message, but this ChatGPT account cannot use the selected model. Choose a supported model with /model.",
+            )
+        }
+        _ => None,
+    }
+}
+
+fn allow_runtime_identity_mismatch() -> bool {
+    jcode_env::var_os("JCODE_ALLOW_SERVER_VERSION_MISMATCH").is_some()
+}
+
+pub(super) fn should_defer_history_for_runtime_identity(
+    server_has_update: Option<bool>,
+    server_version: Option<&str>,
+) -> bool {
+    let client_detected_stale =
+        server_release_is_older_than_client(server_version, &client_release_version());
+    should_defer_history_for_runtime_identity_with_allow(
+        server_has_update,
+        client_detected_stale,
+        allow_runtime_identity_mismatch(),
+    )
 }

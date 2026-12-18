@@ -724,6 +724,8 @@ mod usage_report_tests {
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.0),
             secondary_label: Some("7d".into()),
+            five_hour_resets_at: None,
+            seven_day_resets_at: None,
             seven_day_ratio: Some(1.0),
             resets_at: None,
             error: None,

@@ -47,8 +47,27 @@ struct StoredSession {
 type CacheKey = (PathBuf, u64, u64);
 static CACHE: Mutex<Option<HashMap<PathBuf, (CacheKey, SavedSessionSummary)>>> = Mutex::new(None);
 
+/// Mask only the operator's copy, not the tenant's saved conversation. The
+/// viewer repeats this after merging stream deltas and old failed attempts.
+pub fn redact_replay(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => {
+            if let std::borrow::Cow::Owned(masked) =
+                jcode_provider_metadata::redact_key_tokens(text)
+            {
+                *text = masked;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_replay),
+        Value::Object(fields) => fields.values_mut().for_each(redact_replay),
+        _ => {}
+    }
+}
+
 fn clip(text: &str) -> String {
-    let text = text.trim();
+    let masked = jcode_provider_metadata::redact_key_tokens(text.trim());
+    let text = masked.as_ref();
     match text.char_indices().nth(PREVIEW_CHARS) {
         Some((i, _)) => format!("{}…", &text[..i]),
         None => text.to_owned(),

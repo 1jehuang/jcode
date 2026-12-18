@@ -129,6 +129,9 @@ pub const RECENT_HISTORY_MARKER_PREFIX: &str = "Earlier remote history - ";
 /// `Pong.capabilities` entry of servers that accept `Request::ClientFocus`.
 pub const CLIENT_FOCUS_CAPABILITY: &str = "client_focus";
 
+/// The daemon distinguishes videos from still images in MIME-tagged `images` pairs.
+pub const VIDEO_INPUT_CAPABILITY: &str = "video_input.v1";
+
 impl HistoryBase {
     /// Request a bounded initial view. Older servers ignore this hint and
     /// return their ordinary full History payload.

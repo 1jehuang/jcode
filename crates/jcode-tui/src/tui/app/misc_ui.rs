@@ -2,7 +2,7 @@ use super::*;
 
 /// Resolved per-million-token pricing for the active model, used to turn a
 /// single API call's token usage into a dollar cost. Shared by the local
-/// (`update_cost_impl`) and remote (`accrue_remote_call_cost`) billing paths so
+/// (`preview_local_usage`) and remote (`reprice_remote_call`) billing paths so
 /// they cannot drift apart.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ResolvedTokenPricing {
@@ -20,6 +20,15 @@ pub(crate) struct ResolvedTokenPricing {
 }
 
 impl ResolvedTokenPricing {
+    fn cost_for_report(self, usage: &jcode_provider_core::SimpleCompletionUsage) -> f32 {
+        self.cost_for_usage(
+            usage.input_tokens.unwrap_or(0),
+            usage.output_tokens.unwrap_or(0),
+            usage.cache_read_input_tokens.unwrap_or(0),
+            usage.cache_creation_input_tokens.unwrap_or(0),
+        )
+    }
+
     /// Dollar cost of one API call's reported usage.
     ///
     /// Providers report usage with two different conventions:
@@ -79,6 +88,73 @@ impl ResolvedTokenPricing {
     }
 }
 
+/// Usage is cumulative within an attempt. A missing counter (including a wire
+/// zero) must not rewind progress. Reject older snapshots before they can
+/// overwrite the cache classification or wipe a newer output preview.
+pub(super) fn observe_call_usage(
+    usage: &mut jcode_provider_core::SimpleCompletionUsage,
+    input: Option<u64>,
+    output: Option<u64>,
+    read: Option<u64>,
+    write: Option<u64>,
+) -> bool {
+    if input.unwrap_or(0) == 0 && output.unwrap_or(0) == 0 && read.is_none() && write.is_none() {
+        return false;
+    }
+    let old_input = usage.input_tokens.unwrap_or(0);
+    let old_output = usage.output_tokens.unwrap_or(0);
+    let regressed = |n: Option<u64>, old| n.is_some_and(|n| n != 0 && n < old);
+    if input.unwrap_or(0) <= old_input
+        && output.unwrap_or(0) <= old_output
+        && (regressed(input, old_input) || regressed(output, old_output))
+    {
+        return false;
+    }
+    usage.observe(
+        input.map(|n| n.max(old_input)),
+        output.map(|n| n.max(old_output)),
+        read,
+        write,
+    );
+    true
+}
+
+impl CostState {
+    fn record_spend(&mut self, key: String, amount: f32) {
+        if !amount.is_finite() || amount <= 0.0 {
+            return;
+        }
+        // Keep disk I/O off the render path, including on tool continuations.
+        self.spend_writes.retain(|write| !write.is_finished());
+        self.spend_writes.push(std::thread::spawn(move || {
+            crate::provider_activity::record_spend(&key, f64::from(amount));
+        }));
+    }
+
+    /// The ledger accepts positive charges only. Commit the latest reported
+    /// price once, never an intermediate price or an unreported byte estimate.
+    pub(super) fn settle_remote_call(&mut self) {
+        self.remote_call.closed = true;
+        if let Some(key) = self.remote_call.spend_key.take() {
+            self.record_spend(key, self.remote_call.amount);
+        }
+    }
+}
+
+impl Drop for CostState {
+    fn drop(&mut self) {
+        // /quit, terminal errors and session switches may have no Done event.
+        for write in self.spend_writes.drain(..) {
+            if write.join().is_err() {
+                crate::logging::warn("API spend writer stopped unexpectedly");
+            }
+        }
+        if let Some(key) = self.remote_call.spend_key.take() {
+            crate::provider_activity::record_spend(&key, f64::from(self.remote_call.amount));
+        }
+    }
+}
+
 fn remote_provider_is_inherently_billed(provider_name: &str) -> bool {
     provider_name.contains("opencode")
         || provider_name.contains("openrouter")
@@ -131,6 +207,7 @@ impl App {
     }
 
     pub(super) fn open_usage_inline_loading(&mut self) {
+        self.usage_reset.display_source_key = None;
         self.push_usage_loading_card();
         self.inline_interactive_state = None;
         self.inline_view_state = None;
@@ -167,6 +244,25 @@ impl App {
     }
 
     pub(super) fn update_cost_impl(&mut self) {
+        let Some(pricing) = self.resolve_local_cost_pricing() else {
+            return;
+        };
+        self.accrue_api_cost(self.current_usage_cost(pricing));
+    }
+
+    fn accrue_api_cost(&mut self, call_cost: f32) {
+        self.cost.total_cost += call_cost;
+        // The hosted relay includes estimated output and a combined prompt
+        // count. Show it live, but never persist it as a local API charge.
+        if let Some(key) = self.api_key_spend_key() {
+            self.cost.record_spend(key, call_cost);
+        }
+    }
+
+    fn resolve_local_cost_pricing(&mut self) -> Option<ResolvedTokenPricing> {
+        if self.is_serverless_session() {
+            return self.hosted_api_key_pricing();
+        }
         let provider_name = self.provider.name().to_lowercase();
         let runtime_provider = active_runtime_provider_key();
         let auth_status = crate::auth::AuthStatus::check_fast();
@@ -220,80 +316,90 @@ impl App {
         };
 
         if !billed_per_token {
-            return;
+            return None;
         }
 
-        let model = self.provider.model().to_string();
-        self.refresh_cached_pricing(&model, is_anthropic, is_openai);
+        Some(self.token_pricing(&self.provider.model(), is_anthropic, is_openai))
+    }
 
-        // Pricing in $/1M tokens. Anthropic resolves real per-model pricing in
-        // refresh_cached_pricing; other providers fall back to the generic
-        // defaults cached here.
-        let prompt_price = *self.cost.cached_prompt_price.get_or_insert(15.0);
-        let completion_price = *self.cost.cached_completion_price.get_or_insert(60.0);
-        let cache_read_price = self.cost.cached_cache_read_price;
+    /// Some providers only report usage at the end of the response. Count
+    /// generated bytes as they arrive, independently of rendering/compaction.
+    /// Resolve the rate once, not per delta or on the frame path.
+    pub(super) fn note_output_for_cost(&mut self, delta: &str) {
+        if delta.is_empty() || self.is_replay {
+            return;
+        }
+        if self.streaming.response_output.unreported_bytes == 0 {
+            self.refresh_output_price();
+        }
+        self.streaming.response_output.unreported_bytes += delta.len();
+    }
 
-        let pricing = ResolvedTokenPricing {
-            prompt_price,
-            completion_price,
-            cache_read_price,
-            is_anthropic,
-            is_openai,
+    pub(super) fn refresh_output_price(&mut self) {
+        let pricing = if self.is_remote {
+            self.resolve_remote_cost_pricing()
+        } else {
+            self.resolve_local_cost_pricing()
         };
+        self.streaming.response_output.output_price = pricing.map(|p| p.completion_price);
+    }
 
-        let call_cost = pricing.cost_for_usage(
+    pub(super) fn preview_local_usage(
+        &mut self,
+        usage: &jcode_provider_core::SimpleCompletionUsage,
+    ) {
+        self.streaming.response_output.pending_cost = self
+            .resolve_local_cost_pricing()
+            .map_or(0.0, |p| p.cost_for_report(usage));
+    }
+
+    /// Settle the same cumulative snapshot handed to telemetry. A turn may
+    /// include several calls, or none with usage. Never reuse context counters
+    /// from the previous request when a stream closes without a report.
+    pub(super) fn settle_local_call(&mut self, usage: &jcode_provider_core::SimpleCompletionUsage) {
+        let output = &mut self.streaming.response_output;
+        output.unreported_bytes = 0;
+        let cost = std::mem::take(&mut output.pending_cost);
+        self.token_accounting.total_input_tokens += usage.input_tokens.unwrap_or(0);
+        self.token_accounting.total_output_tokens += usage.output_tokens.unwrap_or(0);
+        if cost > 0.0 {
+            self.accrue_api_cost(cost);
+        }
+    }
+
+    fn current_usage_cost(&self, pricing: ResolvedTokenPricing) -> f32 {
+        pricing.cost_for_usage(
             self.streaming.streaming_input_tokens,
             self.streaming.streaming_output_tokens,
             self.streaming.streaming_cache_read_tokens.unwrap_or(0),
             self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
-        self.cost.total_cost += call_cost;
-        self.record_api_key_spend(call_cost);
+        )
     }
 
-    /// Accrue the dollar cost of a single completed remote API call.
-    ///
-    /// Local turns bill once at `finish_turn` via [`App::update_cost_impl`], but
-    /// the default interactive TUI is a *remote* client: it receives per-call
-    /// `ServerEvent::TokenUsage` and never runs the local cost path, so without
-    /// this the cost figure was stuck at `$0`. The server does not report a
-    /// dollar cost, only tokens, so the client prices each call itself.
-    ///
-    /// `input`/`output` are this call's totals and `*_delta` are the new tokens
-    /// since the previous usage snapshot for the same call, so a streaming call
-    /// that reports usage multiple times is billed exactly once overall.
-    pub(super) fn accrue_remote_call_cost(
-        &mut self,
-        input_delta: u64,
-        output_delta: u64,
-        cache_read_delta: u64,
-        cache_creation_delta: u64,
-    ) {
-        if input_delta == 0
-            && output_delta == 0
-            && cache_read_delta == 0
-            && cache_creation_delta == 0
-        {
-            return;
-        }
+    /// Reprice the whole call. On OpenAI a late cache read *replaces* fresh
+    /// input, so the price can fall even while output is growing.
+    pub(super) fn reprice_remote_call(&mut self) {
         let Some(pricing) = self.resolve_remote_cost_pricing() else {
             return;
         };
-        let call_cost = pricing.cost_for_usage(
-            input_delta,
-            output_delta,
-            cache_read_delta,
-            cache_creation_delta,
-        );
-        self.cost.total_cost += call_cost;
-        self.record_api_key_spend(call_cost);
+        let amount = pricing.cost_for_report(&self.cost.remote_call.usage);
+        if !amount.is_finite() {
+            return;
+        }
+        if self.cost.remote_call.prior_total.is_none() {
+            self.cost.remote_call.spend_key = self.api_key_spend_key();
+        }
+        let call = &mut self.cost.remote_call;
+        let prior = *call.prior_total.get_or_insert(self.cost.total_cost);
+        self.cost.total_cost = prior + amount;
+        call.amount = amount;
     }
 
     /// Seed `cost.total_cost` from token totals restored when resuming a
     /// session, so the cost widget reflects prior spend instead of showing `$0`
     /// until a new call happens.
     ///
-    /// The live path (`accrue_remote_call_cost`) only ever observes per-call
+    /// The live path (`reprice_remote_call`) only ever observes per-call
     /// usage events for calls that happen *during* this client's lifetime. When
     /// an older session is reopened, its historical token totals are restored
     /// from the server but the dollar cost was never reconstructed, leaving the
@@ -321,24 +427,18 @@ impl App {
         }
     }
 
-    /// Persist an API-key call cost into the cross-provider activity ledger so
-    /// `/usage` can show per-login spend (today / month / all-time). Only ever
-    /// called from the billed-per-token paths, so every dollar recorded here
-    /// is real API-key spend rather than subscription usage.
-    fn record_api_key_spend(&self, call_cost: f32) {
-        if !call_cost.is_finite() || call_cost <= 0.0 {
-            return;
+    /// Capture the source at pricing time, not after a possible route switch.
+    fn api_key_spend_key(&self) -> Option<String> {
+        if self.is_replay || self.is_serverless_session() {
+            return None;
         }
         use crate::tui::TuiState;
         let label = <Self as TuiState>::provider_name(self);
         let runtime = active_runtime_provider_key();
-        let source_key =
-            crate::provider_activity::source_key_for_provider_label(&label, runtime.as_deref());
-        let cost = call_cost as f64;
-        // Ledger writes hit the filesystem; never block the render/input loop.
-        std::thread::spawn(move || {
-            crate::provider_activity::record_spend(&source_key, cost);
-        });
+        Some(crate::provider_activity::source_key_for_provider_label(
+            &label,
+            runtime.as_deref(),
+        ))
     }
 
     /// Resolve per-token pricing for the active *remote* session, or `None` when
@@ -349,6 +449,9 @@ impl App {
         use crate::tui::TuiState;
         if !self.is_remote {
             return None;
+        }
+        if self.is_serverless_session() {
+            return self.hosted_api_key_pricing();
         }
 
         let model = <Self as TuiState>::provider_model(self);
@@ -376,14 +479,53 @@ impl App {
             return None;
         }
 
-        self.refresh_cached_pricing(&model, is_anthropic, is_openai);
-        Some(ResolvedTokenPricing {
+        Some(self.token_pricing(&model, is_anthropic, is_openai))
+    }
+
+    /// `serverless` is a transport, not a pricing source. Use the same
+    /// confirmed credential and provider family as the usage widget, never
+    /// the client's login or a requested account that may have failed over.
+    fn hosted_api_key_pricing(&mut self) -> Option<ResolvedTokenPricing> {
+        let credential = if self.is_remote {
+            if self.remote_session_facts_provisional {
+                return None;
+            }
+            self.remote_resolved_credential
+        } else {
+            self.provider.active_resolved_credential()
+        };
+        if credential != Some(jcode_provider_core::ResolvedCredential::ApiKey) {
+            return None;
+        }
+        let model = self
+            .serving_route
+            .as_ref()
+            .map(|r| r.model.clone())
+            .or_else(|| {
+                if self.is_remote {
+                    self.remote_provider_model.clone()
+                } else {
+                    Some(self.provider.model())
+                }
+            })?;
+        let family = self.hosted_family(Some(&model))?;
+        Some(self.token_pricing(&model, family == "claude", family == "openai"))
+    }
+
+    fn token_pricing(
+        &mut self,
+        model: &str,
+        is_anthropic: bool,
+        is_openai: bool,
+    ) -> ResolvedTokenPricing {
+        self.refresh_cached_pricing(model, is_anthropic, is_openai);
+        ResolvedTokenPricing {
             prompt_price: *self.cost.cached_prompt_price.get_or_insert(15.0),
             completion_price: *self.cost.cached_completion_price.get_or_insert(60.0),
             cache_read_price: self.cost.cached_cache_read_price,
             is_anthropic,
             is_openai,
-        })
+        }
     }
 
     /// Display-only API-rate equivalent, independent of the payment method.
@@ -402,12 +544,7 @@ impl App {
             is_anthropic,
             is_openai,
         };
-        Some(pricing.cost_for_usage(
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_output_tokens,
-            self.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        ))
+        Some(self.current_usage_cost(pricing))
     }
 
     /// Resolve and cache per-model pricing for the active provider. Uses the
@@ -419,16 +556,6 @@ impl App {
     /// changes.
     fn refresh_cached_pricing(&mut self, model: &str, is_anthropic: bool, is_openai: bool) {
         let service_tier = self.active_service_tier_for_pricing();
-        // Tier is part of the memo key so toggling `/fast on` re-prices.
-        let price_key = match service_tier.as_deref() {
-            Some(tier) => format!("{model}|{tier}"),
-            None => model.to_string(),
-        };
-        if self.cost.cached_price_model.as_deref() == Some(price_key.as_str()) {
-            return;
-        }
-
-        let per_mtok = |micros: Option<u64>| micros.map(|m| m as f32 / 1_000_000.0);
         let source_key = if is_anthropic {
             "claude:api-key".to_string()
         } else if is_openai {
@@ -439,6 +566,15 @@ impl App {
             let runtime = active_runtime_provider_key();
             crate::provider_activity::source_key_for_provider_label(&label, runtime.as_deref())
         };
+        // The same model id can be served by different transports and tiers.
+        let price_key = format!(
+            "{source_key}|{model}|{}",
+            service_tier.as_deref().unwrap_or("")
+        );
+        if self.cost.cached_price_model.as_deref() == Some(price_key.as_str()) {
+            return;
+        }
+        let per_mtok = |micros: Option<u64>| micros.map(|m| m as f32 / 1_000_000.0);
         let estimate = crate::provider::pricing::metered_pricing_for_source_with_tier(
             &source_key,
             model,

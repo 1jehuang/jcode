@@ -2,7 +2,116 @@
 
 use super::*;
 
+// Older daemons append transport details, including private session URLs.
+// Match only result transport failures, not uncertain tool receipts.
+fn hosted_result_unconfirmed(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    !lower.contains("tool outcome unknown")
+        && lower
+            .split_once(crate::network_retry::HostedTurnStop::Unknown.marker())
+            .is_some_and(|(_, detail)| {
+                let detail = detail.trim_start();
+                detail.starts_with("could not verify original turn result")
+                    || detail.starts_with("turn stream interrupted")
+                    || detail.starts_with("turn stream ended without a result")
+            })
+}
+
 impl App {
+    /// History names the transport (`serverless`), not the provider family.
+    /// A new TUI session stub may not have any route yet. Without the live
+    /// label the first pooled login can be offered as its own replacement.
+    fn fallback_source_method(&self, model: &str) -> String {
+        use jcode_provider_core::ResolvedCredential;
+        if self.is_remote
+            && self.is_serverless_session()
+            && !self.remote_session_facts_provisional
+            && let Some(family @ ("openai" | "claude")) = self.hosted_family(Some(model))
+        {
+            match self.remote_resolved_credential {
+                Some(ResolvedCredential::Oauth) => {
+                    if let Some(label) = &self.remote_provider_oauth_account_label {
+                        let method = format!("{family}-oauth@{label}");
+                        if jcode_provider_core::oauth_account_label(&method).is_some() {
+                            return method;
+                        }
+                    }
+                }
+                Some(ResolvedCredential::ApiKey) => return format!("{family}-api"),
+                _ => {}
+            }
+        }
+        self.current_route_api_method().unwrap_or_default()
+    }
+
+    /// Keep the actionable cause visible without dumping nested transport errors
+    /// or repeated request/configuration advice into the transcript.
+    pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if hosted_result_unconfirmed(reason) {
+            return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
+        }
+        let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+        let compact = reason.find('{').and_then(|start| {
+            let mut values = serde_json::Deserializer::from_str(&reason[start..])
+                .into_iter::<serde_json::Value>();
+            let value = match values.next()? {
+                Ok(value) => value,
+                Err(error) => {
+                    crate::logging::debug(&format!("Provider failure body is not JSON: {error}"));
+                    return None;
+                }
+            };
+            let message = value
+                .pointer("/error/message")
+                .or_else(|| value.get("message"))
+                .and_then(serde_json::Value::as_str)?;
+            Some(format!("{}{}", &reason[..start], message))
+        });
+        crate::util::truncate_str(compact.as_deref().unwrap_or(&reason), 240).to_string()
+    }
+
+    /// Stop this dispatch, not the user's poke preference for future turns.
+    pub(in super::super) fn stop_turn_resend(&mut self) {
+        self.cancel_pending_provider_failover("Automatic resend stopped");
+        self.clear_pending_fallback_offer();
+        self.restore_terminal_remote_retry_input();
+        self.clear_pending_remote_retry();
+        self.stop_timed_loop();
+        self.overnight_auto_poke = None;
+        crate::tui::app::commands::clear_queued_poke_messages(self);
+    }
+
+    /// A terminal receipt outranks any quota or connection error in its detail.
+    /// A missing vault login also stops resubmission, without a turn receipt.
+    pub(in super::super) fn stop_hosted_resend(
+        &mut self,
+        stop: Option<crate::network_retry::HostedTurnStop>,
+        cause: &str,
+    ) {
+        use crate::network_retry::{HostedTurnStop::*, SERVERLESS_RECONNECT_EXHAUSTED};
+        self.stop_turn_resend();
+        if !matches!(stop, Some(RetryBudget | CommittedWork)) {
+            crate::tui::app::commands::disable_auto_poke(self);
+        }
+        let notice = match stop {
+            Some(CommittedWork) => {
+                "The turn made progress. Check completed tools before continuing. The original prompt was not resent."
+            }
+            // The error already explains that the turn was never submitted.
+            Some(RetryBudget) if cause.contains(SERVERLESS_RECONNECT_EXHAUSTED) => return,
+            Some(RetryBudget) => {
+                "The runtime retried the provider. Check completed tools before resending the turn."
+            }
+            // The compact error already includes the resend warning.
+            Some(Unknown) if hosted_result_unconfirmed(cause) => return,
+            Some(Unknown) => {
+                "The action may still be running or may have completed. Check the session and verify its effects before resending. Nothing was retried automatically."
+            }
+            Some(Cancelled) | None => return,
+        };
+        self.push_display_message(DisplayMessage::system(notice.to_string()));
+    }
+
     /// [`Self::offer_fallback_after_error`] with an explicitly captured resend
     /// payload, for callers whose error-cleanup already cleared the pending
     /// retry slot before the offer could be armed.
@@ -13,7 +122,8 @@ impl App {
     ) -> bool {
         // Never compete with the automatic countdown switcher. A migration
         // lease block is not a provider failure: switching model cannot help.
-        if self.pending_provider_failover.is_some()
+        if crate::network_retry::hosted_turn_stop(error).is_some()
+            || self.pending_provider_failover.is_some()
             || self.automatic_failover_stopped
             || self.pending_automatic_failover_route.is_some()
             || self.pending_automatic_failover_request_id.is_some()
@@ -28,7 +138,8 @@ impl App {
         let routes = self.fallback_candidate_routes();
         let current_model = self.current_model_for_fallback();
         let current_provider = self.current_provider_label_for_fallback();
-        let current_api_method = self.current_route_api_method().unwrap_or_default();
+        let current_api_method = self.fallback_source_method(&current_model);
+        let relay = self.is_serverless_session();
 
         // A credential failure (expired OAuth session, failed token refresh,
         // broken API key) breaks every route behind that credential, so widen
@@ -85,6 +196,13 @@ impl App {
                     _ => None,
                 };
                 prefix.is_some_and(|prefix| {
+                    if relay {
+                        // The daemon also fails closed when a legacy source
+                        // could be the excluded account.
+                        return !pool.excluded.iter().any(|key| {
+                            key == prefix.trim_end_matches(':') || key.starts_with(prefix)
+                        });
+                    }
                     let excluded_all = !pool.excluded.is_empty()
                         && pool.excluded.iter().any(|key| key.starts_with(prefix))
                         && !pool.members.iter().any(|key| key.starts_with(prefix));
@@ -92,17 +210,17 @@ impl App {
                 })
             }
         };
+        let config = crate::config::Config::load().provider;
         let eligibility = jcode_provider_core::AutomaticFailoverEligibility {
-            automatic_consent: crate::config::Config::load()
-                .provider
-                .cross_provider_failover
+            automatic_consent: config.cross_provider_failover
                 == crate::config::CrossProviderFailoverMode::Countdown,
             // A source whose credential is broken cannot serve the turn at all,
             // so leaving it needs no opt-in. Otherwise an automatic switch into
             // a non-pooled route (e.g. Cursor with an expired login) stalled on
             // a manual Ctrl+Y offer instead of continuing to the next route.
             // Targets must still be pool-approved below.
-            source_pool_member: source_is_pooled || options.credential_failure,
+            // The serverless daemon must verify both ends even on a 429.
+            source_pool_member: source_is_pooled || (!relay && options.credential_failure),
             // Evaluate the target independently after ranking. This initial
             // gate only decides whether automatic candidates can be offered.
             target_pool_approved: true,
@@ -124,6 +242,15 @@ impl App {
         if automatic {
             // Never let an excluded preferred route hide an approved later one.
             let approved = ranked.iter().map(|index| &routes[*index]).find(|route| {
+                if relay && !config.same_provider_account_failover {
+                    let family = |method: &str| {
+                        jcode_provider_core::AuthRoute::parse(method.split('@').next()?)
+                            .map(|route| route.provider)
+                    };
+                    if family(&route.api_method) == family(&current_api_method) {
+                        return false;
+                    }
+                }
                 let selection = crate::provider::RouteSelection::from_model_route(route);
                 jcode_provider_core::AutomaticFailoverEligibility {
                     target_pool_approved:

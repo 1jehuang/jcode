@@ -64,5 +64,10 @@ fn queued_preview_renders_directly_above_the_input_row() {
         .position(|row| row.contains("draft"))
         .expect("draft input");
     assert!(!rows[idx].contains("next task"), "{}", rows[idx]);
-    assert!(rows[idx - 1].contains("next task +1"), "{}", rows[idx - 1]);
+    for (row, number, text) in [(idx - 2, "1 ", "next task"), (idx - 1, "2 ", "later")] {
+        assert!(rows[row].trim_start().starts_with(number), "{}", rows[row]);
+        assert!(rows[row].contains(text), "{}", rows[row]);
+        assert!(!rows[row].contains("+1"));
+    }
+    assert!(rows[idx].trim_start().starts_with('3'), "{}", rows[idx]);
 }

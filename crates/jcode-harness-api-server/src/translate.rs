@@ -2221,7 +2221,9 @@ impl BridgeState {
                             .map(|m| HistoryMessage {
                                 response_stats: serde_json::from_value(m["response_stats"].clone())
                                     .unwrap_or(None),
-                                role: m["role"].as_str().unwrap_or("").to_string(),
+                                role: jcode_harness_api::transcript::history_role(
+                                    m["role"].as_str().unwrap_or(""), m["content"].as_str().unwrap_or(""),
+                                ).to_owned(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
                             })
@@ -2616,7 +2618,7 @@ impl BridgeState {
                 // Daemon-originated injections (background task results,
                 // system notes) are also turn boundaries an embedder may care
                 // about, so forward every injection, not only id-bearing ones.
-                let client_ids = event["client_ids"]
+                let client_ids: Vec<String> = event["client_ids"]
                     .as_array()
                     .map(|ids| {
                         ids.iter()
@@ -2629,12 +2631,17 @@ impl BridgeState {
                 let mut frames = self.finish_text();
                 self.observed_turn_active = true;
                 self.activity_version += 1;
+                let display_role = event["display_role"].as_str().map(str::to_string).or_else(|| {
+                    if !client_ids.is_empty() { return None; }
+                    let role = jcode_harness_api::transcript::history_role("user", event["content"].as_str()?);
+                    (role != "user").then(|| role.to_owned())
+                });
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
                     session_id: session(self),
                     client_ids,
                     point: event["point"].as_str().unwrap_or("").to_string(),
                     tools_skipped: event["tools_skipped"].as_u64().map(|n| n as u32),
-                    display_role: event["display_role"].as_str().map(str::to_string),
+                    display_role,
                 }));
                 frames
             }
@@ -3053,7 +3060,7 @@ impl BridgeState {
                     .filter(|block| block.kind == "text")
                     .filter_map(|block| block.text.as_deref());
                 let first = texts.next()?;
-                if first.trim_start().starts_with("<system-reminder>") {
+                if jcode_harness_api::transcript::history_role("user", first) != "user" {
                     return None;
                 }
                 std::iter::once(first)
@@ -3393,6 +3400,10 @@ impl BridgeState {
                     return None;
                 }
                 let content = flatten_content(&message["content"]);
+                let role = if role == "user" {
+                    message["display_role"].as_str().unwrap_or_else(|| jcode_harness_api::transcript::history_role(role, &content))
+                } else { role };
+                if role != "assistant" && !jcode_harness_api::transcript::is_human(role) { return None; }
                 (!content.trim().is_empty()).then(|| HistoryMessage {
                     response_stats: None,
                     role: role.to_string(),

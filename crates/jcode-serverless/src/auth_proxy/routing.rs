@@ -2,7 +2,7 @@
 //! alternate billing identities merely by placing secrets in the vault.
 
 use super::*;
-use jcode_provider_core::VaultRoutingManifest;
+use jcode_provider_core::{VaultAccountRoute, VaultRoutingManifest};
 
 #[derive(Default, Clone)]
 pub(super) struct VaultState {
@@ -25,8 +25,92 @@ pub(super) enum VaultImport {
     Legacy(HashMap<String, String>),
 }
 
+const MAX_CREDENTIALS: usize = 256;
+
+/// A deployed proxy may report a failed durable write and invalid input with
+/// the same status. Reject only provable client errors before the first write.
+/// Do not relay deserialization errors: they can contain credential material.
+pub(crate) fn validate_upload(
+    credentials: &HashMap<String, String>,
+    routing: Option<&VaultRoutingManifest>,
+    oauth: &HashMap<String, serde_json::Value>,
+) -> Result<()> {
+    use serde::Deserialize;
+
+    anyhow::ensure!(
+        credentials.len() <= MAX_CREDENTIALS && oauth.len() <= credentials.len(),
+        "invalid snapshot size"
+    );
+    if let Some(manifest) = routing {
+        validate_manifest(manifest, credentials)?;
+    } else {
+        anyhow::ensure!(oauth.is_empty(), "missing OAuth routing");
+        // A legacy proxy silently skips blank entries. A sign-in must never
+        // report a partial import as a successful snapshot replacement.
+        anyhow::ensure!(
+            credentials
+                .iter()
+                .all(|(s, c)| !s.trim().is_empty() && !c.trim().is_empty()),
+            "blank legacy credential"
+        );
+    }
+    let metadata = oauth
+        .iter()
+        .map(|(slot, value)| {
+            super::oauth::OAuthCredential::deserialize(value).map(|cred| (slot.clone(), cred))
+        })
+        .collect::<serde_json::Result<HashMap<_, _>>>()
+        .map_err(|_| anyhow::anyhow!("invalid OAuth metadata"))?;
+    super::oauth::validate_oauth(&metadata, credentials)
+}
+
+/// Slots describe this upload, not the lifetime of an OAuth login. Preserve an
+/// exact match, but never move state between slots on an ambiguous pool key.
+fn previous_slot<'a>(
+    previous: &'a VaultRoutingManifest,
+    next: &VaultRoutingManifest,
+    slot: &str,
+) -> Option<&'a str> {
+    let new = next.routes.iter().find(|route| route.slot == slot)?;
+    let same = |route: &VaultAccountRoute| {
+        route.provider == new.provider && route.account_key == new.account_key
+    };
+    let mut matches = previous.routes.iter().filter(|route| same(route));
+    if let Some(exact) = matches.clone().find(|route| route.slot == slot) {
+        return Some(&exact.slot);
+    }
+    let old = matches.next()?;
+    if matches.next().is_some() || next.routes.iter().any(|r| r.slot != slot && same(r)) {
+        return None;
+    }
+    Some(&old.slot)
+}
+
 impl TenantSecretVault {
+    pub(super) async fn import_snapshot(
+        &self,
+        tenant: &TenantId,
+        request: VaultImport,
+    ) -> Result<(usize, Vec<String>)> {
+        let locks = self.tenant_locks(tenant.as_key());
+        let _write = locks.snapshot.write().await;
+        let count = self.publish_import(tenant, request)?;
+        // The exclusive guard excludes both running and queued slot readers.
+        // Don't retain arbitrary slot names from old uploads indefinitely.
+        locks
+            .slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        Ok((count, self.providers_for(tenant.as_key())))
+    }
+
+    #[cfg(test)]
     pub(super) fn import(&self, tenant: &TenantId, request: VaultImport) -> Result<usize> {
+        self.publish_import(tenant, request)
+    }
+
+    fn publish_import(&self, tenant: &TenantId, request: VaultImport) -> Result<usize> {
         let (mut credentials, routing, mut oauth) = match request {
             VaultImport::Snapshot {
                 credentials,
@@ -39,7 +123,10 @@ impl TenantSecretVault {
             }
             VaultImport::Legacy(credentials) => (credentials, None, HashMap::new()),
         };
-        anyhow::ensure!(credentials.len() <= 256, "too many vault credentials");
+        anyhow::ensure!(
+            credentials.len() <= MAX_CREDENTIALS,
+            "too many vault credentials"
+        );
         let tenant = tenant.as_key().to_string();
         let mut stored = self.state.write().unwrap_or_else(|e| e.into_inner());
         let mut state = stored.clone();
@@ -50,20 +137,18 @@ impl TenantSecretVault {
                 hex::encode(Sha256::digest(credentials[slot].as_bytes())),
                 incoming.refresh_fingerprint(),
             );
-            let same_identity =
-                routing
-                    .as_ref()
-                    .and_then(|manifest| manifest.routes.iter().find(|route| route.slot == *slot))
-                    .zip(state.routing.get(&tenant).and_then(|manifest| {
-                        manifest.routes.iter().find(|route| route.slot == *slot)
-                    }))
-                    .is_some_and(|(new, old)| {
-                        new.account_key == old.account_key && new.provider == old.provider
-                    });
-            if same_identity
-                && state.import_origins.get(&key) == Some(&origin)
+            // Read every source from the unchanged snapshot, even on a swap.
+            // A new login replaces the old one even if only one token changed.
+            let previous = stored
+                .routing
+                .get(&tenant)
+                .zip(routing.as_ref())
+                .and_then(|(old, new)| previous_slot(old, new, slot))
+                .map(|prior| crate::isolation::credential_key(&tenant, prior));
+            if let Some(old_key) = previous
+                && stored.import_origins.get(&old_key) == Some(&origin)
                 && let (Some(current), Some(secret)) =
-                    (state.oauth.get(&key), state.secrets.get(&key))
+                    (stored.oauth.get(&old_key), stored.secrets.get(&old_key))
             {
                 *incoming = current.clone();
                 credentials.insert(slot.clone(), secret.expose().to_string());
@@ -109,9 +194,25 @@ impl TenantSecretVault {
 
     pub fn routing_snapshot(&self, tenant: &str) -> serde_json::Value {
         let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        let routing = state.routing.get(tenant);
+        // Derive membership under the same read lock as the revision. Never
+        // include token values, fingerprints, expiry or another tenant's slots.
+        let oauth_slots: Vec<_> = routing
+            .into_iter()
+            .flat_map(|manifest| &manifest.routes)
+            .filter(|r| {
+                state
+                    .oauth
+                    .contains_key(&crate::isolation::credential_key(tenant, &r.slot))
+            })
+            .map(|r| &r.slot)
+            .collect();
         serde_json::json!({
-            "routing": state.routing.get(tenant),
+            "routing": routing,
             "routing_revision": state.revisions.get(tenant).copied().unwrap_or(0),
+            // Authenticated proxy response, never a flag supplied by a client.
+            "oauth_reorder_v1": true,
+            "oauth_slots_v1": oauth_slots,
         })
     }
 
@@ -144,13 +245,26 @@ pub(super) fn validate_manifest(
     manifest: &VaultRoutingManifest,
     credentials: &HashMap<String, String>,
 ) -> Result<()> {
-    anyhow::ensure!(
-        manifest.version == 1,
-        "unsupported vault routing policy version"
-    );
+    validate_routes(manifest)?;
     anyhow::ensure!(
         manifest.routes.len() == credentials.len(),
         "routing snapshot must describe every credential"
+    );
+    for route in &manifest.routes {
+        anyhow::ensure!(
+            credentials
+                .get(&route.slot)
+                .is_some_and(|s| !s.trim().is_empty()),
+            "routing credential missing"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_routes(manifest: &VaultRoutingManifest) -> Result<()> {
+    anyhow::ensure!(
+        manifest.version == 1,
+        "unsupported vault routing policy version"
     );
     let mut slots = std::collections::HashSet::new();
     for route in &manifest.routes {
@@ -158,12 +272,6 @@ pub(super) fn validate_manifest(
         anyhow::ensure!(
             !route.account_key.trim().is_empty(),
             "missing routing identity"
-        );
-        anyhow::ensure!(
-            credentials
-                .get(&route.slot)
-                .is_some_and(|s| !s.trim().is_empty()),
-            "routing credential missing"
         );
         anyhow::ensure!(
             route.slot.split('#').next() == Some(route.provider.as_str()),
@@ -234,6 +342,7 @@ mod tests {
         assert!(!policy.contains("routing-test-canary"));
         let policy: serde_json::Value =
             serde_json::from_str(policy.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(policy["oauth_reorder_v1"], true);
         let credential = request(
             proxy.addr(),
             Some(grant.expose()),

@@ -17,6 +17,7 @@ pub use jcode_message_types::{
 };
 
 mod notifications;
+pub mod video;
 
 pub use notifications::{
     ParsedBackgroundTaskNotification, ParsedBackgroundTaskProgressNotification,
@@ -29,11 +30,23 @@ pub use notifications::{
     parse_background_task_started_notification_markdown, strip_ansi_escape_sequences,
 };
 
+pub use jcode_session_types::transcript::hosted_swarm_wait_outcome;
+
+/// For old relays without typed delivery metadata only. New deliveries retain
+/// their source independently of the provider-facing user role.
+pub fn legacy_display_role(text: &str) -> Option<crate::session::StoredDisplayRole> {
+    jcode_session_types::transcript::legacy_display_role(text).or_else(|| {
+        crate::todo::is_auto_poke_message(text).then_some(crate::session::StoredDisplayRole::System)
+    })
+}
+
 /// Legacy persisted wakes can retain the provider's user role even though
 /// their display role is a background notification, never a human prompt.
 pub fn is_background_task_notification_content(content: &str) -> bool {
     let trimmed = content.trim_start();
-    if trimmed.starts_with("🐝 **Swarm await finished**") {
+    if trimmed.starts_with("🐝 **Swarm await finished**")
+        || hosted_swarm_wait_outcome(trimmed).is_some()
+    {
         return true;
     }
     // Both parsers anchor on a `**Background task` header. Bail out before

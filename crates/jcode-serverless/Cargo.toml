@@ -10,6 +10,9 @@ semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["serde"] }
 unicode-general-category = "1"
 jcode-provider-core = { path = "../jcode-provider-core" }
+jcode-provider-metadata = { path = "../jcode-provider-metadata" }
+jcode-tool-types = { path = "../jcode-tool-types" }
+jcode-protocol = { path = "../jcode-protocol" }
 jcode-build-meta = { path = "../jcode-build-meta" }
 jcode-env = { path = "../jcode-env" }
 zeroize = "1"
@@ -21,6 +24,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [lints]
 workspace = true

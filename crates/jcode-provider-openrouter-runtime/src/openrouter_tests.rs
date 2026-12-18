@@ -1420,6 +1420,7 @@ fn direct_zai_profile_applies_configured_effort_on_construction_and_model_switch
         .provider
         .openai_reasoning_effort
         .as_deref()
+        .or(Some("low"))
         .and_then(OpenRouterProvider::normalize_openai_reasoning_effort);
     assert_eq!(
         OpenRouterProvider::initial_reasoning_effort(None, Some("zai")),
@@ -3277,17 +3278,16 @@ fn named_profile_construction_reads_openai_reasoning_effort_config() {
 
     let provider =
         OpenRouterProvider::new_named_openai_compatible("custom", &config).expect("provider");
-    // The config default is only applied when openai_reasoning_effort is set;
-    // with no config value the provider starts with no effort but still
-    // supports setting one.
+    // Compatible profiles retain their low default when native effort is automatic.
     let initial = provider.reasoning_effort();
-    let configured = jcode_base::config::config()
+    if jcode_base::config::config()
         .provider
         .openai_reasoning_effort
-        .clone();
-    match configured {
-        Some(_) => assert!(initial.is_some(), "configured effort must be honored"),
-        None => assert_eq!(initial, None),
+        .is_none()
+    {
+        assert_eq!(initial.as_deref(), Some("low"));
+    } else {
+        assert!(initial.is_some(), "configured effort must be honored");
     }
     provider
         .set_reasoning_effort("max")
