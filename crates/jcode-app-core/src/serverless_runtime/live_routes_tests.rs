@@ -299,6 +299,100 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
 }
 
 #[tokio::test]
+async fn byok_gateway_exhausted_oauth_default_requires_pool_consent() -> Result<()> {
+    use jcode_serverless::auth_proxy::GRANT_HEADER;
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_exhausted_oauth_default_requires_pool_consent")? {
+        return Ok(());
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?;
+    for (case, expected) in [
+        ("automatic", 200),
+        ("pinned", 429),
+        ("disabled", 429),
+        ("excluded-source", 429),
+        ("excluded-target", 409),
+        ("all-spent", 409),
+    ] {
+        let storage = tempfile::tempdir()?;
+        let mut snapshot: Value = serde_json::from_str(&openai_routing_response())?;
+        let routing = &mut snapshot["routing"];
+        routing["failover_enabled"] = (case != "disabled").into();
+        routing["routes"][0]["known_exhausted"] = true.into();
+        routing["routes"][0]["auto_switch"] = (case != "excluded-source").into();
+        routing["routes"][1]["known_exhausted"] = (case == "all-spent").into();
+        routing["routes"][1]["auto_switch"] = (case != "excluded-target").into();
+        let probe = ("get /v1/vault/routing ", 200, snapshot.to_string());
+        let mut steps = vec![probe.clone()];
+        if expected == 200 {
+            steps.extend([
+                (
+                    "x-jcode-provider: openai#2\r\n",
+                    200,
+                    credential(ALTERNATE_SECRET),
+                ),
+                (
+                    "sk-alternate-regression-secret|model|gpt-6.3-astra",
+                    200,
+                    responses_sse("ok"),
+                ),
+            ]);
+        }
+        // Keep the listener open to catch even an unsuccessful credential read.
+        steps.push(probe);
+        let (provider, server) = openai_mock(steps).await;
+        let signer = TenantGrantSigner::new(SecretString::new("quota-test-key"));
+        let grant = signer.issue(&TenantId::remote("quota-test")?, "openai", 60);
+        let serving = provider.fork();
+        let gateway = start_agent_gateway(
+            "127.0.0.1:0".parse()?,
+            storage.path().to_owned(),
+            provider.proxy_endpoint.clone(),
+            signer,
+            Arc::new(move |_, _| Ok(serving.fork())),
+        )
+        .await?;
+        let response = client
+            .post(format!("http://{}/v1/sessions/{case}/turn", gateway.addr()))
+            .header(GRANT_HEADER, grant.expose())
+            .json(&json!({"provider":"openai", "prompt":"hi", "context": {
+                "route": {"model":"gpt-6.3-astra", "api_method":"openai-oauth@a"},
+                "allow_model_fallback": false, "allow_account_failover": case != "pinned",
+                "retry_recoverable_rate_limits": true
+            }}))
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        provider.fetch_routing().await?;
+        server.await?;
+        assert_eq!(status, expected, "{case}: {body}");
+        match status {
+            200 => {
+                let result: Value = serde_json::from_str(&body)?;
+                assert_eq!(result["served_account"], "openai:b");
+                assert_eq!(result["served_model"], "gpt-6.3-astra");
+                assert_eq!(result["response"], "ok");
+            }
+            429 => assert!(
+                body.contains("selected serverless account has exhausted its usage quota"),
+                "{case}: {body}"
+            ),
+            409 => assert!(
+                body.contains("None of the accounts enabled for automatic switching are available"),
+                "{case}: {body}"
+            ),
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_gateway_v1_10_implicit_sol_fallback() -> Result<()> {
     use jcode_serverless::{
         auth_proxy::GRANT_HEADER,
