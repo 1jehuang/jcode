@@ -74,7 +74,7 @@ impl OpenRouterProvider {
             max_tokens: Self::configured_max_tokens(Some(&resolved.id)),
             extra_body: Self::resolve_extra_body(None, &resolved.env_file),
             static_models,
-            static_context_limits,
+            context_limits: static_context_limits.into(),
             static_image_input_support: HashMap::new(),
             send_openrouter_headers: false,
             conversation_id: new_conversation_id(),
