@@ -12,7 +12,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,8 @@ struct Layout {
     workspace: NonZeroU16,
     column: NonZeroU16,
     row: NonZeroU16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    focused_at_ms: Option<NonZeroU64>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -92,7 +94,7 @@ async fn upload(
     Ok(())
 }
 
-async fn report_while_owner(path: &Path) -> Result<()> {
+async fn report_while_owner(path: &Path, focus: &mut desktop::FocusTimes) -> Result<()> {
     let home = storage::jcode_dir()?;
     let Some(_lease) = locks::try_layout_lock(&home)? else {
         return Ok(());
@@ -107,7 +109,7 @@ async fn report_while_owner(path: &Path) -> Result<()> {
             break;
         };
         let base = subscription_api::configured_api_base();
-        let sessions = desktop::snapshot(path).await?;
+        let sessions = desktop::snapshot(path, focus).await?;
         // Send changes promptly. Refresh unchanged layout well inside its
         // 45-second lifetime, including when a live heartbeat arrived later.
         if last
@@ -141,8 +143,12 @@ pub async fn run() {
     if session_source() != "local" {
         return;
     }
+    let mut focus = desktop::FocusTimes::default();
     loop {
-        if report_while_owner(Path::new(&path)).await.is_err() {
+        if report_while_owner(Path::new(&path), &mut focus)
+            .await
+            .is_err()
+        {
             // Never log raw IPC, credentials, endpoint paths or session IDs.
             crate::logging::debug("niri mobile layout report failed");
         }
@@ -153,16 +159,20 @@ pub async fn run() {
 /// Count-only diagnostics for the companion. No POST, no command claims.
 pub async fn summary(verify: bool) -> Result<String> {
     let path = jcode_env::var_os("NIRI_SOCKET").context("niri is not running")?;
-    let sessions = desktop::snapshot(Path::new(&path)).await?;
+    let sessions = desktop::snapshot(Path::new(&path), &mut desktop::FocusTimes::default()).await?;
     let positions: Vec<_> = sessions.iter().filter_map(|entry| entry.layout).collect();
     let workspaces: BTreeSet<_> = positions.iter().map(|p| (p.output, p.workspace)).collect();
     let mut result = format!(
-        "sessions={} positioned={} workspaces={} focused={} active={}",
+        "sessions={} positioned={} workspaces={} focused={} active={} focus_times={}",
         sessions.len(),
         positions.len(),
         workspaces.len(),
         positions.iter().filter(|p| p.focused).count(),
-        positions.iter().filter(|p| p.active).count()
+        positions.iter().filter(|p| p.active).count(),
+        positions
+            .iter()
+            .filter(|p| p.focused_at_ms.is_some())
+            .count()
     );
     if verify {
         #[derive(Deserialize)]
@@ -196,6 +206,8 @@ pub async fn summary(verify: bool) -> Result<String> {
             .await?;
         let mut live = 0;
         let mut matching = 0;
+        let mut remote_focus_times = 0;
+        let now_ms = chrono::Utc::now().timestamp_millis();
         for remote in response
             .sessions
             .into_iter()
@@ -203,10 +215,26 @@ pub async fn summary(verify: bool) -> Result<String> {
         {
             if let Some(local) = sessions.iter().find(|s| s.session_id == remote.session_id) {
                 live += 1;
-                matching += usize::from(local.layout.is_some() && local.layout == remote.layout);
+                if let (Some(local), Some(remote)) = (local.layout, remote.layout) {
+                    // A fresh diagnostic process cannot reconstruct a suspend
+                    // between the original observation and this check.
+                    let plausible = remote
+                        .focused_at_ms
+                        .is_some_and(|t| i64::try_from(t.get()).is_ok_and(|t| t <= now_ms));
+                    remote_focus_times += usize::from(plausible);
+                    let expected = Layout {
+                        focused_at_ms: remote.focused_at_ms,
+                        ..local
+                    };
+                    matching += usize::from(
+                        expected == remote && (local.focused_at_ms.is_none() || plausible),
+                    );
+                }
             }
         }
-        result.push_str(&format!(" live={live} matching={matching}"));
+        result.push_str(&format!(
+            " live={live} matching={matching} remote_focus_times={remote_focus_times}"
+        ));
     }
     Ok(result)
 }

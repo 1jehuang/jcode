@@ -1,13 +1,14 @@
 //! Read-only niri IPC and local matching. Compositor data is deliberately
-//! Deserialize-only. Only the six fields of Layout can leave this module.
+//! Deserialize-only. Only the fields of Layout go on the wire.
 
 use super::{Layout, Placement};
 use crate::{client_focus, id, process_title, recent_session_index};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU64};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::{Duration, timeout};
@@ -29,8 +30,46 @@ struct Window {
     pid: Option<u32>,
     workspace_id: Option<u64>,
     is_focused: bool,
+    focus_timestamp: Option<Timestamp>,
+    #[serde(skip)]
+    focused_at_ms: Option<NonZeroU64>,
     title: Option<String>,
     layout: Option<WindowLayout>,
+}
+
+#[derive(Deserialize)]
+struct Timestamp {
+    secs: u64,
+    nanos: u32,
+}
+
+/// CLOCK_MONOTONIC pauses during suspend. Convert an event only on first
+/// observation, not again with the new wall-clock offset after wake. Keep
+/// only timestamps still visible in Niri, not window IDs or session details.
+#[derive(Default)]
+pub(super) struct FocusTimes(BTreeMap<Duration, NonZeroU64>);
+
+impl FocusTimes {
+    fn observe(&mut self, windows: &mut [Window], monotonic: Duration, unix: Duration) {
+        let previous = std::mem::take(&mut self.0);
+        for window in windows {
+            window.focused_at_ms = window.focus_timestamp.as_ref().and_then(|ts| {
+                if ts.nanos >= 1_000_000_000 {
+                    return None;
+                }
+                let event = Duration::new(ts.secs, ts.nanos);
+                if event.is_zero() || event > monotonic {
+                    return None;
+                }
+                let time = previous.get(&event).copied().or_else(|| {
+                    let time = unix.checked_sub(monotonic - event)?;
+                    NonZeroU64::new(time.as_millis().try_into().ok()?)
+                })?;
+                self.0.insert(event, time);
+                Some(time)
+            });
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -67,8 +106,13 @@ async fn query(path: &Path) -> Result<(Vec<Window>, Vec<Workspace>)> {
     }
 }
 
-pub(super) async fn snapshot(path: &Path) -> Result<Vec<Placement>> {
-    let (windows, workspaces) = timeout(Duration::from_secs(2), query(path)).await??;
+pub(super) async fn snapshot(path: &Path, focus: &mut FocusTimes) -> Result<Vec<Placement>> {
+    let (mut windows, workspaces) = timeout(Duration::from_secs(2), query(path)).await??;
+    focus.observe(
+        &mut windows,
+        jcode_sys::monotonic_clock()?,
+        SystemTime::now().duration_since(UNIX_EPOCH)?,
+    );
     // Neither /proc nor the session index should block a daemon runtime thread.
     tokio::task::spawn_blocking(move || {
         let clients = client_focus::registered_clients()?
@@ -105,6 +149,7 @@ fn position(window: &Window, workspaces: &[Workspace], outputs: &BTreeSet<&str>)
         workspace: coordinate(ws.idx)?,
         column: coordinate(column)?,
         row: coordinate(row)?,
+        focused_at_ms: window.focused_at_ms,
     })
 }
 
@@ -198,7 +243,14 @@ fn placements(
             // One session may be displayed by several clients. Prefer its
             // focused, then active window, with a deterministic tie-break.
             let best = sessions.entry(id).or_default();
-            *best = (*best).max(layout);
+            // The most recently focused copy can be on another workspace.
+            let last_focus = best
+                .and_then(|p| p.focused_at_ms)
+                .max(layout.and_then(|p| p.focused_at_ms));
+            *best = (*best).max(layout).map(|p| Layout {
+                focused_at_ms: last_focus,
+                ..p
+            });
         }
     }
     sessions

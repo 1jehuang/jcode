@@ -20,6 +20,73 @@ fn tiled(pid: u32, column: u64, title: &str) -> Window {
 }
 
 #[test]
+fn last_focus_is_an_event_not_a_scan_or_a_current_focus_flag() {
+    let mut windows: Vec<Window> = serde_json::from_value(json!([
+        {"pid":10,"workspace_id":72,"is_focused":false,"title":"private",
+         "focus_timestamp":{"secs":80,"nanos":123_456_789},"layout":{"pos_in_scrolling_layout":[1,2]}},
+        {"pid":20,"workspace_id":56,"is_focused":false,
+         "focus_timestamp":{"secs":90,"nanos":123_456_789},"layout":{"pos_in_scrolling_layout":[2,2]}},
+        {"pid":30,"workspace_id":72,"is_focused":true,"title":"another app"}
+    ])).unwrap();
+    let mut times = FocusTimes::default();
+    // 5 seconds awake plus an hour of sleep must not move old events.
+    for (mono, unix) in [(100, 1_780_000_000), (105, 1_780_003_605)] {
+        times.observe(
+            &mut windows,
+            Duration::from_secs(mono),
+            Duration::from_secs(unix),
+        );
+        let result = placements(
+            &windows,
+            &workspaces(),
+            [("a".into(), vec![10]), ("a".into(), vec![20])].into_iter(),
+            |_| None,
+        );
+        // Preserve geometry of the active copy but use the last actual focus.
+        assert_eq!(
+            serde_json::to_value(result).unwrap(),
+            json!([
+                {"session_id":"a","layout":{"workspace":2,"column":1,"row":2,"focused":false,
+                "active":true,"output":2,"focused_at_ms":1_779_999_990_123_u64}}
+            ])
+        );
+        windows.reverse();
+    }
+    windows[0].focus_timestamp = Some(Timestamp {
+        secs: 108,
+        nanos: 0,
+    });
+    times.observe(
+        &mut windows,
+        Duration::from_secs(110),
+        Duration::from_secs(1_780_003_610),
+    );
+    assert_eq!(windows[0].focused_at_ms.unwrap().get(), 1_780_003_608_000);
+}
+
+#[test]
+fn no_synthesized_focus_for_unknown_zero_invalid_or_future_events() {
+    let mut times = FocusTimes::default();
+    let mut window = tiled(10, 1, "");
+    window.is_focused = true;
+    for event in [
+        None,
+        Some((0, 0)),
+        Some((10, 1_000_000_000)),
+        Some((20, 1)),
+        Some((u64::MAX, 1)),
+    ] {
+        window.focus_timestamp = event.map(|(secs, nanos)| Timestamp { secs, nanos });
+        times.observe(
+            std::slice::from_mut(&mut window),
+            Duration::from_secs(20),
+            Duration::from_secs(100),
+        );
+        assert_eq!(window.focused_at_ms, None);
+    }
+}
+
+#[test]
 fn nearest_owner_stable_outputs_and_duplicate_sessions_prefer_focus() {
     let mut focused = tiled(20, 17, "private-title");
     focused.is_focused = true;
