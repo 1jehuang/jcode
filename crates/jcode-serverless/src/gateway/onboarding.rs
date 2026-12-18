@@ -130,7 +130,11 @@ pub(super) fn redact(text: &str) -> String {
             out.push_str(word);
         }
     }
-    out
+    // Also cover other provider keys, quoted text and shell assignments.
+    match jcode_provider_metadata::redact_key_tokens(&out) {
+        std::borrow::Cow::Borrowed(_) => out,
+        std::borrow::Cow::Owned(masked) => masked,
+    }
 }
 
 fn preview(text: &str, max: usize) -> String {
@@ -150,7 +154,16 @@ fn read_ledger(tenant_dir: &Path) -> Option<Ledger> {
     if !meta.is_file() || meta.len() > MAX_LEDGER_BYTES {
         return None;
     }
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    // Old ledgers predate some of the key prefixes. Redact the operator view
+    // on read too, without modifying historical tenant data on disk.
+    let mut ledger: Ledger = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    for event in &mut ledger.events {
+        event.detail = redact(&event.detail);
+    }
+    if let Some(feedback) = &mut ledger.feedback {
+        feedback.comment = redact(&feedback.comment);
+    }
+    Some(ledger)
 }
 
 fn missing(error: &anyhow::Error) -> bool {
@@ -706,6 +719,28 @@ mod tests {
         let snap = snapshot_tenant("t", t);
         assert_eq!(snap.first_completed_turn_unix_s, None);
         assert!(snap.events.iter().all(|e| e.kind != "completed"));
+    }
+
+    #[test]
+    fn masks_tokens_in_new_and_preexisting_onboarding_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TenantStore::for_tenant(dir.path(), TenantId::remote("t").unwrap()).unwrap();
+        let key = "hf_0123456789abcdefghijklmnop";
+        record_submission(&store, "s", "openai", key);
+        let bytes = store.read_scoped(LEDGER).unwrap();
+        let mut old: Ledger = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.events[0].detail, "openai · hf_[redacted]");
+        old.events[0].detail = format!("openai · {key}");
+        old.feedback = Some(ExperienceFeedback {
+            rating: None,
+            comment: format!("token={key}"),
+        });
+        let original = serde_json::to_vec(&old).unwrap();
+        store.replace_scoped(LEDGER, &original).unwrap();
+        let snapshot = snapshot_tenant("t", store.root());
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains(key));
+        assert_eq!(snapshot.events[0].detail, "openai · hf_[redacted]");
+        assert_eq!(store.read_scoped(LEDGER).unwrap(), original);
     }
 
     #[test]

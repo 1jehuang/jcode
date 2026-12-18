@@ -945,6 +945,24 @@ async fn admin_logs_require_token_and_return_recent_lines() {
 }
 
 #[test]
+fn admin_replay_masks_both_completed_and_abandoned_key_pastes() {
+    let key = "hf_0123456789abcdefghijklmnop";
+    let saved = serde_json::to_vec(
+        &serde_json::json!({"turns":[{"prompt":format!("line one\n{key}"),"response":"ok"}]}),
+    )
+    .unwrap();
+    let cp = serde_json::to_vec(&serde_json::json!({"prompt":key, "in_flight":false})).unwrap();
+    for view in [
+        admin_transcript_view(Some(saved.clone()), None, None),
+        admin_transcript_view(None, Some(cp), None),
+    ] {
+        let text = String::from_utf8(view.unwrap()).unwrap();
+        assert!(!text.contains(key));
+        assert!(text.contains("hf_[redacted]"));
+    }
+}
+
+#[test]
 fn admin_transcript_view_falls_back_to_in_flight_checkpoint() {
     let cp = br#"{"tenant_id":"t","session_id":"s","prompt":"hello","provider":"p","in_flight":true,"updated_at_unix_s":1}"#;
     let body = super::admin_transcript_view(None, Some(cp.to_vec()), Some(Default::default()))

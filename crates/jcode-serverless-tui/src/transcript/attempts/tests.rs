@@ -237,6 +237,31 @@ fn retry_commands_keep_their_own_errors_despite_clock_skew_and_identical_text() 
 }
 
 #[test]
+fn failed_setup_replay_shows_requested_models_but_not_pasted_tokens() {
+    let key = "hf_0123456789abcdefghijklmnop";
+    let mut snap = snapshot();
+    for i in [0, 2] {
+        snap.onboarding[0].events[i].detail = format!("openai · {key}");
+    }
+    let mut quota = turn(11, "429 Too Many Requests", "Resets in 3h.");
+    quota.requested_model = Some("gpt-5.6-luna".into());
+    let mut cooldown = turn(12, "409 Conflict", "cooling down");
+    cooldown.requested_model = Some("gpt-5.6-terra".into());
+    let file = replay(
+        json!({"relay_history":[user(key)]}),
+        vec![quota, cooldown],
+        &snap,
+    );
+    let text = file.to_string();
+    assert!(!text.contains(key));
+    assert_eq!(text.matches("hf_[redacted]").count(), 2);
+    for (i, model) in ["gpt-5.6-luna", "gpt-5.6-terra"].iter().enumerate() {
+        let detail = file["replay_events"][i]["content"].as_str().unwrap();
+        assert!(detail.contains("requested") && detail.contains(model));
+    }
+}
+
+#[test]
 fn missing_transcript_replays_only_scoped_evidence_and_masks_pasted_keys() {
     let mut snap = snapshot();
     let mut unrelated = snap.onboarding[0].clone();

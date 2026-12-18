@@ -52,6 +52,7 @@ pub(super) fn append(root: &Path, tenant: &str, session: &str, entry: &TurnLogEn
         Ok(line) => line,
         Err(_) => return,
     };
+    let line = jcode_provider_metadata::redact_key_tokens(&line);
     super::oplog::log(format!("gateway turn {tenant}/{session}: {line}"));
     if let Some(parent) = path.parent()
         && fs::create_dir_all(parent).is_err()
@@ -70,7 +71,9 @@ pub(super) fn read(root: &Path, tenant: &str, session: &str) -> Vec<TurnLogEntry
     fs::read_to_string(ledger_path(root, tenant, session))
         .map(|raw| {
             raw.lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
+                .filter_map(|line| {
+                    serde_json::from_str(&jcode_provider_metadata::redact_key_tokens(line)).ok()
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -79,6 +82,25 @@ pub(super) fn read(root: &Path, tenant: &str, session: &str) -> Vec<TurnLogEntry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masks_user_supplied_turn_fields_on_write_and_legacy_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "hf_0123456789abcdefghijklmnop";
+        let entry = TurnLogEntry {
+            requested_model: Some(key.into()),
+            error: Some(format!("failed: {key}")),
+            ..Default::default()
+        };
+        let path = ledger_path(dir.path(), "t", "s");
+        append(dir.path(), "t", "s", &entry);
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains(key));
+        fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
+        let rows = read(dir.path(), "t", "s");
+        assert_eq!(rows[0].requested_model.as_deref(), Some("hf_[redacted]"));
+        assert_eq!(rows[0].error.as_deref(), Some("failed: hf_[redacted]"));
+    }
 
     #[test]
     fn ledger_round_trips_per_session() {

@@ -18,6 +18,25 @@ fn recovery_metrics(root: &std::path::Path) -> StdMutex<GatewayMetrics> {
 }
 
 #[tokio::test]
+async fn boot_never_dispatches_a_legacy_credential_paste() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(root.path());
+    let mut cp = checkpoint();
+    cp.prompt = "hf_0123456789abcdefghijklmnop".into();
+    store_checkpoint(&ctx, &cp).unwrap();
+    let metrics = recovery_metrics(root.path());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let executor = successful_executor(calls.clone());
+    let error = resume_checkpoint(ctx, cp, &executor, None, &metrics)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("/login key"));
+    assert!(!error.to_string().contains("hf_"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[tokio::test]
 async fn boot_honors_stop_for_the_original_turn_before_admission() {
     let root = tempfile::tempdir().unwrap();
     let ctx = context(root.path());

@@ -10,25 +10,6 @@ use serde_json::{Value, json};
 mod attempts;
 mod history;
 
-/// Prefixes of credentials users commonly paste. Matching tokens are masked
-/// before the transcript touches local disk or the screen.
-const SECRET_PREFIXES: &[&str] = &[
-    "jck_live_",
-    "jck_",
-    "sess-",
-    "sk-ant-",
-    "sk-proj-",
-    "sk-or-",
-    "sk-",
-    "ghp_",
-    "gho_",
-    "github_pat_",
-    "xoxb-",
-    "xoxp-",
-    "AKIA",
-    "AIza",
-];
-
 /// Only the selected session needs a ledger. Refresh it when a live checkpoint
 /// changes turns or becomes terminal, not on each streaming delta.
 pub(super) struct ReplaySource {
@@ -192,7 +173,7 @@ impl ReplaySource {
         {
             merge_deltas(events);
         }
-        redact(&mut out);
+        jcode_serverless::gateway::session_index::redact_replay(&mut out);
         Ok(out)
     }
 }
@@ -253,48 +234,6 @@ fn merge_deltas(events: &mut Vec<Value>) {
         }
     }
     *events = merged;
-}
-
-fn redact(v: &mut Value) {
-    match v {
-        Value::String(s) => {
-            if SECRET_PREFIXES.iter().any(|p| s.contains(p)) {
-                *s = redact_str(s);
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(redact),
-        Value::Object(o) => o.values_mut().for_each(redact),
-        _ => {}
-    }
-}
-
-fn redact_str(s: &str) -> String {
-    let token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some((at, prefix)) = SECRET_PREFIXES
-        .iter()
-        .filter_map(|p| rest.find(p).map(|i| (i, *p)))
-        .min_by_key(|(i, p)| (*i, std::cmp::Reverse(p.len())))
-    {
-        // Only mask at a token boundary so words like "task-" stay intact.
-        let boundary = rest[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !token_char(c));
-        let tail = &rest[at + prefix.len()..];
-        let len = tail.find(|c: char| !token_char(c)).unwrap_or(tail.len());
-        out.push_str(&rest[..at]);
-        if boundary && len >= 12 {
-            out.push_str(prefix);
-            out.push_str("[redacted]");
-        } else {
-            out.push_str(&rest[at..at + prefix.len() + len]);
-        }
-        rest = &tail[len..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Keep the admin credential in the dashboard. The child only sees redacted

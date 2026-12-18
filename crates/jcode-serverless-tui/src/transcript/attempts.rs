@@ -99,6 +99,11 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
         if !turn.provider.is_empty() {
             detail.push_str(&format!(" · {}", turn.provider));
         }
+        if let Some(model) = turn.requested_model.as_deref().filter(|model| {
+            !model.is_empty() && model.len() <= 128 && !model.chars().any(char::is_control)
+        }) {
+            detail.push_str(&format!(" · requested {model}"));
+        }
         if let Some(reason) = &turn.error {
             detail.push('\n');
             detail.push_str(
@@ -193,7 +198,10 @@ fn diagnostic(f: &Failure, width: usize) -> String {
     if let Some(time) = instant(f.at) {
         out.push_str(&format!("{} UTC · ", time.format("%H:%M:%S")));
     }
-    for (i, line) in super::redact_str(&f.detail).lines().enumerate() {
+    for (i, line) in jcode_provider_metadata::redact_key_tokens(&f.detail)
+        .lines()
+        .enumerate()
+    {
         if i != 0 {
             out.push('\n');
         }
@@ -283,6 +291,7 @@ pub(super) fn merge(
                     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     flat.starts_with(preview.trim_end_matches('…'))
                         || preview.contains("<redacted>")
+                        || preview.contains("[redacted]")
                 })
             {
                 inputs.next();

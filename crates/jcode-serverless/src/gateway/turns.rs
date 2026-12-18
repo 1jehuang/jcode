@@ -993,6 +993,7 @@ fn sanitized_error_detail(detail: &str) -> String {
         };
     }
     const MAX: usize = 600;
+    let detail = jcode_provider_metadata::redact_key_tokens(detail);
     let redacted: Vec<String> = detail
         .split_whitespace()
         .map(|word| {

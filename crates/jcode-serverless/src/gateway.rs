@@ -113,12 +113,16 @@ fn admin_transcript_view(
     let pending = checkpoint
         .as_ref()
         .filter(|_| unfinished || transcript.is_none());
-    let Some(cp) = pending else {
-        return transcript;
-    };
     let mut saved: serde_json::Value = match &transcript {
         Some(bytes) => serde_json::from_slice(bytes).ok()?,
         None => serde_json::json!({ "turns": [] }),
+    };
+    let encode = |mut view| {
+        session_index::redact_replay(&mut view);
+        serde_json::to_vec(&view).ok()
+    };
+    let Some(cp) = pending else {
+        return transcript.and_then(|_| encode(saved));
     };
     let prompt = cp["prompt"].as_str().unwrap_or_default();
     let mut history = cp["context"]["history"]
@@ -141,7 +145,7 @@ fn admin_transcript_view(
         message => history.push(message.clone()),
     }
     if history.is_empty() {
-        return transcript;
+        return transcript.and_then(|_| encode(saved));
     }
     // The viewer prefers `context.history`; drop the stale one so the merged
     // relay history (which includes the pending turn) is shown.
@@ -153,7 +157,7 @@ fn admin_transcript_view(
         obj.insert("live_progress".into(), serde_json::json!(progress));
         obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
     }
-    serde_json::to_vec(&saved).ok()
+    encode(saved)
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
