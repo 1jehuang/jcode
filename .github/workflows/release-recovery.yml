@@ -3,6 +3,9 @@ name: Release Recovery Validation
 on:
   pull_request:
     paths:
+      - 'scripts/collect_gateway_patches.py'
+      - 'tests/test_collect_gateway_patches.py'
+      - 'scripts/serverless/jcode-serverless-roll'
       - '.github/workflows/release.yml'
       - '.github/workflows/release-recovery.yml'
       - '.github/workflows/windows-companion.yml'
@@ -16,6 +19,9 @@ on:
   push:
     branches: [master]
     paths:
+      - 'scripts/collect_gateway_patches.py'
+      - 'tests/test_collect_gateway_patches.py'
+      - 'scripts/serverless/jcode-serverless-roll'
       - '.github/workflows/release.yml'
       - '.github/workflows/release-recovery.yml'
       - '.github/workflows/windows-companion.yml'
@@ -42,6 +48,10 @@ jobs:
           fetch-depth: 0
       - name: Test recovery, exact-commit authorization, public assets and watcher
         run: python3 -m unittest discover -s tests -p '*release*.py'
+      - name: Test gateway cutover receipts and replay
+        run: |
+          python3 scripts/serverless/test_roll.py
+          python3 tests/test_collect_gateway_patches.py
       - name: Test release preparation and announcements
         run: python3 -m unittest discover -s scripts -p 'test_*release*.py'
       - name: Test installer release metadata validation
