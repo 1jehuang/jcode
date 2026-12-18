@@ -141,11 +141,10 @@ pub fn redact_key_tokens(text: &str) -> std::borrow::Cow<'_, str> {
         };
         // Match the chat guard's extended alphabet too. A word-only match
         // can leave half of a base64 credential in the diagnostic.
-        let token = rest
-            .split(|c| !word_char(c) && !matches!(c, '+' | '/' | '.' | '='))
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches('.');
+        let token_end = rest
+            .find(|c| !word_char(c) && !matches!(c, '+' | '/' | '.' | '='))
+            .unwrap_or(rest.len());
+        let token = rest[..token_end].trim_end_matches('.');
         if token.len() < 15 || (prefix == "hf_" && word.len() < 19) {
             rest = &rest[end..];
             continue;

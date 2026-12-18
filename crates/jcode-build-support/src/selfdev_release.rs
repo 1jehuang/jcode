@@ -24,16 +24,21 @@ pub fn is_selfdev_test_session() -> bool {
 }
 
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = jcode_env::command("git")
+    // Eligibility requires a positive match. Never log potentially sensitive remote URLs.
+    let Ok(out) = jcode_env::command("git")
         .current_dir(repo)
         .args(args)
         .output()
-        .ok()?;
+    else {
+        return None;
+    };
     if !out.status.success() {
         return None;
     }
     // Remove just Git's terminator. Extra whitespace or multiple URLs are not exact matches.
-    let mut value = String::from_utf8(out.stdout).ok()?;
+    let Ok(mut value) = String::from_utf8(out.stdout) else {
+        return None;
+    };
     (value.pop() == Some('\n')).then_some(value)
 }
 
@@ -100,7 +105,7 @@ impl<'a> SelfDevRelease<'a> {
         }
         match self.mode {
             ReleaseMode::Patch => {
-                match queue_patch(request_id, revision, public_notes.unwrap_or_default()) {
+                match queue_patch(request_id, revision, public_notes.unwrap_or("")) {
                     Ok(id) => format!(
                         "Queued patch release {id} for master {revision} (local edits excluded). Push this commit to master if not already pushed. The patch release service processes the event asynchronously."
                     ),

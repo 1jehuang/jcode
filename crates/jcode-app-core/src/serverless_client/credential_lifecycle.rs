@@ -164,7 +164,13 @@ fn expiry(token: &str, tenant: &str, provider: &str) -> Option<u64> {
     if owner != tenant || scope != provider {
         return None;
     }
-    timestamp.parse().ok()
+    match timestamp.parse() {
+        Ok(expires_at) => Some(expires_at),
+        Err(_) => {
+            crate::logging::debug("Invalid serverless grant expiry timestamp");
+            None
+        }
+    }
 }
 
 impl GrantLifecycle {

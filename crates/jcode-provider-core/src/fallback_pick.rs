@@ -921,16 +921,29 @@ mod serverless_default_account_routing_tests {
             cheapness: None,
         };
         let routes = vec![
-            route("claude-opus-5-5", "Claude (claude-otter)", "claude-oauth@claude-otter"),
-            route("gpt-6.3-astra", "OpenAI (openai-otter)", "openai-oauth@openai-otter"),
+            route(
+                "claude-opus-5-5",
+                "Claude (claude-otter)",
+                "claude-oauth@claude-otter",
+            ),
+            route(
+                "gpt-6.3-astra",
+                "OpenAI (openai-otter)",
+                "openai-oauth@openai-otter",
+            ),
         ];
-        let pool = vec!["openai:openai-otter".to_string(), "claude:claude-otter".to_string()];
+        let pool = vec![
+            "openai:openai-otter".to_string(),
+            "claude:claude-otter".to_string(),
+        ];
         let ranked = rank_fallback_routes(
             &routes,
             "gpt-6.3-astra",
             "serverless",
             "openai-oauth",
-            FallbackPickOptions { credential_failure: true },
+            FallbackPickOptions {
+                credential_failure: true,
+            },
             &pool,
         );
         assert_eq!(ranked.first(), Some(&1));

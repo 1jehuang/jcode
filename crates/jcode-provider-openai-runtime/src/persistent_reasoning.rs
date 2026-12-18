@@ -160,7 +160,10 @@ pub(super) fn finish_request(
     api_tools: &[Value],
     requested: Option<&str>,
 ) -> (Value, Option<Fallback>) {
-    if !supported(request["model"].as_str().unwrap_or_default(), requested) {
+    if !request["model"]
+        .as_str()
+        .is_some_and(|model| supported(model, requested))
+    {
         return (request, None);
     }
     // Codex and compacted API switches already use a client budget. The
@@ -261,8 +264,8 @@ impl Fallback {
         const SWITCH: &str =
             "Use a configuration_update to switch to persistent reasoning after the first request.";
         let body = body.trim();
-        let parsed = serde_json::from_str::<Value>(body).ok();
-        let message = if let Some(error) = &parsed {
+        let parsed = serde_json::from_str::<Value>(body);
+        let message = if let Ok(error) = &parsed {
             let mut fields = error.as_object()?;
             if fields.len() == 1
                 && let Some(error) = fields.get("error")
@@ -325,7 +328,8 @@ impl Fallback {
                 .take_while(|i| i["type"] != "compaction")
             {
                 if item["type"] == "reasoning_deadline"
-                    && let Some(deadline) = item["deadline"].as_str().and_then(|s| s.parse().ok())
+                    && let Some(timestamp) = item["deadline"].as_str()
+                    && let Ok(deadline) = timestamp.parse()
                 {
                     *item = budget_until(Some(deadline));
                     recorded = true;

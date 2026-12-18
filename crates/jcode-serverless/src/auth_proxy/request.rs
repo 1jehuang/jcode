@@ -36,11 +36,10 @@ impl Headers {
             }
             "expect" => return Err(("417 Expectation Failed", "unsupported expectation")),
             "content-length" => {
-                let length = value
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|_| value.bytes().all(|b| b.is_ascii_digit()))
-                    .ok_or(("400 Bad Request", "invalid content length"))?;
+                let length = match value.parse::<usize>() {
+                    Ok(length) if value.bytes().all(|b| b.is_ascii_digit()) => length,
+                    _ => return Err(("400 Bad Request", "invalid content length")),
+                };
                 if self.length.is_some_and(|old| old != length) {
                     return Err(("400 Bad Request", "conflicting content lengths"));
                 }

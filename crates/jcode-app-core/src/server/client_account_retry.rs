@@ -36,8 +36,8 @@ fn fingerprint(message: &ProcessingMessage) -> [u8; 32] {
         hash.update(s);
     };
     field(&message.content);
-    field(message.system_reminder.as_deref().unwrap_or_default());
-    field(message.active_skill.as_deref().unwrap_or_default());
+    field(message.system_reminder.as_deref().unwrap_or(""));
+    field(message.active_skill.as_deref().unwrap_or(""));
     for (mime, data) in &message.images {
         field(mime);
         field(data);

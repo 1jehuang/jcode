@@ -242,11 +242,15 @@ pub(super) async fn start_processing_message(
         Some(retry) => match retry.begin(&agent_guard, &message) {
             Ok(attempt) => attempt,
             Err(error) => {
-                let _ = client_event_tx.send(ServerEvent::Error {
+                if let Err(error) = client_event_tx.send(ServerEvent::Error {
                     id,
                     message: error.to_string(),
                     retry_after_secs: None,
-                });
+                }) {
+                    crate::logging::debug(&format!(
+                        "Client disconnected before account retry error delivery: {error}"
+                    ));
+                }
                 return false;
             }
         },

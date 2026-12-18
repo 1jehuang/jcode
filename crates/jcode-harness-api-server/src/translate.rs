@@ -5,6 +5,7 @@ mod control_replies;
 mod creation_policy;
 mod credentials;
 mod metadata;
+mod preview;
 mod text_frames;
 mod turn_identity;
 #[cfg(test)]
@@ -17,6 +18,7 @@ use jcode_harness_api::{
 };
 use rusqlite::{Connection, params};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::{
@@ -81,26 +83,6 @@ const MAX_FIND_LIMIT: usize = 2_000;
 const MAX_WALK_FILES: usize = 20_000;
 const MAX_WALK_ENTRIES: usize = 50_000;
 const MAX_SEARCH_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Flatten a stored message's `content` to plain text.
-///
-/// The daemon writes content either as a bare string or as an array of typed
-/// blocks, so both shapes are accepted; anything without text (a tool call, an
-/// image) contributes nothing rather than a placeholder.
-fn flatten_content(content: &Value) -> String {
-    if let Some(text) = content.as_str() {
-        return text.to_string();
-    }
-    let Some(blocks) = content.as_array() else {
-        return String::new();
-    };
-    blocks
-        .iter()
-        .filter_map(|block| block["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("")
-}
-use serde_json::{Value, json};
 
 /// Where a translated client request should go.
 #[derive(Debug)]
@@ -2222,8 +2204,10 @@ impl BridgeState {
                                 response_stats: serde_json::from_value(m["response_stats"].clone())
                                     .unwrap_or(None),
                                 role: jcode_harness_api::transcript::history_role(
-                                    m["role"].as_str().unwrap_or(""), m["content"].as_str().unwrap_or(""),
-                                ).to_owned(),
+                                    m["role"].as_str().unwrap_or(""),
+                                    m["content"].as_str().unwrap_or(""),
+                                )
+                                .to_owned(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
                             })
@@ -2631,11 +2615,20 @@ impl BridgeState {
                 let mut frames = self.finish_text();
                 self.observed_turn_active = true;
                 self.activity_version += 1;
-                let display_role = event["display_role"].as_str().map(str::to_string).or_else(|| {
-                    if !client_ids.is_empty() { return None; }
-                    let role = jcode_harness_api::transcript::history_role("user", event["content"].as_str()?);
-                    (role != "user").then(|| role.to_owned())
-                });
+                let display_role =
+                    event["display_role"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| {
+                            if !client_ids.is_empty() {
+                                return None;
+                            }
+                            let role = jcode_harness_api::transcript::history_role(
+                                "user",
+                                event["content"].as_str()?,
+                            );
+                            (role != "user").then(|| role.to_owned())
+                        });
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
                     session_id: session(self),
                     client_ids,
@@ -3368,54 +3361,6 @@ impl BridgeState {
                 message: message.to_string(),
             },
         ))]
-    }
-
-    /// The last `limit` messages of a session, read from its stored record.
-    ///
-    /// Content blocks are flattened to their text, which is what a preview
-    /// wants: a reader glancing at another session needs the words, not the
-    /// tool-call structure around them.
-    fn stored_tail(session_id: &str, limit: usize) -> Vec<HistoryMessage> {
-        let Some(path) = Self::session_record_path(session_id) else {
-            return vec![];
-        };
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return vec![];
-        };
-        let Ok(value) = serde_json::from_str::<Value>(&text) else {
-            return vec![];
-        };
-        let Some(messages) = value["messages"].as_array() else {
-            return vec![];
-        };
-        messages
-            .iter()
-            .rev()
-            .filter_map(|message| {
-                let role = message["role"].as_str()?;
-                // Only the conversation: a preview of tool traffic would be
-                // noise where the point is to recognise which conversation
-                // this is.
-                if role != "user" && role != "assistant" {
-                    return None;
-                }
-                let content = flatten_content(&message["content"]);
-                let role = if role == "user" {
-                    message["display_role"].as_str().unwrap_or_else(|| jcode_harness_api::transcript::history_role(role, &content))
-                } else { role };
-                if role != "assistant" && !jcode_harness_api::transcript::is_human(role) { return None; }
-                (!content.trim().is_empty()).then(|| HistoryMessage {
-                    response_stats: None,
-                    role: role.to_string(),
-                    content,
-                    tool: None,
-                })
-            })
-            .take(limit)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect()
     }
 
     /// Record the session set the daemon reported, plus any working
