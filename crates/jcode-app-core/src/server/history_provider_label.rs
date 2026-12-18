@@ -62,5 +62,21 @@ pub(super) fn history_provider_name(
     if provider.name() == "serverless" && provider.serving_account_key().is_some() {
         return Some(provider.display_name());
     }
+    if provider.name() != "serverless"
+        && let Some(key) = session.provider_key.as_deref()
+    {
+        use jcode_provider_core::ModelRouteApiMethod::*;
+        // The first History can race the deferred save of a local resume.
+        // After that save, the key can include an OAuth account, which is
+        // reported separately and is not part of the display name.
+        if key == "serverless" {
+            return Some(provider.display_name());
+        }
+        match jcode_provider_core::ModelRouteApiMethod::parse(key) {
+            OpenAIOAuth | OpenAIApiKey => return Some("OpenAI".into()),
+            ClaudeOAuth | AnthropicApiKey => return Some("Anthropic".into()),
+            _ => {}
+        }
+    }
     history_provider_name_from_session(session).or_else(|| Some(provider.display_name()))
 }

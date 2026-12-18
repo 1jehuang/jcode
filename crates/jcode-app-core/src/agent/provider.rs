@@ -328,6 +328,11 @@ impl Agent {
         automatic_source: Option<&str>,
     ) -> Result<()> {
         crate::provider::set_model_with_auth_refresh(self.provider.as_ref(), model)?;
+        if self.unresolved_relay_route() {
+            // A successful manual choice replaces the unavailable relay pin,
+            // even when the local provider does not expose an active method.
+            self.session.route_api_method = None;
+        }
         let resolved_model = self.provider.model();
         if let Some(method) = automatic_source {
             self.provider

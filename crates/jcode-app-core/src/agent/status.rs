@@ -262,12 +262,77 @@ impl Agent {
         crate::session::derive_session_provider_key(self.provider.name())
     }
 
+    pub(super) fn uses_local_provider(&self) -> bool {
+        !matches!(self.provider.name(), "serverless" | "serverless-byok")
+            && !crate::tool::remote_exec::reserved_worker_scope(&self.session.id)
+    }
+
+    pub(super) fn unresolved_relay_route(&self) -> bool {
+        self.session.provider_key.as_deref() == Some("serverless") && self.uses_local_provider()
+    }
+
+    fn restore_relay_route_locally(&mut self) {
+        use crate::provider::{MultiProvider, set_model_with_auth_refresh};
+        // The runtime badge describes where we are now. Keep the relay key
+        // as a non-runnable marker until the exact route is accepted. Older
+        // snapshots can carry their only account pin in the provider key.
+        self.session.runtime = None;
+        if self.session.route_api_method.is_none()
+            && let Some(key) = self.session.provider_key.as_deref()
+        {
+            self.session.route_api_method =
+                if jcode_provider_core::oauth_account_label(key).is_some() {
+                    Some(key.to_owned())
+                } else {
+                    jcode_provider_core::AuthRoute::parse_explicit_credential_prefix(key)
+                        .map(|route| route.route_api_method().to_owned())
+                };
+        }
+        let model = self
+            .session
+            .model
+            .clone()
+            .unwrap_or_else(|| self.provider_model());
+        let request = MultiProvider::model_switch_request_for_session_route(
+            &model,
+            self.session.provider_key.as_deref(),
+            self.session.route_api_method.as_deref(),
+        );
+        // Switching runtimes is not consent to heal an unavailable credential
+        // onto a different billing method. Retry the exact route only.
+        if let Err(error) = set_model_with_auth_refresh(self.provider.as_ref(), &request) {
+            self.session.provider_key = Some("serverless".into());
+            logging::error(&format!(
+                "Failed to restore hosted model '{model}' locally: {error}"
+            ));
+            return;
+        }
+        // Keep the saved account for the lease check. Do not substitute the
+        // daemon's default login, even if the provider reports it as active.
+        self.session.provider_key =
+            MultiProvider::session_provider_key_for_model_request(&request, self.provider.name());
+        self.session.model = Some(self.provider_model());
+        self.session.allow_account_failover = self.provider.automatic_account_failover();
+        self.session.allow_model_fallback = self.provider.automatic_model_fallback();
+        self.reconcile_explicit_provider_pin_route();
+    }
+
     /// Re-apply the persisted session model on resume (or attach). A stale
     /// credential pin (the deployment's credential changed type since the
     /// session was created) is recovered onto the usable credential and the
     /// session's route metadata is rewritten to match, so swarm workers and
     /// later resumes inherit the route this session actually runs on.
     pub(crate) fn restore_session_model_from_session(&mut self) {
+        if self.uses_local_provider()
+            && (self.session.provider_key.as_deref() == Some("serverless")
+                || self
+                    .session
+                    .runtime
+                    .as_deref()
+                    .is_some_and(|runtime| runtime.to_ascii_lowercase().contains("serverless")))
+        {
+            return self.restore_relay_route_locally();
+        }
         let Some(model) = self.session.model.clone() else {
             self.session.model = Some(self.provider_model());
             if self.session.route_api_method.is_none() {
