@@ -1476,6 +1476,10 @@ impl App {
             // campaign ownership is migrated as well.
             return self.schedule_overnight_poke_followup_if_needed();
         }
+        if self.poke_timing.guard.stopped(&self.session.messages) {
+            self.push_display_message(DisplayMessage::system(crate::todo::TOOL_FREE_POKE_NOTICE));
+            return false;
+        }
         self.schedule_auto_poke_followup_after_response(final_response_delivered)
             || (!self.all_open_todos_are_paused()
                 && self.schedule_overnight_poke_followup_if_needed())
@@ -1825,10 +1829,7 @@ impl App {
         self.push_display_message(DisplayMessage::system(
             crate::todo::followup::incomplete_poke_notice(incomplete.len()),
         ));
-        // Auto-poke previously had no log trail, so a continuation that was
-        // queued but never dispatched looked identical in the logs to a silent
-        // model. Emit a decision line on every arm so the queue -> send handoff
-        // can be correlated with "Sending queued continuation message".
+        // Match this decision with the queued continuation dispatch in the log.
         crate::logging::info(&format!(
             "AUTO_POKE_DECISION action=queue_continuation incomplete={} queued_before={} is_processing={} pending_turn={}",
             incomplete.len(),

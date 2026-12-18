@@ -118,6 +118,8 @@ impl Agent {
             .claim(&request_id, self.provider.native_result_sender())?;
         // Do not execute if the provider cannot receive even one more result.
         let permit = sender.try_reserve().context(INFERENCE_NO_REPLAY)?;
+        // Successful native callbacks need not leave a ToolUse in history.
+        self.auto_poke_guard = Default::default();
         let result = if !input.is_object() || tool_name.trim().is_empty() {
             NativeToolResult::error(request_id, "Invalid native tool request".into())
         } else if let Err(error) = self.validate_tool_allowed(&tool_name) {

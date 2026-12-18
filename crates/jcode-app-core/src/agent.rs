@@ -79,11 +79,9 @@ static WORKING_GIT_STATE_CACHE: LazyLock<StdMutex<HashMap<PathBuf, Option<GitSta
     LazyLock::new(|| StdMutex::new(HashMap::new()));
 const STREAM_KEEPALIVE_PONG_ID: u64 = 0;
 
-#[path = "agent/cache_request.rs"]
 mod cache_request;
 use cache_request::kv_cache_request_event;
 
-#[path = "agent/cache_monitor.rs"]
 mod cache_monitor;
 
 #[path = "agent/stream_lifecycle.rs"]
@@ -113,6 +111,7 @@ pub struct Agent {
     registry: Registry,
     skills: Arc<SkillRegistry>,
     session: Session,
+    auto_poke_guard: crate::todo::AutoPokeGuard,
     active_skill: Option<String>,
     allowed_tools: Option<HashSet<String>>,
     disabled_tools: HashSet<String>,
@@ -312,6 +311,7 @@ impl Agent {
             registry,
             skills,
             session,
+            auto_poke_guard: Default::default(),
             active_skill: None,
             allowed_tools,
             disabled_tools,

@@ -163,6 +163,45 @@ fn auto_poke_stays_armed_when_a_turn_has_no_todos() {
 }
 
 #[test]
+fn local_two_tool_free_pokes_pause_until_a_new_prompt() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.auto_poke_incomplete_todos = true;
+        app.start_visible_turn();
+        let todos = [crate::todo::TodoItem {
+            id: "deploy".into(),
+            content: "Deploy".into(),
+            status: "pending".into(),
+            ..Default::default()
+        }];
+        crate::todo::save_todos(&app.session.id, &todos).unwrap();
+        for _ in 0..2 {
+            assert!(app.schedule_turn_end_followups_after_response(true));
+            let messages = std::mem::take(&mut app.queued_messages);
+            app.pending_queued_dispatch = false;
+            app.start_queued_turn_timing(&messages);
+            app.session.add_message(
+                crate::message::Role::Assistant,
+                vec![crate::message::ContentBlock::Text {
+                    text: "Waiting for confirmation".into(),
+                    cache_control: None,
+                }],
+            );
+        }
+        assert!(!app.schedule_turn_end_followups_after_response(true));
+        assert!(app.queued_messages.is_empty());
+        assert!(!app.pending_queued_dispatch);
+        assert_eq!(
+            app.display_messages().last().unwrap().content,
+            crate::todo::TOOL_FREE_POKE_NOTICE
+        );
+        assert!(app.auto_poke_incomplete_todos);
+        app.start_queued_turn_timing(&["continue".into()]);
+        assert!(app.schedule_turn_end_followups_after_response(true));
+    });
+}
+
+#[test]
 fn auto_poke_continues_for_unchanged_todos() {
     with_temp_jcode_home(|| {
         let mut app = create_test_app();

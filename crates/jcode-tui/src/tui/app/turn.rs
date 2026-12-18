@@ -896,6 +896,8 @@ impl App {
                                     graceful_shutdown_signal: None,
                                     execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
                                 };
+                                // Native callbacks can complete without a transcript tool block.
+                                self.poke_timing.guard = Default::default();
                                 self.status = ProcessingStatus::RunningTool(tool_name.clone());
                                 let execute = receipts::execute_native(self.registry.clone(), sender, ctx, tool_name.clone(), input.clone());
                                 let Some(result) = self.wait_inline(
@@ -1013,6 +1015,7 @@ impl App {
                     return Ok(());
                 }
                 if let Some(message) = self.interleave_message.take() {
+                    self.poke_timing.guard = Default::default();
                     let user = Message::user_with_images(
                         &message,
                         std::mem::take(&mut self.interleave_images),

@@ -39,7 +39,9 @@ Other policy errors, interrupted turns, and non-replayable failures do not trigg
 
 Standalone `jcode run` creates an in-process Agent rather than submitting its turns to the daemon. It retains its local continuation loop. A daemon started for its swarm tools does not own that Agent.
 
-With auto-poke enabled, actionable unfinished todos keep triggering continuations even if the list stays unchanged. There is no automatic retry limit. Use `/poke off` to stop.
+Auto-poke stops for the current request after **two consecutive automatic follow-ups without a tool call**. The original reply does not count. A tool call anywhere in a follow-up resets the count, even if the tool reports an error or the todo list stays unchanged. The todos stay open. Send a new message or use `/poke` to resume, or `/poke off` to disable automatic follow-ups. The same limit applies to standalone `jcode run`, which reports `auto_poke_stopped` with reason `no_tool_calls` in NDJSON mode.
+
+The reminder asks the agent to continue work already authorized without waiting for another reply. It does not grant new permission. If nothing else can proceed without approval, the agent should ask once and stop.
 
 Four conditions exempt unfinished work from automatic continuation: a todo `waiting_on` background tasks that are still running, a todo assigned to a worker with an active turn, a todo marked `requires_user_auth` (**✋ Needs your login**) until the user completes a login or other authentication the agent has no access to, and every todo of a goal whose `cannot_complete` reason is set. None of them marks work completed, and independent actionable todos still continue normally. There is no item-level "blocked" state and no timed blocker review. See "Pausing a todo" in `docs/HARNESS.md`.
 

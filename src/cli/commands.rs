@@ -2557,10 +2557,17 @@ async fn run_single_message_command_plain_with_auto_poke(
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
+        agent.start_auto_poke_tracking(
+            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
+        );
         agent
             .run_once_with_attachments(&next_message, std::mem::take(&mut prompt.attachments))
             .await?;
         turns_completed += 1;
+        if agent.auto_poke_stopped() {
+            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+            break;
+        }
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {
@@ -2686,6 +2693,9 @@ async fn run_single_message_command_capture_with_auto_poke(
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
+        agent.start_auto_poke_tracking(
+            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
+        );
         outputs.push(
             agent
                 .run_once_capture_with_attachments(
@@ -2695,6 +2705,10 @@ async fn run_single_message_command_capture_with_auto_poke(
                 .await?,
         );
         turns_completed += 1;
+        if agent.auto_poke_stopped() {
+            eprintln!("{}", crate::todo::TOOL_FREE_POKE_NOTICE);
+            break;
+        }
         let todos = run_todos(agent.session_id());
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {
@@ -2848,6 +2862,9 @@ async fn run_single_message_command_ndjson(
     let mut gate_digest_delivered = false;
     let mut delivery_budget = todo_followup::RunDeliveryBudget::default();
     loop {
+        agent.start_auto_poke_tracking(
+            turns_completed > 0 && crate::todo::is_auto_poke_message(&next_message),
+        );
         let turn_result = {
             let mut run_future = std::pin::pin!(agent.run_once_streaming_mpsc(
                 &next_message,
@@ -2883,6 +2900,14 @@ async fn run_single_message_command_ndjson(
             break;
         }
         turns_completed += 1;
+        if agent.auto_poke_stopped() {
+            write_json_line(
+                &mut stdout,
+                &serde_json::json!({"type":"auto_poke_stopped", "session_id":session_id,
+                    "reason":"no_tool_calls", "message":crate::todo::TOOL_FREE_POKE_NOTICE}),
+            )?;
+            break;
+        }
         let todos = run_todos(&session_id);
         if !run_command_auto_poke_enabled() {
             if todos.iter().any(crate::todo::is_incomplete_todo) {

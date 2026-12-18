@@ -733,7 +733,7 @@ pub(super) async fn run_reserved_followups(
     // a new tool round nor a successful todo poke can reset it mid-dispatch.
     let mut policy_poke_used = false;
     let mut in_followup = false;
-    // Actionable todos can continue indefinitely. Recheck controls and shutdown each turn.
+    agent.start_auto_poke_tracking(false);
     loop {
         if let Err(error) = result {
             if !policy_poke_used && reserve_policy_poke(agent, lease, &error)? {
@@ -804,8 +804,16 @@ pub(super) async fn run_reserved_followups(
         );
         let current_todo_fp = todo_fingerprint(&session_id);
         let now_secs = now_unix_secs();
+        let stalled = agent.auto_poke_stopped();
         let decision = update_state(&session_id, |state| {
             maybe_rearm_paused_state(&session_id, state, now_secs, current_todo_fp.as_deref());
+            if stalled && continuation_suppression(state).is_none() {
+                state.last_notice = Some(todo::TOOL_FREE_POKE_NOTICE.into());
+                return Ok(todo::Decision {
+                    notice: state.last_notice.clone(),
+                    ..Default::default()
+                });
+            }
             state
                 .policy
                 .set_gate_digest_enabled(crate::config::config().features.todo_gate_digest);
@@ -836,6 +844,7 @@ pub(super) async fn run_reserved_followups(
         ));
         // Completion gate state is committed before dispatch so it survives reloads.
         in_followup = true;
+        agent.start_auto_poke_tracking(true);
         let attempt = super::client_lifecycle::process_reserved_message_streaming_mpsc(
             agent,
             lease,

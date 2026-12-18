@@ -1,6 +1,19 @@
 use super::*;
 
 impl Agent {
+    /// Called by the continuation owner, not by individual model retries.
+    pub fn start_auto_poke_tracking(&mut self, automatic: bool) {
+        if automatic {
+            self.auto_poke_guard.begin(&self.session.messages);
+        } else {
+            self.auto_poke_guard = Default::default();
+        }
+    }
+
+    pub fn auto_poke_stopped(&mut self) -> bool {
+        self.auto_poke_guard.stopped(&self.session.messages)
+    }
+
     /// Keep failed turns visible after reconnect without adding diagnostic text
     /// to the provider's conversation context.
     pub(crate) fn persist_turn_error(&mut self, message: &str) -> anyhow::Result<()> {

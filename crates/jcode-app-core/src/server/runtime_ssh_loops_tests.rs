@@ -217,6 +217,7 @@ fn launch_prompts_keep_plan_and_refactor_review_semantics() {
 #[derive(Clone, Default)]
 struct RecordingProvider {
     calls: Arc<AtomicUsize>,
+    tool_free_calls: &'static [usize],
     policy_failures: &'static [usize],
     owns_agent_loop: bool,
     progress_session: Arc<std::sync::Mutex<Option<String>>>,
@@ -257,14 +258,34 @@ impl Provider for RecordingProvider {
                 todo::save_todos(session_id, &snapshot.todos)?;
             }
         }
-        Ok(Box::pin(futures::stream::iter([
+        let mut events = Vec::new();
+        if !self.tool_free_calls.contains(&call) {
+            // Relay a completed tool round and then a text-only final message,
+            // as the serverless client does. The todo list need not change.
+            let id = format!("call-{call}");
+            events.extend([
+                Ok(StreamEvent::ToolUseStart {
+                    id: id.clone(),
+                    name: "read".into(),
+                }),
+                Ok(StreamEvent::ToolInputDelta("{}".into())),
+                Ok(StreamEvent::ToolUseEnd),
+                Ok(StreamEvent::ToolResult {
+                    tool_use_id: id,
+                    content: "result".into(),
+                    is_error: call == 3,
+                }),
+            ]);
+        }
+        events.extend([
             Ok(StreamEvent::TextDelta(
                 "A real remote model turn completed.".into(),
             )),
             Ok(StreamEvent::MessageEnd {
                 stop_reason: Some("end_turn".into()),
             }),
-        ])))
+        ]);
+        Ok(Box::pin(futures::stream::iter(events)))
     }
     fn name(&self) -> &str {
         "remote-loop-test"
@@ -289,6 +310,44 @@ impl Drop for RestoreHome {
             crate::env::remove_var("JCODE_HOME");
         }
         crate::config::Config::invalidate_cache();
+    }
+}
+
+#[tokio::test]
+async fn two_tool_free_pokes_stop_only_this_request_and_a_tool_resets_the_streak() {
+    use super::super::turn_failover::process_locked_message_with_server_failover as run;
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let provider = RecordingProvider {
+        // User, no tool, failed tool, no tool, no tool. Then a new user and two pokes.
+        tool_free_calls: &[1, 2, 4, 5, 6, 7, 8],
+        ..Default::default()
+    };
+    let mut agent = Agent::new(Arc::new(provider.clone()), crate::tool::Registry::empty());
+    let session = agent.session_id().to_owned();
+    *provider.progress_session.lock().unwrap() = Some(session.clone());
+    initialize_remote_session(&session, true).unwrap();
+    let todos = open_snapshot().todos;
+    todo::save_todos(&session, &todos).unwrap();
+    for (input, expected_calls, expected_pokes) in [("start", 5, 4), ("continue", 8, 6)] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        run(&mut agent, input, vec![], None, tx).await.unwrap();
+        assert_eq!(provider.calls.load(Ordering::SeqCst), expected_calls);
+        let state = read_state(&state_path(&session).unwrap()).unwrap();
+        assert_eq!(state.turns, expected_pokes);
+        assert!(state.poke_enabled);
+        assert_eq!(
+            state.last_notice.as_deref(),
+            Some(todo::TOOL_FREE_POKE_NOTICE)
+        );
+        assert_eq!(todo::load_todos(&session).unwrap(), todos);
+        let mut notices = 0;
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, ServerEvent::Notification { message, .. } if message == todo::TOOL_FREE_POKE_NOTICE)
+            {
+                notices += 1;
+            }
+        }
+        assert_eq!(notices, 1);
     }
 }
 

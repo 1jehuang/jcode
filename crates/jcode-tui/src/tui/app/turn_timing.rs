@@ -16,6 +16,7 @@ impl Totals {
 
 #[derive(Default)]
 pub(super) struct PokeTiming {
+    pub(super) guard: crate::todo::AutoPokeGuard,
     // `elapsed` excludes the currently ticking segment.
     active: Totals,
     // A peer or queued poke can be identified only *after* Done. Freeze the
@@ -67,6 +68,9 @@ impl App {
         if messages.iter().all(|m| {
             commands::is_poke_message(m) || commands_overnight::is_overnight_auto_poke_message(m)
         }) {
+            if !self.is_remote && commands::queued_messages_are_only_pokes(messages) {
+                self.poke_timing.guard.begin(&self.session.messages);
+            }
             self.start_poke_request();
         } else {
             self.start_visible_turn();

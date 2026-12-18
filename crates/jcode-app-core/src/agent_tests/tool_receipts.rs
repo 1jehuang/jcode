@@ -244,6 +244,43 @@ async fn duplicate_or_failed_stream_cannot_erase_a_receipt() {
 }
 
 #[tokio::test]
+async fn native_callback_and_user_interleave_reset_auto_poke_but_notifications_do_not() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let (sender, mut results) = tokio_mpsc::channel(1);
+    let (mut agent, tx, log) = setup_with(Some(sender), true).await;
+    agent.start_auto_poke_tracking(true);
+    assert!(!agent.auto_poke_stopped());
+    assert!(!agent.auto_poke_stopped(), "polling is not a reply");
+    agent.start_auto_poke_tracking(true);
+    for event in [
+        native(),
+        StreamEvent::TextDelta("done".into()),
+        StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        },
+    ] {
+        tx.send(Ok(event)).await.unwrap();
+    }
+    drop(tx);
+    agent.run_turn(false).await.unwrap();
+    assert_eq!(results.try_recv().unwrap().request_id, "callback");
+    assert_eq!(log.lock().unwrap().len(), 1);
+    assert!(!agent.auto_poke_stopped());
+    for (source, stopped) in [
+        (SoftInterruptSource::User, false),
+        (SoftInterruptSource::JarvisUser, false),
+        (SoftInterruptSource::BackgroundTask, true),
+    ] {
+        agent.start_auto_poke_tracking(true);
+        assert!(!agent.auto_poke_stopped());
+        agent.start_auto_poke_tracking(true);
+        agent.queue_soft_interrupt("continue".into(), vec![], false, source);
+        assert_eq!(agent.inject_soft_interrupts().len(), 1);
+        assert_eq!(agent.auto_poke_stopped(), stopped);
+    }
+}
+
+#[tokio::test]
 async fn native_effect_requires_live_capacity_and_can_only_happen_once() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {

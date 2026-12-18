@@ -499,6 +499,12 @@ impl Agent {
                     cache_control: None,
                 });
             }
+            if matches!(
+                source,
+                SoftInterruptSource::User | SoftInterruptSource::JarvisUser
+            ) {
+                agent.auto_poke_guard = Default::default();
+            }
             agent.add_message_with_display_role(
                 Role::User,
                 blocks,
@@ -614,6 +620,9 @@ impl Agent {
             client_ids.len()
         ));
         let role = Self::relayed_display_role(&content, display_role.as_deref(), &client_ids);
+        if matches!(role, None | Some(StoredDisplayRole::JarvisUser)) {
+            self.auto_poke_guard = Default::default();
+        }
         self.add_message_with_display_role(
             Role::User,
             vec![ContentBlock::Text {

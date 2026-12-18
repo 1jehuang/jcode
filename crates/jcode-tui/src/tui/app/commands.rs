@@ -230,6 +230,7 @@ pub(super) fn poke_triggered_display_message(incomplete_count: usize) -> String 
 }
 
 pub(super) fn activate_auto_poke(app: &mut App) -> PokeActivation {
+    app.poke_timing.guard = Default::default();
     let incomplete = incomplete_poke_todos(app);
     app.auto_poke_incomplete_todos = true;
     // Explicitly turning poke on also restores default-on re-arming.

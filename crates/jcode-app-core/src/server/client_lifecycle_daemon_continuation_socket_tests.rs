@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicUsize;
 #[derive(Clone, Default)]
 struct ContinuationProvider {
     calls: Arc<AtomicUsize>,
+    productive: bool,
     failures: &'static [&'static str],
     recovery_input: Arc<std::sync::OnceLock<String>>,
     session: Arc<std::sync::OnceLock<String>>,
@@ -47,12 +48,30 @@ impl Provider for ContinuationProvider {
                 retry_after_secs: None,
             })])));
         }
-        Ok(Box::pin(stream::iter([
+        let mut events = Vec::new();
+        if self.productive && call > 0 && call.is_multiple_of(2) {
+            let id = format!("read-{call}");
+            events.extend([
+                Ok(StreamEvent::ToolUseStart {
+                    id: id.clone(),
+                    name: "read".into(),
+                }),
+                Ok(StreamEvent::ToolInputDelta("{}".into())),
+                Ok(StreamEvent::ToolUseEnd),
+                Ok(StreamEvent::ToolResult {
+                    tool_use_id: id,
+                    content: "ok".into(),
+                    is_error: false,
+                }),
+            ]);
+        }
+        events.extend([
             Ok(StreamEvent::TextDelta(format!("model turn {}", call + 1))),
             Ok(StreamEvent::MessageEnd {
                 stop_reason: Some("end_turn".into()),
             }),
-        ])))
+        ]);
+        Ok(Box::pin(stream::iter(events)))
     }
 
     fn name(&self) -> &str {
@@ -87,12 +106,17 @@ async fn receive(reader: &mut BufReader<crate::transport::ReadHalf>) -> ServerEv
 
 #[tokio::test]
 async fn ordinary_socket_auto_poke_exceeds_ten_and_has_one_final_done() {
-    continuation_socket_workflow(false).await;
+    continuation_socket_workflow(false, true).await;
+}
+
+#[tokio::test]
+async fn ordinary_socket_stops_before_a_third_tool_free_poke_and_has_one_final_done() {
+    continuation_socket_workflow(false, false).await;
 }
 
 #[tokio::test]
 async fn second_socket_can_disable_auto_poke_during_a_continuation() {
-    continuation_socket_workflow(true).await;
+    continuation_socket_workflow(true, false).await;
 }
 
 const POLICY_ERROR: &str = "invalid_request (cyber_policy): first request flagged";
@@ -374,10 +398,13 @@ async fn policy_socket_workflow(
     task.await.unwrap().unwrap();
 }
 
-async fn continuation_socket_workflow(disable_from_observer: bool) {
+async fn continuation_socket_workflow(disable_from_observer: bool, productive: bool) {
     let _lock = crate::storage::lock_test_env();
     let home = IsolatedReloadRecoveryEnv::new();
-    let provider = ContinuationProvider::default();
+    let provider = ContinuationProvider {
+        productive,
+        ..Default::default()
+    };
     let sessions: SessionAgents = Arc::new(crate::server::SessionManager::new());
     let connect = daemon_connections(provider.clone(), sessions.clone());
     let (task, mut reader, mut writer) = connect();
@@ -448,6 +475,7 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
     }
     provider.release_continuation.notify_one();
     let mut saw_off_notice = false;
+    let mut stops = 0;
     loop {
         let event = receive(&mut reader).await;
         assert!(
@@ -456,13 +484,21 @@ async fn continuation_socket_workflow(disable_from_observer: bool) {
         );
         if let ServerEvent::Notification { message, .. } = &event {
             saw_off_notice |= message.contains("Auto-poke skipped: auto-poke is off");
+            stops += usize::from(message == crate::todo::TOOL_FREE_POKE_NOTICE);
         }
         if matches!(event, ServerEvent::Done { id: 2 }) {
             break;
         }
     }
     assert_eq!(saw_off_notice, disable_from_observer);
-    let expected = if disable_from_observer { 2 } else { 1 + 12 };
+    assert_eq!(stops, usize::from(!disable_from_observer && !productive));
+    let expected = if disable_from_observer {
+        2
+    } else if productive {
+        1 + 12
+    } else {
+        1 + 2
+    };
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
     history_after_terminal(&mut reader, &mut writer).await;
     assert_eq!(provider.calls.load(Ordering::SeqCst), expected);
