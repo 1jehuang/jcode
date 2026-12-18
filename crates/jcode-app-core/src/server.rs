@@ -1111,6 +1111,9 @@ impl Server {
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(policy.check_interval);
                 if temporary {
+                    // The immediate first tick sees startup overhead, not freed
+                    // heap. Don't spend the debounce before cold sync finishes.
+                    interval.reset();
                     // Don't burst through missed checks on a busy, smaller pool.
                     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 }
