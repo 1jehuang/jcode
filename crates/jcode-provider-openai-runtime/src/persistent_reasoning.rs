@@ -274,6 +274,15 @@ impl Fallback {
                 match key.as_str() {
                     "message" | "detail" if message.is_none() => message = Some(value.as_str()?),
                     "type" | "code" if value.is_null() || value == "invalid_request_error" => {}
+                    // The API reports this particular switch as invalid_value.
+                    // Never treat a generic parameter error as a retry signal.
+                    "code"
+                        if value == "invalid_value"
+                            && fields.get("type").and_then(Value::as_str)
+                                == Some("invalid_request_error")
+                            && fields.get("param").and_then(Value::as_str)
+                                == Some("reasoning.experimental.persistent")
+                            && fields.get("message").and_then(Value::as_str) == Some(SWITCH) => {}
                     "param" if value.is_null() || value.is_string() => {}
                     _ => return None,
                 }

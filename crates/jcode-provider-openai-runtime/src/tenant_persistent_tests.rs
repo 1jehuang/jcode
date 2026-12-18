@@ -352,6 +352,7 @@ async fn persistent_switch_rejection_preserves_the_concrete_route_history_and_bu
     for (oauth, compacted, rejection) in [
         (true, false, SWITCH_REJECTION.to_string()),
         (false, false, json!({"detail":SWITCH_REJECTION}).to_string()),
+        (false, false, json!({"error":{"message":SWITCH_REJECTION,"type":"invalid_request_error","param":"reasoning.experimental.persistent","code":"invalid_value"}}).to_string()),
         (false, true, json!({"error":{"message":SWITCH_REJECTION,"type":"invalid_request_error","param":"reasoning","code":null}}).to_string()),
     ] {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -468,6 +469,16 @@ async fn persistent_switch_never_replays_policy_stop_other_errors_or_output() {
     );
     for (effort, status, body) in [
         ("persistent", 400, terminal.clone()),
+        (
+            "persistent",
+            400,
+            json!({"error":{"message":SWITCH_REJECTION,"type":"invalid_request_error","param":"input","code":"invalid_value"}}).to_string(),
+        ),
+        (
+            "persistent",
+            400,
+            json!({"error":{"message":SWITCH_REJECTION,"type":"content_policy_violation","param":"reasoning.experimental.persistent","code":"invalid_value"}}).to_string(),
+        ),
         (
             "persistent",
             400,
