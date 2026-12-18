@@ -21,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "inline_interactive/helpers.rs"]
 mod helpers;
+#[path = "inline_interactive/model_release.rs"]
+mod model_release;
 #[path = "inline_interactive/openers.rs"]
 mod openers;
 #[path = "inline_interactive/preview.rs"]
@@ -1467,32 +1469,11 @@ impl App {
         }
 
         let timestamp_started = std::time::Instant::now();
-        let openrouter_created_timestamps =
-            crate::provider::openrouter::load_model_timestamp_index();
+        let releases = model_release::model_releases(
+            &model_order,
+            &crate::provider::openrouter::load_model_timestamp_index(),
+        );
         let timestamp_ms = timestamp_started.elapsed().as_millis();
-        let openrouter_created_timestamp = |model: &str| {
-            crate::provider::openrouter::model_created_timestamp_from_index(
-                model,
-                &openrouter_created_timestamps,
-            )
-        };
-
-        let latest_recommended_ts: Option<u64> = RECOMMENDED_MODELS
-            .iter()
-            .filter_map(|m| openrouter_created_timestamp(m))
-            .max();
-        let old_threshold_secs = latest_recommended_ts
-            .map(|ts| ts.saturating_sub(30 * 86400))
-            .unwrap_or(0);
-
-        fn format_created(ts: u64) -> String {
-            use chrono::{TimeZone, Utc};
-            if let Some(dt) = Utc.timestamp_opt(ts as i64, 0).single() {
-                dt.format("%b %Y").to_string()
-            } else {
-                String::new()
-            }
-        }
 
         let recent_auth_provider = recent_authenticated_provider.as_deref();
 
@@ -1504,6 +1485,8 @@ impl App {
             .then(crate::provider::cached_openai_reasoning_efforts)
             .flatten();
         for name in &model_order {
+            let release = &releases[name.as_str()];
+            let created_date = release.created_date();
             let mut entry_routes = model_options.remove(name).unwrap_or_default();
             entry_routes.sort_by_key(route_sort_key);
             let recently_authenticated = recent_auth_provider
@@ -1581,7 +1564,6 @@ impl App {
                     let display_name = format!("{} ({})", name, effort_label);
                     let effort_matches_current =
                         *name == current_model && current_effort.as_deref() == Some(*effort);
-                    let or_created = openrouter_created_timestamp(name);
                     for (route, route_efforts) in &effort_routes {
                         if !route_efforts.contains(effort) {
                             continue;
@@ -1609,9 +1591,8 @@ impl App {
                                 route,
                                 Some(effort),
                             ),
-                            old: old_threshold_secs > 0
-                                && or_created.map(|t| t < old_threshold_secs).unwrap_or(false),
-                            created_date: or_created.map(format_created),
+                            old: release.old,
+                            created_date: created_date.clone(),
                             effort: Some(effort.to_string()),
                             is_default: is_config_default(name, route, Some(effort)),
                             is_favorite: model_picker_is_favorite(
@@ -1625,9 +1606,6 @@ impl App {
                 }
             }
             {
-                let or_created = openrouter_created_timestamp(name);
-                let is_old = old_threshold_secs > 0
-                    && or_created.map(|t| t < old_threshold_secs).unwrap_or(false);
                 for route in plain_routes {
                     let is_recommended = model_picker_route_is_recommended(name, &route);
                     let is_current = model_picker_route_is_current(
@@ -1647,8 +1625,8 @@ impl App {
                         recommended: is_recommended,
                         recommendation_rank: model_picker_recommendation_rank(name),
                         usage_score: model_picker_usage_score(&usage_store, name, &route, None),
-                        old: is_old,
-                        created_date: or_created.map(format_created),
+                        old: release.old,
+                        created_date: created_date.clone(),
                         effort: None,
                         is_default,
                         is_favorite: model_picker_is_favorite(&favorites_store, name, &route, None),
@@ -1662,19 +1640,20 @@ impl App {
         // every comparison, which dominated picker open time on large
         // catalogs (~11k entries => ~1M String allocations).
         struct EntrySortKey<'u, U> {
-            prefix: (u8, u8, u8),
+            prefix: (bool, bool, bool, bool, model_release::ReleaseRank),
             usage: Option<&'u U>,
-            rest: (std::cmp::Reverse<u64>, u8, usize, u8, u8),
+            rest: (std::cmp::Reverse<u32>, bool, usize),
         }
         let sort_keys: Vec<_> = entries
             .iter()
             .map(|entry| {
+                let name = helpers::model_entry_base_name_ref(entry);
                 let usage = if shared_usage.is_empty() {
                     None
                 } else {
                     entry.active_option().and_then(|route| {
                         shared_usage.get(&(
-                            model_entry_base_name(entry),
+                            name.to_owned(),
                             route.provider.clone(),
                             route.api_method.clone(),
                         ))
@@ -1686,22 +1665,24 @@ impl App {
                     .any(|option| option.detail.contains("recently added"));
                 let avail = entry.options.first().map(|r| r.available).unwrap_or(false);
                 EntrySortKey {
+                    // Keep explicit pins and the post-login boost. Within each
+                    // group, usage should not bury a newly released model.
                     prefix: (
-                        u8::from(!entry.is_current),
-                        u8::from(!entry.is_favorite),
-                        u8::from(!recent),
+                        !entry.is_current,
+                        !entry.is_favorite,
+                        !recent,
+                        !avail,
+                        releases[name].rank,
                     ),
                     usage,
                     rest: (
-                        std::cmp::Reverse(entry.usage_score as u64),
-                        u8::from(!entry.recommended),
+                        std::cmp::Reverse(entry.usage_score),
+                        !entry.recommended,
                         if entry.recommended {
                             entry.recommendation_rank
                         } else {
                             usize::MAX
                         },
-                        u8::from(!avail),
-                        u8::from(entry.old),
                     ),
                 }
             })

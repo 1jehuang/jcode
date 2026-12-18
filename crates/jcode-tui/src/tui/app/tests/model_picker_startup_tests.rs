@@ -42,6 +42,108 @@ fn test_model_picker_preview_arrow_keys_navigate() {
 }
 
 #[test]
+fn test_model_picker_orders_by_release_before_usage_and_keeps_exact_search() {
+    with_temp_jcode_home(|| {
+        let _namespace = EnvRestoreGuard::set("JCODE_OPENROUTER_CACHE_NAMESPACE", "openrouter");
+        let cache = crate::storage::jcode_dir().unwrap().join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        // Different releases within one month, deliberately out of version order.
+        let catalog = serde_json::json!({
+            "cached_at": chrono::Utc::now().timestamp(),
+            "models": [
+                {"id": "openai/gpt-7", "created": 1735689600},
+                {"id": "openai/gpt-7.3", "created": 1735776000},
+                {"id": "openai/gpt-7.2", "created": 1735862400},
+                {"id": "openai/gpt-7.4", "created": 1735948800}
+            ]
+        });
+        std::fs::write(cache.join("openrouter_models.json"), catalog.to_string()).unwrap();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("Copilot".into());
+        app.remote_provider_model = Some("current-model".into());
+        app.remote_model_options = ["gpt-7", "gpt-7.3", "gpt-7.4", "current-model", "gpt-7.2"]
+            .into_iter()
+            .map(|model| crate::provider::ModelRoute {
+                model: model.into(),
+                provider: "Copilot".into(),
+                api_method: "copilot".into(),
+                available: model != "gpt-7.4",
+                usage: (model == "gpt-7").then_some(jcode_provider_core::ModelUsage {
+                    count: 1000,
+                    ..Default::default()
+                }),
+                detail: String::new(),
+                cheapness: None,
+            })
+            .collect();
+
+        let mut preview = |input: &str| {
+            app.input = input.into();
+            app.cursor_pos = app.input.len();
+            app.sync_model_picker_preview_from_input();
+            let picker = app.inline_interactive_state.as_ref().unwrap();
+            picker
+                .filtered
+                .iter()
+                .map(|&i| picker.entries[i].name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            preview("/model"),
+            ["current-model", "gpt-7.2", "gpt-7.3", "gpt-7", "gpt-7.4"]
+        );
+        assert_eq!(
+            preview("/model gpt"),
+            ["gpt-7.2", "gpt-7.3", "gpt-7", "gpt-7.4"]
+        );
+        assert_eq!(preview("/model gpt-7")[0], "gpt-7");
+
+        // Explicitly pinning that older release must still take precedence.
+        app.handle_inline_interactive_key(KeyCode::Char('n'), KeyModifiers::CONTROL)
+            .unwrap();
+        app.inline_interactive_state = None;
+        app.open_model_picker();
+        let entries = &app.inline_interactive_state.as_ref().unwrap().entries;
+        assert!(entries[0].is_current);
+        assert!(entries[1].is_favorite);
+        assert_eq!(entries[1].name, "gpt-7");
+        assert_eq!(entries[2].name, "gpt-7.2");
+    });
+}
+
+#[test]
+fn test_model_picker_offline_orders_efforts_by_numeric_generation() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        let mut older = openai_oauth_route("gpt-7.9");
+        older.usage = Some(jcode_provider_core::ModelUsage {
+            count: 1000,
+            ..Default::default()
+        });
+        app.remote_model_options = vec![
+            older,
+            openai_oauth_route("gpt-7.10"),
+            openai_oauth_route("gpt-7"),
+        ];
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        let mut names: Vec<_> = picker
+            .entries
+            .iter()
+            .map(|entry| {
+                assert!(entry.effort.is_some());
+                entry.name.split_once(" (").unwrap().0
+            })
+            .collect();
+        names.dedup();
+        assert_eq!(names, ["gpt-7.10", "gpt-7.9", "gpt-7"]);
+    });
+}
+
+#[test]
 fn test_open_model_picker_without_routes_shows_actionable_guidance() {
     let mut app = create_test_app();
 
