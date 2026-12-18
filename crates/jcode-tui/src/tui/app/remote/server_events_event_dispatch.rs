@@ -252,7 +252,11 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         return false;
     }
-    let redraw = handle_server_event_inner(app, event, remote);
+    let is_error = matches!(&event, ServerEvent::Error { .. });
+    let mut redraw = handle_server_event_inner(app, event, remote);
+    if is_error {
+        redraw |= app.offer_local_resume();
+    }
     if let Some(identity) = identity
         && terminal
     {

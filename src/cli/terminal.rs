@@ -515,12 +515,7 @@ fn cleanup_tui_runtime_for_run_result(
 }
 
 fn run_result_will_exec(run_result: &crate::tui::RunResult, extra_exec: bool) -> bool {
-    extra_exec
-        || run_result.reload_session.is_some()
-        || run_result.rebuild_session.is_some()
-        || run_result.update_session.is_some()
-        || run_result.restart_session.is_some()
-        || run_result.hibernate_session.is_some()
+    extra_exec || super::hot_exec::has_requested_action(run_result)
 }
 
 fn export_tui_exec_handoff(state: &TuiRuntimeState) {
@@ -887,12 +882,21 @@ mod tests {
                 "rebuild" => result.rebuild_session = Some("session_test".into()),
                 "update" => result.update_session = Some("session_test".into()),
                 "restart" => result.restart_session = Some("session_test".into()),
+                "local" => result.restart_local_session = Some("session_test".into()),
+                "hibernate" => result.hibernate_session = Some("session_test".into()),
                 _ => unreachable!(),
             }
             result
         };
 
-        for field in ["reload", "rebuild", "update", "restart"] {
+        for field in [
+            "reload",
+            "rebuild",
+            "update",
+            "restart",
+            "local",
+            "hibernate",
+        ] {
             assert!(
                 run_result_will_exec(&with(field), false),
                 "{field} must preserve terminal modes across exec"

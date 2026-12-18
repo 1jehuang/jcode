@@ -209,6 +209,10 @@ pub(super) async fn handle_remote_key_internal(
         return Ok(());
     }
 
+    if app.handle_local_resume_key(code, modifiers) {
+        return Ok(());
+    }
+
     // Accept an armed post-error fallback offer: stage the route switch and
     // resend so the remote dispatcher applies it (SetRoute + payload resend).
     // Checked before the merge offer to match the local key-handling order
