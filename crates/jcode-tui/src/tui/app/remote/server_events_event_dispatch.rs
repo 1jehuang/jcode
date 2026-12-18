@@ -319,10 +319,10 @@ pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
     let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
     match detail.trim() {
         "selected serverless account is cooling down" => Some(
-            "Jcode received your message, but this account is temporarily unavailable. Wait for it to recover or choose another account with /model.",
+            "Jcode received your message, but this account is temporarily unavailable. Changing models on the same account won't clear the cooldown. Check /account or choose another account with /model.",
         ),
         "selected serverless account has exhausted its usage quota" => Some(
-            "Jcode received your message, but this account is out of quota. Check /account for the reset or choose another account with /model.",
+            "Jcode received your message, but this account is out of quota. Check /account for the reset or use /model to choose a different account, not just a different model.",
         ),
         detail
             if detail.starts_with("OpenAI API error 400 ")

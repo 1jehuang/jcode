@@ -573,6 +573,9 @@ pub(super) async fn handle_live_turn(
                 }
                 result.map_err(|error| {
                     let committed = active.progress.snapshot().observed_work();
+                    if req.provider == "worker" && !committed && missing_worker_login(&error) {
+                        return ("409 Conflict", anyhow::anyhow!(jcode_provider_core::failover::MISSING_PROVIDER));
+                    }
                     execution_failure(error, committed)
                 })?
             }
@@ -823,6 +826,33 @@ impl std::fmt::Display for VaultRouteError {
 }
 
 impl std::error::Error for VaultRouteError {}
+
+/// v1.10.0 reports a missing active slot as exhaustion. Match only that
+/// worker's complete single-note preflight, not mixed quota/auth errors,
+/// wrapped provider prose, or a turn that has already produced a receipt.
+fn missing_worker_login(error: &anyhow::Error) -> bool {
+    let detail = format!("{error:#}");
+    if detail == jcode_provider_core::failover::MISSING_PROVIDER {
+        return true;
+    }
+    let Some(label) = detail
+        .strip_prefix("No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: ")
+        .and_then(|note| note.strip_suffix(": not configured Use `/usage` to check limits and `/login <provider>` to re-authenticate."))
+    else {
+        return false;
+    };
+    matches!(
+        label,
+        "Anthropic"
+            | "OpenAI"
+            | "GitHub Copilot"
+            | "Antigravity"
+            | "Gemini"
+            | "Cursor"
+            | "AWS Bedrock"
+            | "OpenRouter"
+    )
+}
 
 fn execution_failure(error: anyhow::Error, committed: bool) -> (&'static str, anyhow::Error) {
     // A dispatched tool may already have changed the workspace. Losing its

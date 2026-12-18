@@ -71,9 +71,7 @@ impl MultiProvider {
     }
 
     pub(super) fn missing_provider_error() -> anyhow::Error {
-        anyhow::anyhow!(
-            "No model provider configured for this request. Use `/login` to connect a provider or `/model` to select a configured model."
-        )
+        anyhow::anyhow!(jcode_provider_core::failover::MISSING_PROVIDER)
     }
 
     pub(super) fn no_provider_available_error(&self, notes: &[String]) -> anyhow::Error {

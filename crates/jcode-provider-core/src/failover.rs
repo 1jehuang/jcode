@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 const PROVIDER_FAILOVER_PROMPT_PREFIX: &str = "[jcode-provider-failover]";
 
+/// Preflight result shared across the worker's string-only inference boundary.
+pub const MISSING_PROVIDER: &str = "No model provider configured for this request. Use `/login` to connect a provider or `/model` to select a configured model.";
+
 /// Shared permission gate for automatic account/model switches. Explicit user
 /// selections do not use this gate. Eligibility must be recomputed immediately
 /// before applying a switch, not trusted from an earlier offer or countdown.

@@ -324,7 +324,7 @@ async fn live_turn_with(
     executor: Option<TurnExecutor>,
     stream_events: bool,
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
-    admitted_turn(ctx, executor, stream_events, None).await
+    admitted_turn(ctx, executor, stream_events, None, br#"{"prompt":"hello"}"#).await
 }
 
 async fn admitted_turn(
@@ -332,6 +332,7 @@ async fn admitted_turn(
     executor: Option<TurnExecutor>,
     stream_events: bool,
     admission: Option<TurnAdmission>,
+    body: &'static [u8],
 ) -> (String, Arc<StdMutex<GatewayMetrics>>) {
     let metrics = Arc::new(StdMutex::new(GatewayMetrics::new(
         "http://unused".into(),
@@ -348,7 +349,7 @@ async fn admitted_turn(
             &mut server,
             &ctx,
             "session",
-            br#"{"prompt":"hello"}"#,
+            body,
             Some("live-turn"),
             None,
             None,
@@ -394,6 +395,7 @@ async fn streaming_upgrade_wait_is_unmetered_and_runs_once() {
         Some(successful_executor(calls.clone())),
         true,
         Some(admission),
+        br#"{"prompt":"hello"}"#,
     ));
     tokio::time::timeout(std::time::Duration::from_secs(5), waiting.notified())
         .await
@@ -481,6 +483,43 @@ async fn anthropic_byok_rate_limit_returns_429_preserves_error_and_settles_metri
     assert!(!metrics.recent_turns[0].ok);
     assert_eq!(metrics.recent_turns[0].status, "429 Too Many Requests");
     assert!(scan_inflight_checkpoints(root.path()).is_empty());
+}
+
+#[tokio::test]
+async fn only_an_unambiguous_missing_worker_slot_is_a_setup_conflict() {
+    const OLD: &str = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable. Details: Anthropic: not configured Use `/usage` to check limits and `/login <provider>` to re-authenticate.";
+    let root = tempfile::tempdir().unwrap();
+    for message in [OLD, jcode_provider_core::failover::MISSING_PROVIDER] {
+        let wrapped = anyhow::anyhow!("{message}").context("hosted turn not replayable");
+        assert!(!missing_worker_login(&wrapped));
+        for stream in [false, true] {
+            let executor: TurnExecutor =
+                Arc::new(move |_, _, _| Box::pin(async move { anyhow::bail!("{message}") }));
+            let (wire, metrics) = admitted_turn(
+                context(root.path()),
+                Some(executor),
+                stream,
+                None,
+                br#"{"prompt":"hello","provider":"worker"}"#,
+            )
+            .await;
+            assert!(wire.contains("409 Conflict"), "{wire}");
+            assert!(wire.contains("/login") && wire.contains("/model"), "{wire}");
+            assert!(!wire.contains("exhausted"));
+            let metrics = metrics.lock().unwrap();
+            assert_eq!(metrics.recent_turns[0].status, "409 Conflict");
+            assert_eq!(metrics.total_turns, 1);
+            assert_eq!(metrics.active_turns, 0);
+            assert!(scan_inflight_checkpoints(root.path()).is_empty());
+        }
+    }
+    let mixed = OLD.replace("Details: ", "Details: OpenAI: usage limit reached | ");
+    let error = anyhow::anyhow!(mixed);
+    assert!(!missing_worker_login(&error));
+    assert_eq!(upstream_failure_status(&error), "429 Too Many Requests");
+    let native: TurnExecutor = Arc::new(|_, _, _| Box::pin(async { anyhow::bail!(OLD) }));
+    let (wire, _) = live_turn(context(root.path()), Some(native)).await;
+    assert!(wire.starts_with("HTTP/1.1 502"));
 }
 
 #[tokio::test]
