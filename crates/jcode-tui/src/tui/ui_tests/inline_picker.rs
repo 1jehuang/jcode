@@ -124,6 +124,7 @@ fn model_suggestions_replace_box_above_input_in_preview_and_focused_modes() {
         assert!(text.contains("GPT-5.4"), "{text}");
         assert!(text.contains("openai"), "{text}");
         assert!(text.contains("current"), "{text}");
+        assert!(text.contains("type high or effort:all"), "{text}");
         assert!(text.contains("Ctrl+N favorite"), "{text}");
         assert!(!text.contains('╭') && !text.contains('│'), "{text}");
         assert!(lines[12..].iter().all(|line| line.trim().is_empty()));

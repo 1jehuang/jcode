@@ -64,6 +64,24 @@ recommendations break ties. Searching prioritizes exact IDs and match quality,
 keeping the picker order for equal matches. This does not change routing or
 the default model.
 
+### Choosing reasoning effort in `/model`
+
+The picker shows up to 16 choices when there is room. Normally each model has
+one row per provider and credential. The row shows the effort Enter will use.
+The active effort and individually favorited efforts stay visible. Otherwise
+the picker shows the saved default for that route or its highest-ranked option.
+
+- `/model gpt high` shows only routes that offer `high`, not `xhigh`.
+- `/model gpt api medium` combines model, route, and effort terms. `med` and
+  `medium` mean the same thing. `effort:medium` also works.
+- `/model astra effort:all` expands the matching rows to browse all levels.
+
+Only standalone effort words act as filters. IDs such as `gpt-5.1-codex-max`
+stay intact. An unsupported effort never creates a new route or substitutes a
+different effort. Clear the effort term to return to the compact list.
+
+### Usage updates
+
 Legacy protocol clients opt into `model_usage_updated` delta events with
 `get_model_catalog.subscribe_usage_updates: true`. The flag defaults to false,
 so old clients that cannot decode new enum variants receive no new event kind.

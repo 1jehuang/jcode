@@ -21,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "inline_interactive/helpers.rs"]
 mod helpers;
+#[path = "inline_interactive/model_filter.rs"]
+mod model_filter;
 #[path = "inline_interactive/model_release.rs"]
 mod model_release;
 #[path = "inline_interactive/openers.rs"]
@@ -408,21 +410,34 @@ fn model_picker_route_is_current(
     if model_name != current_model {
         return false;
     }
+    if let Some(method) = current_api_method {
+        use jcode_provider_core::AuthRoute;
+        // Session credentials may use `openai-api` while the catalog uses
+        // `openai-api-key`. Never fold two different named OAuth accounts.
+        let same_credential =
+            AuthRoute::parse_explicit_credential_prefix(method).is_some_and(|auth| {
+                AuthRoute::parse_explicit_credential_prefix(&route.api_method) == Some(auth)
+            });
+        if !same_credential && !route.api_method.eq_ignore_ascii_case(method) {
+            return false;
+        }
+        // In a hosted catalog the transport is `serverless` but the column
+        // names the credential (e.g. `OpenAI (API key)`). Only a concrete
+        // method identifies that row, not a model name shared across accounts.
+        if current_provider.eq_ignore_ascii_case("serverless")
+            && (same_credential || jcode_provider_core::oauth_account_label(method).is_some())
+        {
+            return true;
+        }
+    }
     // Remote sessions whose catalog arrives as names-only do not carry a
     // provider name, so `current_provider` is the generic "remote"
     // placeholder. The model name was synthesized into a real provider route
     // (Copilot/OpenAI/...), so a provider-label comparison would never match
     // and the current model would not preselect. Fall back to name-only
     // matching in that case.
-    if current_provider.trim().eq_ignore_ascii_case("remote") {
-        return current_api_method
-            .map(|method| route.api_method.eq_ignore_ascii_case(method))
-            .unwrap_or(true);
-    }
-    jcode_provider_core::model_route_provider_labels_match(&route.provider, current_provider)
-        && current_api_method
-            .map(|method| route.api_method.eq_ignore_ascii_case(method))
-            .unwrap_or(true)
+    current_provider.trim().eq_ignore_ascii_case("remote")
+        || jcode_provider_core::model_route_provider_labels_match(&route.provider, current_provider)
 }
 
 const RECOMMENDED_MODELS: &[&str] = &[
@@ -1011,20 +1026,7 @@ impl App {
         let entry_count = entries.len();
         let route_count = cache.route_count;
         let model_count = cache.model_count;
-        self.inline_view_state = None;
-        self.inline_interactive_state = Some(InlineInteractiveState {
-            kind: PickerKind::Model,
-            filtered: (0..entry_count).collect(),
-            entries,
-            selected: 0,
-            column: 0,
-            filter: String::new(),
-            preview: false,
-        });
-        if !preserve_input {
-            self.input.clear();
-            self.cursor_pos = 0;
-        }
+        self.install_model_picker_entries(entries, preserve_input);
 
         if jcode_env::var("JCODE_LOG_MODEL_PICKER_TIMING").is_ok() {
             crate::logging::info(&format!(
@@ -1132,7 +1134,7 @@ impl App {
     ) {
         self.model_picker_load_request_id = self.model_picker_load_request_id.wrapping_add(1);
         let request_id = self.model_picker_load_request_id;
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(&signature);
         let (tx, rx) = std::sync::mpsc::channel();
         let build = move || {
             let routes_started = std::time::Instant::now();
@@ -1286,37 +1288,29 @@ impl App {
         preserve_input: bool,
         cache_entries: bool,
     ) -> Vec<crate::provider::ModelRoute> {
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(&cache_signature);
         let outcome = Self::build_model_picker_entries(ctx, routes, routes_ms, picker_started);
         self.apply_built_model_picker(cache_signature, outcome, preserve_input, cache_entries)
     }
 
     /// Snapshot of the App state the picker entry builder needs, so the
     /// expensive build can run off the UI thread.
-    fn model_picker_build_context(&self) -> ModelPickerBuildContext {
+    fn model_picker_build_context(
+        &self,
+        signature: &ModelPickerCacheSignature,
+    ) -> ModelPickerBuildContext {
         ModelPickerBuildContext {
             is_remote: self.is_remote,
-            current_model: if self.is_remote {
-                self.remote_provider_model
-                    .clone()
-                    .unwrap_or_else(|| "unknown".to_string())
-            } else {
-                self.provider.model().to_string()
-            },
+            current_model: signature.current_model.clone(),
             current_provider: if self.is_remote {
-                self.remote_provider_name
-                    .clone()
-                    .unwrap_or_else(|| "remote".to_string())
+                signature.provider_name.clone()
             } else {
                 self.provider.display_name()
             },
-            remote_provider_name: self.remote_provider_name.clone(),
+            remote_provider_name: signature.remote_provider_name.clone(),
             current_api_method: self.current_route_api_method(),
-            current_effort: if self.is_remote {
-                self.remote_reasoning_effort.clone()
-            } else {
-                self.provider.reasoning_effort()
-            },
+            serverless_account_key: signature.serverless_account_key.clone(),
+            current_effort: signature.reasoning_effort.clone(),
             recent_authenticated_provider: self
                 .recent_authenticated_provider
                 .as_ref()
@@ -1338,6 +1332,7 @@ impl App {
             current_provider,
             remote_provider_name,
             current_api_method,
+            serverless_account_key,
             current_effort,
             recent_authenticated_provider,
         } = ctx;
@@ -1352,6 +1347,23 @@ impl App {
         let config_default_provider = config.provider.default_provider.clone();
         let config_anthropic_effort = config.provider.anthropic_reasoning_effort.clone();
         let config_openai_effort = config.provider.openai_reasoning_effort.clone();
+
+        let is_current_route = |name: &str, route: &PickerOption| {
+            // Serverless is the transport, not the provider label. After a
+            // rotation the confirmed account takes precedence over a saved pin.
+            if let Some(key) = &serverless_account_key {
+                return name == current_model
+                    && jcode_provider_core::route_pool_key(&route.api_method).as_ref()
+                        == Some(key);
+            }
+            model_picker_route_is_current(
+                name,
+                route,
+                &current_model,
+                &current_provider,
+                current_api_method.as_deref(),
+            )
+        };
 
         let is_config_default = |name: &str, route: &PickerOption, effort: Option<&str>| -> bool {
             if !model_picker_route_is_default(
@@ -1568,14 +1580,8 @@ impl App {
                         if !route_efforts.contains(effort) {
                             continue;
                         }
-                        let is_this_current = effort_matches_current
-                            && model_picker_route_is_current(
-                                name,
-                                route,
-                                &current_model,
-                                &current_provider,
-                                current_api_method.as_deref(),
-                            );
+                        let is_this_current =
+                            effort_matches_current && is_current_route(name, route);
                         entries.push(PickerEntry {
                             name: display_name.clone(),
                             options: vec![route.clone()],
@@ -1608,13 +1614,7 @@ impl App {
             {
                 for route in plain_routes {
                     let is_recommended = model_picker_route_is_recommended(name, &route);
-                    let is_current = model_picker_route_is_current(
-                        name,
-                        &route,
-                        &current_model,
-                        &current_provider,
-                        current_api_method.as_deref(),
-                    );
+                    let is_current = is_current_route(name, &route);
                     let is_default = is_config_default(name, &route, None);
                     entries.push(PickerEntry {
                         name: name.clone(),
@@ -1816,28 +1816,6 @@ impl App {
             } => (entries, model_count, routes),
         };
 
-        let previous_picker = self.inline_interactive_state.as_ref().and_then(|picker| {
-            if picker.kind == PickerKind::Model {
-                Some((
-                    picker.preview,
-                    picker.filter.clone(),
-                    picker.selected,
-                    picker.column,
-                    picker.entries.iter().any(|entry| {
-                        matches!(entry.action, PickerAction::SubagentModelChoice { .. })
-                    }),
-                ))
-            } else {
-                None
-            }
-        });
-        let saved_input = if preserve_input {
-            Some((self.input.clone(), self.cursor_pos))
-        } else {
-            None
-        };
-
-        self.inline_view_state = None;
         if cache_entries && Self::should_cache_model_picker_entries(model_count, routes.len()) {
             self.model_picker_cache = Some(ModelPickerCache {
                 signature: cache_signature,
@@ -1848,40 +1826,48 @@ impl App {
         } else {
             self.model_picker_cache = None;
         }
-        self.inline_interactive_state = Some(InlineInteractiveState {
+        self.install_model_picker_entries(entries, preserve_input);
+        routes
+    }
+
+    // Cache the full catalog, not a particular query's visible effort choices.
+    fn install_model_picker_entries(&mut self, entries: Vec<PickerEntry>, preserve_input: bool) {
+        self.inline_view_state = None;
+        let mut picker = InlineInteractiveState {
             kind: PickerKind::Model,
-            filtered: (0..entries.len()).collect(),
+            filtered: Vec::new(),
             entries,
             selected: 0,
             column: 0,
             filter: String::new(),
             preview: false,
-        });
+        };
 
-        if let Some((preview, filter, selected, column, subagent_model)) = previous_picker
-            && let Some(ref mut picker) = self.inline_interactive_state
+        if let Some(previous) = self.inline_interactive_state.take()
+            && previous.kind == PickerKind::Model
         {
-            if subagent_model {
+            if previous
+                .entries
+                .iter()
+                .any(|entry| matches!(entry.action, PickerAction::SubagentModelChoice { .. }))
+            {
                 Self::configure_subagent_model_picker(
-                    picker,
+                    &mut picker,
                     self.session.subagent_model.as_deref(),
                 );
             }
-            picker.preview = preview;
-            picker.filter = filter;
-            picker.selected = selected.min(picker.filtered.len().saturating_sub(1));
-            picker.column = column.min(picker.max_navigable_column());
-            Self::apply_inline_interactive_filter(picker);
+            picker.preview = previous.preview;
+            picker.filter = previous.filter;
+            picker.selected = previous.selected;
+            picker.column = previous.column.min(picker.max_navigable_column());
         }
+        Self::apply_inline_interactive_filter(&mut picker);
+        self.inline_interactive_state = Some(picker);
 
-        if let Some((input, cursor_pos)) = saved_input {
-            self.input = input;
-            self.cursor_pos = cursor_pos;
-        } else {
+        if !preserve_input {
             self.input.clear();
             self.cursor_pos = 0;
         }
-        routes
     }
 
     pub(in crate::tui::app) fn debug_model_picker_live_json(

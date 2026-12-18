@@ -144,6 +144,109 @@ fn test_model_picker_offline_orders_efforts_by_numeric_generation() {
 }
 
 #[test]
+fn test_model_picker_api_preview_shows_each_route_once_and_keeps_current_effort() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_provider_name = Some("serverless".into());
+        app.remote_provider_model = Some("gpt-6.3-astra".into());
+        app.remote_reasoning_effort = Some("persistent".into());
+        app.session.pin_route("openai-api".into());
+        app.remote_model_options = [
+            "gpt-5-search-api-2025-10-14",
+            "gpt-5-search-api",
+            "gpt-6.3-astra",
+        ]
+        .into_iter()
+        .map(|model| crate::provider::ModelRoute {
+            provider: "OpenAI (API key)".into(),
+            ..crate::provider::build_openai_api_key_route(
+                model,
+                true,
+                "serverless: OpenAI (API key)",
+            )
+        })
+        .collect();
+        app.remote_model_options.push(crate::provider::ModelRoute {
+            api_method: "openai-oauth@work".into(),
+            ..openai_oauth_route("gpt-6.3-astra")
+        });
+
+        for c in "/model api".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE)
+                .unwrap();
+        }
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(picker.preview);
+        let rows: Vec<_> = picker
+            .filtered
+            .iter()
+            .map(|&i| picker.entries[i].name.as_str())
+            .collect();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(
+            rows.iter()
+                .filter(|name| name.starts_with("gpt-5-search-api"))
+                .count(),
+            2
+        );
+        assert!(rows.contains(&"gpt-6.3-astra (persistent)"));
+
+        app.inline_interactive_state = None;
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert_eq!(picker.filtered.len(), 4, "keep OAuth and API key separate");
+        let active = picker.selected_entry().unwrap();
+        assert!(active.is_current);
+        assert_eq!(active.effort.as_deref(), Some("persistent"));
+        assert_eq!(active.options[0].api_method, "openai-api-key");
+        assert!(picker.entries.len() > picker.filtered.len());
+
+        // The model and effort are unchanged, but a new serving account
+        // must get the active row instead of reusing the old cached pin.
+        app.inline_interactive_state = None;
+        app.confirm_remote_serverless_account(
+            jcode_provider_core::ResolvedCredential::Oauth,
+            Some("work"),
+        );
+        app.open_model_picker();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        let active = picker.selected_entry().unwrap();
+        assert!(active.is_current);
+        assert_eq!(active.effort.as_deref(), Some("persistent"));
+        assert_eq!(active.options[0].api_method, "openai-oauth@work");
+    });
+}
+
+#[test]
+fn test_model_picker_effort_query_selects_exact_route_and_level_after_refresh() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.remote_model_options = vec![
+            openai_oauth_route("gpt-7.2"),
+            crate::provider::build_openai_api_key_route("gpt-7.2", true, ""),
+            crate::provider::build_openai_api_key_route("gpt-7.2-mini", true, ""),
+        ];
+        for c in "/model gpt-7.2 api medium".chars() {
+            app.handle_key(KeyCode::Char(c), KeyModifiers::NONE)
+                .unwrap();
+        }
+        app.invalidate_model_picker_cache();
+        app.refresh_open_model_picker_after_catalog_update();
+        let picker = app.inline_interactive_state.as_ref().unwrap();
+        assert!(picker.preview);
+        assert_eq!(picker.filter, "gpt-7.2 api medium");
+        assert_eq!(picker.selected_entry().unwrap().name, "gpt-7.2 (med)");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let route = app.pending_route_selection.as_ref().unwrap();
+        assert_eq!(route.model, "gpt-7.2");
+        assert_eq!(route.api_method, "openai-api-key");
+        assert_eq!(app.pending_reasoning_effort.as_deref(), Some("medium"));
+    });
+}
+
+#[test]
 fn test_open_model_picker_without_routes_shows_actionable_guidance() {
     let mut app = create_test_app();
 
@@ -303,7 +406,9 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         "large catalog should build in the background"
     );
     assert_eq!(
-        app.inline_interactive_state.as_ref().map(|p| p.entries.len()),
+        app.inline_interactive_state
+            .as_ref()
+            .map(|p| p.entries.len()),
         Some(1),
         "picker should open immediately with a loading row"
     );
@@ -315,12 +420,12 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         app.poll_model_picker_load();
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let entries = app
-        .inline_interactive_state
-        .as_ref()
-        .map(|p| p.entries.len())
-        .unwrap_or(0);
-    assert!(entries >= 600, "background build should fill the picker, got {entries}");
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    assert!(
+        picker.entries.len() > 600,
+        "keep the underlying effort variants"
+    );
+    assert_eq!(picker.filtered.len(), 600);
 
     app.inline_interactive_state = None;
     app.open_model_picker();
@@ -328,9 +433,7 @@ fn test_large_remote_model_picker_builds_off_ui_thread_then_caches() {
         app.pending_model_picker_load.is_none(),
         "second open should hit the cache"
     );
-    assert!(
-        app.inline_interactive_state
-            .as_ref()
-            .is_some_and(|p| p.entries.len() >= 600)
-    );
+    let picker = app.inline_interactive_state.as_ref().unwrap();
+    assert!(picker.entries.len() > 600);
+    assert_eq!(picker.filtered.len(), 600);
 }

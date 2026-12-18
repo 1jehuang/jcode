@@ -368,6 +368,7 @@ struct ModelPickerBuildContext {
     current_provider: String,
     remote_provider_name: Option<String>,
     current_api_method: Option<String>,
+    serverless_account_key: Option<String>,
     current_effort: Option<String>,
     recent_authenticated_provider: Option<String>,
 }
@@ -386,6 +387,7 @@ struct ModelPickerCacheSignature {
     is_remote: bool,
     provider_name: String,
     current_model: String,
+    serverless_account_key: Option<String>,
     config_default_model: Option<String>,
     config_default_provider: Option<String>,
     reasoning_effort: Option<String>,

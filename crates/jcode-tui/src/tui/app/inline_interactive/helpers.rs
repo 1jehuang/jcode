@@ -278,7 +278,9 @@ impl App {
     pub(in crate::tui::app) fn apply_inline_interactive_filter(
         picker: &mut InlineInteractiveState,
     ) {
-        if picker.filter.is_empty() {
+        if picker_is_runtime_model_picker(picker) {
+            picker.filtered = model_filter::filtered_rows(&picker.entries, &picker.filter);
+        } else if picker.filter.is_empty() {
             let collapsed_login = picker.kind == crate::tui::PickerKind::Login
                 && picker.entries.iter().any(|entry| {
                     matches!(entry.action, crate::tui::PickerAction::ExpandLoginProviders)
@@ -295,7 +297,6 @@ impl App {
             }
         } else {
             let query = picker.filter.trim();
-            let runtime_model = picker_is_runtime_model_picker(picker);
             // Prepare the query once per keystroke instead of re-parsing and
             // re-lowercasing it for every entry.
             let prepared = jcode_fuzzy::PreparedTokenQuery::new(&picker.filter);
@@ -313,30 +314,19 @@ impl App {
                     let exact = m.name.eq_ignore_ascii_case(query);
                     let name_lower = m.name.to_lowercase();
                     let literal = query_words.iter().all(|w| name_lower.contains(w.as_str()));
-                    if runtime_model {
-                        let exact = exact
-                            || (m.effort.is_some()
-                                && model_entry_base_name_ref(m).eq_ignore_ascii_case(query));
-                        return Some((i, (exact, literal, score)));
-                    }
                     let bonus = (m.usage_score / 10).min(30) as i32
                         + if literal { 80 } else { 0 }
                         + if m.recommended { 5 } else { 0 };
-                    Some((i, (exact, false, score.saturating_add(bonus))))
+                    Some((i, (exact, score.saturating_add(bonus))))
                 })
                 .collect();
-            if runtime_model {
-                // /model is already ranked. Keep its order for equal-quality matches.
-                scored.sort_unstable_by_key(|&(i, quality)| (std::cmp::Reverse(quality), i));
-            } else {
-                scored.sort_by(|a, b| {
-                    let left = &picker.entries[a.0];
-                    let right = &picker.entries[b.0];
-                    b.1.cmp(&a.1)
-                        .then_with(|| left.recommendation_rank.cmp(&right.recommendation_rank))
-                        .then_with(|| left.name.cmp(&right.name))
-                });
-            }
+            scored.sort_by(|a, b| {
+                let left = &picker.entries[a.0];
+                let right = &picker.entries[b.0];
+                b.1.cmp(&a.1)
+                    .then_with(|| left.recommendation_rank.cmp(&right.recommendation_rank))
+                    .then_with(|| left.name.cmp(&right.name))
+            });
             picker.filtered = scored.into_iter().map(|(i, _)| i).collect();
         }
         if picker.filtered.is_empty() {
