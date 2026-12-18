@@ -1770,13 +1770,9 @@ async fn init_provider_with_model_policy(
                     let multi = provider::MultiProvider::from_auth_status(availability.auth_status);
                     crate::env::set_var("JCODE_ACTIVE_PROVIDER", multi.name().to_lowercase());
                     Arc::new(multi)
-                } else if non_interactive {
+                } else if non_interactive || !allow_login_bootstrap {
                     anyhow::bail!(
-                        "No credentials configured. Run 'jcode login' or set ANTHROPIC_API_KEY to authenticate."
-                    );
-                } else if !allow_login_bootstrap {
-                    anyhow::bail!(
-                        "No credentials configured for provider auto-detection; automatic login/bootstrap is disabled during validation."
+                        "No credentials configured for provider auto-detection. Run `jcode login` or use `/login` in Jcode to connect a model provider, then try again."
                     );
                 } else {
                     let provider_desc = prompt_login_provider_selection(
