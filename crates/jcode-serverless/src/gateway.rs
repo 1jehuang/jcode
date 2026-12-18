@@ -78,20 +78,53 @@ const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TURNS_PER_MINUTE: usize = 60;
 
 /// Resolves `<tenant>/<session>` to a saved gateway session file, rejecting traversal.
-fn admin_session_path(storage_root: &std::path::Path, rest: &str) -> Option<std::path::PathBuf> {
+fn admin_session_path<'a>(
+    storage_root: &std::path::Path,
+    rest: &'a str,
+) -> Option<(&'a str, &'a str, PathBuf)> {
     let (tenant, session) = rest.split_once('/')?;
-    let ok = |v: &str| {
-        !v.is_empty()
-            && v.len() <= 128
-            && v.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    };
-    (ok(tenant) && ok(session)).then(|| {
-        storage_root
-            .join("tenants")
-            .join(tenant)
-            .join("sessions")
-            .join(format!("{session}.json"))
+    if !valid_session_id(tenant) || !valid_session_id(session) {
+        return None;
+    }
+    let file = storage_root
+        .join("tenants")
+        .join(tenant)
+        .join("sessions")
+        .join(format!("{session}.json"));
+    Some((tenant, session, file))
+}
+
+/// Durable queue state, not proof of liveness. A draining generation may own
+/// the turn. Unlike crash replay, admission can include worker-bound contexts.
+fn admin_awaiting_admission(tenant: &str, session: &str, checkpoint: &serde_json::Value) -> bool {
+    use serde::Deserialize;
+
+    // Borrow only queue metadata. A full TurnCheckpoint would copy the entire
+    // conversation, including images, on every poll of a waiting session.
+    #[derive(Deserialize)]
+    struct Admission<'a> {
+        tenant_id: &'a str,
+        session_id: &'a str,
+        provider: &'a str,
+        #[serde(alias = "in_flight")]
+        unfinished: bool,
+        pending_turn_id: Option<&'a str>,
+        pending_dispatch: &'a str,
+    }
+
+    if !checkpoint["pending_dispatch"].is_string()
+        || !checkpoint["prompt"].is_string()
+        || !checkpoint["updated_at_unix_s"].is_u64()
+        || !(checkpoint["context"].is_null() || checkpoint["context"].is_object())
+    {
+        return false;
+    }
+    Admission::deserialize(checkpoint).is_ok_and(|cp| {
+        cp.unfinished
+            && cp.provider != "worker"
+            && crate::isolation::owns_session(tenant, session, cp.tenant_id, cp.session_id)
+            && cp.pending_turn_id.is_none_or(valid_session_id)
+            && uuid::Uuid::parse_str(cp.pending_dispatch).is_ok()
     })
 }
 
@@ -99,6 +132,7 @@ fn admin_session_path(storage_root: &std::path::Path, rest: &str) -> Option<std:
 /// checkpoint so sessions whose first (or latest) turn is still running, or
 /// died mid-turn, still show their conversation including the pending prompt.
 fn admin_transcript_view(
+    (tenant, session): (&str, &str),
     transcript: Option<Vec<u8>>,
     checkpoint: Option<Vec<u8>>,
     progress: Option<LiveTurnProgress>,
@@ -117,6 +151,14 @@ fn admin_transcript_view(
         Some(bytes) => serde_json::from_slice(bytes).ok()?,
         None => serde_json::json!({ "turns": [] }),
     };
+    if let Some(obj) = saved.as_object_mut() {
+        let awaiting_admission =
+            pending.is_some_and(|cp| admin_awaiting_admission(tenant, session, cp));
+        // Saved transcripts can be uploaded by clients. Never trust queue fields there.
+        obj.remove("pending_dispatch");
+        obj.remove("pending_turn_id");
+        obj.insert("awaiting_admission".into(), awaiting_admission.into());
+    }
     let encode = |mut view| {
         session_index::redact_replay(&mut view);
         serde_json::to_vec(&view).ok()
@@ -153,7 +195,7 @@ fn admin_transcript_view(
         obj.remove("context");
         obj.insert("relay_history".into(), serde_json::Value::Array(history));
         obj.insert("in_flight".into(), unfinished.into());
-        // An abandoned checkpoint still has a prompt, but no running agent.
+        // Only this generation's registry can supply live progress.
         obj.insert("live_progress".into(), serde_json::json!(progress));
         obj.insert("turn_started_at".into(), cp["updated_at_unix_s"].clone());
     }
@@ -720,7 +762,7 @@ async fn handle_request(
             )
             .await;
         }
-        let Some(file) = admin_session_path(&storage_root, rest) else {
+        let Some((tenant, session, file)) = admin_session_path(&storage_root, rest) else {
             return respond(
                 &mut stream,
                 "400 Bad Request",
@@ -737,14 +779,12 @@ async fn handle_request(
                 .unwrap_or_else(|e| e.into_inner())
                 .cancellations,
         );
-        let progress = rest
-            .split_once('/')
-            .and_then(|(tenant, session)| registry.admin_progress(tenant, session));
+        let progress = registry.admin_progress(tenant, session);
         let checkpoint = tokio::fs::read(file.with_extension("checkpoint.json"))
             .await
             .ok();
         let transcript = tokio::fs::read(&file).await.ok();
-        return match admin_transcript_view(transcript, checkpoint, progress) {
+        return match admin_transcript_view((tenant, session), transcript, checkpoint, progress) {
             Some(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
             None => {
                 respond(
