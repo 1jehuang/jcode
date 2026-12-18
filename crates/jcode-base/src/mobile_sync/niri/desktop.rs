@@ -1,7 +1,7 @@
 //! Read-only niri IPC and local matching. Compositor data is deliberately
 //! Deserialize-only. Only the fields of Layout go on the wire.
 
-use super::{Layout, Placement};
+use super::{Layout, Placement, closures};
 use crate::{client_focus, id, process_title, recent_session_index};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
@@ -106,7 +106,11 @@ async fn query(path: &Path) -> Result<(Vec<Window>, Vec<Workspace>)> {
     }
 }
 
-pub(super) async fn snapshot(path: &Path, focus: &mut FocusTimes) -> Result<Vec<Placement>> {
+pub(super) async fn snapshot(
+    path: &Path,
+    focus: &mut FocusTimes,
+    tracker: &mut closures::Tracker,
+) -> Result<Vec<Placement>> {
     let (mut windows, workspaces) = timeout(Duration::from_secs(2), query(path)).await??;
     focus.observe(
         &mut windows,
@@ -114,18 +118,28 @@ pub(super) async fn snapshot(path: &Path, focus: &mut FocusTimes) -> Result<Vec<
         SystemTime::now().duration_since(UNIX_EPOCH)?,
     );
     // Neither /proc nor the session index should block a daemon runtime thread.
-    tokio::task::spawn_blocking(move || {
-        let clients = client_focus::registered_clients()?
-            .into_iter()
-            .map(|(pid, session_id)| (session_id, client_focus::process_ancestry(pid)));
-        Ok(placements(&windows, &workspaces, clients, |id| {
+    let mut watches = std::mem::take(tracker);
+    let (sessions, updated) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let clients = client_focus::registered_clients()?;
+        let owners = clients
+            .iter()
+            .map(|(pid, session_id)| (session_id.clone(), client_focus::process_ancestry(*pid)));
+        let mut complete = true;
+        let mut sessions = placements(&windows, &workspaces, owners, |id| {
             recent_session_index::terminal_title(id).unwrap_or_else(|_| {
                 crate::logging::debug("Cannot load session title for niri placement");
+                complete = false;
                 None
             })
-        }))
+        });
+        if complete {
+            watches.observe(&mut sessions, &clients, chrono::Utc::now());
+        }
+        Ok((sessions, watches))
     })
-    .await?
+    .await??;
+    *tracker = updated;
+    Ok(sessions)
 }
 
 fn position(window: &Window, workspaces: &[Workspace], outputs: &BTreeSet<&str>) -> Option<Layout> {
@@ -183,7 +197,7 @@ fn placements(
     windows: &[Window],
     workspaces: &[Workspace],
     clients: impl Iterator<Item = (String, Vec<u32>)>,
-    title: impl Fn(&str) -> Option<String>,
+    mut title: impl FnMut(&str) -> Option<String>,
 ) -> Vec<Placement> {
     // niri's workspace and window lists are unordered. Output names never go
     // on the wire. Sorting them gives a stable 1-based ordinal on each scan.
@@ -255,6 +269,10 @@ fn placements(
     }
     sessions
         .into_iter()
-        .map(|(session_id, layout)| Placement { session_id, layout })
+        .map(|(session_id, layout)| Placement {
+            session_id,
+            layout,
+            window_closed_at_ms: None,
+        })
         .collect()
 }
