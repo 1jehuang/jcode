@@ -8,6 +8,26 @@ impl App {
         )
     }
 
+    /// Resolve presentation-only filtering before checking the picker cache.
+    /// An SSH client's filesystem/config must not stand in for the remote project.
+    fn effective_model_picker_providers(&self) -> Option<Vec<String>> {
+        if crate::tui::is_ssh_remote() {
+            return None;
+        }
+        self.session
+            .working_dir
+            .as_deref()
+            .and_then(|dir| {
+                crate::config::project_model_picker_providers(std::path::Path::new(dir))
+            })
+            .or_else(|| {
+                crate::config::config()
+                    .provider
+                    .model_picker_providers
+                    .clone()
+            })
+    }
+
     pub(super) fn model_picker_cache_signature(
         &self,
         current_model: &str,
@@ -17,6 +37,7 @@ impl App {
         available_efforts: &[&str],
     ) -> ModelPickerCacheSignature {
         ModelPickerCacheSignature {
+            provider_allowlist: self.effective_model_picker_providers(),
             is_remote: self.is_remote,
             provider_name: if self.is_remote {
                 self.remote_provider_name

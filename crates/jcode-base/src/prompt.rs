@@ -684,6 +684,15 @@ pub fn build_session_context(working_dir: Option<&Path>) -> String {
     let cwd = working_dir.map(Path::to_path_buf);
     if let Some(cwd) = cwd.as_deref() {
         lines.push(format!("Working directory: {}", cwd.display()));
+        if crate::config::project_model_picker_providers(cwd).is_some() {
+            // Never interpolate untrusted project values into the system prompt.
+            lines.push(
+                "At session start, .jcode.toml set provider.model_picker_providers. \
+                 For local /model, this overrides the global picker filter, not the active route \
+                 or failover policy. Recheck the file for changes."
+                    .to_string(),
+            );
+        }
         if let Some(git_info) = get_git_info(Some(cwd)) {
             lines.push(git_info);
         }

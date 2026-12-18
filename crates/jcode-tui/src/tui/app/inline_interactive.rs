@@ -113,7 +113,7 @@ fn model_picker_favorites_path() -> Option<std::path::PathBuf> {
 mod placeholder_routes;
 use placeholder_routes::route_supports_reasoning_effort;
 
-/// Apply the `provider.model_picker_providers` allowlist (issue #460).
+/// Apply the effective global or project `provider.model_picker_providers` filter.
 ///
 /// Each allowlist entry can name a provider label ("openai", "llama.cpp",
 /// "anthropic"), a route api method ("claude-oauth", "openrouter",
@@ -1132,7 +1132,7 @@ impl App {
     ) {
         self.model_picker_load_request_id = self.model_picker_load_request_id.wrapping_add(1);
         let request_id = self.model_picker_load_request_id;
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(signature.provider_allowlist.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         let build = move || {
             let routes_started = std::time::Instant::now();
@@ -1216,6 +1216,16 @@ impl App {
             &available_efforts,
         );
         if current_signature != pending.signature {
+            // A project filter edit can invalidate the build without scheduling
+            // a replacement. Don't leave an open picker on its loading row.
+            if self
+                .inline_interactive_state
+                .as_ref()
+                .is_some_and(picker_is_runtime_model_picker)
+            {
+                self.open_model_picker_preserving_input();
+                return true;
+            }
             return false;
         }
 
@@ -1286,15 +1296,19 @@ impl App {
         preserve_input: bool,
         cache_entries: bool,
     ) -> Vec<crate::provider::ModelRoute> {
-        let ctx = self.model_picker_build_context();
+        let ctx = self.model_picker_build_context(cache_signature.provider_allowlist.clone());
         let outcome = Self::build_model_picker_entries(ctx, routes, routes_ms, picker_started);
         self.apply_built_model_picker(cache_signature, outcome, preserve_input, cache_entries)
     }
 
     /// Snapshot of the App state the picker entry builder needs, so the
     /// expensive build can run off the UI thread.
-    fn model_picker_build_context(&self) -> ModelPickerBuildContext {
+    fn model_picker_build_context(
+        &self,
+        provider_allowlist: Option<Vec<String>>,
+    ) -> ModelPickerBuildContext {
         ModelPickerBuildContext {
+            provider_allowlist,
             is_remote: self.is_remote,
             current_model: if self.is_remote {
                 self.remote_provider_model
@@ -1333,6 +1347,7 @@ impl App {
         use std::collections::BTreeMap;
 
         let ModelPickerBuildContext {
+            provider_allowlist,
             is_remote,
             current_model,
             current_provider,
@@ -1415,9 +1430,11 @@ impl App {
                 })
             })
             .collect();
+        // Keep the complete catalog for later opens with a broader project filter.
+        let catalog_routes = routes.clone();
         let routes = filter_routes_by_provider_allowlist(
             routes,
-            config.provider.model_picker_providers.as_deref(),
+            provider_allowlist.as_deref(),
             &current_model,
             &current_provider,
             current_api_method.as_deref(),
@@ -1789,7 +1806,7 @@ impl App {
         ModelPickerBuildOutcome::Built {
             entries,
             model_count: model_order.len(),
-            routes,
+            routes: catalog_routes,
         }
     }
 
