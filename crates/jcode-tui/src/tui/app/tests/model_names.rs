@@ -60,6 +60,29 @@ fn provider_display_name_resolves_to_profile_key_before_model_label_lookup() {
 }
 
 #[test]
+fn unmatched_provider_owner_falls_back_to_model_and_active_profile_lookup() {
+    with_temp_jcode_home(|| {
+        write_model_name_config();
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "active-profile");
+
+        assert_eq!(
+            super::helpers::model_names::model_display_name(
+                "owner-profile:vendor/shared-model",
+                Some("unconfigured-provider"),
+            ),
+            "Owner Label"
+        );
+        assert_eq!(
+            super::helpers::model_names::model_display_name(
+                "vendor/shared-model",
+                Some("unconfigured-provider"),
+            ),
+            "Active Label"
+        );
+    });
+}
+
+#[test]
 fn model_profile_prefix_wins_over_active_profile_marker() {
     with_temp_jcode_home(|| {
         write_model_name_config();

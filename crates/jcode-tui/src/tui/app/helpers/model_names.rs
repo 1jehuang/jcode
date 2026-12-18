@@ -41,7 +41,7 @@ fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option
     let profiles = &crate::config::config().providers;
     let owner = provider.map(str::trim).filter(|label| !label.is_empty());
     if let Some(owner) = owner {
-        let profile_id = profiles.keys().find(|id| {
+        if let Some(profile_id) = profiles.keys().find(|id| {
             id.eq_ignore_ascii_case(owner)
                 || profiles.get(*id).is_some_and(|profile| {
                     profile
@@ -49,12 +49,13 @@ fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option
                         .as_deref()
                         .is_some_and(|name| name.eq_ignore_ascii_case(owner))
                 })
-        })?;
-        if let Some(label) = named_profile_model_display_label(model, Some(profile_id)) {
-            return Some(label);
+        }) {
+            if let Some(label) = named_profile_model_display_label(model, Some(profile_id)) {
+                return Some(label);
+            }
+            let bare = model.strip_prefix(&format!("{profile_id}:"))?;
+            return crate::provider::named_profile_model_label(profile_id, bare);
         }
-        let bare = model.strip_prefix(&format!("{profile_id}:"))?;
-        return crate::provider::named_profile_model_label(profile_id, bare);
     }
 
     // Agent overrides may spell the profile against the model
