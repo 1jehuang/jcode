@@ -1,11 +1,13 @@
 //! Incremental fuzzy and full-transcript search without typing delays.
 //! All matching, including literal metadata and identity fields, runs on
 //! cancellable workers. The UI only consumes bounded batches of rank evidence.
-use super::loading::search_query_tokens;
+use super::loading::{search_query_tokens, transcript_paths};
 #[path = "transcript_search_shard_search.rs"]
 mod shard_search;
 
-use super::{ResumeTarget, SessionInfo};
+#[cfg(test)]
+use super::ResumeTarget;
+use super::SessionInfo;
 use serde::de::DeserializeSeed;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -754,39 +756,6 @@ pub(super) fn prefetch_recent<'a>(sessions: impl Iterator<Item = &'a SessionInfo
         .flat_map(|session| transcript_paths(session).into_iter().take(1))
         .collect();
     warmup::prefetch(paths);
-}
-
-fn transcript_paths(session: &SessionInfo) -> Vec<PathBuf> {
-    match &session.resume_target {
-        ResumeTarget::JcodeSession { session_id } => {
-            // IDs must remain filename stems, not arbitrary paths.
-            if session_id.contains(['/', '\\', '\0']) {
-                return Vec::new();
-            }
-            let home = match crate::storage::jcode_dir() {
-                Ok(home) => home,
-                Err(error) => {
-                    crate::logging::debug(&format!(
-                        "Cannot locate transcripts for session {session_id}: {error}"
-                    ));
-                    return Vec::new();
-                }
-            };
-            let dir = home.join("sessions");
-            vec![
-                // JSONL records use serde's fast slice parser, while snapshots
-                // require its streaming reader. Search the journal first and
-                // retain the snapshot fallback for compacted/legacy sessions.
-                dir.join(format!("{session_id}.journal.jsonl")),
-                dir.join(format!("{session_id}.json")),
-            ]
-        }
-        ResumeTarget::ClaudeCodeSession { session_path, .. }
-        | ResumeTarget::CodexSession { session_path, .. }
-        | ResumeTarget::PiSession { session_path }
-        | ResumeTarget::OpenCodeSession { session_path, .. }
-        | ResumeTarget::CursorSession { session_path, .. } => vec![PathBuf::from(session_path)],
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

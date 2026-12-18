@@ -486,7 +486,7 @@ use super::transcript_search::source::{BucketSink, Source, Walk, message_role_so
 use search_text::raw_value_search_excerpt;
 pub(super) use search_text::{
     build_search_index, classified_search_excerpt, classify_json_into, push_sampled_search_text,
-    raw_value_display_text,
+    raw_value_display_text, transcript_paths,
 };
 
 #[cfg(test)]
@@ -535,31 +535,9 @@ pub(super) fn search_query_tokens(query: &str) -> Vec<String> {
 
 #[cfg(test)]
 fn session_transcript_contains_query(session: &SessionInfo, query_lower: &str) -> bool {
-    transcript_paths_for_session(session)
+    transcript_paths(session)
         .into_iter()
         .any(|path| file_contains_case_insensitive_query(&path, query_lower))
-}
-
-#[cfg(test)]
-fn transcript_paths_for_session(session: &SessionInfo) -> Vec<PathBuf> {
-    match &session.resume_target {
-        ResumeTarget::JcodeSession { session_id } => {
-            let Ok(sessions_dir) = storage::jcode_dir().map(|dir| dir.join("sessions")) else {
-                return Vec::new();
-            };
-            vec![
-                sessions_dir.join(format!("{session_id}.json")),
-                sessions_dir.join(format!("{session_id}.journal.jsonl")),
-            ]
-        }
-        ResumeTarget::ClaudeCodeSession { session_path, .. }
-        | ResumeTarget::CodexSession { session_path, .. }
-        | ResumeTarget::PiSession { session_path }
-        | ResumeTarget::OpenCodeSession { session_path, .. }
-        | ResumeTarget::CursorSession { session_path, .. } => {
-            vec![PathBuf::from(session_path)]
-        }
-    }
 }
 
 #[cfg(test)]
