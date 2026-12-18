@@ -13,7 +13,10 @@
 use crate::agent::Agent;
 use crate::protocol::ServerEvent;
 use crate::provider::RouteSelection;
-use jcode_provider_core::FailoverDecision;
+use jcode_provider_core::{
+    FailoverDecision, ResolvedCredential, route_pool_key, route_pool_key_for_provider,
+};
+use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 
@@ -70,9 +73,8 @@ pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
     }
     // Never rotate back to the same billing identity, even if a stale
     // catalog or an older client presents it under another display label.
-    if let Some(current) = jcode_provider_core::route_pool_key(&method)
-        && let Some((next, _)) = spec.split_once(':')
-        && jcode_provider_core::route_pool_key(next).as_ref() == Some(&current)
+    if let Some(current) = route_pool_key(&method)
+        && target_pool_key(spec, None).as_ref() == Some(&current)
     {
         return false;
     }
@@ -109,9 +111,60 @@ pub(super) fn automatic_switch_denial(agent: &Agent, spec: &str) -> Option<&'sta
     .denial_reason()
 }
 
-/// Pick the next pool-approved route for `agent` after `error`, or `None`
-/// when automatic switching is disabled or nothing eligible remains.
-pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<FailoverTarget> {
+/// Match the billing identity checked by the source consent gate. Native
+/// sessions can start without a route, but a relay's unnamed default must
+/// never be inferred from this machine's active login.
+fn failover_source_key(agent: &Agent, method: &str) -> Option<String> {
+    let provider = agent.provider_handle();
+    let name = provider.name().to_ascii_lowercase();
+    let route_key = route_pool_key_for_provider(method, &agent.provider_name());
+    match (name.as_str(), provider.active_resolved_credential()) {
+        // A native model switch can leave an old session method behind.
+        // The live credential, not the saved method, backs this request.
+        ("openai", Some(ResolvedCredential::ApiKey)) => Some("openai-api".into()),
+        ("claude" | "anthropic", Some(ResolvedCredential::ApiKey)) => Some("anthropic-api".into()),
+        _ if route_key.is_some() => route_key,
+        ("openai", Some(ResolvedCredential::Oauth)) => provider
+            .oauth_account_label()
+            .or_else(crate::auth::codex::active_account_label)
+            .map(|label| format!("openai:{label}")),
+        ("claude" | "anthropic", Some(ResolvedCredential::Oauth)) => provider
+            .oauth_account_label()
+            .or_else(crate::auth::claude::active_account_label)
+            .map(|label| format!("claude:{label}")),
+        ("serverless", _) => {
+            let family = jcode_provider_core::AuthRoute::parse(method)?
+                .provider
+                .bare_model_prefix();
+            Some(format!("{family}:{}", provider.oauth_account_label()?))
+        }
+        _ => Some(name),
+    }
+}
+
+/// A catalog selection retains provider-specific methods (e.g. Antigravity
+/// ACP and compatible profiles). An off-catalog prompt only has its spec.
+fn target_pool_key(spec: &str, selection: Option<&RouteSelection>) -> Option<String> {
+    selection
+        .and_then(|route| match route.runtime_key {
+            // Legacy catalog methods such as `api-key` and `openai-key`
+            // resolve to the same metered keys as today's routed specs.
+            jcode_provider_core::RuntimeKey::AnthropicApiKey
+            | jcode_provider_core::RuntimeKey::OpenAIApiKey => {
+                route_pool_key(&route.runtime_key.stable_id())
+            }
+            _ => route_pool_key_for_provider(&route.api_method, &route.provider_label),
+        })
+        .or_else(|| route_pool_key(spec.split_once(':')?.0))
+}
+
+/// Remember the failed account and pick the next pool-approved route, or
+/// `None` when automatic switching is disabled or nothing eligible remains.
+pub(super) fn pick_failover_target(
+    agent: &Agent,
+    error: &str,
+    attempted_accounts: &mut HashSet<String>,
+) -> Option<FailoverTarget> {
     if crate::config::Config::load()
         .provider
         .cross_provider_failover
@@ -125,6 +178,12 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
     if !super::provider_control::automatic_failover_source_is_pool_member(agent) {
         return None;
     }
+    let current_api_method = agent.session_route_api_method().unwrap_or_default();
+    attempted_accounts.extend(failover_source_key(agent, &current_api_method));
+    let eligible = |spec: &str, selection: Option<&RouteSelection>| {
+        target_pool_key(spec, selection).is_none_or(|key| !attempted_accounts.contains(&key))
+            && automatic_target_allowed(agent, spec)
+    };
     let routes = agent.model_routes();
     let route_for_spec = |spec: &str| {
         routes
@@ -133,27 +192,24 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
             .find(|route| RouteSelection::from_model_route(route).routed_model_spec() == spec)
     };
 
-    // The provider router already chose an exact target. Honor it.
+    // A provider prompt can name an account tried earlier in this turn,
+    // even if that exact model is absent from the catalog. Fall through to
+    // shared ranking in that case rather than dropping a fresh backup.
     if let Some(prompt) = crate::provider::parse_failover_prompt_message(error)
         && let Some(spec) = prompt.target_route.as_deref()
-        && automatic_target_allowed(agent, spec)
     {
         let route = route_for_spec(spec);
-        return Some(FailoverTarget {
-            selection: route.map(RouteSelection::from_model_route),
-            spec: spec.to_string(),
-            label: route
-                .map(describe_route)
-                .unwrap_or_else(|| prompt.to_label.clone()),
-        });
+        let selection = route.map(RouteSelection::from_model_route);
+        if eligible(spec, selection.as_ref()) {
+            return Some(FailoverTarget {
+                selection,
+                spec: spec.to_string(),
+                label: route.map(describe_route).unwrap_or(prompt.to_label),
+            });
+        }
     }
 
     // Otherwise use the same shared ranking the TUI uses.
-    let current_api_method = agent.session_route_api_method().unwrap_or_default();
-    let source_key = jcode_provider_core::route_pool_key_for_provider(
-        &current_api_method,
-        &agent.provider_name(),
-    );
     let pool = crate::auth::account_pool::AccountPool::load();
     let ranked = jcode_provider_core::rank_fallback_routes(
         &routes,
@@ -165,25 +221,16 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         },
         &pool.ordered_members(),
     );
-    ranked
-        .into_iter()
-        .map(|index| &routes[index])
-        .find(|route| {
-            let spec = RouteSelection::from_model_route(route).routed_model_spec();
-            automatic_target_allowed(agent, &spec)
-                && jcode_provider_core::route_pool_key_for_provider(
-                    &route.api_method,
-                    &route.provider,
-                ) != source_key
+    ranked.into_iter().find_map(|index| {
+        let route = &routes[index];
+        let selection = RouteSelection::from_model_route(route);
+        let spec = selection.routed_model_spec();
+        eligible(&spec, Some(&selection)).then(|| FailoverTarget {
+            spec,
+            selection: Some(selection),
+            label: describe_route(route),
         })
-        .map(|route| {
-            let selection = RouteSelection::from_model_route(route);
-            FailoverTarget {
-                spec: selection.routed_model_spec(),
-                selection: Some(selection),
-                label: describe_route(route),
-            }
-        })
+    })
 }
 
 /// Both the client countdown and the daemon must recheck consent at dispatch.
@@ -438,6 +485,8 @@ pub(super) async fn retry_turn_with_server_failover(
 ) -> anyhow::Result<()> {
     agent.validate_server_turn(lease)?;
     let mut attempts = 0;
+    // Turn-local only: the relay may not publish local account cooldowns.
+    let mut attempted_accounts = HashSet::new();
     while let Err(error) = &result {
         if attempts >= MAX_SERVER_FAILOVERS {
             break;
@@ -449,7 +498,7 @@ pub(super) async fn retry_turn_with_server_failover(
         if agent.last_message_role() != Some(crate::message::Role::User) {
             break;
         }
-        let Some(target) = pick_failover_target(agent, &message) else {
+        let Some(target) = pick_failover_target(agent, &message, &mut attempted_accounts) else {
             break;
         };
         if let Err(switch_error) = apply_failover_target(agent, &target, &event_tx) {
@@ -459,6 +508,9 @@ pub(super) async fn retry_turn_with_server_failover(
             ));
             break;
         }
+        // Keep the dispatched identity even if a runtime does not expose
+        // its new binding through the session route on the next failure.
+        attempted_accounts.extend(target_pool_key(&target.spec, target.selection.as_ref()));
         attempts += 1;
         result = agent
             .continue_turn_after_failover(lease, reminder.clone(), event_tx.clone())
@@ -466,6 +518,9 @@ pub(super) async fn retry_turn_with_server_failover(
     }
     result
 }
+
+#[cfg(test)]
+mod retry_tests;
 
 #[cfg(test)]
 mod tests {
@@ -572,6 +627,50 @@ mod tests {
     }
 
     #[test]
+    fn prompt_cannot_reselect_an_unpinned_api_key_via_an_alias() -> anyhow::Result<()> {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+        // A previous native turn test can leave an in-memory cooldown.
+        crate::provider::clear_provider_unavailable_for_account("anthropic-api");
+        crate::auth::account_pool::AccountPool {
+            members: vec!["anthropic-api".into(), "openai-api".into()],
+            ..Default::default()
+        }
+        .save()?;
+        let provider = TwoAccountProvider {
+            on_openai: Arc::default(),
+            calls: Arc::default(),
+        };
+        let alias = "claude-api:claude-opus-5-5";
+        let prompt = jcode_provider_core::ProviderFailoverPrompt {
+            from_provider: "claude".into(),
+            from_label: "Anthropic API".into(),
+            to_provider: "claude".into(),
+            to_label: "Claude API".into(),
+            target_route: Some(alias.into()),
+            reason: "usage limit".into(),
+            estimated_input_chars: 0,
+            estimated_input_tokens: 0,
+        };
+        for saved_method in [None, Some("openai-api")] {
+            let mut session = crate::session::Session::create(None, None);
+            session.route_api_method = saved_method.map(str::to_owned);
+            let agent = Agent::new_with_session(
+                Arc::new(provider.clone()),
+                crate::tool::Registry::empty(),
+                session,
+                None,
+            );
+            assert_eq!(agent.session_route_api_method().as_deref(), saved_method);
+            assert!(automatic_target_allowed(&agent, alias));
+            let target =
+                pick_failover_target(&agent, &prompt.to_error_message(), &mut HashSet::new())
+                    .expect("the OpenAI key is still fresh");
+            assert_eq!(target.spec, "openai-api:gpt-6.1-sol");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn applying_failover_rechecks_source_membership_before_switching() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         let mut pool = crate::auth::account_pool::AccountPool {
@@ -589,8 +688,9 @@ mod tests {
             crate::session::Session::create(None, None),
             None,
         );
-        let target = pick_failover_target(&agent, "HTTP 429 Too Many Requests")
-            .expect("both accounts are initially enrolled");
+        let target =
+            pick_failover_target(&agent, "HTTP 429 Too Many Requests", &mut HashSet::new())
+                .expect("both accounts are initially enrolled");
         pool.excluded.push("anthropic-api".into());
         pool.save().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();

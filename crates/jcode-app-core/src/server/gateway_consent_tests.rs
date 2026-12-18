@@ -139,7 +139,8 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
     assert!(automatic_failover_source_is_pool_member(&agent));
     assert!(!relay_target_allowed(&agent, "openai-api:gpt-6.3-astra"));
     let error = "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota";
-    let target = pick_failover_target(&agent, error).expect("healthy OAuth sibling");
+    let target = pick_failover_target(&agent, error, &mut Default::default())
+        .expect("healthy OAuth sibling");
     assert_eq!(target.spec, format!("{method}:{model}"));
     let selection = target.selection.unwrap();
     let (tx, mut rx) = mpsc::unbounded_channel();
