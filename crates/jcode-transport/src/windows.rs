@@ -115,6 +115,30 @@ impl Stream {
         (SplitReadRef { inner: read }, SplitWriteRef { inner: write })
     }
 
+    /// Waits until either the pipe is readable or the remote closes it.
+    ///
+    /// This mirrors the inherent method tokio exposes on `UnixStream` (the
+    /// Unix `Stream`) and on both named-pipe types, so callers can drive the
+    /// transport without any `cfg` split.
+    pub async fn readable(&self) -> io::Result<()> {
+        match self {
+            Stream::Server(server) => server.readable().await,
+            Stream::Client(client) => client.readable().await,
+        }
+    }
+
+    /// Tries to read data from the pipe into `buf` without blocking.
+    ///
+    /// The receiver is not required to be mutable here, matching the inherent
+    /// `UnixStream::try_read` signature; a failed attempt reports
+    /// [`io::ErrorKind::WouldBlock`] rather than panicking.
+    pub fn try_read(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Server(server) => server.try_read(buf),
+            Stream::Client(client) => client.try_read(buf),
+        }
+    }
+
     pub fn pair() -> io::Result<(Self, Self)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static PAIR_COUNTER: AtomicU64 = AtomicU64::new(0);
