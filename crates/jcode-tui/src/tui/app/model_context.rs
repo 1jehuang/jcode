@@ -1519,7 +1519,8 @@ impl App {
             return;
         }
         self.clear_usage_transient_ui();
-        let cards = self.usage_cards(&results, false, results.len(), results.len(), false);
+        let shown = self.filter_usage_reports(&results);
+        let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);
         self.replace_usage_cards(cards);
         if results.is_empty() {
             self.set_status_notice("Usage → no connected providers");
@@ -1537,8 +1538,9 @@ impl App {
             return;
         }
         self.clear_usage_transient_ui();
+        let shown = self.filter_usage_reports(&progress.results);
         let cards = self.usage_cards(
-            &progress.results,
+            &shown,
             !progress.done,
             progress.completed,
             progress.total,
@@ -1696,34 +1698,12 @@ impl App {
     /// nothing matches. Returns `(title, content)` pairs.
     fn usage_cards(
         &self,
-        reports: &[crate::usage::ProviderUsage],
+        shown: &[crate::usage::ProviderUsage],
         refreshing: bool,
         completed: usize,
         total: usize,
         from_cache: bool,
     ) -> Vec<(String, String)> {
-        let provider_card = |provider: &crate::usage::ProviderUsage| {
-            (
-                provider.provider_name.clone(),
-                Self::format_usage_provider_card(provider),
-            )
-        };
-        if let Some(key) = &self.usage_reset.display_source_key {
-            if let Some(report) = reports
-                .iter()
-                .find(|r| r.oauth_source_key.as_ref() == Some(key))
-            {
-                return vec![provider_card(report)];
-            }
-            let content = if refreshing {
-                "*busy\trefreshing\n- Checking this account's limits…"
-            } else {
-                "*none\tunavailable\n- Usage is unavailable for this account."
-            };
-            return vec![("Usage".into(), content.into())];
-        }
-
-        let shown = self.filter_usage_reports(reports);
         let title = self.usage_status_title();
         let mut cards = Vec::new();
         if refreshing {
@@ -1747,7 +1727,12 @@ impl App {
             };
             return vec![(title, content)];
         }
-        cards.extend(shown.iter().map(provider_card));
+        cards.extend(shown.iter().map(|provider| {
+            (
+                provider.provider_name.clone(),
+                Self::format_usage_provider_card(provider),
+            )
+        }));
         cards
     }
 
