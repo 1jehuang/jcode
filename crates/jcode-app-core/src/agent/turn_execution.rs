@@ -26,6 +26,22 @@ impl Agent {
         "retrying it. Finish and validate the remaining work.\n</system-reminder>"
     );
 
+    /// A later window can acquire the lock after an earlier continuation has
+    /// finished. Neither tool results nor synthetic user rows start a new request.
+    /// Check this both before disconnecting the relay and before local inference.
+    pub fn local_resume_prompt(messages: &[crate::session::StoredMessage]) -> Option<&str> {
+        let start = messages
+            .iter()
+            .rposition(|message| {
+                message.display_role == Some(crate::session::StoredDisplayRole::System)
+                    && message.content.iter().any(|block| {
+                        matches!(block, ContentBlock::Text { text, .. } if text == Self::LOCAL_RESUME_REMINDER)
+                    })
+            })
+            .map_or(0, |i| i + 1);
+        crate::session::last_user_prompt(&messages[start..])
+    }
+
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         self.run_once_with_attachments(user_message, Vec::new())
@@ -193,25 +209,8 @@ impl Agent {
                 self.uses_local_provider(),
                 "Local continuation requires a local provider"
             );
-            // The first local turn persists the hidden reminder before making
-            // any calls. A second window can acquire the session lock after
-            // completion, but must not continue the same request again. Tool
-            // results and synthetic user-role messages are not new requests.
-            let messages = &self.session.messages;
-            let start = messages
-                .iter()
-                .rposition(|message| {
-                    matches!(
-                        message.display_role,
-                        Some(crate::session::StoredDisplayRole::System)
-                    ) && message.content.iter().any(|block| {
-                        matches!(block,
-                        ContentBlock::Text { text, .. } if text == Self::LOCAL_RESUME_REMINDER)
-                    })
-                })
-                .map_or(0, |i| i + 1);
             anyhow::ensure!(
-                crate::session::last_user_prompt(&messages[start..]).is_some(),
+                Self::local_resume_prompt(&self.session.messages).is_some(),
                 "Local continuation stopped: the request is missing or was already continued. Check the transcript before retrying."
             );
         }

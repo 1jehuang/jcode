@@ -252,15 +252,25 @@ impl App {
                 return true;
             }
         };
-        // Read only. Saving the client's transcript stub here would overwrite
-        // the daemon's tool history, and may discard its latest journal tail.
-        let Some(saved) = Session::load_startup_stub(id)
+        // Check the snapshot AND journal before dropping the hosted connection.
+        // The old daemon can checkpoint its own copy on EOF, masking a newer
+        // request or prior continuation by the time local History arrives.
+        let Some(saved) = Session::load_for_remote_startup(id)
             .ok()
             .filter(|saved| saved.id == *id)
         else {
             self.local_resume_notice("F2: No matching local session saved yet. Stayed on serverless. Try F2 again after the session saves.", true);
             return true;
         };
+        let prompt = crate::agent::Agent::local_resume_prompt(&saved.messages).map(prompt_identity);
+        if prompt.is_none() || prompt != target.prompt {
+            self.expire_local_resume_offer();
+            self.local_resume_notice(
+                "F2: Stayed on serverless. The latest saved request is missing or changed, or was already continued. Nothing was sent.",
+                true,
+            );
+            return true;
+        }
         let saved_method = saved.route_api_method.or(saved.provider_key);
         if self.remote_provider_model != target.model
             || saved

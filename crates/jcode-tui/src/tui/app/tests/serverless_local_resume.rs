@@ -1,3 +1,14 @@
+fn save_hosted_prompt(session: &mut Session, prompt: &str) {
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: prompt.into(),
+            cache_control: None,
+        }],
+    );
+    session.save().unwrap();
+}
+
 #[test]
 fn serverless_terminal_error_offers_f2_local_resume_without_resend() {
     with_temp_jcode_home(|| {
@@ -6,7 +17,7 @@ fn serverless_terminal_error_offers_f2_local_resume_without_resend() {
         let mut app = create_test_app();
         app.is_remote = true;
         app.remote_provider_name = Some("serverless".into());
-        app.session.save_prepared().unwrap();
+        save_hosted_prompt(&mut app.session, "finish it");
         let id = app.session.id.clone();
         app.remote_session_id = Some(id.clone());
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
@@ -72,7 +83,7 @@ fn failed_hosted_window_with_draft(draft: &str) -> App {
     app.session.route_api_method = Some("openai-oauth@work".into());
     app.session.model = Some("gpt-6.3-astra".into());
     app.remote_provider_model = app.session.model.clone();
-    app.session.save_prepared().unwrap();
+    save_hosted_prompt(&mut app.session, "finish the report");
     app.remote_session_id = Some(app.session.id.clone());
     app.current_message_id = Some(7);
     app.rate_limit_pending_message = Some(test_pending_remote_message(
@@ -302,6 +313,46 @@ fn local_resume_reports_blockers_and_rejects_stale_offers() {
             )
             .is_none()
         );
+    });
+}
+
+#[test]
+fn local_resume_checks_the_durable_request_before_hosted_disconnect() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        for prior_continuation in [false, true] {
+            let mut app = failed_hosted_window();
+            let id = app.session.id.clone();
+            let mut other = Session::load(&id).unwrap();
+            if prior_continuation {
+                other.add_message_with_display_role(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: crate::agent::Agent::LOCAL_RESUME_REMINDER.into(),
+                        cache_control: None,
+                    }],
+                    Some(crate::session::StoredDisplayRole::System),
+                );
+                other.save().unwrap();
+            } else {
+                save_hosted_prompt(&mut other, "a different task");
+            }
+            let journal = crate::session::session_journal_path(&id).unwrap();
+            let before = std::fs::read(&journal).unwrap();
+            press_local_resume(&mut app, &rt);
+            assert!(!app.should_quit && app.restart_local_requested.is_none());
+            assert!(app.local_resume.is_none() && !app.has_queued_followups());
+            assert!(app.status_notice.unwrap().0.contains("Nothing was sent"));
+            assert_eq!(app.input, "private draft [image 1]");
+            assert_eq!(app.pending_images[0].1, "private image");
+            assert_eq!(std::fs::read(&journal).unwrap(), before);
+            assert!(
+                crate::serverless_client::HostedTurnKey::for_session(&id)
+                    .reserve_local_resume()
+                    .is_ok()
+            );
+        }
     });
 }
 
