@@ -250,6 +250,23 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
         return Ok(());
     }
 
+    // Enter can run outside the follow-up loop while an older hosted daemon
+    // still rejects messages. Keep its already-staged prompt and any newer
+    // composer separate rather than silently replacing one with the other.
+    if app.remote_server_has_update == Some(true)
+        && let Some(delay) = hosted_reload_delay(app, remote)
+    {
+        app.remote_queue_retry_not_before = Some(Instant::now() + delay);
+        if app.pending_prompt_before_history.is_some() || app.has_queued_followups() {
+            restore_prepared_remote_input(app, prepared);
+            app.set_status_notice("Server is reloading. Kept the new message as a draft");
+        } else {
+            app.pending_prompt_before_history = Some(prepared);
+            app.set_status_notice("Prompt queued until server reload finishes");
+        }
+        return Ok(());
+    }
+
     if let Some(command) = input::extract_input_shell_command(&prepared.expanded) {
         submit_remote_input_shell(app, remote, prepared.raw_input, command.to_string()).await?;
         return Ok(());

@@ -163,3 +163,137 @@ fn repeated_update_hints_cannot_strand_a_prompt_before_history() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hosted_reload_waits_out_only_its_own_starting_marker() {
+    use crate::server::{ReloadPhase, ReloadState};
+
+    let _env = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let this = std::process::id();
+    for (pid, phase, age, hold) in [
+        (this, ReloadPhase::Starting, 0, true),
+        (this + 1, ReloadPhase::Starting, 0, false),
+        (this, ReloadPhase::SocketReady, 0, false),
+        (this, ReloadPhase::Starting, 45, false),
+    ] {
+        let marker = ReloadState {
+            request_id: "pending-upgrade".into(),
+            hash: "old".into(),
+            pid,
+            phase,
+            timestamp: String::new(),
+            detail: None,
+        };
+        let path = crate::server::reload_marker_path();
+        assert!(path.starts_with(temp.path()));
+        let file = std::fs::File::create(&path).unwrap();
+        serde_json::to_writer(&file, &marker).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+            .unwrap();
+
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.auto_server_reload = true;
+        app.server_auto_reload_attempts = 3;
+        app.hidden_queued_system_messages.push("resume work".into());
+        let mut remote = RemoteConnection::dummy();
+        let mut history = startup_history("session_legacy_daemon");
+        if let ServerEvent::History {
+            server_has_update,
+            provider_name,
+            ..
+        } = &mut history
+        {
+            *server_has_update = Some(true);
+            *provider_name = Some("serverless".into());
+        }
+        handle_server_event(&mut app, history, &mut remote);
+        assert!(remote.has_loaded_history());
+        for _ in 0..2 {
+            rt.block_on(process_remote_followups(&mut app, &mut remote));
+        }
+        if hold {
+            rt.block_on(handle_tick(&mut app, &mut remote));
+            assert!(
+                app.current_message_id.is_none(),
+                "legacy server rejects this send"
+            );
+            assert_eq!(app.hidden_queued_system_messages, ["resume work"]);
+            let delay = app
+                .remote_queue_retry_not_before
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            assert!(!delay.is_zero() && delay <= Duration::from_secs(31));
+            app.remote_queue_retry_not_before = Some(Instant::now());
+        }
+        rt.block_on(handle_tick(&mut app, &mut remote));
+        let delivered = app
+            .current_message_id
+            .expect("recovery must eventually send");
+        rt.block_on(process_remote_followups(&mut app, &mut remote));
+        assert_eq!(app.current_message_id, Some(delivered));
+        assert!(app.hidden_queued_system_messages.is_empty());
+        assert_eq!(
+            app.rate_limit_pending_message
+                .as_ref()
+                .unwrap()
+                .system_reminder
+                .as_deref(),
+            Some("resume work")
+        );
+        assert!(path.exists(), "never consume a daemon's marker");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hosted_reload_rearms_held_input_on_quiet_socket_without_clobbering_draft() {
+    let _env = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().unwrap();
+    let _runtime = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", temp.path());
+    assert!(crate::server::reload_marker_path().starts_with(temp.path()));
+    crate::server::write_reload_state("pending", "old", crate::server::ReloadPhase::Starting, None);
+    let mut app = create_test_app();
+    app.is_remote = true;
+    app.remote_server_has_update = Some(true);
+    app.remote_provider_name = Some("serverless".into());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    for prompt in ["held", "new draft"] {
+        rt.block_on(super::super::submit_prepared_remote_input(
+            &mut app,
+            &mut remote,
+            crate::tui::app::input::PreparedInput {
+                raw_input: prompt.into(),
+                expanded: prompt.into(),
+                images: vec![],
+            },
+        ))
+        .unwrap();
+    }
+    rt.block_on(handle_tick(&mut app, &mut remote));
+    assert!(!app.is_processing);
+    assert_eq!(app.input, "new draft");
+    assert_eq!(
+        app.pending_prompt_before_history.as_ref().unwrap().expanded,
+        "held"
+    );
+    crate::server::clear_reload_marker();
+    app.remote_queue_retry_not_before = Some(Instant::now());
+    rt.block_on(handle_tick(&mut app, &mut remote));
+    assert!(std::mem::take(&mut app.pending_queued_dispatch));
+    rt.block_on(process_remote_followups(&mut app, &mut remote));
+    assert_eq!(
+        app.rate_limit_pending_message.as_ref().unwrap().content,
+        "held"
+    );
+    assert!(app.pending_prompt_before_history.is_none());
+    assert_eq!(app.input, "new draft");
+}

@@ -380,17 +380,27 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
         }
     }
 
+    if let Some(deadline) = app.remote_queue_retry_not_before {
+        if Instant::now() < deadline {
+            return needs_redraw;
+        }
+        app.remote_queue_retry_not_before = None;
+        // No further server event is guaranteed after a deferred reload.
+        // The ordinary tick only handles the visible and hidden queues.
+        if !app.is_processing
+            && remote.has_loaded_history()
+            && (app.pending_prompt_before_history.is_some()
+                || app.pending_prompt_after_model_switch.is_some()
+                || app.submit_input_on_startup)
+        {
+            app.pending_queued_dispatch = true;
+            return true;
+        }
+    }
+
     if dispatch_due_remote_retry(app, remote).await {
         return true;
     }
-
-    if app
-        .remote_queue_retry_not_before
-        .is_some_and(|deadline| Instant::now() < deadline)
-    {
-        return needs_redraw;
-    }
-    app.remote_queue_retry_not_before = None;
 
     // Esc redirect hold. On timeout this arms pending_queued_dispatch, which
     // the next check hands to the normal follow-up path.
@@ -1448,6 +1458,29 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
     true
 }
 
+/// Older hosted daemons publish `Starting` before waiting for background
+/// jobs. They still serve History, but reject messages with `Reloading` and
+/// never disconnect while a job is active. Match their admission check, not
+/// `recent_reload_state`, which can delete another daemon's stale marker.
+fn hosted_reload_delay(app: &App, remote: &RemoteConnection) -> Option<Duration> {
+    if app.remote_provider_name.as_deref() != Some("serverless") || crate::tui::is_ssh_remote() {
+        return None;
+    }
+    let marker = crate::server::ReloadState::load()?;
+    if marker.phase != crate::server::ReloadPhase::Starting
+        || marker.pid != remote.local_peer_pid()?
+    {
+        return None;
+    }
+    let modified = std::fs::metadata(crate::server::reload_marker_path())
+        .ok()?
+        .modified()
+        .ok()?;
+    let age = modified.elapsed().unwrap_or_default();
+    // The daemon rejects up to and including the age limit.
+    Some(RELOAD_MARKER_MAX_AGE.checked_sub(age)? + Duration::from_millis(100))
+}
+
 /// Fire a pending server reload (newer binary on disk, or a server/client
 /// runtime-identity mismatch that the History handler intentionally deferred).
 ///
@@ -1488,6 +1521,12 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
             "ℹ Newer server binary detected. Auto-reload is disabled by `display.auto_server_reload = false`. Use `/reload` manually when you're ready.".to_string(),
         ));
         app.set_status_notice("Server update available - manual /reload recommended");
+    }
+    if remote.has_loaded_history()
+        && let Some(delay) = hosted_reload_delay(app, remote)
+    {
+        app.remote_queue_retry_not_before = Some(Instant::now() + delay);
+        app.set_status_notice("Waiting for server reload before sending");
     }
 }
 
