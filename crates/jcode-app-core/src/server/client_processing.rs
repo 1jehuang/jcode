@@ -433,10 +433,11 @@ pub(super) async fn start_processing_message(
         let _ = tx.send(ServerEvent::StatusDetail {
             detail: crate::protocol::turn_step_detail("waiting for agent to release session"),
         });
+        let mut retry_ready = false;
         let (completion_report, push_body, push_title, push_dir, push_prompt) = {
             let agent = report_agent.lock().await;
             if let (Some(attempt), Err(error)) = (attempt, &result) {
-                attempt.failed(
+                retry_ready = attempt.failed(
                     &agent,
                     start_message_index,
                     &crate::util::format_error_chain(error),
@@ -506,6 +507,20 @@ pub(super) async fn start_processing_message(
                     Some(turn),
                 ),
             }
+        }
+        // The initial History can omit detailed routes. A fast gateway rejection
+        // can beat GetModelCatalog, leaving no named account to switch to. Put
+        // the local snapshot ahead of that error on the same ordered channel.
+        // Never hold the agent lock or delay an error on a slow catalog build.
+        if retry_ready
+            && let Ok(Some(catalog)) = tokio::time::timeout(
+                Duration::from_millis(250),
+                try_available_models_catalog_offloaded(&report_agent),
+            )
+            .await
+            && let Some(event) = catalog.live_event()
+        {
+            let _ = tx.send(event.clone());
         }
         // Keep the terminal event on the same ordered fanout channel as the
         // stream. Sending it later from the owning client's event loop could

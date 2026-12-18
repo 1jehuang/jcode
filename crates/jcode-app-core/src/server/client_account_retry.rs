@@ -102,28 +102,31 @@ impl AccountRetry {
 impl Attempt {
     /// Publish before the terminal error. A committed turn or a partial answer
     /// cannot become a reusable input, even if its error also mentions quota.
-    pub(super) fn failed(self, agent: &Agent, start: usize, error: &str) {
+    /// Return true only if the submitting connection can still take the receipt.
+    pub(super) fn failed(self, agent: &Agent, start: usize, error: &str) -> bool {
         if !super::super::turn_failover::error_wants_failover(error) {
-            return;
+            return false;
         }
         let session = agent.session_for_split();
         let Some(added) = session.messages.get(start..) else {
-            return;
+            return false;
         };
         if self.reuse != added.is_empty()
             || added.iter().any(|m| m.role != crate::message::Role::User)
             || agent.last_message_role() != Some(crate::message::Role::User)
         {
-            return;
+            return false;
         }
-        if let Some(tail) = session.messages.last() {
-            let _ = self.receipt.send(Receipt {
-                input: self.input,
-                session: session.id.clone(),
-                tail: tail.id.clone(),
-                generation: agent.provider_model_selection_generation(),
-            });
-        }
+        session.messages.last().is_some_and(|tail| {
+            self.receipt
+                .send(Receipt {
+                    input: self.input,
+                    session: session.id.clone(),
+                    tail: tail.id.clone(),
+                    generation: agent.provider_model_selection_generation(),
+                })
+                .is_ok()
+        })
     }
 }
 
@@ -217,7 +220,10 @@ mod tests {
             } else {
                 "HTTP 429 usage_limit_reached"
             };
-            attempt.failed(&agent, start, error);
+            assert_eq!(
+                attempt.failed(&agent, start, error),
+                !matches!(case, "committed" | "partial")
+            );
             state.select(&route, case != "manual");
             if case != "denied" {
                 agent.set_inherited_model(&route.routed_model_spec(), Some(&route.api_method))?;
