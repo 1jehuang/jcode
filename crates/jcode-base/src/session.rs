@@ -131,6 +131,12 @@ pub struct Session {
     /// Session worker routing. Missing keys follow saved global defaults.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_model_overrides: AgentModelOverrides,
+    /// Model marked as the dedicated memory sidecar model for this session.
+    /// When set, the memory sidecar uses this model instead of the coding
+    /// model. Priority: session memory_model > config memory_model > active
+    /// provider's current model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_model: Option<String>,
     /// Last requested `/improve` mode for this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub improve_mode: Option<SessionImproveMode>,
@@ -190,6 +196,9 @@ pub struct Session {
     /// (`jcode cloud move` / `return`). Zero for sessions that never moved.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub migration_epoch: u64,
+    /// Origin marker for sessions created via an adapter client, e.g. "acp".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_instance_id: Option<String>,
     #[serde(skip)]
     persist_state: SessionPersistState,
     /// Set by the gateway, never by the transcript or client.
@@ -252,6 +261,7 @@ struct SessionStartupStub {
     subagent_model: Option<String>,
     #[serde(default)]
     agent_model_overrides: AgentModelOverrides,
+    memory_model: Option<String>,
     #[serde(default)]
     improve_mode: Option<SessionImproveMode>,
     #[serde(default)]
@@ -284,6 +294,8 @@ struct SessionStartupStub {
     save_label: Option<String>,
     #[serde(default)]
     migration_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_instance_id: Option<String>,
 }
 
 const MAX_SESSION_JOURNAL_BYTES: u64 = 512 * 1024;
@@ -353,6 +365,7 @@ impl Session {
         session.context_cap = stub.context_cap;
         session.subagent_model = stub.subagent_model;
         session.agent_model_overrides = stub.agent_model_overrides;
+        session.memory_model = stub.memory_model;
         session.improve_mode = stub.improve_mode;
         session.autoreview_enabled = stub.autoreview_enabled;
         session.autojudge_enabled = stub.autojudge_enabled;
@@ -369,6 +382,7 @@ impl Session {
         session.saved = stub.saved;
         session.save_label = stub.save_label;
         session.migration_epoch = stub.migration_epoch;
+        session.client_instance_id = stub.client_instance_id;
         session.messages.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();
@@ -398,6 +412,7 @@ impl Session {
         session.context_cap = snapshot.context_cap;
         session.subagent_model = snapshot.subagent_model;
         session.agent_model_overrides = snapshot.agent_model_overrides;
+        session.memory_model = snapshot.memory_model;
         session.improve_mode = snapshot.improve_mode;
         session.autoreview_enabled = snapshot.autoreview_enabled;
         session.autojudge_enabled = snapshot.autojudge_enabled;
@@ -413,6 +428,7 @@ impl Session {
         session.is_debug = snapshot.is_debug;
         session.saved = snapshot.saved;
         session.save_label = snapshot.save_label;
+        session.client_instance_id = snapshot.client_instance_id;
         session.replay_events.clear();
         session.env_snapshots.clear();
         session.memory_injections.clear();
@@ -609,6 +625,7 @@ impl Session {
             context_cap: self.context_cap,
             subagent_model: self.subagent_model.clone(),
             agent_model_overrides: self.agent_model_overrides.clone(),
+            memory_model: self.memory_model.clone(),
             improve_mode: self.improve_mode,
             autoreview_enabled: self.autoreview_enabled,
             autojudge_enabled: self.autojudge_enabled,
@@ -624,6 +641,7 @@ impl Session {
             is_debug: self.is_debug,
             saved: self.saved,
             save_label: self.save_label.clone(),
+            client_instance_id: self.client_instance_id.clone(),
         }
     }
 
@@ -836,6 +854,7 @@ impl Session {
         self.is_debug = meta.is_debug;
         self.saved = meta.saved;
         self.save_label = meta.save_label;
+        self.client_instance_id = meta.client_instance_id;
         self.mark_memory_profile_dirty();
     }
 
@@ -878,6 +897,7 @@ impl Session {
             context_cap: None,
             subagent_model: None,
             agent_model_overrides: AgentModelOverrides::new(),
+            memory_model: None,
             improve_mode: None,
             autoreview_enabled: None,
             autojudge_enabled: None,
@@ -893,6 +913,7 @@ impl Session {
             is_debug,
             saved: false,
             save_label: None,
+            client_instance_id: None,
             env_snapshots: Vec::new(),
             memory_injections: Vec::new(),
             replay_events: Vec::new(),

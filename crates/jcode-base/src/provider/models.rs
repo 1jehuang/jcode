@@ -24,7 +24,8 @@ pub(crate) use catalog::parse_anthropic_model_catalog;
 pub use catalog::{
     AnthropicModelCatalog, ModelCatalogHttpStatus, OpenAIModelCatalog,
     fetch_anthropic_model_catalog, fetch_anthropic_model_catalog_oauth,
-    fetch_openai_api_key_model_catalog, fetch_openai_context_limits, fetch_openai_model_catalog,
+    fetch_anthropic_model_catalog_with_headers, fetch_openai_api_key_model_catalog,
+    fetch_openai_context_limits, fetch_openai_model_catalog,
 };
 use catalog_service::{ModelCatalogService, RuntimeModelUnavailability};
 use jcode_provider_core::{
@@ -290,6 +291,9 @@ use model_catalog_state::{
 pub fn reset_model_catalog_services_for_tests() {
     OPENAI_MODEL_CATALOG_SERVICE.reset_for_tests();
     ANTHROPIC_MODEL_CATALOG_SERVICE.reset_for_tests();
+    if let Ok(mut cache) = CONTEXT_LIMIT_CACHE.write() {
+        cache.clear();
+    }
 }
 
 #[cfg(test)]

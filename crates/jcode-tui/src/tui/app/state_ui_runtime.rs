@@ -482,17 +482,46 @@ impl App {
     }
 
     pub(super) fn toggle_input_stash(&mut self) {
-        let stash = !self.input.is_empty();
-        let (mut draft, notice) = match (self.stashed_input.take(), stash) {
-            (None, false) => return,
-            (Some(draft), false) => (draft, "📋 Input restored from stash"),
-            (Some(draft), true) => (draft, "📋 Swapped input with stash"),
-            (None, true) => (input::ComposerDraft::default(), "📋 Input stashed"),
-        };
-        draft.swap(self);
-        self.stashed_input = stash.then_some(draft);
-        self.reset_tab_completion();
-        self.sync_model_picker_preview_from_input();
-        self.set_status_notice(notice);
+        if let Some(stashed) = self.stashed_input.take() {
+            let current_input = std::mem::replace(&mut self.input, stashed.input);
+            let current_cursor = std::mem::replace(&mut self.cursor_pos, stashed.cursor_pos);
+            // Chips travel with their own text. Snapshot the outgoing chips
+            // before the incoming text lands: reset_tab_completion prunes
+            // against whatever is in the composer, so pruning the outgoing
+            // draft against the incoming text would strip its attachments
+            // (greptile: swapped drafts lose attachments).
+            let outgoing_chips = std::mem::take(&mut self.file_chips);
+            self.file_chips = stashed.file_chips;
+            // Clips belong to the draft that carried them, detached slots included.
+            let outgoing_images =
+                std::mem::replace(&mut self.pending_images, stashed.pending_images);
+            let outgoing_detached =
+                std::mem::replace(&mut self.detached_images, stashed.detached_images);
+            self.reset_tab_completion();
+            self.sync_model_picker_preview_from_input();
+            if current_input.is_empty() {
+                self.set_status_notice("📋 Input restored from stash");
+            } else {
+                self.stashed_input = Some(InputUndoEntry {
+                    input: current_input,
+                    cursor_pos: current_cursor,
+                    file_chips: outgoing_chips,
+                    pending_images: outgoing_images,
+                    detached_images: outgoing_detached,
+                });
+                self.set_status_notice("📋 Swapped input with stash");
+            }
+        } else if !self.input.is_empty() {
+            let input = std::mem::take(&mut self.input);
+            let cursor = std::mem::replace(&mut self.cursor_pos, 0);
+            self.stashed_input = Some(InputUndoEntry {
+                input,
+                cursor_pos: cursor,
+                file_chips: std::mem::take(&mut self.file_chips),
+                pending_images: std::mem::take(&mut self.pending_images),
+                detached_images: std::mem::take(&mut self.detached_images),
+            });
+            self.set_status_notice("📋 Input stashed");
+        }
     }
 }

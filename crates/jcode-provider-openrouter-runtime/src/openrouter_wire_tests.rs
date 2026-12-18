@@ -108,6 +108,11 @@ fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
                 label: "test".to_string(),
             },
             false,
+            reqwest::header::HeaderMap::new(),
+            std::sync::Arc::new(std::collections::BTreeMap::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(
+                jcode_base::provider_catalog::RandomHeaderRotation::default(),
+            )),
             conversation_id.to_string(),
             serde_json::json!({"model": "m", "messages": [], "stream": true}),
             false,
@@ -115,6 +120,7 @@ fn captured_request_for_host(host: &str, conversation_id: &str) -> String {
             Arc::new(Mutex::new(None)),
             "m".to_string(),
             false,
+            "openrouter::test-scope".to_string(),
         )
         .await;
         while events.recv().await.is_some() {}
@@ -163,6 +169,7 @@ fn issue_2020_explicit_none_respects_compatible_profile_opt_in_on_wire() {
             default_model: Some(model.into()),
             supports_reasoning_effort: support,
             models: vec![jcode_base::config::NamedProviderModelConfig {
+                name: None,
                 id: model.into(),
                 reasoning: Some(reasoning),
                 ..Default::default()

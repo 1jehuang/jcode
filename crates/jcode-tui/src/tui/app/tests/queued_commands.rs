@@ -73,12 +73,19 @@ fn test_local_queued_command_runs_on_idle_tick_and_restores_draft() {
 
     // The user starts drafting the next prompt before the turn ends.
     type_text(&mut app, "next idea");
+    app.pending_images = vec![("image/png".to_string(), String::new())];
+    app.detached_images
+        .insert(0, ("image/png".to_string(), "detached payload".to_string()));
     app.is_processing = false;
     super::local::handle_tick(&mut app);
 
     assert!(app.queued_commands.is_empty());
     assert!(app.help_scroll.is_some(), "the queued command ran");
     assert_eq!(app.input(), "next idea", "the draft survives");
+    assert_eq!(
+        app.detached_images.get(&0),
+        Some(&("image/png".to_string(), "detached payload".to_string()))
+    );
 }
 
 #[test]

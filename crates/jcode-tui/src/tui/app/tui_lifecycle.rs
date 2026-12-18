@@ -28,103 +28,6 @@ impl App {
         remote::begin_remote_send(self, remote, content, images, is_system, None, false, 0).await
     }
 
-    /// Hold the in-flight remote turn until the network recovers, then resume it.
-    ///
-    /// Connectivity failures (DNS, connection reset, no route, transient TLS,
-    /// timeouts) usually recover: the request never reached the provider, so
-    /// resending is safe. When `force` is set (a real provider attempt just
-    /// failed) we wait regardless of the pending message's `auto_retry` flag
-    /// and promote it to auto-retry so the tick-based resume re-sends it.
-    ///
-    /// A provider-specific failure (for example DNS for one host) can persist
-    /// while the generic connectivity probe succeeds, so each forced wait
-    /// consumes one attempt from the per-turn retry budget and returns `false`
-    /// once it is spent. Offline probe re-waits (`force == false`) do not
-    /// consume attempts because no request was sent.
-    pub(super) fn schedule_pending_remote_network_wait_with_force(
-        &mut self,
-        reason: &str,
-        force: bool,
-    ) -> bool {
-        let Some(pending) = self.rate_limit_pending_message.as_mut() else {
-            self.log_recovery_event(
-                crate::logging::LogLevel::Warn,
-                "RECOVERY_NETWORK_WAIT_SKIPPED",
-                "no_pending_turn",
-            );
-            return false;
-        };
-        if force {
-            if pending.retry_attempts >= Self::AUTO_RETRY_MAX_ATTEMPTS {
-                self.log_recovery_event(
-                    crate::logging::LogLevel::Warn,
-                    "RECOVERY_NETWORK_WAIT_STOPPED",
-                    "retry_budget_exhausted",
-                );
-                return false;
-            }
-            pending.retry_attempts = pending.retry_attempts.saturating_add(1);
-        }
-        if !pending.auto_retry {
-            if force {
-                pending.auto_retry = true;
-            } else {
-                self.log_recovery_event(
-                    crate::logging::LogLevel::Info,
-                    "RECOVERY_NETWORK_WAIT_SKIPPED",
-                    "auto_retry_disabled",
-                );
-                return false;
-            }
-        }
-
-        let plan = crate::network_retry::wait_plan();
-        let retry_at =
-            Instant::now() + Duration::from_secs(5 * u64::from(pending.retry_attempts.max(1)));
-        pending.retry_at = Some(retry_at);
-        self.rate_limit_reset = Some(retry_at);
-        self.status = ProcessingStatus::WaitingForNetwork {
-            listener: plan.listener_summary.clone(),
-        };
-        self.status_detail = Some("offline; waiting for network before retry".to_string());
-        self.log_recovery_event(
-            crate::logging::LogLevel::Info,
-            "RECOVERY_NETWORK_WAIT_ARMED",
-            if force {
-                "provider_network_failure"
-            } else {
-                "offline_probe"
-            },
-        );
-
-        let content = format!(
-            "📡 Network appears offline - waiting to retry automatically. {} - {}",
-            plan.listener_summary,
-            reason.trim().trim_end_matches('.')
-        );
-        if let Some(idx) = self.display_messages.iter().rposition(|message| {
-            message.role == "system"
-                && (message.title.as_deref() == Some("Connection")
-                    || message.content.starts_with("📡 Network appears offline"))
-        }) {
-            self.replace_display_message_title_and_content(
-                idx,
-                Some("Connection".to_string()),
-                content,
-            );
-        } else {
-            self.push_display_message(DisplayMessage {
-                role: "system".to_string(),
-                content,
-                tool_calls: Vec::new(),
-                duration_secs: None,
-                title: Some("Connection".to_string()),
-                tool_data: None,
-            });
-        }
-        true
-    }
-
     pub(super) fn clear_pending_remote_retry(&mut self) {
         self.rate_limit_pending_message = None;
         self.rate_limit_reset = None;
@@ -221,6 +124,7 @@ impl App {
         registry: Registry,
         mut session: Session,
     ) -> Self {
+        crate::tui::theme_detect::apply_configured_palette();
         let skills = Arc::new(SkillRegistry::default());
         // Remote and replay clients never connect MCP servers locally (the
         // server owns them), so skip parsing ~/.claude.json and friends on the
@@ -231,6 +135,9 @@ impl App {
         session.initialize_provider(provider.as_ref());
         let display = config().display.clone();
         let features = config().features.clone();
+        let mcp_config = crate::mcp::McpConfig::load_for_dir(
+            session.working_dir.as_deref().map(std::path::Path::new),
+        );
         let autoreview_enabled = session
             .autoreview_enabled
             .unwrap_or(config().autoreview.enabled);
@@ -280,6 +187,8 @@ impl App {
             messages: Vec::new(),
             session,
             agent_models_global_scope: false,
+            pending_agent_model_selection: None,
+            model_picker_target: ModelPickerTarget::Current,
             pending_agent_model_request_id: None,
             display_messages: Vec::new(),
             display_messages_version: 0,
@@ -297,6 +206,8 @@ impl App {
             command_suggestions_cache: RefCell::new(None),
             command_suggestions_epoch: std::cell::Cell::new(0),
             cursor_pos: 0,
+            file_mention_cache: RefCell::new(crate::tui::app::file_mention::FileMentionCache::new()),
+            file_chips: Vec::new(),
             scroll_offset: 0,
             auto_scroll_paused: false,
             active_skill: None,
@@ -334,6 +245,7 @@ impl App {
             scheduled_reload_recoveries: HashSet::new(),
             reload_recovery_dispatch_pending: false,
             status: ProcessingStatus::default(),
+            last_osc_state: None,
             subagent_status: None,
             batch_progress: None,
             processing_started: None,
@@ -361,6 +273,8 @@ impl App {
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
+            pending_decision: None,
+            pending_decision_queue: std::collections::VecDeque::new(),
             pending_fallback_resend: None,
             pending_merge_offer: None,
             session_save_pending: false,
@@ -373,6 +287,7 @@ impl App {
             last_resize_redraw: None,
             resize_redraw_pending: false,
             mcp_server_names: Vec::new(),
+            mcp_config,
             connection_phase_started: None,
             stream_buffer: StreamBuffer::new(),
             thinking_start: None,
@@ -483,6 +398,7 @@ impl App {
             server_spawning: false,
             is_replay: false,
             suppress_terminal_title_updates: false,
+            suppress_info_widget_overlays: false,
             replay_elapsed_override: None,
             replay_processing_started_ms: None,
             tool_call_ids: HashSet::new(),
@@ -510,6 +426,7 @@ impl App {
             resume_session_id: None,
             requested_exit_code: None,
             memory_enabled: features.memory,
+            memory_optimize_enabled: None,
             autoreview_enabled,
             autojudge_enabled,
             improve_mode,
@@ -601,6 +518,7 @@ impl App {
             pending_reasoning_effort: None,
             suppress_next_reasoning_effort_message: false,
             remote_model_switch_in_flight: false,
+            pending_model_config_persist: None,
             pending_prompt_after_model_switch: None,
             pending_prompt_before_history: None,
             pending_startup_prompt_echo: None,
@@ -675,6 +593,7 @@ impl App {
             runtime_memory_log,
             idle_heap_release: Default::default(),
             idle_hibernation: Default::default(),
+            memory_optimize: Default::default(),
             client_binary_mtime: std::env::current_exe()
                 .ok()
                 .filter(|p| !crate::build::is_dynamic_loader_path(p))
@@ -686,6 +605,7 @@ impl App {
             last_stream_error: None,
             last_submitted_input: None,
             restored_failed_input: None,
+            last_submitted_file_chips: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),
@@ -733,6 +653,7 @@ impl App {
     }
 
     pub fn new(provider: Arc<dyn Provider>, registry: Registry) -> Self {
+        crate::tui::theme_detect::apply_configured_palette();
         let t0 = std::time::Instant::now();
         let skills = SkillRegistry::shared_snapshot();
         let t_skills = t0.elapsed();
@@ -743,6 +664,9 @@ impl App {
         session.ensure_initial_session_context_message();
         let display = config().display.clone();
         let features = config().features.clone();
+        let mcp_config = crate::mcp::McpConfig::load_for_dir(
+            session.working_dir.as_deref().map(std::path::Path::new),
+        );
         let autoreview_enabled = session
             .autoreview_enabled
             .unwrap_or(config().autoreview.enabled);
@@ -776,6 +700,12 @@ impl App {
             let provider_clone = Arc::clone(&provider);
             handle.spawn(async move {
                 let _ = provider_clone.prefetch_models().await;
+                // Standalone providers (e.g. Cursor ACP) discover their model
+                // catalog asynchronously via prefetch. The `/model` picker
+                // opened before prefetch completes shows a placeholder; publish
+                // ModelsUpdated so the picker cache invalidates and the next
+                // `/model` open reads the populated catalog.
+                crate::bus::Bus::global().publish_models_updated();
             });
         }
 
@@ -822,6 +752,8 @@ impl App {
             messages: Vec::new(),
             session,
             agent_models_global_scope: false,
+            pending_agent_model_selection: None,
+            model_picker_target: ModelPickerTarget::Current,
             pending_agent_model_request_id: None,
             display_messages: Vec::new(),
             display_messages_version: 0,
@@ -839,6 +771,8 @@ impl App {
             command_suggestions_cache: RefCell::new(None),
             command_suggestions_epoch: std::cell::Cell::new(0),
             cursor_pos: 0,
+            file_mention_cache: RefCell::new(crate::tui::app::file_mention::FileMentionCache::new()),
+            file_chips: Vec::new(),
             scroll_offset: 0,
             auto_scroll_paused: false,
             active_skill: None,
@@ -876,6 +810,7 @@ impl App {
             scheduled_reload_recoveries: HashSet::new(),
             reload_recovery_dispatch_pending: false,
             status: ProcessingStatus::default(),
+            last_osc_state: None,
             subagent_status: None,
             batch_progress: None,
             processing_started: None,
@@ -903,6 +838,8 @@ impl App {
             automatic_failover_targets: Vec::new(),
             automatic_failover_stopped: false,
             pending_fallback_offer: None,
+            pending_decision: None,
+            pending_decision_queue: std::collections::VecDeque::new(),
             pending_fallback_resend: None,
             pending_merge_offer: None,
             session_save_pending: false,
@@ -915,6 +852,7 @@ impl App {
             last_resize_redraw: None,
             resize_redraw_pending: false,
             mcp_server_names: Vec::new(), // Vec<(name, tool_count)>
+            mcp_config,
             connection_phase_started: None,
             stream_buffer: StreamBuffer::new(),
             thinking_start: None,
@@ -1025,6 +963,7 @@ impl App {
             server_spawning: false,
             is_replay: false,
             suppress_terminal_title_updates: false,
+            suppress_info_widget_overlays: false,
             replay_elapsed_override: None,
             replay_processing_started_ms: None,
             tool_call_ids: HashSet::new(),
@@ -1052,6 +991,7 @@ impl App {
             resume_session_id: None,
             requested_exit_code: None,
             memory_enabled: features.memory,
+            memory_optimize_enabled: None,
             autoreview_enabled,
             autojudge_enabled,
             improve_mode,
@@ -1143,6 +1083,7 @@ impl App {
             pending_reasoning_effort: None,
             suppress_next_reasoning_effort_message: false,
             remote_model_switch_in_flight: false,
+            pending_model_config_persist: None,
             pending_prompt_after_model_switch: None,
             pending_prompt_before_history: None,
             pending_startup_prompt_echo: None,
@@ -1217,6 +1158,7 @@ impl App {
             runtime_memory_log,
             idle_heap_release: Default::default(),
             idle_hibernation: Default::default(),
+            memory_optimize: Default::default(),
             client_binary_mtime: std::env::current_exe()
                 .ok()
                 .filter(|p| !crate::build::is_dynamic_loader_path(p))
@@ -1228,6 +1170,7 @@ impl App {
             last_stream_error: None,
             last_submitted_input: None,
             restored_failed_input: None,
+            last_submitted_file_chips: None,
             reload_info: Vec::new(),
             debug_trace: DebugTrace::new(),
             streaming_md_renderer: RefCell::new(IncrementalMarkdownRenderer::new(None)),

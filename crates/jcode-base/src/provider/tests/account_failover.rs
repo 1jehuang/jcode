@@ -883,6 +883,9 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
             use futures::StreamExt;
             for split in [false, true] {
                 let (provider, attempts, _cleanup) = account_routing_fixture(&[]);
+                // Keep the global active account outside the pool so prompt selection
+                // must use the provider's pinned session account.
+                auth::codex::set_active_account_override(Some("openai-wolf".into()));
                 bind_fixture_account(
                     &provider,
                     &attempts,
@@ -900,7 +903,7 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 let error = result.err().unwrap();
                 let prompt = parse_failover_prompt_message(&error.to_string()).unwrap();
                 let route = prompt.target_route.unwrap();
-                assert_eq!(route, "openai-oauth@openai-panda:gpt-5.4");
+                assert_eq!(route, "openai-oauth@openai-otter:gpt-5.4");
                 assert_eq!(*attempts.lock().unwrap(), ["openai-fox"]);
                 assert_eq!(
                     provider.oauth_account_label().as_deref(),
@@ -925,15 +928,15 @@ fn pinned_account_prompts_use_session_identity_and_apply_without_global_override
                 provider.set_model(&route).unwrap();
                 let mut stream = provider.complete(&[], &[], "system", None).await.unwrap();
                 assert!(stream.next().await.unwrap().is_ok());
-                assert_eq!(*attempts.lock().unwrap(), ["openai-fox", "openai-panda"]);
+                assert_eq!(*attempts.lock().unwrap(), ["openai-fox", "openai-otter"]);
                 assert_eq!(
                     provider.oauth_account_label().as_deref(),
-                    Some("openai-panda")
+                    Some("openai-otter")
                 );
                 assert_eq!(sibling.oauth_account_label().as_deref(), Some("openai-fox"));
                 assert_eq!(
                     auth::codex::active_account_label().as_deref(),
-                    Some("openai-otter")
+                    Some("openai-wolf")
                 );
             }
         });
@@ -953,8 +956,10 @@ fn available_earlier_account_precedes_metered_route_after_work_exhaustion() {
                 context_limits: HashMap::from([("gpt-5.4".into(), 100_000)]),
                 ..Default::default()
             });
-            let mut pool = crate::auth::account_pool::AccountPool::default();
-            pool.members = vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()];
+            let mut pool = crate::auth::account_pool::AccountPool {
+                members: vec![format!("openai:{personal}"), format!("openai:{work}"), "openai-api".into()],
+                ..crate::auth::account_pool::AccountPool::default()
+            };
             for key in pool.members.clone() {
                 pool.set_priority(&key, 0);
             }

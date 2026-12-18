@@ -78,6 +78,7 @@ pub(super) async fn execute(
                         tool_call_id: crate::id::new_id("call"),
                         working_dir: agent.working_dir().map(std::path::PathBuf::from),
                         stdin_request_tx: None,
+                        decision_request_tx: None,
                         graceful_shutdown_signal: None,
                         execution_mode: crate::tool::ToolExecutionMode::Direct,
                     },
@@ -740,4 +741,19 @@ mod usage_report_tests {
         );
         assert!(usage_report(&[], &[]).contains("No OAuth accounts"));
     }
+}
+
+/// Daemon side of the client-routed `/mcp` runtime command: run it through
+/// the shared `mcp` tool so the flip hits the manager and registry the
+/// running agent actually uses. (Greptile 4836202149)
+pub(in crate::server) async fn mcp_toggle(
+    agent: &std::sync::Arc<tokio::sync::Mutex<Agent>>,
+    args: &[String],
+) -> anyhow::Result<(serde_json::Value, String)> {
+    let input = serde_json::json!({
+        "action": args.first().map(String::as_str).unwrap_or("status"),
+        "server": args.get(1).cloned(),
+    });
+    let output = agent.lock().await.execute_tool("mcp", input).await?;
+    Ok((serde_json::Value::Null, output.output))
 }

@@ -1,3 +1,5 @@
+#![cfg_attr(test, allow(clippy::await_holding_lock))]
+
 use super::*;
 use crate::bus::{BackgroundTaskProgressSource, BackgroundTaskStatus};
 use crate::tool::StdinInputRequest;
@@ -164,6 +166,7 @@ fn make_ctx(stdin_tx: Option<mpsc::UnboundedSender<StdinInputRequest>>) -> ToolC
         tool_call_id: "test-call".to_string(),
         working_dir: Some(std::path::PathBuf::from("/tmp")),
         stdin_request_tx: stdin_tx,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: crate::tool::ToolExecutionMode::Direct,
     }
@@ -280,6 +283,7 @@ fn make_agent_ctx(signal: jcode_agent_runtime::InterruptSignal) -> ToolContext {
         tool_call_id: "test-call-agent".to_string(),
         working_dir: Some(std::path::PathBuf::from("/tmp")),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: Some(signal),
         execution_mode: crate::tool::ToolExecutionMode::AgentTurn,
     }
@@ -988,6 +992,7 @@ fn gate_ctx(working_dir: &str) -> ToolContext {
         tool_call_id: "c".to_string(),
         working_dir: Some(std::path::PathBuf::from(working_dir)),
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: crate::tool::ToolExecutionMode::Direct,
     }
@@ -997,6 +1002,8 @@ fn gate_ctx(working_dir: &str) -> ToolContext {
 async fn bash_refuses_to_delete_the_home_directory() {
     // The #604 incident, at the real tool boundary.
     let temp = tempfile::tempdir().expect("temp home");
+    let _lock = crate::storage::lock_test_env();
+    let _gate = super::destructive_gate::RiskGateEnvGuard::set("1");
     let home = temp.path().to_string_lossy().to_string();
     let previous = jcode_env::var("HOME").ok();
     // SAFETY: single-threaded test setup; restored below.
@@ -1030,6 +1037,11 @@ async fn bash_refuses_to_delete_the_home_directory() {
 
 #[tokio::test]
 async fn bash_holds_a_risky_delete_until_justified_then_runs_it() {
+    // The gate must fire for this test to mean anything, and the env-semantics
+    // tests can flip JCODE_RISK_GATE_ENABLED concurrently, so take the env lock
+    // and pin the gate on. Restored on drop.
+    let _lock = crate::storage::lock_test_env();
+    let _gate = super::destructive_gate::RiskGateEnvGuard::set("1");
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().join("work");
     let target = temp.path().join("outside");
@@ -1104,6 +1116,8 @@ async fn indirect_dispatch_paths_cannot_bypass_the_gate() {
     // directly: calling execute for a background job (the one path that returns
     // early) is still gated.
     let temp = tempfile::tempdir().expect("temp home");
+    let _lock = crate::storage::lock_test_env();
+    let _gate = super::destructive_gate::RiskGateEnvGuard::set("1");
     let home = temp.path().to_string_lossy().to_string();
     let previous = jcode_env::var("HOME").ok();
     // SAFETY: single-threaded test setup; restored below.

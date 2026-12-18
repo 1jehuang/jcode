@@ -66,6 +66,7 @@ members = [
     "crates/jcode-provider-gemini",
     "crates/jcode-provider-gemini-runtime",
     "crates/jcode-provider-cursor-runtime",
+    "crates/jcode-provider-cursor-acp-runtime",
     "crates/jcode-provider-antigravity-runtime",
     "crates/jcode-provider-copilot-runtime",
     "crates/jcode-provider-openrouter-runtime",
@@ -216,6 +217,7 @@ jcode-provider-doctor = { path = "crates/jcode-provider-doctor" }
 # provider registry at startup (src/cli/startup.rs).
 jcode-provider-gemini-runtime = { path = "crates/jcode-provider-gemini-runtime" }
 jcode-provider-cursor-runtime = { path = "crates/jcode-provider-cursor-runtime" }
+jcode-provider-cursor-acp-runtime = { path = "crates/jcode-provider-cursor-acp-runtime" }
 jcode-provider-antigravity-runtime = { path = "crates/jcode-provider-antigravity-runtime" }
 jcode-provider-copilot-runtime = { path = "crates/jcode-provider-copilot-runtime" }
 jcode-provider-openrouter-runtime = { path = "crates/jcode-provider-openrouter-runtime" }
@@ -253,6 +255,13 @@ bedrock = ["jcode-tui/bedrock"]
 linux-compat-vendored-openssl = ["jcode-tui/linux-compat-vendored-openssl"]
 mmdr-size-api = ["jcode-tui/mmdr-size-api"]
 pdf = ["jcode-tui/pdf"]
+# `--all-features` turns on every feature of the vendored ratatui-core fork
+# (a workspace member), including `scrolling-regions`, which adds trait
+# methods the registry ratatui-crossterm backend must implement. Forward the
+# same feature through ratatui so it reaches ratatui-crossterm too; without
+# this the all-features clippy gate fails to compile ratatui-crossterm
+# (missing `scroll_region_up`/`scroll_region_down`).
+scrolling-regions = ["ratatui/scrolling-regions"]
 
 # The harness API bridge ships inside the released binary as `jcode api-bridge`.
 # SDK users must not need a Rust toolchain to reach the API: requiring

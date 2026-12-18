@@ -333,6 +333,74 @@ pub(crate) fn configured_palette() -> Option<Palette> {
     HAS_OVERRIDES.load(Ordering::Relaxed).then(palette)
 }
 
+/// Palette-only display pass for themes that opt out of terminal adaptation.
+///
+/// Custom TOML themes are explicit palettes: their colors must not be
+/// luminance-flipped for light mode, but `[display.colors]` role overrides
+/// still apply. This applies those overrides to a rendered frame without any
+/// theme-mode flipping or contrast repair.
+///
+/// Theme semantic overrides substitute first (custom TOML themes recolor
+/// role-default cells), then `[display.colors]` overrides substitute last, so
+/// the user's explicit palette wins over the theme. The pass runs even with
+/// no palette overrides, because the theme layer alone must apply.
+pub fn adapt_buffer_for_palette(buf: &mut ratatui::buffer::Buffer) {
+    let palette = configured_palette();
+    let semantic = crate::theme::semantic_overrides();
+    if semantic.is_empty() && palette.is_none() {
+        return;
+    }
+    for cell in buf.content.iter_mut() {
+        adapt_one_cell_for_palette(palette.as_ref(), semantic, cell);
+    }
+}
+
+/// Per-cell form of [`adapt_buffer_for_palette`] for partial repaints, which
+/// must apply the same policy to freshly written cells without re-running the
+/// non-idempotent passes over the reused buffer.
+pub fn adapt_cell_for_palette(cell: &mut ratatui::buffer::Cell) {
+    let palette = configured_palette();
+    let semantic = crate::theme::semantic_overrides();
+    if semantic.is_empty() && palette.is_none() {
+        return;
+    }
+    adapt_one_cell_for_palette(palette.as_ref(), semantic, cell);
+}
+
+fn adapt_one_cell_for_palette(
+    palette: Option<&Palette>,
+    semantic: &[ThemedOverride],
+    cell: &mut ratatui::buffer::Cell,
+) {
+    // Attribute on the pre-substitution colors: if the theme layer rewrites
+    // a cell first, the palette layer could no longer recognize the role
+    // default underneath it. The palette override must win, so resolve it
+    // from the original colors and apply it last.
+    let palette_fg = palette.and_then(|p| configured_native_color(p, cell.fg));
+    let palette_bg = palette.and_then(|p| configured_native_color(p, cell.bg));
+    let palette_underline = palette.and_then(|p| configured_native_color(p, cell.underline_color));
+
+    if let Some(chosen) = themed_native_color(semantic, cell.fg) {
+        cell.fg = chosen;
+    }
+    if let Some(chosen) = themed_native_color(semantic, cell.bg) {
+        cell.bg = chosen;
+    }
+    if let Some(chosen) = themed_native_color(semantic, cell.underline_color) {
+        cell.underline_color = chosen;
+    }
+
+    if let Some(chosen) = palette_fg {
+        cell.fg = chosen;
+    }
+    if let Some(chosen) = palette_bg {
+        cell.bg = chosen;
+    }
+    if let Some(chosen) = palette_underline {
+        cell.underline_color = chosen;
+    }
+}
+
 /// Resolve an override from the original, native-palette color, before light
 /// contrast repair can collapse two distinct muted roles to the same ink.
 ///
@@ -350,27 +418,90 @@ pub(crate) fn configured_native_color(palette: &Palette, color: Color) -> Option
             return (mapped != named).then_some(mapped);
         }
     };
-    // Only the role whose own default this is may claim it.
-    //
-    // On a 256-color terminal the default was rendered through `color::rgb`,
-    // which quantizes it to an xterm index. Dequantizing that index rarely gives
-    // back the original default, so indexed cells are matched in index space
-    // instead (#1663). `is_overridden` is checked first so a single override
-    // still wins when two defaults share an index.
+    // A custom theme recolors a role's cells away from the historical
+    // default, so matching only `default_rgb()` would let a saved `/colors`
+    // override silently stop applying under that theme. Attribute a cell to
+    // a role when it carries either the historical default or the active
+    // theme's current color for that role. (Greptile 4307637330)
     let role = ALL_ROLES.iter().copied().find(|role| {
         if !palette.is_overridden(*role) {
             return false;
         }
-        let (r, g, b) = role.default_rgb();
-        match color {
-            Color::Indexed(index) => {
-                role.default_rgb() == rgb || crate::color::rgb_to_xterm256(r, g, b) == index
-            }
-            _ => role.default_rgb() == rgb,
-        }
+        color_matches_role_color(color, rgb, role.default_rgb())
+            || color_matches_role_color(color, rgb, crate::theme::theme_role_rgb(*role))
     })?;
     let (r, g, b) = palette.rgb(role);
     Some(crate::color::rgb(r, g, b))
+}
+
+/// Whether a rendered cell color equals the given role color in RGB or
+/// quantized-index space (256-color terminals render the value through
+/// `color::rgb`, which quantizes it).
+fn color_matches_role_color(color: Color, rgb: (u8, u8, u8), role_rgb: (u8, u8, u8)) -> bool {
+    match color {
+        Color::Indexed(index) => {
+            role_rgb == rgb
+                || crate::color::rgb_to_xterm256(role_rgb.0, role_rgb.1, role_rgb.2) == index
+        }
+        _ => role_rgb == rgb,
+    }
+}
+
+/// A theme semantic override ready for per-cell substitution: the role and
+/// the theme's quantized replacement color.
+pub(crate) type ThemedOverride = (Role, Color);
+
+/// Resolve a theme semantic override from a rendered cell color. Mirrors
+/// [`configured_native_color`]'s attribution rules: a cell is recolored only
+/// when it *is* the role's default (literal RGB, or a 256-color index the
+/// default quantizes to), or a terminal-named color mapped to the role.
+/// Colors another role carries are never touched, and the user's
+/// `[display.colors]` override still wins because it substitutes after this.
+pub(crate) fn themed_native_color(semantic: &[ThemedOverride], color: Color) -> Option<Color> {
+    let rgb = match color {
+        Color::Reset => return None,
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Indexed(index) => crate::color::indexed_to_rgb(index),
+        named => {
+            // A color the theme layer already chose is final: a theme may
+            // legitimately pick `success = "red"` while red is also error's
+            // conventional color, and re-attributing it here would swap in
+            // the error override instead of preserving the chosen success.
+            if semantic.iter().any(|(_, chosen)| *chosen == named) {
+                return None;
+            }
+            let role = match named {
+                Color::Red | Color::LightRed => Role::Error,
+                Color::Green | Color::LightGreen => Role::Success,
+                Color::Yellow | Color::LightYellow => Role::Warning,
+                Color::Blue | Color::LightBlue => Role::Info,
+                Color::Cyan | Color::LightCyan => Role::HeaderIcon,
+                _ => return None,
+            };
+            return semantic.iter().find(|(r, _)| *r == role).map(|(_, c)| *c);
+        }
+    };
+    // Same guard for RGB and indexed values: a theme-chosen value that equals
+    // another role's default must not be re-attributed to that role.
+    if semantic.iter().any(|(_, chosen)| match *chosen {
+        Color::Rgb(cr, cg, cb) => (cr, cg, cb) == rgb,
+        Color::Indexed(index) => crate::color::indexed_to_rgb(index) == rgb,
+        _ => false,
+    }) {
+        return None;
+    }
+    semantic
+        .iter()
+        .find(|(role, _)| {
+            let (r, g, b) = role.default_rgb();
+            match color {
+                Color::Indexed(index) => {
+                    (r, g, b) == rgb || crate::color::rgb_to_xterm256(r, g, b) == index
+                }
+                _ => (r, g, b) == rgb,
+            }
+        })
+        .map(|(_, c)| *c)
 }
 
 /// Resolve a role to a renderable color.
@@ -659,6 +790,136 @@ mod buffer_tests {
     }
 }
 
+/// Theme semantic overrides in the palette-only pass (#1877). A custom TOML
+/// theme's success/warning/error/info/border/selection_bg values must recolor
+/// the cells those roles carry, even when no `[display.colors]` overrides
+/// exist; an explicit `[display.colors]` override must still win.
+#[cfg(test)]
+mod themed_semantics {
+    use super::*;
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+
+    use crate::STYLE_TEST_LOCK as TEST_LOCK;
+
+    /// Install a custom theme with the given TOML body for the duration of
+    /// `body`, always restoring `system` and the default palette on drop so a
+    /// failure cannot leak state into another test.
+    fn with_theme(toml: &str, palette: Palette, body: impl FnOnce()) {
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = crate::theme::set_theme("system", None);
+                set_palette(Palette::default());
+            }
+        }
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _restore = Restore;
+        crate::color::pin_truecolor_for_tests();
+        set_palette(palette);
+        let temp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(temp.path().join("themed.toml"), toml).expect("write themed.toml");
+        crate::theme::set_theme("themed", Some(temp.path())).expect("set themed theme");
+        body();
+    }
+
+    fn buffer_with(colors: &[Color]) -> Buffer {
+        let mut buf = Buffer::empty(Rect::new(0, 0, colors.len() as u16, 1));
+        for (cell, color) in buf.content.iter_mut().zip(colors) {
+            cell.fg = *color;
+        }
+        buf
+    }
+
+    #[test]
+    fn theme_override_recolors_role_cells_without_palette_config() {
+        with_theme(
+            "[colors]\nsuccess = \"#00ff88\"\nerror = \"#ff8800\"\n",
+            Palette::default(),
+            || {
+                let mut buf = buffer_with(&[
+                    role_color(Role::Success), // the role's own output
+                    Color::Green,              // the named stand-in for success
+                    role_color(Role::Error),
+                    Color::Rgb(40, 200, 90), // unrelated green, no role
+                    Color::Reset,
+                ]);
+                adapt_buffer_for_palette(&mut buf);
+
+                let themed = crate::color::rgb(0, 255, 136);
+                assert_eq!(buf.content[0].fg, themed);
+                assert_eq!(buf.content[1].fg, themed);
+                assert_eq!(buf.content[2].fg, crate::color::rgb(255, 136, 0));
+                assert_eq!(
+                    buf.content[3].fg,
+                    crate::color::rgb(40, 200, 90),
+                    "an untagged literal must not follow any role"
+                );
+                assert_eq!(buf.content[4].fg, Color::Reset, "Reset must be preserved");
+            },
+        );
+    }
+
+    #[test]
+    fn palette_override_wins_over_theme_override() {
+        let mut palette = Palette::default();
+        palette.set(Role::Success, (9, 90, 250));
+        with_theme("[colors]\nsuccess = \"#00ff88\"\n", palette, || {
+            let mut buf = buffer_with(&[role_color(Role::Success)]);
+            adapt_buffer_for_palette(&mut buf);
+            assert_eq!(
+                buf.content[0].fg,
+                crate::color::rgb(9, 90, 250),
+                "[display.colors] must win over the theme's semantic override"
+            );
+        });
+    }
+
+    #[test]
+    fn builtin_theme_leaves_the_frame_untouched() {
+        // The system theme ships the palette defaults, so the pass must be a
+        // no-op byte-identical to before the theme layer existed.
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = crate::theme::set_theme("system", None);
+                set_palette(Palette::default());
+            }
+        }
+        let _restore = Restore;
+        crate::color::pin_truecolor_for_tests();
+        set_palette(Palette::default());
+        let _ = crate::theme::set_theme("system", None);
+
+        let original = buffer_with(&[
+            role_color(Role::Success),
+            role_color(Role::Border),
+            Color::Rgb(200, 150, 70),
+            Color::Reset,
+        ]);
+        let mut adapted = original.clone();
+        adapt_buffer_for_palette(&mut adapted);
+        assert_eq!(adapted, original);
+    }
+
+    #[test]
+    fn themed_native_color_attributes_indexed_defaults() {
+        // On a 256-color terminal the role default renders as an xterm
+        // index; the theme layer must attribute it exactly like the palette
+        // layer does (#1663). The matching is index-space arithmetic, so no
+        // capability pin (and no process-global pin leak) is needed.
+        let (r, g, b) = Role::Warning.default_rgb();
+        let quantized = crate::color::rgb_to_xterm256(r, g, b);
+        let semantic: &[ThemedOverride] = &[(Role::Warning, Color::Indexed(99))];
+        assert_eq!(
+            themed_native_color(semantic, Color::Indexed(quantized)),
+            Some(Color::Indexed(99))
+        );
+        assert_eq!(themed_native_color(semantic, Color::Indexed(7)), None);
+    }
+}
+
 #[cfg(test)]
 mod light_theme_interaction {
     use super::*;
@@ -691,6 +952,9 @@ mod light_theme_interaction {
         // The buffer pass reads the global theme mode, so set it to the mode
         // being exercised.
         crate::theme_mode::set_theme_mode(ThemeMode::Light);
+        // Pin truecolor so `crate::color::rgb()` does not quantize through
+        // the xterm-256 palette, which would break exact RGB roundtripping.
+        crate::color::pin_truecolor_for_tests();
 
         // A dark red: exactly what a user would pick for errors on white.
         let chosen = (171, 60, 58);

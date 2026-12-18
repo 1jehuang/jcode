@@ -20,7 +20,11 @@ fn hosted_result_unconfirmed(reason: &str) -> bool {
 impl App {
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
+    /// HTTP 429 responses stay verbatim so rate-limit details remain visible.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
+        if super::helpers::rate_limit_parse::is_http_429_failure(reason) {
+            return reason.trim().to_string();
+        }
         if hosted_result_unconfirmed(reason) {
             return "Could not confirm the hosted turn’s result. It may still be running or already finished. Check the session before resending. Jcode did not resend your prompt.".into();
         }
@@ -312,9 +316,10 @@ impl App {
         };
 
         let config = crate::config::Config::load().provider;
+        let auto_retry_max_attempts = self.effective_auto_retry_max_attempts();
         if remote_resend
             .as_ref()
-            .is_some_and(|payload| payload.retry_attempts >= Self::AUTO_RETRY_MAX_ATTEMPTS)
+            .is_some_and(|payload| payload.retry_attempts >= auto_retry_max_attempts)
             && config.cross_provider_failover == crate::config::CrossProviderFailoverMode::Countdown
         {
             self.automatic_failover_stopped = true;
@@ -323,7 +328,7 @@ impl App {
             }
             self.push_display_message(DisplayMessage::system(format!(
                 "Stopped automatic failover after {} retries. Use /model to choose a working account and resend manually.",
-                Self::AUTO_RETRY_MAX_ATTEMPTS
+                auto_retry_max_attempts
             )));
             self.set_status_notice("Paused: automatic failover retry limit reached");
             return;

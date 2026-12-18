@@ -6,12 +6,15 @@
 pub use jcode_config_types::{
     AgentsConfig, AmbientConfig, AuthConfig, AutoJudgeConfig, AutoReviewConfig, CompactionConfig,
     CompactionMode, CrossProviderFailoverMode, CustomWebSearchConfig, CustomWebSearchMethod,
-    DiagramDisplayMode, DiagramPanePosition, DiffDisplayMode, DisplayConfig, FeatureConfig,
-    GatewayConfig, HookCommands, HooksConfig, KeybindingsConfig, LatexRenderingMode,
-    LaunchHotkeyEntry, LaunchHotkeysConfig, MarkdownSpacingMode, MenubarConfig, NamedProviderAuth,
+    DEFAULT_FILE_MENTION_MAX_FILES, DEFAULT_FILE_MENTION_MAX_RESULTS,
+    DEFAULT_FILE_MENTION_REFRESH_TTL_SECS, DiagramDisplayMode, DiagramPanePosition,
+    DiffDisplayMode, DisplayConfig, FeatureConfig, FileMentionConfig, GatewayConfig, HookCommands,
+    HooksConfig, KeybindingsConfig, LatexRenderingMode, LaunchHotkeyEntry, LaunchHotkeysConfig,
+    MarkdownSpacingMode, MemoryOptimizeConfig, MenubarConfig, ModelCostConfig, NamedProviderAuth,
     NamedProviderConfig, NamedProviderModelConfig, NamedProviderType, NativeScrollbarConfig,
     NotificationsConfig, PowerConfig, ProviderCompactionConfig, ProviderConfig,
-    ReasoningDisplayMode, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
+    REASONING_EFFORT_MAP_KEYS, ReasoningDisplayMode, ReasoningEffortMapConfig,
+    ReasoningEffortRungConfig, ResumeOpenElsewhere, ResumeTimeMode, SafetyConfig, SessionConfig,
     SessionPickerResumeAction, SwarmSpawnMode, TerminalConfig, UpdateChannel, WebSearchConfig,
     WebSearchEngine,
 };
@@ -44,7 +47,9 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_SWARM_STALL_AFTER_SECS",
     "JCODE_SWARM_STALL_NUDGE",
     "JCODE_ACP_PROFILE",
+    "JCODE_ACP_PERMISSION",
     "JCODE_ACP_TOOL_PROFILE",
+    "JCODE_CURSOR_ACP_PERMISSION",
     "JCODE_ACTIVE_SESSIONS_MANAGER",
     "JCODE_EXTERNAL_SESSIONS",
     "JCODE_AMBIENT_ENABLED",
@@ -61,8 +66,13 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_AUTOREVIEW_ENABLED",
     "JCODE_AUTOREVIEW_MODEL",
     "JCODE_AUTO_POKE",
+    "JCODE_AUTO_RETRY_BASE_DELAY_SECS",
+    "JCODE_AUTO_RETRY_ENABLED",
+    "JCODE_AUTO_RETRY_MAX_ATTEMPTS",
     "JCODE_AUTO_SERVER_RELOAD",
     "JCODE_CHECK_UPDATES",
+    "JCODE_DECISIONS",
+    "JCODE_DECISION_TIMEOUT_SECS",
     "JCODE_BING_API_KEY",
     "JCODE_BLOCK_LID_CLOSE",
     "JCODE_BING_API_KEY_ENV",
@@ -152,6 +162,12 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_VOICE_JEV_MODEL",
     "JCODE_ENABLE_MERMAID",
     "JCODE_MEMORY_MODEL",
+    "JCODE_MEMORY_EFFORT",
+    "JCODE_MEMORY_SIDECAR_BACKEND",
+    "JCODE_MEMORY_SIDECAR_FALLBACK",
+    "JCODE_OUTPUT_FOLDING",
+    "JCODE_OVERVIEW_PINNED",
+    "JCODE_SINGLE_OVERVIEW",
     "JCODE_MEMORY_SIDECAR_ENABLED",
     "JCODE_PERSIST_MEMORY_INJECTIONS",
     "JCODE_MESSAGE_TIMESTAMPS",
@@ -179,6 +195,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_QUEUE_MODE",
     "JCODE_REASONING_DISPLAY",
     "JCODE_REDRAW_FPS",
+    "JCODE_RISK_GATE_ENABLED",
     "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
     "JCODE_SCROLL_BOOKMARK_KEY",
     "JCODE_SCROLL_DOWN_FALLBACK_KEY",
@@ -213,6 +230,7 @@ const CONFIG_ENV_KEYS: &[&str] = &[
     "JCODE_TELEGRAM_BOT_TOKEN",
     "JCODE_TELEGRAM_CHAT_ID",
     "JCODE_TELEGRAM_REPLY_ENABLED",
+    "JCODE_TERMINAL_STATUS_OSC9",
     "JCODE_TOOL_CALL_DETAILS",
     "JCODE_TOOL_PROFILE",
     "JCODE_TOOLS",
@@ -558,8 +576,12 @@ mod cloud_config_tests {
     }
 }
 
+fn default_terminal_status_osc9() -> bool {
+    true
+}
+
 /// Main configuration struct
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Local resource access after cloud handoff.
@@ -567,8 +589,15 @@ pub struct Config {
     /// Idle session memory hibernation policy.
     pub session: SessionConfig,
 
+    /// Long-term memory optimization policy.
+    pub memory_optimize: MemoryOptimizeConfig,
+
     /// Daemon behavior for autonomous wake requests.
     pub server: ServerConfig,
+    /// Emit OSC 9 terminal status side-channel updates (`jcode:working`,
+    /// `jcode:blocked`, `jcode:idle`) for terminal integrations such as herdr.
+    #[serde(default = "default_terminal_status_osc9")]
+    pub terminal_status_osc9: bool,
 
     /// Keybinding configuration
     pub keybindings: KeybindingsConfig,
@@ -660,6 +689,9 @@ pub struct Config {
     /// them verbatim so a CLI settings save never wipes Desktop preferences.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop: Option<toml::Table>,
+
+    /// Configuration for the `@file` mention picker (indexing and list sizing).
+    pub file_mention: FileMentionConfig,
 }
 
 /// Self-development mode configuration (`[selfdev]`).
@@ -707,6 +739,49 @@ pub struct ServerConfig {
     pub mobile_push: Option<bool>,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            cloud: CloudConfig::default(),
+            session: SessionConfig::default(),
+            memory_optimize: MemoryOptimizeConfig::default(),
+            file_mention: FileMentionConfig::default(),
+            server: ServerConfig::default(),
+            terminal_status_osc9: true,
+            // Mirrors the derived Default upstream: the manual impl exists only
+            // to pin terminal_status_osc9: true, so every new upstream field
+            // must be added here or Config::default() goes stale.
+            jarvis: JarvisConfig::default(),
+            selfdev: SelfDevConfig::default(),
+            keybindings: KeybindingsConfig::default(),
+            dictation: DictationConfig::default(),
+            display: DisplayConfig::default(),
+            features: FeatureConfig::default(),
+            websearch: WebSearchConfig::default(),
+            tools: ToolConfig::default(),
+            acp: AcpConfig::default(),
+            auth: AuthConfig::default(),
+            provider: ProviderConfig::default(),
+            providers: BTreeMap::default(),
+            agents: AgentsConfig::default(),
+            terminal: TerminalConfig::default(),
+            hooks: HooksConfig::default(),
+            ambient: AmbientConfig::default(),
+            safety: SafetyConfig::default(),
+            notifications: NotificationsConfig::default(),
+            gateway: GatewayConfig::default(),
+            compaction: CompactionConfig::default(),
+            power: PowerConfig::default(),
+            companion: CompanionConfig::default(),
+            menubar: MenubarConfig::default(),
+            autoreview: AutoReviewConfig::default(),
+            autojudge: AutoJudgeConfig::default(),
+            launch_hotkeys: LaunchHotkeysConfig::default(),
+            desktop: None,
+        }
+    }
+}
+
 /// Agent Client Protocol adapter configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -715,6 +790,14 @@ pub struct AcpConfig {
     pub profile: String,
     /// Tool profile to request when `jcode acp` starts a daemon itself.
     pub tool_profile: String,
+    /// Permission mode for the Cursor ACP subprocess when jcode acts as the ACP
+    /// client. `jcode` (default) applies jcode's safety classification
+    /// (auto-allow read-only/search, cancel destructive). `yolo`/`allow_all`
+    /// auto-approves all permission requests and must be explicitly opted into —
+    /// it bypasses jcode's safety classification. A specific option ID (e.g.
+    /// `allow-always`, `reject-once`) matches only that option. Overridable by
+    /// `JCODE_CURSOR_ACP_PERMISSION`.
+    pub permission_mode: String,
 }
 
 impl Default for AcpConfig {
@@ -722,6 +805,7 @@ impl Default for AcpConfig {
         Self {
             profile: "standard".to_string(),
             tool_profile: "full".to_string(),
+            permission_mode: "jcode".to_string(),
         }
     }
 }
@@ -886,6 +970,10 @@ impl ToolConfig {
                     "apply_patch",
                     "agentgrep",
                     "ls",
+                    // Folding swaps large tool outputs for a fold reference;
+                    // without fold_expand the model in a minimal session
+                    // could not recover the original content.
+                    "fold_expand",
                 ]
                 .into_iter()
                 .map(|name| name.to_string())
@@ -1094,6 +1182,10 @@ mod default_file;
 mod display_summary;
 mod env_overrides;
 
+/// Single parser for `JCODE_RISK_GATE_ENABLED`, shared by the bash
+/// destructive gate, env overrides, and the `/settings` display.
+pub use env_overrides::risk_gate;
+
 #[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;
@@ -1105,3 +1197,7 @@ mod mcp_tests;
 #[cfg(test)]
 #[path = "config_color_tests.rs"]
 mod color_tests;
+
+#[cfg(test)]
+#[path = "config/config_lock_tests.rs"]
+mod config_lock_tests;

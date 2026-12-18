@@ -502,7 +502,11 @@ async fn respond(
 
 /// Session identifiers accepted by the gateway and safe as local store keys.
 pub fn valid_session_id(id: &str) -> bool {
-    crate::isolation::valid_component(id.as_bytes())
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 async fn handle_request(

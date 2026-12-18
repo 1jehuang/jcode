@@ -145,6 +145,7 @@ mod platform {
         );
     }
 
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn spawn_inbox_timer(center: Retained<UNUserNotificationCenter>, authorization: Arc<AtomicU8>) {
         let ticks = AtomicU32::new(0);
         let block = block2::RcBlock::new(move |_timer: NonNull<NSTimer>| {
@@ -163,6 +164,9 @@ mod platform {
                 _ => {}
             }
         });
+        // SAFETY: NSTimer scheduling and run-loop registration are unsafe
+        // objc2 calls; the block is 'static and the timer is intentionally
+        // leaked into the run loop for the process lifetime.
         unsafe {
             let timer =
                 NSTimer::timerWithTimeInterval_repeats_block(POLL_INTERVAL_SECONDS, true, &block);
@@ -246,6 +250,7 @@ mod platform {
             })
     }
 
+    #[allow(clippy::multiple_unsafe_ops_per_block)]
     fn submit(
         center: &UNUserNotificationCenter,
         envelope: &crate::notifications::MacosNotificationEnvelope,

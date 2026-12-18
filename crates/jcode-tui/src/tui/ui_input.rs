@@ -7,12 +7,12 @@ mod command_suggestions;
 use command_suggestions::*;
 #[path = "ui_input/serverless_badge.rs"]
 mod serverless_badge;
+
+include!("ui_input/cursor.rs");
 #[path = "ui_input_status_rendering.rs"]
 mod status_rendering;
 pub(super) use status_rendering::last_response_age_for_footer;
-pub(super) use status_rendering::{
-    build_notification_spans, composer_text_hint, draw_input, draw_status,
-};
+pub(super) use status_rendering::{build_notification_spans, draw_input, draw_status};
 
 use super::inline_interactive_ui::format_elapsed;
 use super::selection_highlight::highlight_line_selection;
@@ -29,6 +29,7 @@ use crate::tui::detect_kv_cache_problem;
 use crate::tui::info_widget::occasional_status_tip;
 use crate::tui::layout_utils;
 use crate::tui::session_facts;
+use jcode_tui_style::theme::input_cell_style;
 use ratatui::{prelude::*, style::Modifier, widgets::Paragraph};
 
 fn shell_mode_color() -> Color {
@@ -39,6 +40,7 @@ fn shell_mode_color() -> Color {
 enum ComposerMode {
     Chat,
     SlashCommand,
+    FileMention,
     ShellLocal,
     ShellRemote,
 }
@@ -49,18 +51,122 @@ impl ComposerMode {
     }
 }
 
-fn composer_mode(input: &str, is_remote_mode: bool) -> ComposerMode {
+pub(super) fn file_chip_style() -> Style {
+    Style::default()
+        .fg(rgb(20, 60, 80))
+        .bg(rgb(90, 210, 210))
+        .add_modifier(Modifier::BOLD)
+}
+
+fn composer_mode(input: &str, cursor: usize, is_remote_mode: bool) -> ComposerMode {
+    let cursor = bounded_cursor(input, cursor);
     if app::extract_input_shell_command(input).is_some() {
         if is_remote_mode {
             ComposerMode::ShellRemote
         } else {
             ComposerMode::ShellLocal
         }
-    } else if app::has_safe_slash_command_token(input) {
+    } else if app::has_safe_slash_command_token(input)
+        || input[..cursor].trim_start().starts_with('/')
+    {
         ComposerMode::SlashCommand
+    } else if has_active_at_mention_at(input, cursor) {
+        ComposerMode::FileMention
     } else {
         ComposerMode::Chat
     }
+}
+
+/// Convenience predicate for callers that only need to branch on FileMention.
+pub(crate) fn is_at_file_mode(input: &str, cursor: usize, is_remote_mode: bool) -> bool {
+    matches!(
+        composer_mode(input, cursor, is_remote_mode),
+        ComposerMode::FileMention
+    )
+}
+
+/// Check whether the input contains an active @ mention.
+///
+/// @file mention parsing rules:
+///   1. Find `@` from right to left
+///   2. Left of `@` must be: SOL, whitespace, or `(` `[` `{`
+///   3. No whitespace immediately after `@`
+pub(crate) fn has_active_at_mention_at(input: &str, cursor: usize) -> bool {
+    extract_at_query_for_cursor(input, cursor).is_some()
+}
+
+/// Extract the active @ mention for the text before `cursor` (cursor at
+/// end: "look at @main.rs" → Some((8, "main.rs")); "test@x" → None).
+/// The mention stays active only while the query token runs to the cursor;
+/// once the user types past it, accepting a suggestion must not rewrite
+/// text they already moved past.
+fn extract_at_query_at(input: &str, cursor: usize) -> Option<(usize, String)> {
+    let cursor = cursor.min(input.len());
+    if !input.is_char_boundary(cursor) {
+        return None;
+    }
+    let before_cursor = &input[..cursor];
+    let last_at = before_cursor.rmatch_indices('@').find(|(idx, _)| {
+        // No whitespace immediately after @.
+        // Note: idx+1 may equal cursor — the slice is empty and
+        // starts_with() returns false, which is correct.
+        if before_cursor[*idx + 1..].starts_with(|c: char| c.is_whitespace()) {
+            return false;
+        }
+        // Left of @ must be SOL, whitespace, or opening bracket
+        if *idx > 0 {
+            let prev = before_cursor[..*idx].chars().last().unwrap();
+            prev.is_whitespace() || matches!(prev, '(' | '[' | '{')
+        } else {
+            true
+        }
+    })?;
+    let (pos, _) = last_at;
+
+    let after_at = &before_cursor[pos + 1..];
+    // Single word only: any whitespace inside the token means the caret has
+    // moved past the mention (the user typed on), so the mention is inactive.
+    if after_at.contains(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    Some((pos, after_at.to_string()))
+}
+
+pub(crate) fn extract_at_query_for_cursor(input: &str, cursor: usize) -> Option<(usize, String)> {
+    extract_at_query_at(input, cursor)
+}
+
+/// Accept a completion: replace the `@query` with the selected path, drop
+/// the `@`, and replace only up to the word's end so mid-line text survives.
+pub(crate) fn accept_completion_at(
+    input: &str,
+    cursor: usize,
+    new_path: &str,
+) -> Option<(String, usize)> {
+    let (at_pos, _query) = extract_at_query_for_cursor(input, cursor)?;
+    let before = &input[..at_pos];
+    let after = &input[at_pos + 1..];
+    let skip = after.chars().take_while(|c| !c.is_whitespace()).count();
+    let rest: String = after.chars().skip(skip).collect();
+    let new_input = format!("{}{}{}", before, new_path, rest);
+    Some((new_input, before.len() + new_path.len()))
+}
+
+/// Tab-complete the `@query` with the selected path while keeping the `@` sign,
+/// so the user can keep cycling suggestions. Used while the mention popover is
+/// still open.
+pub(crate) fn tab_complete_at(
+    input: &str,
+    cursor: usize,
+    new_path: &str,
+) -> Option<(String, usize)> {
+    let (at_pos, _query) = extract_at_query_for_cursor(input, cursor)?;
+    let before = &input[..at_pos];
+    let after = &input[at_pos + 1..];
+    let skip = after.chars().take_while(|c| !c.is_whitespace()).count();
+    let rest: String = after.chars().skip(skip).collect();
+    let new_input = format!("{}@{}{}", before, new_path, rest);
+    Some((new_input, before.len() + 1 + new_path.len()))
 }
 
 fn shell_mode_hint(mode: ComposerMode) -> Option<&'static str> {
@@ -75,18 +181,46 @@ fn normalize_repaint_sensitive_notice_text(text: &str) -> String {
     text.replace("⚠️", "⚠")
 }
 
+/// Resolve the row Enter would actually accept, for highlight purposes: in
+/// file-mention mode the selection may rest on a section-header sentinel
+/// (empty cmd). The accept path skips headers downward, so the renderer
+/// must highlight the row it accepts.
+fn effective_selected_row(
+    selected: usize,
+    suggestions: &[(String, &'static str)],
+    is_file_mention: bool,
+) -> usize {
+    let len = suggestions.len();
+    if len == 0 {
+        return 0;
+    }
+    let mut idx = selected.min(len - 1);
+    if !is_file_mention {
+        return idx;
+    }
+    let initial = idx;
+    while suggestions[idx].0.is_empty() {
+        idx = (idx + 1) % len;
+        if idx == initial {
+            break; // all-header list: nothing to highlight differently
+        }
+    }
+    idx
+}
+
 /// Whether the command palette is active for the current composer state.
 fn command_suggestions_active(app: &dyn TuiState, suggestions: &[(String, &'static str)]) -> bool {
-    let mode = composer_mode(app.input(), app.is_remote_mode());
+    let mode = composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode());
     !suggestions.is_empty()
-        && matches!(mode, ComposerMode::SlashCommand | ComposerMode::Chat)
+        && matches!(
+            mode,
+            ComposerMode::SlashCommand | ComposerMode::Chat | ComposerMode::FileMention
+        )
         && (matches!(mode, ComposerMode::SlashCommand) || !app.is_processing())
 }
 
-/// Draw the Ctrl+R reverse prompt-history search overlay. Reuses the
-/// command-palette positioning: floats below (or above) the input without
-/// reserving layout height. Shows the query line plus the match list with the
-/// selected row highlighted.
+/// Draw the Ctrl+R reverse prompt-history search overlay, reusing the
+/// command-palette positioning and highlighting the selected match.
 pub(super) fn draw_prompt_history_search_overlay(
     frame: &mut Frame,
     app: &dyn TuiState,
@@ -178,7 +312,11 @@ pub(super) fn draw_command_suggestions_overlay(frame: &mut Frame, app: &dyn TuiS
         // Keep it above the composer and size the window before building rows
         // so the selected model remains visible even on short terminals.
         let height = area.y.saturating_sub(frame.area().y);
-        let lines = super::inline_interactive_ui::model_suggestion_lines(picker, height as usize);
+        let lines = super::inline_interactive_ui::model_suggestion_lines(
+            picker,
+            height as usize,
+            app.model_picker_target(),
+        );
         if !lines.is_empty() && area.width > 0 {
             let rect = Rect::new(
                 area.x,
@@ -245,13 +383,13 @@ pub(super) fn input_hint_line_height(app: &dyn TuiState) -> u16 {
     if app.login_input_hint().is_some() || app.voice_composer_preview().is_some() {
         return 1;
     }
-    // Command suggestions render as an overlay (see
+    // Command suggestions and file mentions render as an overlay (see
     // `draw_command_suggestions_overlay`) and intentionally reserve no layout
     // height: opening the palette must not move the transcript or footer.
     if command_suggestions_active(app, &app.command_suggestions()) {
         return 0;
     }
-    let mode = composer_mode(app.input(), app.is_remote_mode());
+    let mode = composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode());
 
     u16::from(shell_mode_hint(mode).is_some() || app.next_prompt_new_session_armed())
 }
@@ -265,7 +403,7 @@ pub(super) fn input_prompt(app: &dyn TuiState) -> (&'static str, Color) {
     if app.login_input_hint().is_some() {
         return (" login> ", accent_color());
     }
-    let mode = composer_mode(app.input(), app.is_remote_mode());
+    let mode = composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode());
     if mode.is_shell() {
         ("$ ", shell_mode_color())
     } else if app.is_processing() {
@@ -313,6 +451,7 @@ pub(super) fn wrapped_input_line_count(
         prompt_len,
         &|kind, number| app.input_has_attachment(kind, number),
         voice_ghost(preview.as_ref()),
+        &[],
     );
     lines.len().max(1)
 }
@@ -369,7 +508,6 @@ pub(super) fn pending_queue_preview(app: &dyn TuiState) -> Vec<String> {
     previews
 }
 
-#[cfg(test)]
 pub(super) fn draw_queued(frame: &mut Frame, app: &dyn TuiState, area: Rect, start_num: usize) {
     draw_queued_aligned(frame, app, area, start_num, Alignment::Right, 0);
 }
@@ -413,14 +551,24 @@ pub(super) fn draw_queued_aligned(
     }
 
     let pending_count = items.len();
-    let visible = pending_count.min(usize::from(area.height));
-    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(pending_count - visible) {
-        let row = (index - (pending_count - visible)) as u16;
+    // A single row beside the prompt shows the next entry; the rest are counted.
+    let beside = area.height <= 1 && last_row_reserved == 0;
+    let visible = if beside {
+        1
+    } else {
+        pending_count.min(area.height as usize)
+    };
+    let extra = (beside && pending_count > 1).then(|| format!(" +{}", pending_count - 1));
+    let extra = extra.as_deref().unwrap_or("");
+    let first = if beside { 0 } else { pending_count - visible };
+    for (index, (msg_type, msg)) in items.into_iter().enumerate().skip(first).take(visible) {
+        let row = (index - first) as u16;
         let width = if index + 1 == pending_count {
             area.width.saturating_sub(last_row_reserved)
         } else {
             area.width
         };
+        let preview_width = width.saturating_sub(extra.len() as u16);
         let number = start_num + index;
         let normalized_msg = normalize_repaint_sensitive_notice_text(msg)
             .split_whitespace()
@@ -443,8 +591,12 @@ pub(super) fn draw_queued_aligned(
             Span::raw(" "),
             Span::styled(normalized_msg, msg_style),
         ]);
-        let line =
-            jcode_tui_render::truncate_line_with_ellipsis_to_width(&preview, usize::from(width));
+        let mut line = jcode_tui_render::truncate_line_with_ellipsis_to_width(
+            &preview,
+            usize::from(preview_width),
+        );
+        line.spans
+            .extend((!extra.is_empty()).then(|| Span::styled(extra, msg_style)));
         frame.render_widget(
             Paragraph::new(line).alignment(alignment),
             Rect::new(area.x, area.y + row, width, 1),
@@ -910,6 +1062,10 @@ fn streaming_status_spans(
 #[path = "ui_input/status_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "ui_input/mention_tests.rs"]
+mod mention_tests;
+
 pub(crate) fn openai_reset_status_hint(
     auth_method: super::info_widget::AuthMethod,
     usage: &crate::usage::OpenAIUsageData,
@@ -1060,7 +1216,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
             .or_else(|| overscroll_auth_label(data.auth_method)),
         provider: overscroll_provider(&provider, &model),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
-            .then(|| session_facts::pretty_model(&model)),
+            .then(|| session_facts::status_model(&model, Some(&provider))),
         effort: data
             .reasoning_effort
             .as_deref()
@@ -1124,7 +1280,7 @@ pub(crate) fn preview_overscroll_line_for_host(
             .model
             .as_ref()
             .filter(|name| !name.is_empty() && !overscroll_is_placeholder(name))
-            .map(|name| session_facts::pretty_model(name)),
+            .map(|name| session_facts::status_model(name, data.provider_name.as_deref())),
         effort: data
             .reasoning_effort
             .as_deref()
@@ -1772,11 +1928,9 @@ struct WrappedInputSegment {
     display_width: usize,
 }
 
-/// Wrapped/raw text plus the wrapped-to-raw line map for the composer's
-/// copy-selection snapshot. Wrapped rows mirror `wrap_input_segments` exactly
-/// (the same function that lays out the rendered rows), while raw lines are
-/// the logical `\n`-separated input lines, so copying a selection that spans
-/// a soft wrap yields the original text without injected line breaks.
+/// Wrapped rows plus wrapped-to-raw line map for copy-selection: rows mirror
+/// `wrap_input_segments`, raw lines are the logical `\n`-separated input, so a
+/// selection spanning a soft wrap copies the original text unbroken.
 fn input_copy_snapshot_parts(
     input: &str,
     line_width: usize,
@@ -2044,12 +2198,16 @@ fn wrap_input_text_with_images<'a>(
         prompt_len,
         attached,
         None,
+        &[],
     )
 }
 
 /// Like [`wrap_input_text_with_images`], with an optional live voice
 /// transcript appended as ghost text. The ghost wraps with the input but is
-/// never editable, so the cursor stays at its real position.
+/// never editable, so the cursor stays at its real position. Confirmed
+/// file-chip paths (`chips`) keep their style across wrapped rows: styling
+/// follows char positions of the pre-wrap input (greptile: wrapped
+/// attachments look unattached).
 #[allow(clippy::too_many_arguments)]
 fn wrap_input_text_with_ghost<'a>(
     input: &str,
@@ -2061,6 +2219,7 @@ fn wrap_input_text_with_ghost<'a>(
     prompt_len: usize,
     attached: &dyn Fn(&str, usize) -> bool,
     ghost: Option<(&str, Style)>,
+    chips: &[std::path::PathBuf],
 ) -> (Vec<Line<'a>>, usize, usize) {
     let ghost_start = input.chars().count();
     let combined;
@@ -2088,6 +2247,15 @@ fn wrap_input_text_with_ghost<'a>(
         })
         .collect();
     let cursor_char_pos = crate::tui::core::byte_offset_to_char_index(input, cursor_pos);
+    // Chip ranges come from the pre-wrap input (shared path-boundary rule),
+    // so a chip split across wrapped rows stays styled on both fragments.
+    let chip_style = (!chips.is_empty()).then(file_chip_style);
+    let char_at = |byte| crate::tui::core::byte_offset_to_char_index(input, byte);
+    let chip_ranges: Vec<std::ops::Range<usize>> =
+        crate::tui::app::input::file_chip_spans(input, chips)
+            .into_iter()
+            .map(|(start, end)| char_at(start)..char_at(end))
+            .collect();
     let wrapped_segments = wrap_input_segments(input, line_width);
     let mut lines: Vec<Line> = Vec::new();
     let mut cursor_line = 0;
@@ -2132,7 +2300,14 @@ fn wrap_input_text_with_ghost<'a>(
                 };
                 Style::default().fg(color).bold()
             } else {
-                Style::default()
+                // `unwrap_or_default()` is budget-counted; allow the match form.
+                #[allow(clippy::manual_unwrap_or_default)]
+                match chip_style
+                    .filter(|_| chip_ranges.iter().any(|range| range.contains(&position)))
+                {
+                    Some(style) => style,
+                    None => input_cell_style(),
+                }
             };
             if style != previous_style && !text.is_empty() {
                 spans.push(Span::styled(std::mem::take(&mut text), previous_style));
@@ -2167,9 +2342,8 @@ use voice_preview::{truncate_cells, voice_ghost, voice_waveform_line};
 mod send_mode_indicator;
 use send_mode_indicator::{draw_send_mode_indicator, send_mode_indicator};
 
-/// The usable text width of one composer row, i.e. the width used by
-/// `wrap_input_segments` when the composer is rendered into `area_width`.
-/// Returns `None` when there is no room for text.
+/// Usable text width of one composer row (`wrap_input_segments`' width);
+/// `None` when there is no room for text.
 pub(crate) fn composer_line_width(
     app: &dyn TuiState,
     area_width: u16,
@@ -2181,11 +2355,8 @@ pub(crate) fn composer_line_width(
     (width > 0).then_some(width)
 }
 
-/// Move the cursor one *visual* (wrapped) row up (`delta = -1`) or down
-/// (`delta = 1`) within the composer, keeping the display column.
-///
-/// Returns the new byte offset, or `None` when the cursor is already on the
-/// first/last visual row (so callers can fall through to prompt history).
+/// Move the cursor one *visual* (wrapped) row (`delta` -1/+1) keeping the
+/// display column; `None` when already on the first/last visual row.
 pub(crate) fn visual_line_move(
     input: &str,
     cursor_pos: usize,

@@ -162,13 +162,16 @@ fn ssh_remote_subscribe_keeps_remote_only_id_and_filters_control_done() {
             let id = match request {
                 crate::protocol::Request::Subscribe {
                     id, target_session_id, client_has_local_history, continue_on_disconnect,
-                    working_dir, terminal_env, ..
+                    working_dir, terminal_env, supports_decisions, ..
                 } => {
                     assert_eq!(target_session_id.as_deref(), Some("remote-only-session"));
                     assert!(!client_has_local_history);
                     assert!(continue_on_disconnect);
                     assert!(terminal_env.is_empty());
                     assert_eq!(working_dir.as_deref(), Some("/remote/project"));
+                    // The TUI renders the ask_user chooser: it must always
+                    // opt in so the daemon wires the decision channel.
+                    assert!(supports_decisions);
                     assert!(id >= 1_u64 << 62);
                     id
                 }
@@ -354,7 +357,10 @@ fn antigravity_remote_effort_helpers_and_event_sync_sibling_model() {
 
         assert_eq!(
             app.remote_available_efforts(),
-            vec!["low", "medium", "high", "xhigh", "swarm"]
+            ["low", "medium", "high", "xhigh", "swarm"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
         );
         assert_eq!(app.remote_reasoning_effort_hint().as_deref(), Some("low"));
 

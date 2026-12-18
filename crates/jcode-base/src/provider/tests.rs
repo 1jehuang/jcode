@@ -1,6 +1,7 @@
 mod catalog_discovery;
 use super::*;
 mod catalog_memo;
+mod image_rejection_clear_scope;
 mod saved_account_selection;
 mod session_binding;
 mod startup_pool;
@@ -41,6 +42,7 @@ fn with_clean_provider_test_env<T>(f: impl FnOnce() -> T) -> T {
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
+        "JCODE_ANTHROPIC_HEADERS",
         "JCODE_RUNTIME_PROVIDER",
         "JCODE_ACTIVE_PROVIDER",
         "JCODE_INITIAL_PROVIDER_EXPLICIT",
@@ -169,6 +171,7 @@ fn save_test_openrouter_model_cache(namespace: &str, source_api_base: &str, mode
     let cache = jcode_provider_openrouter::DiskCache {
         cached_at: jcode_provider_openrouter::current_unix_secs().expect("current unix time"),
         source_api_base: Some(source_api_base.to_string()),
+        source_headers_fingerprint: None,
         models: model_ids
             .iter()
             .map(|id| jcode_provider_openrouter::ModelInfo {
@@ -235,6 +238,9 @@ fn test_multi_provider_with_openai() -> MultiProvider {
         catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cursor_acp: RwLock::new(None),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
     }
 }
 
@@ -788,6 +794,7 @@ struct StubExternalRuntime {
     model: std::sync::RwLock<String>,
     credential_mode: std::sync::RwLock<jcode_provider_core::CredentialMode>,
     oauth_account: std::sync::RwLock<Option<String>>,
+    supports_images: std::sync::atomic::AtomicBool,
 }
 
 impl StubExternalRuntime {
@@ -805,7 +812,18 @@ impl StubExternalRuntime {
             model: std::sync::RwLock::new(models[0].to_string()),
             credential_mode: std::sync::RwLock::new(jcode_provider_core::CredentialMode::Auto),
             oauth_account: std::sync::RwLock::new(None),
+            supports_images: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Opt this stub into advertising image support so capability-override
+    /// tests can observe a recorded rejection flipping the answer to false.
+    /// Takes and returns the shared `Arc` so the same instance can be handed
+    /// to a `MultiProvider` while the test keeps a handle for assertions.
+    fn with_image_support(self: Arc<Self>) -> Arc<Self> {
+        self.supports_images
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self
     }
 
     fn cursor() -> Self {
@@ -922,6 +940,10 @@ impl Provider for StubExternalRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
         Ok(())
     }
+    fn supports_image_input(&self) -> bool {
+        self.supports_images
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(StubExternalRuntime::new(
             self.name,
@@ -1027,6 +1049,9 @@ fn test_multi_provider_with_cursor() -> MultiProvider {
         catalog_scope: next_catalog_scope(),
         routes_memo: std::sync::Mutex::new(None),
         post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cursor_acp: RwLock::new(None),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
     }
 }
 
@@ -1207,5 +1232,395 @@ include!("tests/issue_534_profile_preservation.rs");
 include!("tests/fallback_failover.rs");
 include!("tests/account_failover.rs");
 include!("tests/catalog_subscription.rs");
+include!("tests/model_names.rs");
 
 mod route_identity;
+/// A runtime image-input rejection must flip `supports_image_input` to false
+/// even when the underlying runtime advertises image support, and a model
+/// switch must clear the override.
+#[test]
+fn recorded_rejection_overrides_supports_image_input() {
+    use jcode_provider_core::provider_key;
+
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+
+        // A real-shaped anthropic runtime so a model switch can succeed and
+        // exercise the clear-on-success path, and a failure can be provoked
+        // with a model the runtime rejects. It advertises image support so a
+        // recorded rejection flipping the answer to false is observable.
+        let anthropic_stub = test_anthropic_runtime().with_image_support();
+        let provider = MultiProvider {
+            anthropic: RwLock::new(Some(anthropic_stub.clone() as Arc<dyn Provider>)),
+            openai: RwLock::new(None),
+            copilot_api: RwLock::new(None),
+            antigravity: RwLock::new(None),
+            gemini: RwLock::new(None),
+            cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
+            bedrock: RwLock::new(None),
+            openrouter: RwLock::new(None),
+            catalog_scope: next_catalog_scope(),
+            openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+            active_openai_compatible_profile: RwLock::new(None),
+            session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
+            active: RwLock::new(ActiveProvider::Claude),
+            active_external: RwLock::new(None),
+            startup_notices: RwLock::new(Vec::new()),
+            initial_provider: Some(ActiveProvider::Claude),
+            routes_memo: std::sync::Mutex::new(None),
+            post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        provider.set_active_provider(ActiveProvider::Claude);
+
+        let key = provider_key(ActiveProvider::Claude);
+        let model = "claude-opus-4-5";
+        // The rejection lookup is scoped to the runtime's CURRENT model, so
+        // make the stub actually serve the model the test records against
+        // (its constructor defaults to AVAILABLE_MODELS[0]).
+        anthropic_stub
+            .set_model(model)
+            .expect("stub accepts its own catalog models");
+        super::image_capability::clear_image_input_overrides_for_provider(key);
+
+        // No rejection recorded: MultiProvider falls through to the runtime's
+        // static answer (stub opted into image support -> true).
+        assert!(provider.supports_image_input());
+
+        // Record a rejection for the exact (provider, model) pair; the
+        // recorded rejection must override the runtime's static answer.
+        super::image_capability::record_image_input_rejection(
+            Some(key),
+            model,
+            "model does not support image input",
+        );
+        assert!(super::image_capability::image_input_rejected(key, model));
+        assert!(
+            !provider.supports_image_input(),
+            "a recorded rejection must override the runtime's static image support"
+        );
+
+        // A FAILED switch must keep the override: the previous model stays
+        // active, and wiping its capability restriction would let the very
+        // next request ship pixels to the endpoint that just rejected them.
+        let switch_result = provider.set_model("not-a-real-model");
+        assert!(
+            switch_result.is_err(),
+            "stub runtime must reject the unknown model so the switch fails"
+        );
+        assert!(
+            !provider.supports_image_input(),
+            "a failed model switch must not clear the runtime image-input rejection"
+        );
+        assert!(
+            super::image_capability::image_input_rejected(key, model),
+            "rejection record must survive a failed model switch"
+        );
+
+        // A model switch that SUCCEEDS clears the override so the new model
+        // gets a fresh capability answer.
+        provider
+            .set_model("claude-opus-5")
+            .expect("stub accepts its own model");
+        assert!(
+            !super::image_capability::image_input_rejected(key, model),
+            "a successful model switch must clear the provider's image-input overrides"
+        );
+        assert!(
+            provider.supports_image_input(),
+            "after the clear the runtime's static answer (true) applies again"
+        );
+    });
+}
+
+#[test]
+fn fork_preserves_recorded_image_rejections() {
+    use jcode_provider_core::provider_key;
+
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+
+        // A fork carries the same active model to a helper (memory sidecar,
+        // subagent); no user model change happened, so the recorded
+        // image-input rejection must survive the fork even though the
+        // helper's set_model call succeeds.
+        let anthropic_stub = test_anthropic_runtime().with_image_support();
+        let provider = MultiProvider {
+            anthropic: RwLock::new(Some(anthropic_stub.clone() as Arc<dyn Provider>)),
+            openai: RwLock::new(None),
+            copilot_api: RwLock::new(None),
+            antigravity: RwLock::new(None),
+            gemini: RwLock::new(None),
+            cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
+            bedrock: RwLock::new(None),
+            openrouter: RwLock::new(None),
+            catalog_scope: next_catalog_scope(),
+            openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+            active_openai_compatible_profile: RwLock::new(None),
+            session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
+            active: RwLock::new(ActiveProvider::Claude),
+            active_external: RwLock::new(None),
+            startup_notices: RwLock::new(Vec::new()),
+            initial_provider: Some(ActiveProvider::Claude),
+            routes_memo: std::sync::Mutex::new(None),
+            post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        provider.set_active_provider(ActiveProvider::Claude);
+
+        let key = provider_key(ActiveProvider::Claude);
+        let model = "claude-opus-4-5";
+        anthropic_stub
+            .set_model(model)
+            .expect("stub accepts its own catalog models");
+        super::image_capability::clear_image_input_overrides_for_provider(key);
+        super::image_capability::record_image_input_rejection(
+            Some(key),
+            model,
+            "model does not support image input",
+        );
+        assert!(
+            !provider.supports_image_input(),
+            "recorded rejection must override the stub's static image support"
+        );
+
+        let forked = provider.fork();
+        assert!(
+            super::image_capability::image_input_rejected(key, model),
+            "forking for a helper must not clear the main session's recorded rejection"
+        );
+        assert!(
+            !forked.supports_image_input(),
+            "the forked helper must inherit the recorded image restriction"
+        );
+    });
+}
+
+/// A runtime whose first completion fails with an image-modality rejection and
+/// whose subsequent completions succeed, so the retry path can be observed.
+struct ImageRejectingRuntime {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Provider for ImageRejectingRuntime {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let calls = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if calls == 0 {
+            // Exact live shape observed from a corporate OpenAI-compatible
+            // gateway (HTTP 400, code `multimodal_processing_failed`), so this
+            // integration test exercises the same classification the live
+            // endpoint path takes, not only the older Anthropic-style text.
+            anyhow::bail!(
+                "Multimodal processing failed: Multimodal not supported for model: glm-5-2-nvfp4"
+            );
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let _ = tx.try_send(Ok(crate::message::StreamEvent::TextDelta("ok".to_string())));
+        Ok(Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })))
+    }
+    fn name(&self) -> &'static str {
+        "image-rejecting-stub"
+    }
+    fn model(&self) -> String {
+        "stub-model".to_string()
+    }
+    // Mirror the real bug scenario: optimistic direct OpenAI-compatible
+    // endpoints advertise image support (trait default in their runtimes)
+    // while the model behind them is text-only. Without this the entry-time
+    // filter strips the image before attempt 1 and the retry path never runs.
+    fn supports_image_input(&self) -> bool {
+        true
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(ImageRejectingRuntime {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+}
+
+/// End-to-end: a request carrying an image block that hits an image-modality
+/// rejection is replayed once with the images filtered to text markers, on the
+/// same provider, without provider failover.
+#[test]
+fn image_modality_rejection_is_retried_with_filtered_messages() {
+    use jcode_message_types::{ContentBlock, Role};
+
+    with_clean_provider_test_env(|| {
+        let runtime = enter_test_runtime();
+        let _enter = runtime.enter();
+
+        let stub = Arc::new(ImageRejectingRuntime {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let provider = MultiProvider {
+            anthropic: RwLock::new(None),
+            openai: RwLock::new(None),
+            copilot_api: RwLock::new(None),
+            antigravity: RwLock::new(None),
+            gemini: RwLock::new(None),
+            cursor: RwLock::new(None),
+            cursor_acp: RwLock::new(None),
+            bedrock: RwLock::new(None),
+            openrouter: RwLock::new(None),
+            catalog_scope: next_catalog_scope(),
+            openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+            active_openai_compatible_profile: RwLock::new(None),
+            session_id: RwLock::new(None),
+            working_dir: RwLock::new(None),
+            active: RwLock::new(ActiveProvider::Claude),
+            active_external: RwLock::new(None),
+            startup_notices: RwLock::new(Vec::new()),
+            initial_provider: Some(ActiveProvider::Claude),
+            routes_memo: std::sync::Mutex::new(None),
+            post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        *provider
+            .anthropic
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(stub.clone() as Arc<dyn Provider>);
+        let claude_key = jcode_provider_core::provider_key(ActiveProvider::Claude);
+        super::image_capability::clear_image_input_override_for_model(claude_key, &stub.model());
+        let messages = vec![Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "what is in this picture?".to_string(),
+                    cache_control: None,
+                },
+                ContentBlock::Image {
+                    media_type: "image/png".to_string(),
+                    // A real 1x1 PNG: `clamp_outbound_images` replaces
+                    // undecodable payloads with text markers before the
+                    // request goes out, and the modality retry below only
+                    // fires when the first attempt still carried the image.
+                    data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+                        .to_string(),
+                },
+            ]
+            .into(),
+            timestamp: None,
+            tool_duration_ms: None,
+        }];
+
+        let stream = futures::executor::block_on(provider.complete(&messages, &[], "system", None))
+            .expect("retry with filtered images must succeed");
+        let text = futures::executor::block_on(async {
+            use futures::StreamExt;
+            let mut stream = stream;
+            let mut text = String::new();
+            while let Some(event) = stream.next().await {
+                if let Ok(crate::message::StreamEvent::TextDelta(delta)) = event {
+                    text.push_str(&delta);
+                }
+            }
+            text
+        });
+        assert_eq!(text, "ok");
+        assert_eq!(
+            stub.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "first call rejects, filtered retry succeeds on the same provider"
+        );
+        assert!(
+            super::image_capability::image_input_rejected(
+                jcode_provider_core::provider_key(ActiveProvider::Claude),
+                "stub-model"
+            ),
+            "rejection must be recorded so subsequent requests are pre-filtered"
+        );
+    });
+}
+
+// MultiProvider delegation for the display-only effective effort. The stub
+// mimics an OpenAI-compatible runtime where switching is off but extra_body
+// injects a fixed effort: reasoning_effort() is None, effective is set.
+struct SplitEffortStubProvider {
+    name: &'static str,
+    switchable: Option<&'static str>,
+    effective: Option<&'static str>,
+}
+
+#[async_trait::async_trait]
+impl Provider for SplitEffortStubProvider {
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _system: &str,
+        _resume_session_id: Option<&str>,
+    ) -> anyhow::Result<EventStream> {
+        anyhow::bail!("split effort stub does not stream")
+    }
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn model(&self) -> String {
+        "stub-model".to_string()
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(SplitEffortStubProvider {
+            name: self.name,
+            switchable: self.switchable,
+            effective: self.effective,
+        })
+    }
+    fn reasoning_effort(&self) -> Option<String> {
+        self.switchable.map(str::to_string)
+    }
+    fn effective_reasoning_effort(&self) -> Option<String> {
+        self.effective.map(str::to_string)
+    }
+}
+
+fn multi_provider_with_openrouter_stub(stub: Arc<dyn Provider>) -> MultiProvider {
+    MultiProvider {
+        anthropic: RwLock::new(None),
+        openai: RwLock::new(None),
+        copilot_api: RwLock::new(None),
+        antigravity: RwLock::new(None),
+        gemini: RwLock::new(None),
+        cursor: RwLock::new(None),
+        bedrock: RwLock::new(None),
+        openrouter: RwLock::new(Some(stub)),
+        openai_compatible_profiles: RwLock::new(std::collections::HashMap::new()),
+        active_openai_compatible_profile: RwLock::new(None),
+        session_id: RwLock::new(None),
+        active: RwLock::new(ActiveProvider::OpenRouter),
+        startup_notices: RwLock::new(Vec::new()),
+        initial_provider: None,
+        routes_memo: std::sync::Mutex::new(None),
+        catalog_scope: next_catalog_scope(),
+        post_auth_refreshes_pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cursor_acp: RwLock::new(None),
+        active_external: RwLock::new(None),
+        working_dir: RwLock::new(None),
+    }
+}
+
+/// MultiProvider fixture with only the cursor_acp slot populated.
+fn multi_provider_with_cursor_acp_stub(stub: Arc<dyn Provider>) -> MultiProvider {
+    let provider = multi_provider_with_openrouter_stub(Arc::new(StubExternalRuntime::new(
+        "openrouter",
+        "Inactive gateway",
+        "openrouter",
+        &["other-model"],
+    )));
+    *provider.cursor_acp.write().unwrap() = Some(stub);
+    provider
+}
+
+include!("tests/cursor_acp_external_tests.rs");

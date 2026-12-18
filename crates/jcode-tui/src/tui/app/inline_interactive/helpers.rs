@@ -88,19 +88,14 @@ pub(super) fn save_agent_model_override(
     target: AgentModelTarget,
     model: Option<&str>,
 ) -> anyhow::Result<()> {
-    let mut cfg = crate::config::Config::load();
-    let value = model
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    match target {
-        AgentModelTarget::Swarm => cfg.agents.swarm_model = value,
-        AgentModelTarget::Review => cfg.autoreview.model = value,
-        AgentModelTarget::Judge => cfg.autojudge.model = value,
-        AgentModelTarget::Memory => cfg.agents.memory_model = value,
-        AgentModelTarget::Ambient => cfg.ambient.model = value,
-    }
-    cfg.save()
+    let target = match target {
+        AgentModelTarget::Swarm => "swarm",
+        AgentModelTarget::Review => "review",
+        AgentModelTarget::Judge => "judge",
+        AgentModelTarget::Memory => "memory",
+        AgentModelTarget::Ambient => "ambient",
+    };
+    crate::config::Config::set_agent_model_default(target, model)
 }
 
 pub(super) fn model_entry_base_name(entry: &PickerEntry) -> String {
@@ -150,11 +145,19 @@ pub(super) fn picker_route_model_spec(entry: &PickerEntry, route: &PickerOption)
                 bare_name
             }
         }
-        crate::provider::ModelRouteApiMethod::OpenRouter if route.provider != "auto" => format!(
-            "{}@{}",
-            openrouter_route_model_id(&bare_name),
-            route.provider
-        ),
+        crate::provider::ModelRouteApiMethod::OpenRouter if route.provider != "auto" => {
+            // openrouter_route_model_id preserves an existing base@provider
+            // pin; appending route.provider on top would double it.
+            let model_id = openrouter_route_model_id(&bare_name);
+            if model_id
+                .rsplit_once('@')
+                .is_some_and(|(_, pin)| !pin.trim().is_empty())
+            {
+                model_id
+            } else {
+                format!("{}@{}", model_id, route.provider)
+            }
+        }
         _ => bare_name,
     }
 }
@@ -391,6 +394,69 @@ impl App {
     }
 }
 
+/// Check whether a model entry matches the persisted memory model.
+/// The marker is stored as the routed spec (`copilot:gpt-5.6-luna`), but
+/// plain entries can match a legacy bare-name marker too.
+pub(super) fn model_is_memory_model(
+    store: &MemoryModelStore,
+    name: &str,
+    effort: Option<&str>,
+    route: Option<&PickerOption>,
+) -> bool {
+    let Some(memory_model) = store.model() else {
+        return false;
+    };
+    let base_name = name.trim();
+    // The Alt+M marker is saved as the routed spec (`copilot:gpt-5.6-luna`),
+    // so the badge comparison must use the same routed form. Plain entries
+    // without a route fall back to the legacy bare-name match.
+    if let Some(route) = route {
+        let entry = PickerEntry {
+            name: name.to_string(),
+            options: vec![route.clone()],
+            action: PickerAction::Model,
+            selected_option: 0,
+            is_current: false,
+            is_default: false,
+            is_favorite: false,
+            is_memory_model: false,
+            recommended: false,
+            recommendation_rank: usize::MAX,
+            usage_score: 0,
+            old: false,
+            created_date: None,
+            effort: effort.map(str::to_string),
+        };
+        if memory_model == model_entry_saved_spec(&entry) {
+            return true;
+        }
+    }
+    if let Some(eff) = effort {
+        let display_with_effort = format!("{} ({})", base_name, eff);
+        memory_model == base_name || memory_model == display_with_effort.as_str()
+    } else {
+        memory_model == base_name
+    }
+}
+
+/// Re-badge every open picker entry from the saved memory model so switching
+/// or clearing the marker retires the old badge too; cache invalidation alone
+/// does not rebuild an open picker. (Greptile 4835005690)
+pub(super) fn refresh_open_picker_memory_badges(app: &mut App) {
+    let Some(picker) = app.inline_interactive_state.as_mut() else {
+        return;
+    };
+    let store = load_memory_model_store();
+    for entry in picker.entries.iter_mut() {
+        if matches!(entry.action, PickerAction::Model) {
+            let name = entry.name.clone();
+            let route = entry.options.get(entry.selected_option);
+            entry.is_memory_model =
+                model_is_memory_model(&store, &name, entry.effort.as_deref(), route);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,6 +493,7 @@ mod tests {
             is_current: false,
             is_default: false,
             is_favorite: false,
+            is_memory_model: false,
             recommended: false,
             recommendation_rank: 0,
             usage_score: 0,

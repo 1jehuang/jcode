@@ -18,7 +18,7 @@ use crate::bus::{Bus, BusEvent, LoginCompleted, ToolEvent, ToolStatus};
 use crate::compaction::CompactionEvent;
 use crate::config::config;
 use crate::id;
-use crate::mcp::McpManager;
+use crate::mcp::{McpConfig, McpManager};
 use crate::message::{
     ContentBlock, Message, Role, StreamEvent, TOOL_OUTPUT_MISSING_TEXT, ToolCall, ToolDefinition,
 };
@@ -28,6 +28,7 @@ use crate::session::{Session, StoredMessage};
 use crate::skill::SkillRegistry;
 use crate::tool::selfdev::ReloadContext;
 use crate::tool::{Registry, ToolContext};
+use crate::tui::ModelPickerTarget;
 use crate::tui::terminal_events::EventStream;
 use anyhow::Result;
 use auth::PendingLogin;
@@ -41,7 +42,7 @@ use helpers::*;
 use jcode_tui_messages::DisplayMessage;
 use ratatui::DefaultTerminal;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -65,9 +66,11 @@ mod auth_antigravity_cli;
 mod auth_remote;
 mod cache_diagnostics;
 mod catchup;
+mod char_bag;
 mod commands;
 mod commit_log;
 pub(crate) use commit_log::CommitLogOverlay;
+mod auto_retry_config;
 mod cloud_environment;
 mod commands_cloud;
 mod commands_colors;
@@ -75,14 +78,19 @@ mod commands_desktop;
 mod commands_dispatch;
 mod commands_improve;
 mod commands_overnight;
+mod commands_overview;
 mod commands_plan;
 mod commands_remote;
 mod commands_review;
 mod conversation_state;
 mod copy_selection;
 mod debug;
+mod decision;
+mod decision_osc9;
 mod dictation;
 mod event_wrappers;
+mod file_mention;
+mod file_mention_input;
 mod handterm_native_scroll;
 pub(crate) mod helpers;
 mod hotkey_feedback;
@@ -90,14 +98,17 @@ pub(crate) mod idle_animation_repaint;
 mod idle_heap_release;
 mod idle_hibernation;
 mod inline_interactive;
-mod input;
+pub(in crate::tui) mod input;
 mod input_help;
 mod jarvis;
 mod jarvis_listen;
 mod jarvis_status;
 mod local;
+mod memory_optimize;
 mod misc_ui;
 mod model_context;
+mod model_context_persist;
+use model_context_persist::PendingModelConfigPersist;
 mod navigation;
 pub(crate) mod oauth_telemetry;
 mod observe;
@@ -425,6 +436,39 @@ struct PendingProviderFailover {
     remote_resend: Option<FallbackResendPayload>,
 }
 
+/// A blocking decision request from the agent's `ask_user` tool: shown as
+/// an inline chooser above the input, answered with number keys + Enter or
+/// arrow keys + Enter. The last row is an "Your answer" free-form entry,
+/// like the ask_user tool's own free-form option, so the main input box can
+/// stay disabled while the chooser is visible. Esc dismisses.
+#[derive(Debug, Clone)]
+pub struct PendingDecision {
+    /// Matches the server's DecisionRequest request_id
+    pub request_id: String,
+    /// What is being decided, phrased for the user
+    pub question: String,
+    /// Offered options (label + optional one-line detail)
+    pub options: Vec<(String, Option<String>)>,
+    /// Selected option index (0-based into options)
+    pub selected: usize,
+    /// Draft text for the "Your answer" free-form row.
+    pub answer_draft: String,
+}
+
+impl PendingDecision {
+    /// Index of the extra free-form "Your answer" row.
+    pub const ANSWER_ROW: usize = usize::MAX;
+
+    /// Total selectable rows: the numbered options plus the free-form row.
+    pub fn row_count(&self) -> usize {
+        self.options.len() + 1
+    }
+
+    pub fn selected_is_answer_row(&self) -> bool {
+        self.selected == Self::ANSWER_ROW
+    }
+}
+
 /// An interactive "switch to the next best model/method and resend" offer shown
 /// after a provider turn error (auth failure, broken API key, rate limit, etc.).
 ///
@@ -465,6 +509,10 @@ struct FallbackResendPayload {
     /// The raw prompt the user typed, when known. Used to de-duplicate the
     /// input box (the error path restores the prompt there) on accept.
     raw_input: Option<String>,
+    /// File chips attached to the prompt being restored. Restored chips are
+    /// filtered against the restored text, so chips displaced from another
+    /// draft can never ride along onto this prompt (PR 1889 review).
+    file_chips: Vec<std::path::PathBuf>,
 }
 
 /// An interactive "let a jcode agent merge the diverged update for you" offer.
@@ -763,6 +811,10 @@ struct CommandCandidatesCache {
 struct CommandSuggestionsCache {
     /// Exact (untrimmed) input buffer the suggestions were computed from.
     input: String,
+    /// Cursor offset the suggestions were computed from. The @-mention query
+    /// extends from the last `@` to the cursor, not to the end of the buffer,
+    /// so cursor movement alone changes the active query.
+    cursor: usize,
     /// Guard state that changes the answer independently of `input`, so a
     /// stale entry can never outlive a prompt/picker transition.
     signature: CommandSuggestionsSignature,
@@ -797,6 +849,10 @@ struct TokenAccounting {
     // Total session token usage (accumulated across all turns)
     total_input_tokens: u64,
     total_output_tokens: u64,
+    // Recent streaming-output (tokens, elapsed) windows, one per completed
+    // turn, capped at [`TokenAccounting::MAX_STREAM_WINDOWS`]: the Overview's
+    // avg tok/s row averages over this rolling window, not the whole session.
+    recent_stream_windows: VecDeque<(u64, Duration)>,
     // Total session KV cache usage for turns where the provider reported cache telemetry.
     total_cache_reported_input_tokens: u64,
     total_cache_prompt_tokens: u64,
@@ -809,6 +865,40 @@ struct TokenAccounting {
     last_cache_creation_tokens: Option<u64>,
     last_cache_optimal_input_tokens: Option<u64>,
     cache_next_optimal_input_tokens: Option<u64>,
+}
+
+impl TokenAccounting {
+    /// Turns the Overview's avg tok/s row averages over.
+    const MAX_STREAM_WINDOWS: usize = 10;
+
+    /// Record one completed turn's observed streaming window and keep only
+    /// the most recent turns. A turn that streamed nothing is not a rate
+    /// sample, so it does not consume a slot.
+    fn record_stream_window(&mut self, tokens: u64, elapsed: Duration) {
+        if tokens == 0 || elapsed.is_zero() {
+            return;
+        }
+        self.recent_stream_windows.push_back((tokens, elapsed));
+        while self.recent_stream_windows.len() > Self::MAX_STREAM_WINDOWS {
+            self.recent_stream_windows.pop_front();
+        }
+    }
+
+    /// Average output tok/s across the recent-turn window, or `None` until
+    /// a completed turn reported a usable streaming window.
+    fn avg_tokens_per_second(&self) -> Option<f32> {
+        let tokens: u64 = self
+            .recent_stream_windows
+            .iter()
+            .map(|(tokens, _)| *tokens)
+            .sum();
+        let secs: f32 = self
+            .recent_stream_windows
+            .iter()
+            .map(|(_, elapsed)| elapsed.as_secs_f32())
+            .sum();
+        (secs > 0.1 && tokens > 0).then_some(tokens as f32 / secs)
+    }
 }
 
 /// KV cache baseline tracking and per-turn cache-miss attribution.
@@ -982,6 +1072,9 @@ pub struct App {
     messages: Vec<Message>,
     session: Session,
     agent_models_global_scope: bool,
+    /// Which surface the highlighted entry applies to on Enter in the runtime
+    /// `/model` picker; Ctrl+T cycles it. Reset to Current on every picker open.
+    model_picker_target: ModelPickerTarget,
     pending_agent_model_request_id: Option<u64>,
     display_messages: Vec<DisplayMessage>,
     display_messages_version: u64,
@@ -1011,6 +1104,10 @@ pub struct App {
     /// `command_suggestions_cache` to a single frame.
     command_suggestions_epoch: std::cell::Cell<u64>,
     cursor_pos: usize,
+    /// @file search cache and index
+    file_mention_cache: RefCell<crate::tui::app::file_mention::FileMentionCache>,
+    /// Confirmed @file references (absolute paths); loaded on send
+    file_chips: Vec<PathBuf>,
     scroll_offset: usize,
     /// Pauses auto-scroll when user scrolls up during streaming
     auto_scroll_paused: bool,
@@ -1093,6 +1190,8 @@ pub struct App {
     reload_recovery_dispatch_pending: bool,
     // Current status
     status: ProcessingStatus,
+    // Last OSC 9 status emitted to stdout, so we only re-emit on transitions.
+    last_osc_state: Option<&'static str>,
     // Subagent status (shown during Task tool execution)
     subagent_status: Option<String>,
     // Batch progress (shown during batch tool execution)
@@ -1164,6 +1263,13 @@ pub struct App {
     // Interactive "switch to next best model/method and resend" offer surfaced
     // after a provider turn error; accepted with a keypress.
     pending_fallback_offer: Option<PendingFallbackOffer>,
+    // Blocking decision request from the agent's ask_user tool, rendered as an
+    // inline chooser above the input until the user answers.
+    pub(crate) pending_decision: Option<PendingDecision>,
+    // Decision requests that arrived while another chooser was already open
+    // (e.g. two ask_user calls inside one batch). They are answered in order
+    // after the visible one resolves, so no question is silently dropped.
+    pub(crate) pending_decision_queue: VecDeque<PendingDecision>,
     // Remote sessions: the failed turn payload staged by an accepted fallback
     // offer, dispatched once the server confirms the route switch.
     pending_fallback_resend: Option<FallbackResendPayload>,
@@ -1195,6 +1301,10 @@ pub struct App {
     resize_redraw_pending: bool,
     // Cached MCP server names and tool counts (updated on connect/disconnect)
     mcp_server_names: Vec<(String, usize)>,
+    // Cached MCP config snapshot for slash-command autocomplete and local commands.
+    // Refresh on startup and after MCP config mutations; do not read/parse config
+    // on every keystroke.
+    mcp_config: McpConfig,
     // When the current connection phase (authenticating/connecting/waiting) began.
     // Reset on every phase change so the "suspiciously long" yellow status is
     // measured per-attempt instead of inheriting the whole-turn elapsed time
@@ -1476,6 +1586,10 @@ pub struct App {
     pub is_replay: bool,
     // Suppress terminal title updates for off-screen/silent replay instances.
     suppress_terminal_title_updates: bool,
+    /// Suppress floating info-widget overlays for deterministic render tests.
+    /// Tests that exercise pure transcript geometry (resize/anchor math) set
+    /// this so widget placement never perturbs their expected wrap widths.
+    pub(crate) suppress_info_widget_overlays: bool,
     /// Override for elapsed time during headless video replay.
     pub replay_elapsed_override: Option<Duration>,
     /// Sim-time at which processing started (video replay only)
@@ -1526,6 +1640,8 @@ pub struct App {
     requested_exit_code: Option<i32>,
     // Memory feature toggle for this session
     memory_enabled: bool,
+    // Session override for [memory_optimize]: None follows config, Some flips it.
+    memory_optimize_enabled: Option<bool>,
     // Automatic end-of-turn review toggle for this session
     autoreview_enabled: bool,
     // Automatic end-of-turn judge toggle for this session
@@ -1602,7 +1718,7 @@ pub struct App {
     /// Remote todo snapshot paired with its owning session. Never read SSH
     /// session IDs from laptop-local todo storage.
     remote_todos_payload: Option<(String, String)>,
-    remote_todos_cache: std::cell::RefCell<Option<todos_view::remote_cache::RemoteTodoCache>>,
+    remote_todos_cache: std::cell::RefCell<todos_view::remote_cache::RemoteTodoCache>,
     remote_todos_requested_at: Option<Instant>,
     /// The connected server sends a todo snapshot on every change, so no
     /// periodic poll is needed. Learned from the snapshots themselves and
@@ -1709,6 +1825,12 @@ pub struct App {
     // prompts submitted in this window are held so the first request cannot race
     // the model switch and use stale provider/model state.
     remote_model_switch_in_flight: bool,
+    // Debounced config.toml write for user-initiated local model switches. Rapid
+    // model cycling replaces this pending write and only the final choice is
+    // persisted. Remote switches do not use this: the server owns the config
+    // new sessions read, so it persists them server-side via the
+    // persist_default request flag.
+    pending_model_config_persist: Option<PendingModelConfigPersist>,
     pending_prompt_after_model_switch: Option<input::PreparedInput>,
     // A manually submitted prompt that arrived before the remote session's
     // bootstrap History payload was applied. Submitting in that window is racy:
@@ -1723,6 +1845,10 @@ pub struct App {
     pending_startup_prompt_echo: Option<String>,
     // Pending account switch from inline picker (for remote mode async processing)
     pending_account_picker_action: Option<crate::tui::AccountPickerAction>,
+    /// Agent-model write chosen from the runtime `/model` picker's Swarm/Memory
+    /// target. Remote sessions cannot persist it client-side, and the picker
+    /// handler has no connection, so the remote event loop sends it.
+    pending_agent_model_selection: Option<(String, Option<String>, bool)>,
     /// Last sent account switch, used only as the cycle cursor until acknowledged.
     pending_account_switch_target: Option<crate::tui::AccountPickerAction>,
     // Keybindings for model switching
@@ -1771,14 +1897,17 @@ pub struct App {
     typing_scroll_lock: bool,
     // Scroll bookmark: stashed scroll position for quick teleport back
     scroll_bookmark: Option<usize>,
-    // Stashed input: saved via Ctrl+S for later retrieval
-    stashed_input: Option<input::ComposerDraft>,
-    // Undo history for in-progress input editing (Ctrl+Z)
-    input_undo_stack: Vec<(String, usize)>,
+    // Stashed input: saved via Ctrl+S for later retrieval. Chips ride
+    // along so restoring does not silently drop attached files (A3).
+    stashed_input: Option<InputUndoEntry>,
+    // Undo history for in-progress input editing (Ctrl+Z). File chips are
+    // snapshot alongside the text so undo restores attachments too.
+    input_undo_stack: Vec<InputUndoEntry>,
     input_typing_undo: Option<(Instant, usize)>,
     // Draft replaced by an explicit jump into prompt history (Ctrl+Up),
-    // restored when Down walks back past the newest entry
-    history_draft: Option<(String, usize)>,
+    // restored when Down walks back past the newest entry. Chips ride
+    // along like the stash above (A3).
+    history_draft: Option<InputUndoEntry>,
     // Short-lived notice for status feedback (model switch, cycle diff mode, etc.)
     status_notice: Option<(String, Instant)>,
     // Distinct learned-keybinding nudge ("you keep doing X the slow way, press
@@ -1856,9 +1985,12 @@ pub struct App {
     // After an interrupt, wait one redraw before auto-dispatching queued followups so
     // the queued preview can render in the interrupted state first.
     pending_queued_dispatch: bool,
-    // Tab completion state: (base_input, suggestion_index)
-    // base_input is the original input before cycling, suggestion_index is current position
-    tab_completion_state: Option<(String, usize)>,
+    // Tab completion state: (base_query, suggestion_index, mention_at_pos)
+    // base_query is the raw @ token the cycle started from, suggestion_index is
+    // the current cycle position, mention_at_pos is the byte offset of the '@'
+    // that anchors the cycle. The state is only reused while the cursor stays
+    // inside that same mention; moving the caret elsewhere drops the cycle.
+    tab_completion_state: Option<(String, usize, usize)>,
     // Selected row in the visible command suggestion list.
     command_suggestion_selected: usize,
     // Time when app started (for startup animations)
@@ -1878,6 +2010,8 @@ pub struct App {
     // Once-per-idle-period retained-heap trim state (see idle_heap_release.rs).
     idle_heap_release: idle_heap_release::IdleHeapRelease,
     idle_hibernation: idle_hibernation::IdleHibernation,
+    // Cooldown + in-flight tracking for automatic memory optimize passes.
+    memory_optimize: memory_optimize::MemoryOptimizeRuntime,
     // Binary modification time when client started (for smart reload detection)
     client_binary_mtime: Option<std::time::SystemTime>,
     // Rate limit state: when rate limit resets (if rate limited)
@@ -1898,6 +2032,10 @@ pub struct App {
     // Prompt restored after a turn error, withdrawn if the server later resumes
     // that turn (e.g. after a reload) so it does not linger in the input line.
     restored_failed_input: Option<String>,
+    // File chips that accompanied `last_submitted_input`. Restored alongside
+    // the prompt on failover/retry recovery, filtered against the restored
+    // text so another draft's chips can never ride along (PR 1889 review).
+    last_submitted_file_chips: Option<Vec<std::path::PathBuf>>,
     // Store reload info to pass to agent after reconnection (remote mode)
     reload_info: Vec<String>,
     // Debug trace for scripted testing
@@ -1979,9 +2117,17 @@ pub struct App {
 mod inert_provider;
 use inert_provider::InertRuntimeProvider;
 
+/// One Ctrl+Z snapshot of the composer state.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub(crate) struct InputUndoEntry {
+    pub(crate) input: String,
+    pub(crate) cursor_pos: usize,
+    pub(crate) file_chips: Vec<PathBuf>,
+    pub(crate) pending_images: Vec<(String, String)>,
+    pub(crate) detached_images: std::collections::HashMap<usize, (String, String)>,
+}
+
 impl App {
-    const AUTO_RETRY_BASE_DELAY_SECS: u64 = 2;
-    const AUTO_RETRY_MAX_ATTEMPTS: u8 = 3;
     /// Budget for completion-confidence gate nudges per auto-poke cycle.
     /// Observed live: a session that stopped updating its todos was re-nudged
     /// with the same hidden continuation every ~5 seconds indefinitely, one

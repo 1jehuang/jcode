@@ -5,7 +5,8 @@ use super::helpers::{
 };
 use super::*;
 use crate::tui::{
-    AgentModelTarget, InlineInteractiveState, PickerAction, PickerEntry, PickerKind, PickerOption,
+    AgentModelTarget, InlineInteractiveState, ModelPickerTarget, PickerAction, PickerEntry,
+    PickerKind, PickerOption,
 };
 
 impl InlineInteractiveState {
@@ -38,6 +39,7 @@ impl App {
                 is_current: true,
                 is_default: false,
                 is_favorite: false,
+                is_memory_model: false,
                 recommended: false,
                 recommendation_rank: usize::MAX,
                 usage_score: 0,
@@ -60,6 +62,7 @@ impl App {
     }
 
     pub(crate) fn open_agents_picker(&mut self) {
+        self.model_picker_target = ModelPickerTarget::Current;
         if crate::tui::app::commands_dispatch::ssh_local_action_blocked(
             self,
             "Agent model configuration",
@@ -114,6 +117,7 @@ impl App {
                 is_current: false,
                 is_default: configured.is_some(),
                 is_favorite: false,
+                is_memory_model: false,
                 recommended: false,
                 recommendation_rank: usize::MAX,
                 usage_score: 0,
@@ -209,6 +213,7 @@ impl App {
                     is_current: auth_state == crate::auth::AuthState::Available,
                     is_default: false,
                     is_favorite: false,
+                    is_memory_model: false,
                     recommended: provider.recommended,
                     recommendation_rank: usize::MAX,
                     usage_score: 0,
@@ -239,6 +244,7 @@ impl App {
                 is_current: false,
                 is_default: false,
                 is_favorite: false,
+                is_memory_model: false,
                 recommended: true,
                 recommendation_rank: usize::MAX,
                 usage_score: 0,
@@ -326,6 +332,7 @@ impl App {
                     is_current: false,
                     is_default: false,
                     is_favorite: false,
+                    is_memory_model: false,
                     recommended: false,
                     recommendation_rank: usize::MAX,
                     usage_score: 0,
@@ -357,6 +364,7 @@ impl App {
                     is_current: false,
                     is_default: false,
                     is_favorite: false,
+                    is_memory_model: false,
                     recommended: false,
                     recommendation_rank: usize::MAX,
                     usage_score: 0,
@@ -384,6 +392,7 @@ impl App {
     }
 
     pub(crate) fn open_agent_model_picker(&mut self, target: AgentModelTarget) {
+        self.model_picker_target = ModelPickerTarget::Current;
         if crate::tui::app::commands_dispatch::ssh_local_action_blocked(
             self,
             "Agent model configuration",
@@ -458,6 +467,7 @@ impl App {
                             is_current: true,
                             is_default: false,
                             is_favorite: false,
+                            is_memory_model: false,
                             recommended: false,
                             recommendation_rank: usize::MAX,
                             usage_score: 0,
@@ -496,6 +506,7 @@ impl App {
                     is_current: configured.is_none(),
                     is_default: false,
                     is_favorite: false,
+                    is_memory_model: false,
                     recommended: false,
                     recommendation_rank: usize::MAX,
                     usage_score: 0,

@@ -75,3 +75,61 @@ pub(crate) fn apply_opencode_session_header(
 }
 
 pub(crate) const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
+
+pub(crate) type SharedRandomHeaderCandidates =
+    std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>;
+pub(crate) type SharedRandomHeaderRotation =
+    std::sync::Arc<std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>>;
+
+pub(crate) fn shared_openrouter_rotation(
+    profile_id: Option<&str>,
+    api_base: &str,
+    candidates: &std::collections::BTreeMap<String, Vec<String>>,
+    every: u64,
+) -> SharedRandomHeaderRotation {
+    let scope = match profile_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => format!("openrouter:{id}"),
+        None => "openrouter:default".to_string(),
+    };
+    jcode_base::provider_catalog::shared_random_header_rotation(&scope, api_base, candidates, every)
+}
+
+pub(crate) fn resolved_openrouter_random_headers(
+    global: &jcode_base::config::ProviderConfig,
+    profile: Option<&jcode_base::config::NamedProviderConfig>,
+    profile_id: Option<&str>,
+    api_base: &str,
+    source_label: &str,
+) -> anyhow::Result<(SharedRandomHeaderCandidates, SharedRandomHeaderRotation)> {
+    let candidates = std::sync::Arc::new(
+        jcode_base::provider_catalog::resolved_provider_random_header_candidates(
+            global,
+            profile,
+            source_label,
+        )?,
+    );
+    let every =
+        jcode_base::provider_catalog::effective_random_headers_rotation_requests(global, profile);
+    let rotation = shared_openrouter_rotation(profile_id, api_base, &candidates, every);
+    Ok((candidates, rotation))
+}
+
+pub(crate) fn resolved_openrouter_random_headers_or_log(
+    global: &jcode_base::config::ProviderConfig,
+    profile: Option<&jcode_base::config::NamedProviderConfig>,
+    profile_id: Option<&str>,
+    api_base: &str,
+    source_label: &str,
+) -> (SharedRandomHeaderCandidates, SharedRandomHeaderRotation) {
+    match resolved_openrouter_random_headers(global, profile, profile_id, api_base, source_label) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            jcode_base::logging::warn(&format!(
+                "Ignoring invalid provider random header overrides from {source_label}: {err}"
+            ));
+            let empty = std::sync::Arc::new(std::collections::BTreeMap::new());
+            let rotation = shared_openrouter_rotation(profile_id, api_base, &empty, 0);
+            (empty, rotation)
+        }
+    }
+}

@@ -2222,8 +2222,10 @@ impl BridgeState {
                                 response_stats: serde_json::from_value(m["response_stats"].clone())
                                     .unwrap_or(None),
                                 role: jcode_harness_api::transcript::history_role(
-                                    m["role"].as_str().unwrap_or(""), m["content"].as_str().unwrap_or(""),
-                                ).to_owned(),
+                                    m["role"].as_str().unwrap_or(""),
+                                    m["content"].as_str().unwrap_or(""),
+                                )
+                                .to_owned(),
                                 content: m["content"].as_str().unwrap_or("").to_string(),
                                 tool: Self::history_tool(m),
                             })
@@ -2631,11 +2633,20 @@ impl BridgeState {
                 let mut frames = self.finish_text();
                 self.observed_turn_active = true;
                 self.activity_version += 1;
-                let display_role = event["display_role"].as_str().map(str::to_string).or_else(|| {
-                    if !client_ids.is_empty() { return None; }
-                    let role = jcode_harness_api::transcript::history_role("user", event["content"].as_str()?);
-                    (role != "user").then(|| role.to_owned())
-                });
+                let display_role =
+                    event["display_role"]
+                        .as_str()
+                        .map(str::to_string)
+                        .or_else(|| {
+                            if !client_ids.is_empty() {
+                                return None;
+                            }
+                            let role = jcode_harness_api::transcript::history_role(
+                                "user",
+                                event["content"].as_str()?,
+                            );
+                            (role != "user").then(|| role.to_owned())
+                        });
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
                     session_id: session(self),
                     client_ids,
@@ -3401,9 +3412,15 @@ impl BridgeState {
                 }
                 let content = flatten_content(&message["content"]);
                 let role = if role == "user" {
-                    message["display_role"].as_str().unwrap_or_else(|| jcode_harness_api::transcript::history_role(role, &content))
-                } else { role };
-                if role != "assistant" && !jcode_harness_api::transcript::is_human(role) { return None; }
+                    message["display_role"].as_str().unwrap_or_else(|| {
+                        jcode_harness_api::transcript::history_role(role, &content)
+                    })
+                } else {
+                    role
+                };
+                if role != "assistant" && !jcode_harness_api::transcript::is_human(role) {
+                    return None;
+                }
                 (!content.trim().is_empty()).then(|| HistoryMessage {
                     response_stats: None,
                     role: role.to_string(),

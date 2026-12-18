@@ -383,26 +383,75 @@ pub(crate) fn mask_secret_input_for_display(input: &str, cursor_pos: usize) -> (
     (masked, cursor)
 }
 
-/// Text hint shown on the row above the composer, if any. Voice previews are
-/// handled separately because they render a waveform instead of text.
+/// Disabled-state rendering of the main input box while the ask_user
+/// chooser is visible: the composer cannot be edited (the chooser's
+/// "Your answer" row takes all typing), so show a dimmed locked hint
+/// instead of the normal editable composer and draw no cursor.
+fn draw_input_locked_for_decision(
+    frame: &mut Frame,
+    app: &dyn TuiState,
+    area: Rect,
+    next_prompt: usize,
+) -> Option<Position> {
+    if area.height == 0 || area.width == 0 {
+        return None;
+    }
+    let prompt_len = input_prompt_len(app, next_prompt);
+    if (area.width as usize) <= prompt_len {
+        return None;
+    }
+    let num_str = format!("{}", next_prompt);
+    let mut spans: Vec<Span> = Vec::new();
+    spans.push(Span::styled(
+        format!("{} ⏸", num_str),
+        Style::default().fg(dim_color()),
+    ));
+    spans.push(Span::styled(
+        " input locked while a decision is pending",
+        Style::default().fg(dim_color()).italic(),
+    ));
+    let line = Line::from(spans);
+    // Chrome must not wrap: clip the hint to the box width with an ellipsis
+    // (Paragraph does not wrap by default, so without this narrow terminals
+    // would show a silently cut label).
+    let line = jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, area.width as usize);
+    let paragraph = if app.centered_mode() {
+        Paragraph::new(line.alignment(Alignment::Center)).alignment(Alignment::Center)
+    } else {
+        Paragraph::new(line)
+    };
+    frame.render_widget(paragraph, area);
+    None
+}
+
+/// Hint text rendered on the composer's own hint row (right side). Returns
+/// None while the ask_user chooser owns input, since the locked composer
+/// shows no hint row, and the Ctrl/Cmd+Enter queue hint lives on the last
+/// composer row instead (`composer_inline_queue_hint`).
 pub(in super::super) fn composer_text_hint(app: &dyn TuiState) -> Option<(&'static str, Color)> {
+    if app.pending_decision().is_some() {
+        return None;
+    }
     if app.voice_composer_preview().is_some() {
         return None;
     }
     if let Some(hint) = app.login_input_hint() {
         return Some((hint, accent_color()));
     }
-    let input_text = app.input();
     if command_suggestions_active(app, &app.command_suggestions()) {
         return None;
     }
-    let mode = composer_mode(input_text, app.is_remote_mode());
+    let input_text = app.input();
+    let mode = composer_mode(input_text, app.cursor_pos(), app.is_remote_mode());
     if let Some(hint) = shell_mode_hint(mode) {
         return Some((hint, shell_mode_color()));
     }
     if app.next_prompt_new_session_armed() {
         return Some(("  ↗ Next prompt opens a new session", rgb(120, 200, 255)));
     }
+    // The Ctrl/Cmd+Enter queue hint is not a hint row: it renders inline on
+    // the composer's last row via `composer_inline_queue_hint` so a queued
+    // message never displaces the typed text.
     None
 }
 
@@ -417,7 +466,7 @@ pub(in super::super) fn composer_inline_queue_hint(app: &dyn TuiState) -> Option
     {
         return None;
     }
-    if composer_mode(app.input(), app.is_remote_mode()).is_shell() {
+    if composer_mode(app.input(), app.cursor_pos(), app.is_remote_mode()).is_shell() {
         return None;
     }
     Some(if app.queue_mode() {
@@ -434,6 +483,14 @@ pub(in super::super) fn draw_input(
     next_prompt: usize,
     debug_capture: &mut Option<FrameCaptureBuilder>,
 ) -> Option<Position> {
+    // While the blocking ask_user chooser is visible the main input box is
+    // disabled: free-form answers are typed into the chooser's own
+    // "Your answer" row. Render the box dimmed with a locked hint and no
+    // cursor instead of the normal editable composer.
+    if app.pending_decision().is_some() {
+        return draw_input_locked_for_decision(frame, app, area, next_prompt);
+    }
+
     let input_text = app.input();
     let cursor_pos = app.cursor_pos();
 
@@ -460,17 +517,27 @@ pub(in super::super) fn draw_input(
         Some((masked, pos)) => (masked.as_str(), *pos),
         None => (input_text, cursor_pos),
     };
-    let (all_lines, cursor_line, cursor_col) = wrap_input_text_with_ghost(
-        display_input_text,
-        display_cursor_pos,
-        line_width,
-        &num_str,
-        prompt_char,
-        caret_color,
-        prompt_len,
-        &|kind, number| app.input_has_attachment(kind, number),
-        voice_ghost(voice_preview.as_ref()),
-    );
+    let (all_lines, cursor_line, cursor_col) = {
+        let chips = app.file_chips();
+        wrap_input_text_with_ghost(
+            display_input_text,
+            display_cursor_pos,
+            line_width,
+            &num_str,
+            prompt_char,
+            caret_color,
+            prompt_len,
+            &|kind, number| app.input_has_attachment(kind, number),
+            voice_ghost(voice_preview.as_ref()),
+            chips,
+        )
+    };
+
+    // Highlight confirmed @file paths with a distinct chip style (background
+    // color + bold) to visually separate them from plain text. Styling is
+    // applied inside the wrapper against char positions of the pre-wrap
+    // input, so a chip path split across two wrapped rows stays highlighted
+    // on both fragments (greptile: wrapped attachments look unattached).
 
     let mut lines: Vec<Line> = Vec::new();
     let mut hint_shown = false;
@@ -483,17 +550,7 @@ pub(in super::super) fn draw_input(
     } else if let Some((hint, color)) = composer_text_hint(app) {
         hint_shown = true;
         hint_line = Some(hint.trim().to_string());
-        // With messages queued, the queue preview owns the left of this row
-        // and the hint moves to the right edge.
-        let mut line = Line::from(Span::styled(hint, Style::default().fg(color)));
-        if pending_prompt_count(app) > 0 {
-            line = Line::from(Span::styled(
-                format!("{} ", hint.trim()),
-                Style::default().fg(color),
-            ))
-            .alignment(Alignment::Right);
-        }
-        lines.push(line);
+        lines.push(Line::from(Span::styled(hint, Style::default().fg(color))));
     }
 
     if let Some(capture) = debug_capture {

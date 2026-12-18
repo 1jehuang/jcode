@@ -3,6 +3,7 @@ pub(crate) const BACKGROUND_WAIT_GUIDANCE: &str = "While this task runs, try to 
 mod agentgrep;
 pub mod ambient;
 mod apply_patch;
+mod ask_user;
 mod bash;
 mod batch;
 mod bg;
@@ -35,6 +36,7 @@ mod jcode_docs;
 pub(crate) mod load_tools;
 pub use jcode_docs::{BundledDocs, bundled_docs, register_bundled_docs};
 pub mod env;
+mod fold_expand;
 pub(crate) mod inline_html;
 pub mod mcp;
 mod mcp_registration;
@@ -110,7 +112,10 @@ use std::sync::{LazyLock, RwLock as StdRwLock};
 use tokio::sync::RwLock;
 
 pub(crate) use jcode_tool_core::intent_schema_property;
-pub use jcode_tool_core::{StdinInputRequest, Tool, ToolContext, ToolExecutionMode};
+pub use jcode_tool_core::{
+    DecisionInputOption, DecisionInputRequest, DecisionInputResponse, StdinInputRequest, Tool,
+    ToolContext, ToolExecutionMode,
+};
 pub use jcode_tool_types::{ToolImage, ToolOutput};
 pub(crate) use session_search::spawn_recent_index_warmup;
 
@@ -480,6 +485,7 @@ impl Registry {
                 apply_patch::ApplyPatchTool::new,
             );
             Self::insert_tool_timed(&mut m, &mut timings, "bash", bash::BashTool::new);
+            Self::insert_tool_timed(&mut m, &mut timings, "ask_user", ask_user::AskUserTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "browser", browser::BrowserTool::new);
             Self::insert_tool_timed(
                 &mut m,
@@ -520,6 +526,8 @@ impl Registry {
             );
             Self::insert_tool_timed(&mut m, &mut timings, "todo", todo::TodoTool::new);
             Self::insert_tool_timed(&mut m, &mut timings, "bg", bg::BgTool::new);
+            // Unconditional: old folded outputs cite refs even when folding is now off.
+            fold_expand::register(&mut m, &mut timings);
             Self::insert_tool_timed(
                 &mut m,
                 &mut timings,
@@ -1445,6 +1453,19 @@ impl Registry {
     /// Get shared access to the compaction manager
     pub fn compaction(&self) -> Arc<RwLock<CompactionManager>> {
         self.compaction.clone()
+    }
+}
+
+/// The shared MCP toggle flow (jcode-base `mcp_toggle`) talks to the registry
+/// through this trait so the toggle logic stays crate-independent.
+#[async_trait::async_trait]
+impl crate::mcp::mcp_toggle::ToolRegistrar for Registry {
+    async fn register_tool(&self, name: String, tool: Arc<dyn Tool>) {
+        self.register(name, tool).await;
+    }
+
+    async fn unregister_tools_for(&self, server_name: &str) {
+        self.unregister_mcp_server(server_name).await;
     }
 }
 

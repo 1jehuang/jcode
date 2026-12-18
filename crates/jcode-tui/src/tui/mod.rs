@@ -1,6 +1,8 @@
 #[path = "mod_picker_memory.rs"]
 mod picker_memory;
 use picker_memory::estimate_picker_entry_bytes;
+mod model_picker_target;
+pub use model_picker_target::ModelPickerTarget;
 
 pub mod account_picker;
 pub(crate) mod app;
@@ -50,13 +52,11 @@ mod info_widget_cloud_directories;
 // `jcode-terminal-image` crate (shared with the `read` tool). Re-exported here
 // so existing `crate::tui::image` paths keep working.
 pub use jcode_terminal_image::display as image;
-#[path = "tui_text_filter.rs"]
-mod text_filter;
-
 mod focus_carryover;
 pub mod info_widget;
 mod info_widget_layout;
-mod info_widget_overview;
+pub(crate) mod info_widget_overview;
+mod info_widget_probe;
 mod info_widget_settle;
 pub mod info_widget_stability;
 pub mod keybind;
@@ -65,6 +65,8 @@ pub mod login_picker;
 pub mod markdown;
 mod memory_profile;
 pub mod mermaid;
+#[path = "tui_text_filter.rs"]
+mod text_filter;
 pub mod permissions {
     pub use jcode_tui_permissions::*;
 }
@@ -145,7 +147,7 @@ fn keyboard_enhancement_flags() -> crossterm::event::KeyboardEnhancementFlags {
 /// via `suspend_terminal_for_editor` may push its own entry after jcode popped
 /// ours. A later cleanup (signal handler, guard drop, picker exit) must not pop
 /// again, or it would remove the editor's entry instead of ours.
-static KITTY_KEYBOARD_PUSH_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub(super) static KITTY_KEYBOARD_PUSH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether an external editor currently owns the terminal.
 ///
@@ -927,6 +929,11 @@ pub trait TuiState {
     /// the list also depends on mutable session state. Defaults to a no-op for
     /// impls that do not cache.
     fn advance_command_suggestions_epoch(&self) {}
+
+    /// Absolute paths of confirmed @file references. Used for chip rendering.
+    fn file_chips(&self) -> &[std::path::PathBuf] {
+        &[]
+    }
     fn command_suggestion_selected(&self) -> usize {
         0
     }
@@ -1212,15 +1219,34 @@ pub trait TuiState {
     /// Interactive inline UI state (picker-like flows shown above input)
     // ---- Inline ----
     fn inline_interactive_state(&self) -> Option<&InlineInteractiveState>;
+    /// Which surface Enter applies the highlighted runtime `/model` entry to
+    /// (Ctrl+T cycles it). Only meaningful while a runtime model picker is
+    /// open.
+    fn model_picker_target(&self) -> ModelPickerTarget {
+        ModelPickerTarget::Current
+    }
     /// Passive inline UI state (informational views shown above input)
     fn inline_view_state(&self) -> Option<&InlineViewState> {
         None
     }
     /// General inline UI state shown above input.
     fn inline_ui_state(&self) -> Option<InlineUiStateRef<'_>> {
-        self.inline_interactive_state()
-            .map(InlineUiStateRef::Interactive)
+        // A blocking ask_user decision outranks every other inline view: while
+        // the chooser is open, the input box is locked and the chooser owns
+        // the keyboard. If a picker (e.g. the /model preview) was showing when
+        // the question arrived, rendering it here would hide the chooser the
+        // keys are actually going to.
+        self.pending_decision()
+            .map(InlineUiStateRef::Decision)
+            .or_else(|| {
+                self.inline_interactive_state()
+                    .map(InlineUiStateRef::Interactive)
+            })
             .or_else(|| self.inline_view_state().map(InlineUiStateRef::View))
+    }
+    /// Blocking decision request from the agent's ask_user tool, if active.
+    fn pending_decision(&self) -> Option<&crate::tui::app::PendingDecision> {
+        None
     }
     /// Changelog overlay scroll offset (None = not showing)
     // ---- Overlay ----
@@ -1731,6 +1757,8 @@ impl InlineViewState {
 pub enum InlineUiStateRef<'a> {
     View(&'a InlineViewState),
     Interactive(&'a InlineInteractiveState),
+    /// Blocking decision chooser from the agent's ask_user tool
+    Decision(&'a crate::tui::app::PendingDecision),
 }
 
 impl PickerKind {
@@ -2019,6 +2047,7 @@ pub struct PickerEntry {
     pub is_current: bool,
     pub is_default: bool,
     pub is_favorite: bool,
+    pub is_memory_model: bool,
     pub recommended: bool,
     /// Model recommendation rank, or effective account priority in /account.
     /// usize::MAX means no ranked account metadata (e.g. management actions).

@@ -5,14 +5,28 @@ pub(in crate::tui::app) async fn handle_remote_key_event(
     event: KeyEvent,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
-    handle_remote_key_internal(
+    let result = handle_remote_key_internal(
         app,
         event.code,
         event.modifiers,
         remote,
         input::text_input_for_key_event(&event),
     )
-    .await
+    .await;
+    if result.is_ok()
+        && let Some((target, model, global)) = app.pending_agent_model_selection.take()
+    {
+        match remote.set_agent_model(target, model, global).await {
+            Ok(id) => app.pending_agent_model_request_id = Some(id),
+            Err(error) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to request agent model save: {error}"
+                )));
+                app.set_status_notice("Agent model save failed");
+            }
+        }
+    }
+    result
 }
 
 pub(super) async fn handle_remote_key_internal(
@@ -63,6 +77,19 @@ pub(super) async fn handle_remote_key_internal(
     }
 
     if app.handle_onboarding_continue_prompt_key(code) {
+        return Ok(());
+    }
+
+    // The blocking ask_user chooser owns the keyboard while visible: the
+    // main input box is disabled (rendered locked) and free-form answers
+    // are typed into the chooser's "Your answer" row. Keys the chooser
+    // itself does not consume are discarded, never routed to the composer.
+    // Ctrl+C/Ctrl+D still fall through so the user can interrupt the blocked
+    // turn (and quit when idle) exactly like before the chooser existed.
+    if app.pending_decision.is_some()
+        && !(modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c' | 'd')))
+    {
+        let _ = app.handle_decision_key(code, modifiers, remote).await;
         return Ok(());
     }
 
@@ -177,8 +204,9 @@ pub(super) async fn handle_remote_key_internal(
     }
 
     // Inline hotkey feedback: when a known-but-rarely-used chord is pressed,
-    // show "you just pressed X → does Y". Placed after the overlay handlers so
-    // overlay-local keys stay silent. Unknown chords are reported at the
+    // show "you just pressed X → does Y". Reached only after the overlay and
+    // picker-preview handlers, so their local chords are already consumed and
+    // never get a global description. Unknown chords are reported at the
     // fall-through points below.
     app.observe_known_hotkey(code, modifiers, true);
 
@@ -321,7 +349,9 @@ pub(super) async fn handle_remote_key_internal(
     }
     if let Some(direction) = app.model_switch_keys.direction_for(code, modifiers) {
         app.record_keybinding_fast(crate::tui::app::shortcut_hints::LearnableAction::ModelSwitch);
-        remote.cycle_model(direction).await?;
+        // persist_default=true: user-initiated cycling must persist like the
+        // picker and /model (Greptile P2 on PR #1881).
+        remote.cycle_model(direction, true).await?;
         return Ok(());
     }
     if let Some(direction) = app.effort_switch_keys.direction_for(code, modifiers) {
@@ -738,9 +768,17 @@ pub(super) async fn handle_remote_key_internal(
         KeyCode::Backspace => {
             if app.cursor_pos > 0 {
                 let prev = core::prev_char_boundary(&app.input, app.cursor_pos);
-                app.remember_input_undo_state();
-                app.input.drain(prev..app.cursor_pos);
-                app.cursor_pos = prev;
+                if let Some((drain_start, drain_end)) =
+                    input::file_chip_backspace_span(&app.input, app.cursor_pos, &app.file_chips)
+                {
+                    app.remember_input_undo_state();
+                    app.input.drain(drain_start..drain_end);
+                    app.cursor_pos = drain_start;
+                } else {
+                    app.remember_input_undo_state();
+                    app.input.drain(prev..app.cursor_pos);
+                    app.cursor_pos = prev;
+                }
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }
@@ -748,8 +786,11 @@ pub(super) async fn handle_remote_key_internal(
         KeyCode::Delete => {
             if app.cursor_pos < app.input.len() {
                 let next = core::next_char_boundary(&app.input, app.cursor_pos);
+                let drain_end =
+                    input::file_chip_delete_end(&app.input, app.cursor_pos, &app.file_chips)
+                        .unwrap_or(next);
                 app.remember_input_undo_state();
-                app.input.drain(app.cursor_pos..next);
+                app.input.drain(app.cursor_pos..drain_end);
                 app.reset_tab_completion();
                 app.sync_model_picker_preview_from_input();
             }

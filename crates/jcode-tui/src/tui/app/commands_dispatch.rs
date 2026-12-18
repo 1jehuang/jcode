@@ -10,6 +10,10 @@
 
 use super::App;
 
+#[path = "fold_command.rs"]
+mod fold_command;
+use fold_command::handle_fold_input;
+
 /// These commands belong to the terminal displaying the remote session. Saved
 /// display preferences intentionally stay on the client, never on the VM.
 pub(super) fn ssh_presentation_command(input: &str) -> bool {
@@ -33,6 +37,8 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/compact-notifications"
             | "/show-agentgrep-output"
             | "/tool-call-details"
+            | "/fold"
+            | "/overview"
             | "/colors"
             | "/color"
             | "/cls"
@@ -56,6 +62,7 @@ pub(super) fn ssh_presentation_command(input: &str) -> bool {
             | "/debug-visual"
             | "/screenshot-mode"
             | "/screenshot"
+            | "/settings"
             | "/record"
             | "/feedback"
             | "/support"
@@ -76,6 +83,18 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
     }
     if matches!(input, "/id" | "/version" | "/changelog") {
         return super::state_ui::handle_info_command(app, input);
+    }
+    if super::commands_overview::handle_overview_command(app, input) {
+        return true;
+    }
+    // `/settings` reads laptop config, so it works read-only over SSH; the
+    // toggle still writes the laptop's config.toml and stays laptop-mode.
+    if let Some("/settings") = input.split_whitespace().next() {
+        let arg = input.split_whitespace().nth(1).unwrap_or("");
+        if arg.is_empty() || matches!(arg, "show" | "status") {
+            return super::commands::handle_config_command(app, input);
+        }
+        return ssh_local_action_blocked(app, "Toggling /settings");
     }
     if matches!(
         input.split_whitespace().next(),
@@ -98,6 +117,7 @@ pub(super) fn handle_ssh_presentation_command(app: &mut App, input: &str) -> boo
         || super::commands::handle_keys_command(app, input)
         || super::commands::handle_display_settings_command(app, input)
         || super::commands::handle_latex_command(app, input)
+        || handle_fold_input(app, input)
         || super::commands_colors::handle_colors_command(app, input)
 }
 
@@ -117,6 +137,7 @@ pub(super) fn ssh_unsupported_command(input: &str) -> bool {
         "/logout"
             | "/auth"
             | "/config"
+            | "/settings"
             | "/permissions"
             | "/permission"
             | "/agents"
@@ -175,6 +196,7 @@ pub(super) fn ssh_unsupported_command(input: &str) -> bool {
             | "/btw"
             | "/transfer"
             | "/desktop"
+            | "/memory_optimize"
             | "/workspace"
     )
 }
@@ -217,17 +239,55 @@ pub(super) fn contains_registered_slash_command(input: &str) -> bool {
     !super::slash_command_parser::find_known_commands(input, &names).is_empty()
 }
 
+/// `dispatch_local_command`, but a cancel-shaped reply (`/cancel`, `/stop`)
+/// goes to a pending prompt instead of dispatch: handle_cancel_command never
+/// clears pending_login, so the prompt must claim its reply. (4837426184)
+pub(super) fn dispatch_local_command_respecting_prompts(app: &mut App, trimmed: &str) -> bool {
+    let is_cancel = matches!(trimmed, "/cancel" | "/stop");
+    let prompt_pending = app.pending_login.is_some()
+        || app.pending_account_input.is_some()
+        || app.pending_ssh_remote_name.is_some();
+    (!is_cancel || !prompt_pending) && dispatch_local_command(app, trimmed)
+}
+
 /// Returns `true` when a handler claimed the input. Callers own presentation
 /// concerns (clearing the input line, telemetry) because those differ between
 /// the local and remote entry points.
 pub(super) fn dispatch_local_command(app: &mut App, trimmed: &str) -> bool {
     let names: Vec<_> = super::registered_command_names().collect();
     let matches = super::slash_command_parser::find_known_commands(trimmed, &names);
+    // `/sessions <query>` (and its `/session` / `/resume` aliases) treat the
+    // rest of the line as free-text search, so a query that CONTAINS another
+    // slash command (`/sessions fix /help output`) must not be split into a
+    // command sequence: the sequence path would search only `fix` and run
+    // `/help output` as a second command. Dispatch the query form first,
+    // before any sequence splitting, so the search text stays intact.
+    if let Some(query_command_match) =
+        matches
+            .iter()
+            .find(|command| command.start == 0)
+            .filter(|command| {
+                is_session_picker_query_command(&trimmed[command.start..command.name_end])
+            })
+    {
+        let query = trimmed[query_command_match.name_end..].trim();
+        if !query.is_empty() {
+            app.open_session_picker_with_query(Some(query));
+            app.record_keybinding_slow(super::shortcut_hints::LearnableAction::Resume);
+            return true;
+        }
+    }
     if matches.first().is_some_and(|command| command.start > 0) || matches.len() > 1 {
         return dispatch_command_sequence(app, trimmed, &matches);
     }
 
     dispatch_single_local_command(app, trimmed)
+}
+
+/// Whether `name` is one of the session-picker commands that take a free-text
+/// search query after them (`/sessions`, `/session`, `/resume`).
+fn is_session_picker_query_command(name: &str) -> bool {
+    matches!(name, "/sessions" | "/session" | "/resume")
 }
 
 fn dispatch_command_sequence(
@@ -284,6 +344,7 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::commands::handle_help_command(app, trimmed)
         || super::commands::handle_keys_command(app, trimmed)
         || super::commands::handle_ssh_command(app, trimmed)
+        || handle_fold_input(app, trimmed)
         // `/test`, `/mission`, `/goal`, and `/goals` are dispatched inside
         // `handle_session_command`, so they need no separate entries here.
         || super::commands::handle_session_command(app, trimmed)
@@ -291,6 +352,7 @@ fn dispatch_single_local_command(app: &mut App, trimmed: &str) -> bool {
         || super::commands::handle_dictation_command(app, trimmed)
         || super::commands::handle_config_command(app, trimmed)
         || super::commands::handle_latex_command(app, trimmed)
+        || super::commands::handle_mcp_command(app, trimmed)
         || super::commands_colors::handle_colors_command(app, trimmed)
         || super::commands::handle_log_command(app, trimmed)
         || super::commands::handle_diff_command(app, trimmed)
@@ -400,6 +462,40 @@ mod tests {
     }
 
     #[test]
+    fn session_picker_query_keeps_embedded_slash_commands_as_search_text() {
+        // Opening the picker spawns its async session load, so the test needs
+        // a tokio runtime in scope.
+        let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let _guard = runtime.enter();
+        // `/sessions <query>` treats the rest of the line as free-text search,
+        // so a query that contains another slash command must NOT be split
+        // into a command sequence: the sequence path searched only `fix` and
+        // ran `/help output` as a separate (unknown) command. The full query
+        // must reach the picker as one search string.
+        use crate::tui::app::tests::create_test_app;
+        let mut app = create_test_app();
+
+        assert!(super::dispatch_local_command(
+            &mut app,
+            "/sessions fix /help output"
+        ));
+        {
+            let picker = app
+                .session_picker_overlay
+                .as_ref()
+                .expect("session picker opened")
+                .borrow();
+            assert!(picker.search_is_active());
+            assert_eq!(picker.search_query(), "fix /help output");
+        }
+        // The sequence path is untouched for genuine command sequences: a
+        // prompt prefix before a real command still dispatches the command.
+        app.session_picker_overlay = None;
+        assert!(super::dispatch_local_command(&mut app, "note: /help"));
+        assert!(app.session_picker_overlay.is_none());
+    }
+
+    #[test]
     fn ssh_blocks_local_side_effects_but_preserves_wire_commands() {
         for command in [
             "/logout all",
@@ -430,6 +526,9 @@ mod tests {
             "/refactor resume",
             "/review",
             "/subagent investigate",
+            "/settings",
+            "/settings decisions off",
+            "/settings decision-timeout 30",
         ] {
             assert!(super::ssh_unsupported_command(command), "{command}");
         }
@@ -469,12 +568,17 @@ mod tests {
     /// must not rebuild a chain of their own.
     #[test]
     fn both_entry_points_use_the_shared_dispatch_table() {
+        // The disconnected-input handler moved into its own module; the remote
+        // entry point now reaches the table through it.
         for (path, source) in [
             ("input.rs", include_str!("input.rs")),
-            ("remote.rs", include_str!("remote.rs")),
+            (
+                "remote/disconnected_input.rs",
+                include_str!("remote/disconnected_input.rs"),
+            ),
         ] {
             assert!(
-                source.contains("commands_dispatch::dispatch_local_command"),
+                source.contains("dispatch_local_command"),
                 "{path} should dispatch slash commands through the shared table"
             );
             // A local `||`-chain of `handle_*_command` calls is how the two
@@ -504,6 +608,8 @@ mod tests {
             "/compact-notifications off",
             "/show-agentgrep-output on",
             "/tool-call-details on",
+            "/overview",
+            "/overview off",
             "/colors",
             "/color harmony",
             "/todos",

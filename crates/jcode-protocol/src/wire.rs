@@ -198,6 +198,12 @@ pub enum Request {
         /// Accept runtime-generation and turn-scoped events. Legacy readers get flat events.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_turn_identity: bool,
+        /// Opt in to blocking decision requests (`ask_user` chooser).
+        /// Clients without a chooser never receive `decision_request`
+        /// events, so `ask_user` degrades to asking in plain text instead
+        /// of blocking the turn on a client that can never answer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_decisions: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,6 +379,10 @@ pub enum Request {
         id: u64,
         #[serde(default = "default_model_direction")]
         direction: i8,
+        /// Ask the server to persist the confirmed cycle as its own config
+        /// default. Default false keeps older clients unchanged.
+        #[serde(default, skip_serializing_if = "is_false")]
+        persist_default: bool,
     },
 
     #[serde(rename = "refresh_models")]
@@ -389,7 +399,16 @@ pub enum Request {
     /// below and make every structured route switch fail with
     /// `missing field \`model\``.
     #[serde(rename = "set_model")]
-    SetModel { id: u64, model: String },
+    SetModel {
+        id: u64,
+        model: String,
+        /// Ask the server to persist the confirmed switch as its own config
+        /// default (the server owns config.toml that new sessions read).
+        /// Default false keeps older clients and failover/auth switches from
+        /// overriding the user's configured default.
+        #[serde(default, skip_serializing_if = "is_false")]
+        persist_default: bool,
+    },
 
     /// Set a session context budget override. Null or zero clears the override.
     #[serde(rename = "set_context_cap")]
@@ -407,6 +426,11 @@ pub enum Request {
         /// Automatic retries must revalidate the server's current account pool.
         #[serde(default, skip_serializing_if = "is_false")]
         automatic_failover: bool,
+        /// Ask the server to persist the confirmed switch as its own config
+        /// default. Only user-initiated picker selections set this; failover
+        /// and auth switches must not override the configured default.
+        #[serde(default, skip_serializing_if = "is_false")]
+        persist_default: bool,
     },
 
     /// Set or clear the session-scoped subagent model preference.
@@ -596,6 +620,16 @@ pub enum Request {
         request_id: String,
         /// The user's input (line of text)
         input: String,
+    },
+
+    /// Answer a decision request the agent raised via `ask_user`
+    #[serde(rename = "decision_response")]
+    DecisionResponse {
+        id: u64,
+        /// Matches the request_id from DecisionRequest
+        request_id: String,
+        /// Either a 1-based index into the offered options, or free-form text
+        choice: DecisionChoice,
     },
 
     // === Agent-to-agent communication ===
@@ -946,7 +980,9 @@ pub enum Request {
 }
 
 mod events;
-pub use events::{AccountUsageSnapshot, AccountUsageWindow, ServerEvent, TurnIdentity};
+pub use events::{
+    AccountUsageSnapshot, AccountUsageWindow, MemoryInjectionEntry, ServerEvent, TurnIdentity,
+};
 
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -963,6 +999,8 @@ impl std::fmt::Debug for Request {
         }
     }
 }
+
+pub use events::{DecisionChoice, DecisionOption};
 
 #[cfg(test)]
 mod session_env_tests {

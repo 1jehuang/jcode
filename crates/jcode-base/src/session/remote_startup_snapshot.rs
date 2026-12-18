@@ -40,6 +40,8 @@ pub(super) struct RemoteStartupSessionSnapshot {
     #[serde(default)]
     pub(super) agent_model_overrides: AgentModelOverrides,
     #[serde(default)]
+    pub(super) memory_model: Option<String>,
+    #[serde(default)]
     pub(super) improve_mode: Option<SessionImproveMode>,
     #[serde(default)]
     pub(super) autoreview_enabled: Option<bool>,
@@ -69,4 +71,6 @@ pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) saved: bool,
     #[serde(default)]
     pub(super) save_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) client_instance_id: Option<String>,
 }

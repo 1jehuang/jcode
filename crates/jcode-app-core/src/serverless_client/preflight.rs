@@ -88,7 +88,7 @@ impl NativeTurn<'_> {
             // not a public internet probe that can succeed during an outage.
             let recovered = if retry { Some(health().await?) } else { None };
             let grant = match self.grant_lifecycle {
-                Some(lifecycle) => lifecycle.grant(&request.provider).await?,
+                Some(lifecycle) => lifecycle.grant_for(&request.provider).await?,
                 None => fallback_grant.to_owned(),
             };
             check_binding()?;

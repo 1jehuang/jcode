@@ -24,6 +24,118 @@ pub(super) fn panel_area(area: Rect) -> Rect {
     )
 }
 
+impl SessionPicker {
+    pub(super) fn render_resume_canvas(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        frame.render_widget(Clear, area);
+        self.poll_preview_load();
+        self.ensure_selected_preview_loading();
+        let panel = panel_area(area);
+        self.reserved_panel_area = Some(panel);
+        self.last_preview_area = Some(area);
+        self.render_preview(frame, area);
+
+        // Search and session selection share one bounded overlay card. Painting
+        // it last leaves the underlying session's wrapping and scroll unchanged.
+        frame.render_widget(Clear, panel);
+        let banner_rows = u16::from(self.crashed_sessions.is_some() && panel.height > 5);
+        if banner_rows > 0 {
+            self.render_crash_banner(frame, Rect { height: 1, ..panel });
+        }
+        let search = Rect {
+            y: panel.y + banner_rows,
+            height: u16::from(panel.height > banner_rows),
+            ..panel
+        };
+        let (query, _no_continuation_rows): (Line, Vec<String>) =
+            if self.search_query.is_empty() && !self.search_active {
+                (
+                    Line::from(vec![
+                        Span::styled(" / ", Style::default().fg(rgb(186, 139, 255))),
+                        Span::styled("Search sessions", Style::default().fg(rgb(130, 130, 145))),
+                    ]),
+                    Vec::new(),
+                )
+            } else {
+                // Qualifier keys are advertised in this card: discoverability for
+                // `model:`/`saved:`/etc. beats a blank tail. The card is bounded
+                // (30-52 cols), so the key list is packed onto one cell-fitted
+                // row: it truncates with an ellipsis at whatever fits, never
+                // wrapping onto continuation rows that steal list height.
+                let qualifier_keys = [
+                    "filters:",
+                    "model:",
+                    "provider:",
+                    "source:",
+                    "dir:",
+                    "saved:",
+                    "debug:",
+                    "canary:",
+                    "after:",
+                    "before:",
+                ];
+                let state_suffix = if self.search_active {
+                    "  Esc to clear"
+                } else {
+                    "  / to edit"
+                };
+                let used_cells = 4
+                    + unicode_width::UnicodeWidthStr::width(self.search_query.as_str())
+                    + usize::from(self.search_active)
+                    + unicode_width::UnicodeWidthStr::width(state_suffix);
+                let first_budget = (search.width as usize).saturating_sub(used_cells);
+                let mut hint = String::new();
+                for key in qualifier_keys {
+                    // Cell-aware budget: the keys are ASCII here, but the row
+                    // shares the card with the query and cursor, and a wide
+                    // query would otherwise let the hint overflow into the
+                    // truncated tail. (4837096699)
+                    let piece_cells =
+                        unicode_width::UnicodeWidthStr::width(key) + usize::from(!hint.is_empty());
+                    let hint_cells = unicode_width::UnicodeWidthStr::width(hint.as_str());
+                    if piece_cells > first_budget.saturating_sub(hint_cells) {
+                        break;
+                    }
+                    if !hint.is_empty() {
+                        hint.push(' ');
+                    }
+                    hint.push_str(key);
+                }
+                let query_line = Line::from(vec![
+                    Span::styled(" 🔍 ", Style::default().fg(rgb(186, 139, 255))),
+                    Span::styled(
+                        self.search_query.clone(),
+                        Style::default()
+                            .fg(Color::White)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        if self.search_active { "▎" } else { "" },
+                        Style::default().fg(rgb(186, 139, 255)),
+                    ),
+                    Span::styled(state_suffix, Style::default().fg(rgb(60, 60, 60))),
+                    Span::styled(hint, Style::default().fg(rgb(60, 60, 60))),
+                ]);
+                (query_line, Vec::new())
+            };
+        let query =
+            jcode_tui_render::truncate_line_with_ellipsis_to_width(&query, search.width as usize);
+        frame.render_widget(
+            Paragraph::new(query).style(Style::default().bg(rgb(25, 25, 30))),
+            search,
+        );
+        let controls_height = banner_rows + search.height;
+        let list = Rect {
+            y: panel.y + controls_height,
+            height: panel.height.saturating_sub(controls_height),
+            ..panel
+        };
+        self.last_list_area = Some(list);
+        self.render_session_list(frame, list);
+        self.render_claude_takeover_confirmation(frame);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,66 +165,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-
-impl SessionPicker {
-    pub(super) fn render_resume_canvas(&mut self, frame: &mut Frame) {
-        let area = frame.area();
-        frame.render_widget(Clear, area);
-        self.poll_preview_load();
-        self.ensure_selected_preview_loading();
-        let panel = panel_area(area);
-        self.reserved_panel_area = Some(panel);
-        self.last_preview_area = Some(area);
-        self.render_preview(frame, area);
-
-        // Search and session selection share one bounded overlay card. Painting
-        // it last leaves the underlying session's wrapping and scroll unchanged.
-        frame.render_widget(Clear, panel);
-        let banner_rows = u16::from(self.crashed_sessions.is_some() && panel.height > 5);
-        if banner_rows > 0 {
-            self.render_crash_banner(frame, Rect { height: 1, ..panel });
-        }
-        let search = Rect {
-            y: panel.y + banner_rows,
-            height: u16::from(panel.height > banner_rows),
-            ..panel
-        };
-        let query = if self.search_query.is_empty() && !self.search_active {
-            Line::from(vec![
-                Span::styled(" / ", Style::default().fg(rgb(186, 139, 255))),
-                Span::styled("Search sessions", Style::default().fg(rgb(130, 130, 145))),
-            ])
-        } else {
-            Line::from(vec![
-                Span::styled(" 🔍 ", Style::default().fg(rgb(186, 139, 255))),
-                Span::styled(
-                    self.search_query.clone(),
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    if self.search_active { "▎" } else { "" },
-                    Style::default().fg(rgb(186, 139, 255)),
-                ),
-            ])
-        };
-        let query =
-            jcode_tui_render::truncate_line_with_ellipsis_to_width(&query, search.width as usize);
-        frame.render_widget(
-            Paragraph::new(query).style(Style::default().bg(rgb(25, 25, 30))),
-            search,
-        );
-        let controls_height = banner_rows + search.height;
-        let list = Rect {
-            y: panel.y + controls_height,
-            height: panel.height.saturating_sub(controls_height),
-            ..panel
-        };
-        self.last_list_area = Some(list);
-        self.render_session_list(frame, list);
-        self.render_claude_takeover_confirmation(frame);
     }
 }

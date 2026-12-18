@@ -187,6 +187,10 @@ diff_mode = "inline"
 # Center all content by default (default: false)
 centered = false
 
+# TUI color theme: "auto"/"system" (detect terminal background), "light", "dark",
+# or a custom theme file name from ~/.jcode/themes/<name>.toml.
+theme = "auto"
+
 # Pin read images to a side pane (default: true)
 pin_images = true
 
@@ -329,7 +333,9 @@ prompt_entry_animation = true
 # copy_badge_alt_label = ""
 
 # Color theme: "auto" (query the terminal background), "dark", or "light".
-# Auto follows light/dark changes during the session (refreshes every 5 seconds).
+# "auto"/"system" detect the terminal background, and auto follows light/dark
+# changes during the session (refreshes every 5 seconds). A custom theme file
+# name loads from ~/.jcode/themes/<name>.toml.
 # theme = "auto"
 
 # Per-role color overrides. Every color the TUI renders is configurable: the
@@ -396,6 +402,16 @@ persist_memory_injections = false
 # (avoidable) reason: system prompt, tool set, or message prefix changed. These
 # should essentially never happen and indicate a prefix-cache bug.
 kv_cache_miss_notices = true
+# ask_user decision chooser: when the agent needs a decision it blocks the turn
+# and shows an inline chooser instead of guessing. Set false to disable: ask_user
+# then never blocks and the agent asks in plain text.
+# Env override: JCODE_DECISIONS
+decisions = true
+# How long ask_user waits for the user before auto-picking the first option,
+# in seconds. 0 (default) waits forever until the user answers, the client
+# disconnects, or the turn is shut down.
+# Env override: JCODE_DECISION_TIMEOUT_SECS
+decision_timeout_secs = 0
 # Update channel: "stable" (releases only) or "main" (latest commits on push)
 # Set to "main" for bleeding edge updates every time code is pushed
 update_channel = "stable"
@@ -526,6 +542,15 @@ profile = "standard"
 # Existing daemons keep their current server-wide tool config.
 # ACP clients get the same tools as the TUI. Use "minimal" to cut them down.
 tool_profile = "full"
+# Permission mode when jcode acts as the Cursor ACP client (driving Cursor's
+# agent subprocess). `jcode` (default) applies jcode's safety classification:
+# read-only/search tools are auto-approved, execute/edit tools are cancelled
+# (fail-closed) so a human is required for destructive operations. `yolo`
+# auto-approves all permission requests and bypasses jcode's safety
+# classification — set it explicitly only when you understand the risk. A
+# specific option ID (e.g. `allow-always` or `reject-once`) only matches that
+# option. Overridable by the JCODE_CURSOR_ACP_PERMISSION env var.
+permission_mode = "jcode"
 
 [provider]
 # Default model (optional, uses provider default if not set)
@@ -614,6 +639,38 @@ cross_provider_failover = "countdown"
 # WebSocket permessage-deflate for ChatGPT/OpenAI Responses sockets.
 # Env override: JCODE_REQUEST_COMPRESSION.
 # request_compression = "auto"
+#
+# Base delay (seconds) for linear backoff between auto-retry attempts after a
+# remote request error. The actual backoff is: base * attempt_number.
+# Default: 2 (2s, 4s, 6s, ...). Raise this for shared gateways that return 429
+# without a retry-after header, so retries are gentler instead of hammering.
+# Env override: JCODE_AUTO_RETRY_BASE_DELAY_SECS
+# auto_retry_base_delay_secs = 2
+#
+# Whether automatic retry scheduling is enabled for transient remote failures.
+# Default: true. Env override: JCODE_AUTO_RETRY_ENABLED
+# auto_retry_enabled = true
+#
+# Maximum auto-retry attempts before giving up and surfacing the error.
+# Default: 3. Raise this for shared services that need more time to free up
+# capacity. Env override: JCODE_AUTO_RETRY_MAX_ATTEMPTS
+# auto_retry_max_attempts = 3
+#
+# Both keys can also be overridden per named provider profile:
+#   [providers.my-gateway]
+#   auto_retry_base_delay_secs = 10
+#   auto_retry_enabled = true
+#   auto_retry_max_attempts = 10
+# When that provider is active, its profile values take precedence over the
+# global [provider] section. Environment variables override the global
+# [provider] values only; they do not override per-provider profile values.
+#
+# Destructive-command risk gate for the bash tool (issue #604).
+# When enabled (default), catastrophic commands (rm -rf /, rm -rf ~, credential
+# destruction) are denied outright, and risky commands require a justification
+# that matches the user's actual request. When disabled, all commands run
+# without the gate. Also overridable per-launch via JCODE_RISK_GATE_ENABLED.
+# risk_gate_enabled = true
 
 [server]
 # Who executes autonomous wake requests from background completion/stall,
@@ -1029,6 +1086,14 @@ mod tests {
             config.display.reasoning_display(),
             ReasoningDisplayMode::Full,
             "the shipped user config must keep the full reasoning trace visible"
+        );
+        assert!(
+            config.features.decisions,
+            "the template must ship the decision chooser enabled"
+        );
+        assert_eq!(
+            config.features.decision_timeout_secs, 0,
+            "the template must ship the default no-timeout decision chooser"
         );
     }
 

@@ -57,7 +57,7 @@ fn remote_sidebar_usage_renders_both_window_countdowns() {
         Some((now + chrono::Duration::hours(85) + chrono::Duration::minutes(30)).to_rfc3339());
     for (provider, _) in providers() {
         let info = remote_oauth_widget_usage(provider, Some(&usage), false, None);
-        let rows = crate::tui::info_widget::compact_usage_rows(&info, 38, false);
+        let rows = crate::tui::info_widget::compact_usage_rows(&info, 38, false, None);
         assert!(rows[1].to_string().contains("60% left · 2h"));
         assert!(rows[2].to_string().contains("0% left · 3d 13h"));
         assert!(rows.iter().all(|row| row.width() <= 38));

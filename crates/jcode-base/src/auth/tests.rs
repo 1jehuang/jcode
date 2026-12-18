@@ -9,6 +9,27 @@ fn restore_env_var(key: &str, previous: Option<OsString>) {
     }
 }
 
+struct RestoreEnvVars(Vec<(&'static str, Option<OsString>)>);
+
+impl RestoreEnvVars {
+    fn capture(keys: &'static [&'static str]) -> Self {
+        Self(
+            keys.iter()
+                .map(|&key| (key, jcode_env::var_os(key)))
+                .collect(),
+        )
+    }
+}
+
+impl Drop for RestoreEnvVars {
+    fn drop(&mut self) {
+        for (key, value) in self.0.drain(..) {
+            restore_env_var(key, value);
+        }
+        AuthStatus::invalidate_cache();
+    }
+}
+
 #[cfg(unix)]
 fn write_mock_cursor_agent(dir: &std::path::Path, script_body: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -738,15 +759,23 @@ fn cursor_status_is_available_for_native_auth_without_cli() {
 #[test]
 fn cursor_status_is_available_for_authenticated_cli_session() {
     let _lock = crate::storage::lock_test_env();
-    let prev_api_key = jcode_env::var_os("CURSOR_API_KEY");
-    let prev_cli_path = jcode_env::var_os("JCODE_CURSOR_CLI_PATH");
     let temp = tempfile::TempDir::new().expect("create temp dir");
+    let _restore = RestoreEnvVars::capture(&[
+        "HOME",
+        "CURSOR_API_KEY",
+        "CURSOR_ACCESS_TOKEN",
+        "CURSOR_REFRESH_TOKEN",
+        "JCODE_CURSOR_CLI_PATH",
+    ]);
     let mock_cli = write_mock_cursor_agent(
         temp.path(),
         "#!/bin/sh\nif [ \"$1\" = \"status\" ]; then\n  echo \"Authenticated\\nAccount: test@example.com\"\n  exit 0\nfi\nexit 1\n",
     );
 
+    crate::env::set_var("HOME", temp.path());
     crate::env::remove_var("CURSOR_API_KEY");
+    crate::env::remove_var("CURSOR_ACCESS_TOKEN");
+    crate::env::remove_var("CURSOR_REFRESH_TOKEN");
     crate::env::set_var("JCODE_CURSOR_CLI_PATH", &mock_cli);
     AuthStatus::invalidate_cache();
 
@@ -754,10 +783,6 @@ fn cursor_status_is_available_for_authenticated_cli_session() {
     // session alone must not report Cursor as available.
     let status = AuthStatus::check();
     assert_eq!(status.cursor, AuthState::NotConfigured);
-
-    restore_env_var("CURSOR_API_KEY", prev_api_key);
-    restore_env_var("JCODE_CURSOR_CLI_PATH", prev_cli_path);
-    AuthStatus::invalidate_cache();
 }
 
 #[test]
@@ -1052,7 +1077,7 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
     let _sandbox = super::test_sandbox::AuthTestSandbox::new().unwrap();
     crate::provider::models::reset_model_catalog_services_for_tests();
     let previous_override = claude::get_active_account_override();
-    claude::set_active_account_override(Some("claude-otter".into()));
+    let mut saved_label: Option<String> = None;
     crate::env::set_var("ANTHROPIC_API_KEY", "test-independent-api-key");
     let now = chrono::Utc::now().timestamp_millis();
     let rejected = "readiness-rejected-refresh";
@@ -1087,8 +1112,8 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             AuthState::Available,
         ),
     ] {
-        claude::upsert_account(claude::AnthropicAccount {
-            label: "claude-otter".into(),
+        let account_label = claude::upsert_account(claude::AnthropicAccount {
+            label: saved_label.clone().unwrap_or_else(|| "claude-otter".into()),
             access: "readiness-access".into(),
             refresh: refresh.into(),
             expires,
@@ -1097,6 +1122,12 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             scopes: vec!["user:inference".into()],
         })
         .unwrap();
+        saved_label = Some(account_label.clone());
+        claude::set_active_account_override(Some(account_label.clone()));
+        crate::provider::populate_anthropic_models_for_scope(
+            &format!("oauth::{account_label}"),
+            vec!["claude-sonnet-4-6".into()],
+        );
         AuthStatus::invalidate_cache();
         for status in [AuthStatus::check_fast(), AuthStatus::check()] {
             assert!(status.anthropic.has_oauth, "{case}");
@@ -1149,10 +1180,14 @@ fn claude_rejected_refresh_readiness_matches_full_fast_and_model_routes() {
             "claude-sonnet-4-6",
             vec!["claude-sonnet-4-6".into()],
         );
+        let saved_account_label = saved_label.as_deref().expect("test account label");
         let saved = routes
             .iter()
-            .find(|r| r.api_method == "claude-oauth@claude-otter" && r.model == "claude-sonnet-4-6")
-            .unwrap();
+            .find(|r| {
+                r.api_method == format!("claude-oauth@{saved_account_label}")
+                    && r.model == "claude-sonnet-4-6"
+            })
+            .unwrap_or_else(|| panic!("missing saved route among: {routes:#?}"));
         assert_eq!(
             saved.available,
             expected == AuthState::Available,

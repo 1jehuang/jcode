@@ -2,6 +2,10 @@
 mod git_status;
 use git_status::{build_git_status_message_for_dir, git_command_repo_dir};
 
+#[path = "commands_mcp_toggle.rs"]
+mod mcp_toggle;
+pub(super) use mcp_toggle::toggle_mcp_server_from_tui;
+
 #[path = "commands_release_prompts.rs"]
 mod release_prompts;
 pub(super) use release_prompts::*;
@@ -88,6 +92,97 @@ pub(super) fn parse_poke_command(trimmed: &str) -> Option<Result<PokeCommand, St
 
 pub(super) fn is_poke_message(message: &str) -> bool {
     crate::todo::is_auto_poke_message(message)
+}
+
+pub(super) fn parse_session_picker_query(trimmed: &str) -> Option<&str> {
+    ["/sessions", "/session", "/resume"]
+        .iter()
+        .find_map(|command| trimmed.strip_prefix(*command))
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim)
+        .filter(|query| !query.is_empty())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum MemoryOptimizeCommand {
+    Run,
+    On,
+    Off,
+    Status,
+}
+
+pub(super) fn parse_memory_optimize_command(
+    trimmed: &str,
+) -> Option<Result<MemoryOptimizeCommand, String>> {
+    match trimmed {
+        "/memory_optimize" | "/memory_optimize run" => Some(Ok(MemoryOptimizeCommand::Run)),
+        "/memory_optimize on" => Some(Ok(MemoryOptimizeCommand::On)),
+        "/memory_optimize off" => Some(Ok(MemoryOptimizeCommand::Off)),
+        "/memory_optimize status" => Some(Ok(MemoryOptimizeCommand::Status)),
+        _ if trimmed.starts_with("/memory_optimize") => Some(Err(
+            "Usage: /memory_optimize [run|on|off|status]".to_string(),
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn memory_optimize_effective_enabled(app: &App) -> bool {
+    app.memory_optimize_enabled
+        .unwrap_or(crate::config::config().memory_optimize.enabled)
+}
+
+pub(super) fn memory_optimize_status(app: &App) -> String {
+    let cfg = &crate::config::config().memory_optimize;
+    let session_state = match app.memory_optimize_enabled {
+        Some(true) => "enabled (session override)",
+        Some(false) => "disabled (session override)",
+        None => "following config",
+    };
+    let state = crate::memory_optimize::MemoryOptimizeState::load();
+    let last_run = state
+        .last_run_at
+        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|| "never".to_string());
+    format!(
+        "Memory optimize: automatic passes {} ({}). Idle trigger: {}s (0 = disabled). Background-wait trigger: {}. Cooldown: {}s. Last automatic pass: {}.",
+        if memory_optimize_effective_enabled(app) {
+            "enabled"
+        } else {
+            "disabled"
+        },
+        session_state,
+        cfg.idle_secs,
+        if cfg.trigger_on_bg_wait { "on" } else { "off" },
+        cfg.min_interval_secs,
+        last_run,
+    )
+}
+
+pub(super) fn queue_memory_optimize_turn(
+    app: &mut App,
+    status_notice: String,
+    display_notice: String,
+) {
+    let prompt = crate::memory_optimize::optimize_prompt();
+    // A remote client must never set `pending_turn`: only the local run loop
+    // consumes it, so a remote pass would freeze in "Sending" forever. The
+    // staging helper queues the turn for `process_remote_followups`, the
+    // remote loop's dispatcher.
+    if super::remote::stage_turn_for_remote_tick_loop(app, &prompt) {
+        app.set_status_notice(&status_notice);
+        return;
+    }
+    if app.is_processing {
+        super::commands_improve::interrupt_and_queue_synthetic_message(
+            app,
+            prompt,
+            &status_notice,
+            display_notice,
+        );
+    } else {
+        app.push_display_message(DisplayMessage::system(display_notice));
+        super::commands_improve::start_synthetic_user_turn(app, prompt);
+    }
 }
 
 pub(super) fn is_todo_confidence_summary_message(message: &str) -> bool {
@@ -1738,6 +1833,37 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if let Some(command) = parse_memory_optimize_command(trimmed) {
+        match command {
+            Err(error) => app.push_display_message(DisplayMessage::error(error)),
+            Ok(MemoryOptimizeCommand::Status) => {
+                app.push_display_message(DisplayMessage::system(memory_optimize_status(app)));
+            }
+            Ok(MemoryOptimizeCommand::On) => {
+                app.memory_optimize_enabled = Some(true);
+                app.set_status_notice("Memory optimize: ON");
+                app.push_display_message(DisplayMessage::system(
+                    "Automatic memory optimization enabled for this session.".to_string(),
+                ));
+            }
+            Ok(MemoryOptimizeCommand::Off) => {
+                app.memory_optimize_enabled = Some(false);
+                app.set_status_notice("Memory optimize: OFF");
+                app.push_display_message(DisplayMessage::system(
+                    "Automatic memory optimization disabled for this session.".to_string(),
+                ));
+            }
+            Ok(MemoryOptimizeCommand::Run) => {
+                queue_memory_optimize_turn(
+                    app,
+                    "Running memory optimization now...".to_string(),
+                    "Starting memory optimization pass.".to_string(),
+                );
+            }
+        }
+        return true;
+    }
+
     if trimmed.starts_with("/memory ") {
         app.push_display_message(DisplayMessage::error(
             "Usage: /memory [on|off|status]".to_string(),
@@ -2685,7 +2811,7 @@ fn parse_alignment_value(raw: &str) -> Option<bool> {
     }
 }
 
-fn parse_on_off_value(raw: &str) -> Option<bool> {
+pub(super) fn parse_on_off_value(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "on" | "compact" | "true" | "1" | "yes" | "enable" | "enabled" => Some(true),
         "off" | "full" | "false" | "0" | "no" | "disable" | "disabled" => Some(false),
@@ -2729,9 +2855,14 @@ fn handle_compact_notifications_command(app: &mut App, trimmed: &str) -> bool {
             if enabled { "on" } else { "off" }
         ))),
         Err(error) => app.push_display_message(DisplayMessage::error(format!(
-            "Applied compact notifications {} for this session, but failed to save it as the default: {}",
-            if enabled { "on" } else { "off" },
-            error
+            "Compact notifications were not changed: saving the choice to config failed ({}). \
+             The live setting still follows the previous default ({}).",
+            error,
+            if crate::config::config().display.compact_notifications {
+                "on"
+            } else {
+                "off"
+            }
         ))),
     }
 
@@ -2775,9 +2906,14 @@ fn handle_tool_call_details_command(app: &mut App, trimmed: &str) -> bool {
             if enabled { "on" } else { "off" }
         ))),
         Err(error) => app.push_display_message(DisplayMessage::error(format!(
-            "Applied tool call details {} for this session, but failed to save it as the default: {}",
-            if enabled { "on" } else { "off" },
-            error
+            "Tool call details were not changed: saving the choice to config failed ({}). \
+             The live setting still follows the previous default ({}).",
+            error,
+            if crate::config::config().display.tool_call_details {
+                "on"
+            } else {
+                "off"
+            }
         ))),
     }
 
@@ -2820,9 +2956,14 @@ fn handle_show_agentgrep_output_command(app: &mut App, trimmed: &str) -> bool {
             if enabled { "on" } else { "off" }
         ))),
         Err(error) => app.push_display_message(DisplayMessage::error(format!(
-            "Applied show agentgrep output {} for this session, but failed to save it as the default: {}",
-            if enabled { "on" } else { "off" },
-            error
+            "Show agentgrep output was not changed: saving the choice to config failed ({}). \
+             The live setting still follows the previous default ({}).",
+            error,
+            if crate::config::config().display.show_agentgrep_output {
+                "on"
+            } else {
+                "off"
+            }
         ))),
     }
 
@@ -3177,6 +3318,90 @@ fn handle_alignment_command(app: &mut App, trimmed: &str) -> bool {
     true
 }
 
+fn handle_theme_command(app: &mut App, trimmed: &str) -> bool {
+    if trimmed != "/theme" && !trimmed.starts_with("/theme ") {
+        return false;
+    }
+
+    let rest = trimmed.strip_prefix("/theme").unwrap_or("").trim();
+
+    if rest.is_empty() || matches!(rest, "show" | "status") {
+        let saved = crate::config::Config::load().display.theme;
+        let current = match jcode_tui_style::theme_mode() {
+            jcode_tui_style::ThemeMode::Dark => "dark",
+            jcode_tui_style::ThemeMode::Light => "light",
+        };
+        let configured = if saved.trim().is_empty() || saved == "auto" {
+            "auto (system detection)".to_string()
+        } else {
+            saved.clone()
+        };
+        app.push_display_message(DisplayMessage::system(format!(
+            "Theme is currently {current}.\nSaved config: {configured}.\n\nModes:\n  - light: force light theme\n  - dark: force dark theme\n  - system / auto: detect from terminal background\n  - <name>: load ~/.jcode/themes/<name>.toml\n\nUse /theme <light|dark|system|name> to change it. Changes apply immediately."
+        )));
+        return true;
+    }
+
+    let theme_value = match rest.to_ascii_lowercase().as_str() {
+        "light" => "light".to_string(),
+        "dark" => "dark".to_string(),
+        "system" | "auto" => "auto".to_string(),
+        _ => {
+            // Same resolver startup uses, so a theme that loads on boot also
+            // loads here, and the advertised ~/.jcode/themes path wins.
+            match crate::tui::theme_detect::try_load_configured_theme(rest) {
+                Ok(_) => rest.to_string(),
+                Err(error) => {
+                    app.push_display_message(DisplayMessage::error(format!(
+                        "Unknown theme '{rest}'. Use /theme light, /theme dark, /theme system, or a custom theme from ~/.jcode/themes/<name>.toml.\n{error}"
+                    )));
+                    return true;
+                }
+            }
+        }
+    };
+
+    // Save to config
+    match crate::config::Config::set_display_theme(&theme_value) {
+        Ok(()) => {
+            // Apply theme immediately at runtime. Mode and palette must both
+            // follow the newly saved preference: resolving the mode from the
+            // same config value keeps a forced dark on a light terminal from
+            // reinstalling the light-adapted palette (or vice versa).
+            let mode = match theme_value.as_str() {
+                "light" => jcode_tui_style::ThemeMode::Light,
+                "dark" => jcode_tui_style::ThemeMode::Dark,
+                _ => crate::tui::theme_detect::refresh_theme_mode_now(),
+            };
+            // Runtime choice: a forced mode must survive background reports.
+            // Only light/dark pin the mode; auto keeps following terminal reports
+            // (detection re-runs through the terminal event reader, not inline).
+            if matches!(theme_value.as_str(), "light" | "dark") {
+                crate::tui::theme_detect::set_runtime_theme_mode(mode);
+            }
+            // Re-apply the palette for the just-saved preference; the explicit
+            // value matters when JCODE_THEME is set, since it is still preferred
+            // over the saved config (Greptile 4307637330).
+            crate::tui::theme_detect::apply_configured_palette_for(&theme_value);
+            // Cached lines carry the previous theme's colors; drop them.
+            jcode_tui_messages::clear_message_cache();
+            crate::tui::clear_side_panel_render_caches();
+
+            app.push_display_message(DisplayMessage::system(
+                crate::tui::theme_detect::theme_set_note(&theme_value),
+            ));
+            app.set_status_notice(format!("Theme: {theme_value}"));
+        }
+        Err(error) => {
+            app.push_display_message(DisplayMessage::error(format!(
+                "Failed to save theme: {error}"
+            )));
+        }
+    }
+
+    true
+}
+
 fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
     if trimmed != "/reasoning"
         && !trimmed.starts_with("/reasoning ")
@@ -3225,9 +3450,10 @@ fn handle_reasoning_display_command(app: &mut App, trimmed: &str) -> bool {
             mode.label()
         ))),
         Err(error) => app.push_display_message(DisplayMessage::error(format!(
-            "Applied thinking display {} for this session, but failed to save it as the default: {}",
-            mode.label(),
-            error
+            "Thinking display was not changed: saving the choice to config failed ({}). \
+             The live setting still follows the previous default ({}).",
+            error,
+            crate::config::config().display.reasoning_display().label()
         ))),
     }
 
@@ -3242,8 +3468,243 @@ pub(super) fn handle_display_settings_command(app: &mut App, trimmed: &str) -> b
         || handle_tool_call_details_command(app, trimmed)
 }
 
+fn handle_settings_command(app: &mut App, trimmed: &str) -> bool {
+    if trimmed != "/settings" && !trimmed.starts_with("/settings ") {
+        return false;
+    }
+
+    let rest = trimmed.strip_prefix("/settings").unwrap_or_default().trim();
+
+    if rest.is_empty() || matches!(rest, "show" | "status") {
+        use crate::config::risk_gate;
+        // The "Saved default" lines must show what the file says, not the
+        // effective values: `Config::load()` already applies env overrides,
+        // so using it here labeled a temporary JCODE_DECISIONS=... override
+        // as the persisted default.
+        let saved_config = crate::config::Config::load_saved();
+        let decisions_saved = saved_config.features.decisions;
+        let decision_timeout_saved = saved_config.features.decision_timeout_secs;
+        let decisions_env = jcode_env::var("JCODE_DECISIONS").ok();
+        let timeout_env = jcode_env::var("JCODE_DECISION_TIMEOUT_SECS").ok();
+        let decisions_effective = match &decisions_env {
+            // Same parsing as env_overrides::parse_env_bool: an unrecognized
+            // value leaves the saved default in force, it does not flip the
+            // feature on.
+            Some(raw) => match raw.trim().to_lowercase().as_str() {
+                "1" | "true" | "yes" | "on" => true,
+                "0" | "false" | "no" | "off" => false,
+                _ => decisions_saved,
+            },
+            None => decisions_saved,
+        };
+        let timeout_effective = match &timeout_env {
+            Some(raw) => raw.trim().parse::<u64>().unwrap_or(decision_timeout_saved),
+            None => decision_timeout_saved,
+        };
+        let mut msg = String::from("Settings:\n");
+        msg.push_str(&format!(
+            "\nDecision Chooser ..... {}\n",
+            if decisions_effective {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ));
+        msg.push_str(&format!(
+            "Saved default: {}\n",
+            if decisions_saved {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        ));
+        if let Some(env) = &decisions_env {
+            let recognized = matches!(
+                env.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "0" | "false" | "no" | "off"
+            );
+            if recognized {
+                msg.push_str(&format!("Env override (JCODE_DECISIONS={}): active\n", env));
+            } else {
+                msg.push_str(&format!(
+                    "Env override (JCODE_DECISIONS={}): ignored (unrecognized value)\n",
+                    env
+                ));
+            }
+        }
+        msg.push_str(&format!(
+            "Decision Timeout ..... {}\n",
+            if timeout_effective == 0 {
+                "wait forever".to_string()
+            } else {
+                format!("{}s", timeout_effective)
+            }
+        ));
+        msg.push_str(&format!("Saved default: {}s\n", decision_timeout_saved));
+        if let Some(env) = &timeout_env {
+            msg.push_str(&format!(
+                "Env override (JCODE_DECISION_TIMEOUT_SECS={}): active\n",
+                env
+            ));
+        }
+
+        let saved = crate::config::Config::saved_risk_gate_enabled();
+        let env_override = risk_gate::env_override_raw();
+        let effective = match &env_override {
+            Some(raw) => risk_gate::env_allows_gate(raw),
+            None => saved,
+        };
+        msg.push_str(&format!(
+            "\nRisk Gate ..... {}\n",
+            if effective { "enabled" } else { "disabled" }
+        ));
+        msg.push_str(&format!(
+            "Saved default: {}\n",
+            if saved { "enabled" } else { "disabled" }
+        ));
+        if let Some(env) = &env_override {
+            msg.push_str(&format!(
+                "Env override (JCODE_RISK_GATE_ENABLED={}): active\n",
+                env
+            ));
+        }
+        msg.push_str(
+            "\nUse /settings decisions on|off, /settings decision-timeout <secs|0>, /settings risk-gate on|off.",
+        );
+        app.push_display_message(DisplayMessage::system(msg));
+        return true;
+    }
+
+    if let Some(value) = rest.strip_prefix("decisions ") {
+        let enabled = match value.trim().to_lowercase().as_str() {
+            "on" | "true" | "enable" | "enabled" | "1" => true,
+            "off" | "false" | "disable" | "disabled" | "0" => false,
+            _ => {
+                app.push_display_message(DisplayMessage::error(
+                    "Usage: /settings decisions on|off".to_string(),
+                ));
+                return true;
+            }
+        };
+        match crate::config::Config::set_decisions_enabled(enabled) {
+            Ok(()) => {
+                app.push_display_message(DisplayMessage::system(format!(
+                    "✓ Decision Chooser ..... {}\nSaved to config.toml. New sessions will inherit this setting.",
+                    if enabled { "enabled" } else { "disabled" }
+                )));
+                app.set_status_notice(format!(
+                    "Decision Chooser: {}",
+                    if enabled { "on" } else { "off" }
+                ));
+            }
+            Err(error) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to save decisions setting: {error}"
+                )));
+            }
+        }
+        return true;
+    }
+
+    if rest == "decisions" {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /settings decisions on|off".to_string(),
+        ));
+        return true;
+    }
+
+    if let Some(value) = rest.strip_prefix("decision-timeout ") {
+        let Some(secs) = value.trim().parse::<u64>().ok() else {
+            app.push_display_message(DisplayMessage::error(
+                "Usage: /settings decision-timeout <secs> (0 = wait forever)".to_string(),
+            ));
+            return true;
+        };
+        match crate::config::Config::set_decision_timeout_secs(secs) {
+            Ok(()) => {
+                let label = if secs == 0 {
+                    "wait forever".to_string()
+                } else {
+                    format!("{}s", secs)
+                };
+                app.push_display_message(DisplayMessage::system(format!(
+                    "✓ Decision Timeout ..... {}\nSaved to config.toml. New sessions will inherit this setting.",
+                    label
+                )));
+                app.set_status_notice(format!("Decision Timeout: {}", label));
+            }
+            Err(error) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to save decision timeout setting: {error}"
+                )));
+            }
+        }
+        return true;
+    }
+
+    if let Some(value) = rest.strip_prefix("risk-gate ") {
+        let enabled = match value.trim().to_lowercase().as_str() {
+            "on" | "true" | "enable" | "enabled" | "1" => true,
+            "off" | "false" | "disable" | "disabled" | "0" => false,
+            _ => {
+                app.push_display_message(DisplayMessage::error(
+                    "Usage: /settings risk-gate on|off".to_string(),
+                ));
+                return true;
+            }
+        };
+        match crate::config::Config::set_risk_gate_enabled(enabled) {
+            Ok(()) => {
+                app.push_display_message(DisplayMessage::system(format!(
+                    "✓ Risk Gate ..... {}\nSaved to config.toml. New sessions will inherit this setting.",
+                    if enabled { "enabled" } else { "disabled" }
+                )));
+                app.set_status_notice(format!("Risk Gate: {}", if enabled { "on" } else { "off" }));
+            }
+            Err(error) => {
+                app.push_display_message(DisplayMessage::error(format!(
+                    "Failed to save risk gate setting: {error}"
+                )));
+            }
+        }
+        return true;
+    }
+
+    if rest == "decision-timeout" {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /settings decision-timeout <secs> (0 = wait forever)".to_string(),
+        ));
+        return true;
+    }
+
+    if rest == "risk-gate" {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /settings risk-gate on|off".to_string(),
+        ));
+        return true;
+    }
+
+    app.push_display_message(DisplayMessage::error(
+        "Usage: /settings (show), /settings decisions on|off, /settings decision-timeout <secs|0>, /settings risk-gate on|off"
+            .to_string(),
+    ));
+    true
+}
+
 pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
+    if handle_theme_command(app, trimmed) {
+        return true;
+    }
+
+    if handle_settings_command(app, trimmed) {
+        return true;
+    }
+
     if handle_display_settings_command(app, trimmed) {
+        return true;
+    }
+
+    if super::commands_overview::handle_overview_command(app, trimmed) {
         return true;
     }
 
@@ -3502,6 +3963,105 @@ pub(super) fn handle_config_command(app: &mut App, trimmed: &str) -> bool {
     }
 
     false
+}
+
+pub(super) fn handle_mcp_command(app: &mut App, trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("/mcp") else {
+        return false;
+    };
+
+    if !rest.is_empty()
+        && !rest
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace())
+            .unwrap_or(false)
+    {
+        return false;
+    }
+
+    // The cached config snapshot comes from startup; a user may have edited
+    // mcp.json (or been told to add a server) while the TUI is open. Reload
+    // it here so /mcp status lists and /mcp enable|disable accept servers
+    // added since startup. Autocomplete still uses the same cache, which is
+    // refreshed here too (and after toggles), so it catches up as well.
+    // Kept on the /mcp path only: a single file read on an explicit command
+    // is cheap, while keypress paths stay cache-only. (Greptile 4307539757)
+    app.mcp_config = crate::mcp::McpConfig::load_for_dir(
+        app.session.working_dir.as_deref().map(std::path::Path::new),
+    );
+    app.command_suggestions_cache.replace(None);
+
+    let args = rest.trim();
+    if args.is_empty() || args == "status" {
+        // Connected-state counts come from the same cache the toggle path
+        // refreshes via `McpToggleCompleted`; without a refresh here a
+        // connection that finished after startup (or a completed toggle)
+        // would keep showing stale "not connected" status. (Greptile 4307823427)
+        app.refresh_mcp_server_names_blocking();
+        app.push_display_message(DisplayMessage::system(format_mcp_status(app)));
+        return true;
+    }
+
+    // Split off the action word only; the remainder is the server name taken
+    // verbatim (barring outer trim). MCP server names are arbitrary JSON keys,
+    // so collapsing tabs or runs of spaces like `split_whitespace().join(" ")`
+    // did would make `/mcp enable` unable to reach a configured name that
+    // contains them. (Greptile 4307823427)
+    let mut words = args.splitn(2, char::is_whitespace);
+    let Some(action) = words.next() else {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /mcp status, /mcp enable <server>, /mcp disable <server>".to_string(),
+        ));
+        return true;
+    };
+    let server_name = words.next().unwrap_or("").trim();
+    if server_name.is_empty() {
+        app.push_display_message(DisplayMessage::error(
+            "Usage: /mcp enable <server> or /mcp disable <server>".to_string(),
+        ));
+        return true;
+    }
+
+    match action {
+        "enable" => toggle_mcp_server_from_tui(app, server_name, true),
+        "disable" => toggle_mcp_server_from_tui(app, server_name, false),
+        _ => app.push_display_message(DisplayMessage::error(
+            "Usage: /mcp status, /mcp enable <server>, /mcp disable <server>".to_string(),
+        )),
+    }
+    true
+}
+
+fn format_mcp_status(app: &App) -> String {
+    if app.mcp_config.servers.is_empty() {
+        return "MCP servers: none configured. Add servers to ~/.jcode/mcp.json.".to_string();
+    }
+
+    let mut connected: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (name, count) in &app.mcp_server_names {
+        connected.insert(name.as_str(), *count);
+    }
+
+    let mut servers: Vec<_> = app.mcp_config.servers.iter().collect();
+    servers.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut lines = Vec::with_capacity(servers.len() + 2);
+    lines.push("MCP servers:".to_string());
+    for (name, config) in servers {
+        let enabled = if config.is_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        let connected_label = match connected.get(name.as_str()) {
+            Some(count) => format!("connected, {count} tool(s)"),
+            None => "not connected".to_string(),
+        };
+        lines.push(format!("• {name}: {enabled}, {connected_label}"));
+    }
+    lines.push("Use /mcp enable <server> or /mcp disable <server>.".to_string());
+    lines.join("\n")
 }
 
 pub(super) fn handle_usage_command(app: &mut App, trimmed: &str) -> bool {

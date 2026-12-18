@@ -42,6 +42,7 @@ impl Config {
 - Timeout: {}s
 
 **Display:**
+- Terminal status OSC9: {}
 - Diff mode: {}
 - Centered: {}
 - Markdown spacing: {}
@@ -75,6 +76,7 @@ impl Config {
 - Message timestamps: {}
 - Persist memory injections: {}
 - KV cache miss notices: {}
+- Output folding: {}
 - Update channel: {}
 
 **Tools:**
@@ -96,6 +98,7 @@ impl Config {
 - OpenAI native compaction: {}
 - OpenAI native compaction threshold ratio: {:.2}
 - Cross-provider failover: {}
+- Risk gate: {}
 
 **Agent models:**
 - Swarm / subagent: {}
@@ -105,7 +108,7 @@ impl Config {
 - Review: {}
 - Judge: {}
 - Memory recall: Jev ({})
-- Memory extraction sidecar: {}
+- Memory extraction sidecar: {} (backend: {}, fallback: {})
 - Ambient: {}
 
 **Gateway:**
@@ -131,6 +134,11 @@ impl Config {
 - Telegram replies: {}
 - Discord: {}
 - Discord replies: {}
+
+**File mention (`@file` picker):**
+- Refresh TTL: {}s
+- Max suggestions: {}
+- Max indexed files: {}
 
 *Edit the config file or set environment variables to customize.*
 *Environment variables (e.g., `JCODE_SCROLL_UP_KEY`, `JCODE_GATEWAY_ENABLED`) override file settings.*"#,
@@ -173,6 +181,7 @@ impl Config {
             },
             self.dictation.key,
             self.dictation.timeout_secs,
+            self.terminal_status_osc9,
             self.display.diff_mode.label(),
             self.display.centered,
             self.display.markdown_spacing.label(),
@@ -233,6 +242,7 @@ impl Config {
             self.features.message_timestamps,
             self.features.persist_memory_injections,
             self.features.kv_cache_miss_notices,
+            self.features.output_folding,
             self.features.update_channel,
             if self.tools.profile.trim().is_empty() {
                 "full"
@@ -280,6 +290,11 @@ impl Config {
             self.provider.openai_native_compaction_mode.as_str(),
             self.provider.openai_native_compaction_threshold_tokens,
             self.provider.cross_provider_failover.as_str(),
+            if self.provider.risk_gate_enabled {
+                "enabled"
+            } else {
+                "disabled"
+            },
             self.agents
                 .swarm_model
                 .as_deref()
@@ -303,6 +318,15 @@ impl Config {
                 "enabled"
             } else {
                 "disabled"
+            },
+            self.agents
+                .memory_sidecar_backend
+                .as_deref()
+                .unwrap_or("auto"),
+            if self.agents.memory_sidecar_fallback.trim().is_empty() {
+                "openai_claude"
+            } else {
+                self.agents.memory_sidecar_fallback.trim()
             },
             self.ambient
                 .model
@@ -375,6 +399,9 @@ impl Config {
             } else {
                 "disabled"
             },
+            self.file_mention.refresh_ttl_secs,
+            self.file_mention.max_results,
+            self.file_mention.max_files,
         )
     }
 }

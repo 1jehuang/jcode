@@ -53,9 +53,17 @@ impl PickerKind {
                 let pretty =
                     crate::tui::app::helpers::model_names::pretty_known_model_family(&entry.name)
                         .unwrap_or_default();
+                // The label is what the row shows, so it must also match here.
+                // Remote clients resolve it from the row's provider, not the
+                // daemon's profile env marker.
+                let configured_label =
+                    crate::tui::app::helpers::model_names::picker_model_display_name(
+                        &entry.name,
+                        route.map(|option| option.provider.as_str()),
+                    );
                 format!(
-                    "{} {} {} {} {}",
-                    entry.name, pretty, provider, method, detail
+                    "{} {} {} {} {} {}",
+                    entry.name, pretty, configured_label, provider, method, detail
                 )
             }
         }

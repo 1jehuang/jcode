@@ -67,6 +67,7 @@ fn picker_entry(name: &str, provider: &str, usage_score: u32) -> PickerEntry {
         is_current: false,
         is_default: false,
         is_favorite: false,
+        is_memory_model: false,
         recommended: false,
         recommendation_rank: usize::MAX,
         usage_score,
@@ -873,4 +874,135 @@ fn provider_allowlist_keeps_only_exact_active_route_when_model_and_provider_over
             ("qwen3-coder", "llama.cpp", "openai-compatible:llamacpp"),
         ]
     );
+}
+
+#[test]
+fn model_picker_filter_matches_configured_display_label_and_raw_id() {
+    // Label rows keep the raw id in `entry.name` (it is the wire id), so both
+    // spellings must score through the filter text: the row shows "Juno" but
+    // still matches `juno` and `vendor/my-model`.
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    // The dev machine may have a real profile active; the test needs its own.
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    let prev_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    crate::config::Config::invalidate_cache();
+
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.my-gateway]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.my-gateway.models]]
+id = "vendor/my-model"
+name = "Juno"
+"#,
+    )
+    .expect("write config");
+
+    // With no active named profile the row filters by id alone; with the
+    // profile active both the label and the id match.
+    let entry = picker_entry("vendor/my-model", "my-gateway", 0);
+    let picker_for = |filter: &str| InlineInteractiveState {
+        kind: PickerKind::Model,
+        filtered: vec![0],
+        entries: vec![entry.clone()],
+        selected: 0,
+        column: 0,
+        filter: filter.to_string(),
+        preview: false,
+    };
+    for query in ["vendor/my-model", "vendor", "my-model"] {
+        let mut picker = picker_for(query);
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(picker.filtered, vec![0], "query {query:?} should match");
+    }
+
+    crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "my-gateway");
+    for query in ["juno", "vendor/my-model", "vendor", "my-model"] {
+        let mut picker = picker_for(query);
+        App::apply_inline_interactive_filter(&mut picker);
+        assert_eq!(
+            picker.filtered,
+            vec![0],
+            "active profile: query {query:?} should match"
+        );
+    }
+
+    if let Some(prev_home) = prev_home {
+        crate::env::set_var("JCODE_HOME", prev_home);
+    } else {
+        crate::env::remove_var("JCODE_HOME");
+    }
+    if let Some(prev_marker) = prev_marker {
+        crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", prev_marker);
+    } else {
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    }
+    if let Some(prev_namespace) = prev_namespace {
+        crate::env::set_var("JCODE_OPENROUTER_CACHE_NAMESPACE", prev_namespace);
+    } else {
+        crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    }
+    crate::config::Config::invalidate_cache();
+}
+
+#[test]
+fn picker_label_resolves_from_the_row_provider_without_profile_env() {
+    // Remote clients render the daemon's routes with the profile's display
+    // name on the row but without its env marker. The row must still show the
+    // configured `name` instead of the routing id.
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    let prev_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.my-gateway]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.my-gateway.models]]
+id = "fireworks/accounts/deployments/flash-2"
+name = "flash-2"
+"#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let entry = picker_entry("fireworks/accounts/deployments/flash-2", "my-gateway", 0);
+    let label = crate::tui::app::helpers::model_names::picker_model_display_name(
+        &entry.name,
+        entry.active_option().map(|option| option.provider.as_str()),
+    );
+    assert_eq!(label, "flash-2");
+
+    for (key, value) in [
+        ("JCODE_HOME", prev_home),
+        ("JCODE_NAMED_PROVIDER_PROFILE", prev_marker),
+        ("JCODE_OPENROUTER_CACHE_NAMESPACE", prev_namespace),
+    ] {
+        match value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+    }
+    crate::config::Config::invalidate_cache();
 }

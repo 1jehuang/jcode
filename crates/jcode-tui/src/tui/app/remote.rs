@@ -10,6 +10,7 @@ use super::{
     parse_rate_limit_error, remote_notifications::present_swarm_notification,
     spawn_in_new_terminal,
 };
+mod auth_mapping;
 #[path = "remote_followups.rs"]
 mod followups;
 pub(super) use followups::process_remote_followups;
@@ -24,14 +25,17 @@ use crossterm::event::{
 };
 use ratatui::{DefaultTerminal, Terminal, backend::Backend};
 use std::time::{Duration, Instant};
-
 mod held_network;
 #[cfg(test)]
 pub(super) use held_network::wait_for_held_network_with;
 pub(super) use held_network::{sync_held_network_wait, wait_for_held_network};
+mod auto_reload_loop_guard;
+mod disconnected_input;
+// mcp_remote_toggle: client side of the daemon-routed /mcp toggle
 mod input_dispatch;
 mod key_handling;
 mod latency;
+mod mcp_remote_toggle;
 mod queue_recovery;
 mod reconnect;
 mod server_event_handlers;
@@ -50,8 +54,7 @@ use queue_recovery::{
     recover_local_interleave_to_queue, recover_rejected_queued_continuation,
     recover_stranded_soft_interrupts, recover_undelivered_queued_continuation,
 };
-// Re-export for sibling modules and tests that access reconnect state and helpers
-// through `super::remote::*` without reaching into private submodules directly.
+// Re-export reconnect state/helpers to siblings via `super::remote::*`.
 #[allow(unused_imports)]
 pub(super) use reconnect::{
     ConnectOutcome, PostConnectOutcome, ReloadReconnectHints, RemoteRunState, connect_with_retry,
@@ -67,6 +70,12 @@ use session_persistence::{
 use workspace::{handle_workspace_command, handle_workspace_navigation_key};
 
 // Re-export remote input dispatch helpers for sibling modules/tests.
+use disconnected_input::handle_ctrl_kill_to_end;
+#[cfg(test)]
+pub(in crate::tui::app) use disconnected_input::handle_disconnected_key;
+pub(super) use disconnected_input::handle_disconnected_key_event;
+#[cfg(test)]
+use disconnected_input::queue_message_for_reconnect;
 #[allow(unused_imports)]
 pub(super) use input_dispatch::{
     apply_remote_transcript_event, apply_transcript_event, begin_remote_send,
@@ -82,21 +91,6 @@ pub(super) use latency::handle_server_event;
 
 const CONNECTION_MESSAGE_TITLE: &str = "Connection";
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
-
-fn handle_ctrl_kill_to_end(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
-    // Match the local draft semantics before remote navigation can claim Ctrl+K.
-    // Ctrl+Shift+K remains reserved for scrolling.
-    if modifiers.contains(KeyModifiers::CONTROL)
-        && !modifiers.contains(KeyModifiers::SHIFT)
-        && matches!(code, KeyCode::Char('k'))
-        && !app.input.is_empty()
-    {
-        input::delete_input_to_end(app);
-        return true;
-    }
-
-    false
-}
 
 pub(super) enum RemoteEventOutcome {
     Continue,
@@ -146,6 +140,10 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.retire_expired_status_notice();
     needs_redraw |= app.poll_usage_reset();
     needs_redraw |= app.poll_cloud_job();
+    // Queue an automatic memory optimization pass when idle/bg-waiting. The
+    // poll guards itself (SSH remote, replay, busy, queue), so calling it on
+    // the remote tick is safe even while streaming.
+    app.poll_memory_optimize();
     if app.take_cloud_remote_interrupt() {
         if let Err(error) = remote.cancel_with_reason("cloud_handoff_ready").await {
             crate::logging::warn(&format!(
@@ -270,6 +268,7 @@ pub(super) async fn handle_tick(app: &mut App, remote: &mut RemoteConnection) ->
     needs_redraw |= app.prune_irrelevant_background_tasks();
     needs_redraw |= app.refresh_side_panel_linked_content_if_due();
     needs_redraw |= app.poll_model_picker_load();
+    needs_redraw |= app.maybe_flush_pending_model_config_persist();
     needs_redraw |= app.poll_session_picker_load();
     needs_redraw |= app.poll_session_picker_presence();
     needs_redraw |= app.poll_session_picker_search_submission();
@@ -526,7 +525,19 @@ pub(super) async fn dispatch_due_remote_retry(
     app: &mut App,
     remote: &mut RemoteConnection,
 ) -> bool {
-    // The remote loop probes on both hints and timeout, alongside input.
+    // Auto-retry can be switched off while a hold is already armed (config.toml
+    // edit, env change, provider profile switch). No event re-evaluates the
+    // flag at that point, so check it on every dispatch tick, before the
+    // deadline gate: a disabled flag restores the held turn on the next tick
+    // instead of keeping it locked until the (possibly minutes-long) deadline
+    // expires.
+    if app.rate_limit_reset.is_some() && !app.effective_auto_retry_enabled() {
+        app.rate_limit_reset = None;
+        if app.rate_limit_pending_message.is_none() {
+            return false;
+        }
+        return super::auto_retry_config::drop_pending_remote_retry(app);
+    }
     if !app
         .rate_limit_reset
         .is_some_and(|deadline| Instant::now() >= deadline)
@@ -570,6 +581,19 @@ pub(super) async fn dispatch_due_remote_retry(
     }
     let pending = pending.clone();
     app.rate_limit_reset = None;
+    if !app.effective_auto_retry_enabled() {
+        return super::auto_retry_config::drop_pending_remote_retry(app);
+    }
+    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. })
+        && !crate::network_retry::is_probably_online().await
+    {
+        app.schedule_pending_remote_network_wait("network probe still failing");
+        return true;
+    }
+    if matches!(app.status, ProcessingStatus::WaitingForNetwork { .. }) {
+        app.status = ProcessingStatus::Idle;
+        app.status_detail = None;
+    }
     let status = if pending.auto_retry {
         "✓ Retrying continuation..."
     } else {
@@ -725,7 +749,11 @@ async fn apply_terminal_event<B: Backend>(
                 if let Some(selection) = app.pending_route_selection.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
                     app.pending_model_switch = None;
-                    match remote.set_route_selection(selection.clone()).await {
+                    // Manual route selections persist the confirmed model as
+                    // the config default, but a fallback offer is a recovery
+                    // route, not a preference change: keep the saved default.
+                    let persist = app.pending_fallback_resend.is_none();
+                    match remote.set_route_selection(selection.clone(), persist).await {
                         Ok(id) => {
                             // Manual fallback offers use unrestricted SetRoute,
                             // but need the same exact acknowledgement fence as
@@ -740,6 +768,8 @@ async fn apply_terminal_event<B: Backend>(
                         }
                         Err(error) => {
                             app.pending_reasoning_effort = None;
+                            // A fallback-offer resend must not fire without its
+                            // route switch; drop it with the failed request.
                             if let Some(payload) = app.pending_fallback_resend.take() {
                                 app.restore_failover_payload(payload);
                             }
@@ -752,7 +782,7 @@ async fn apply_terminal_event<B: Backend>(
                     }
                 } else if let Some(spec) = app.pending_model_switch.take() {
                     app.cancel_pending_provider_failover("Provider auto-switch canceled");
-                    match remote.set_model(&spec).await {
+                    match remote.set_model(&spec, true).await {
                         Ok(_) => {
                             app.remote_model_switch_in_flight = true;
                             forward_pending_reasoning_effort(app, remote).await;
@@ -874,6 +904,10 @@ pub(super) async fn handle_bus_event(
             super::commands::handle_git_status_completed(app, result);
             true
         }
+        Ok(BusEvent::McpToggleCompleted(toggle)) => {
+            super::local::handle_mcp_toggle_completed(app, toggle);
+            true
+        }
         Ok(BusEvent::ProductivityReportReady(event)) => {
             app.handle_productivity_report_ready(event);
             true
@@ -891,8 +925,9 @@ pub(super) async fn handle_bus_event(
                 return true;
             }
             let success = login.success && auth_muse_helpers::is_completed_login(&login);
-            let provider_hint = auth_provider_hint_for_login_provider(&login.provider);
-            let auth = auth_changed_event_for_login_provider(&login.provider);
+            let provider_hint =
+                auth_mapping::auth_provider_hint_for_login_provider(&login.provider);
+            let auth = auth_mapping::auth_changed_event_for_login_provider(&login.provider);
             let prefer_strongest = success && app.onboarding_should_prefer_strongest_model();
             app.handle_login_completed(login);
             if success
@@ -965,10 +1000,6 @@ pub(super) async fn handle_bus_event(
         _ => false,
     }
 }
-
-#[path = "remote/auth_events.rs"]
-mod auth_events;
-use auth_events::{auth_changed_event_for_login_provider, auth_provider_hint_for_login_provider};
 
 pub(super) async fn check_debug_command(
     app: &mut App,
@@ -1188,6 +1219,7 @@ fn restore_unconfirmed_model_switch_prompts(app: &mut App) {
             auto_retry: false,
             retry_attempts: 0,
             raw_input: Some(prepared.raw_input),
+            file_chips: prepared.file_chips,
         });
     }
 }
@@ -1238,6 +1270,13 @@ pub(super) fn handle_disconnect(
         app.set_status_notice("Model switch unconfirmed; check /model");
     }
     app.revoke_cloud_environment();
+    // The daemon-side reply channel for any pending ask_user question dies
+    // with the connection: if the turn finishes while the TUI is
+    // disconnected, its ToolDone/Done events are never seen and the restored
+    // History does not clear the chooser, leaving the input locked forever.
+    // Drop the visible chooser and the queued questions now, and republish
+    // `working` so herdr/herdr-webui do not keep the pane marked blocked.
+    app.clear_decisions_and_unblock();
     let detail = if state.server_reload_in_progress {
         "server reload in progress".to_string()
     } else if let Some(reason) = reason.as_ref() {
@@ -1785,256 +1824,6 @@ async fn parse_and_inject_key(
         .await
         .map_err(|e| e.to_string())?;
     Ok(format!("injected {:?} with {:?}", key_code, modifiers))
-}
-
-fn handle_disconnected_local_command(app: &mut App, trimmed: &str) -> bool {
-    let handled = super::commands_dispatch::dispatch_local_command(app, trimmed);
-
-    if handled {
-        if trimmed.starts_with('/') {
-            crate::telemetry::record_command_family(trimmed);
-        }
-        app.input.clear();
-        app.cursor_pos = 0;
-        app.reset_tab_completion();
-        app.sync_model_picker_preview_from_input();
-        app.clear_input_undo_history();
-    }
-
-    handled
-}
-
-fn queue_message_for_reconnect(app: &mut App) {
-    input::promote_dropped_images(app);
-    let trimmed = app.input.trim().to_string();
-    if trimmed.is_empty() {
-        return;
-    }
-
-    if trimmed.starts_with('/') {
-        if handle_disconnected_local_command(app, &trimmed) {
-            return;
-        }
-        app.set_status_notice("This command requires a live connection");
-        return;
-    }
-
-    let prepared = input::take_prepared_input(app);
-    input::stage_queued_input(app, prepared);
-    if crate::tui::is_ssh_remote() {
-        crate::tui::request_immediate_ssh_reconnect();
-    }
-
-    let queued_count = app.queued_messages.len();
-    app.set_status_notice(format!(
-        "Queued for send after reconnect ({} message{})",
-        queued_count,
-        if queued_count == 1 { "" } else { "s" }
-    ));
-}
-
-#[cfg(test)]
-pub(super) fn handle_disconnected_key(
-    app: &mut App,
-    code: KeyCode,
-    modifiers: KeyModifiers,
-) -> Result<()> {
-    handle_disconnected_key_internal(app, code, modifiers, None)
-}
-
-pub(super) fn handle_disconnected_key_event(app: &mut App, event: KeyEvent) -> Result<()> {
-    handle_disconnected_key_internal(
-        app,
-        event.code,
-        event.modifiers,
-        input::text_input_for_key_event(&event),
-    )
-}
-
-fn handle_disconnected_key_internal(
-    app: &mut App,
-    code: KeyCode,
-    modifiers: KeyModifiers,
-    text_input: Option<String>,
-) -> Result<()> {
-    let mut code = code;
-    let mut modifiers = modifiers;
-    ctrl_bracket_fallback_to_esc(&mut code, &mut modifiers);
-
-    if app.handle_ssh_login_key(code, modifiers, text_input.as_deref()) {
-        return Ok(());
-    }
-
-    if input::handle_scroll_overlay_key(app, code)? {
-        return Ok(());
-    }
-
-    if input::handle_account_shortcut(app, code, modifiers) {
-        return Ok(());
-    }
-
-    if handle_ctrl_kill_to_end(app, code, modifiers) {
-        return Ok(());
-    }
-
-    if input::handle_navigation_shortcuts(app, code, modifiers) {
-        return Ok(());
-    }
-
-    if input::handle_ctrl_alt_word_navigation(app, code, modifiers) {
-        return Ok(());
-    }
-
-    if modifiers.contains(KeyModifiers::CONTROL) {
-        match code {
-            KeyCode::Char('c') | KeyCode::Char('d') => {
-                app.handle_quit_request();
-                return Ok(());
-            }
-            KeyCode::Char('l') if !app.diff_pane_visible() => {
-                app.clear_view_terminal_style();
-                return Ok(());
-            }
-            _ => {
-                if input::handle_control_key(app, code) {
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    let macos_option_shortcut =
-        crate::tui::keybind::shortcut_char_for_macos_option_key(code, modifiers);
-    if modifiers.contains(KeyModifiers::ALT) && input::handle_alt_key(app, code) {
-        return Ok(());
-    }
-    if let Some(shortcut) = macos_option_shortcut
-        && input::handle_alt_key(app, KeyCode::Char(shortcut))
-    {
-        return Ok(());
-    }
-
-    if modifiers.contains(KeyModifiers::SUPER) {
-        match code {
-            KeyCode::Backspace | KeyCode::Delete | KeyCode::Char('\u{7f}') => {
-                input::delete_input_to_start(app);
-                return Ok(());
-            }
-            KeyCode::Left | KeyCode::Home | KeyCode::Char('a') => {
-                app.cursor_pos = 0;
-                return Ok(());
-            }
-            KeyCode::Right | KeyCode::End | KeyCode::Char('e') => {
-                app.cursor_pos = app.input.len();
-                return Ok(());
-            }
-            KeyCode::Char('z') => {
-                app.undo_input_change();
-                return Ok(());
-            }
-            KeyCode::Char('x') => {
-                input::cut_input_line_to_clipboard(app);
-                return Ok(());
-            }
-            KeyCode::Char('v') => {
-                app.paste_from_clipboard();
-                return Ok(());
-            }
-            // Cmd+L mirrors Ctrl+L: terminal-style clear (blank spacer
-            // pushes the transcript up into scrollback).
-            KeyCode::Char('l') => {
-                app.clear_view_terminal_style();
-                return Ok(());
-            }
-            _ => {}
-        }
-    }
-
-    if input::is_alternate_enter(code, modifiers) {
-        queue_message_for_reconnect(app);
-        return Ok(());
-    }
-
-    if app.new_terminal_key_matches(code, modifiers) {
-        app.handle_new_terminal_hotkey();
-        return Ok(());
-    }
-
-    if app.open_resume_key_matches(code, modifiers) {
-        app.open_session_picker();
-        return Ok(());
-    }
-
-    if crate::tui::app::input::newline::enter_inserts_newline(app, code, modifiers) {
-        return Ok(());
-    }
-
-    if let Some(text) = text_input.or_else(|| input::text_input_for_key(code, modifiers)) {
-        input::handle_text_input(app, &text);
-        return Ok(());
-    }
-
-    // Never fall through and insert literal text for unhandled Ctrl+key chords. This stays after
-    // text_input so Ctrl+Alt/AltGr symbols delivered as final printable text still work.
-    if modifiers.contains(KeyModifiers::CONTROL) {
-        return Ok(());
-    }
-
-    match code {
-        KeyCode::Char(c) => handle_remote_char_input(app, c),
-        KeyCode::Backspace => {
-            if app.cursor_pos > 0 {
-                let prev = super::super::core::prev_char_boundary(&app.input, app.cursor_pos);
-                app.remember_input_undo_state();
-                app.input.drain(prev..app.cursor_pos);
-                app.cursor_pos = prev;
-                app.reset_tab_completion();
-                app.sync_model_picker_preview_from_input();
-            }
-        }
-        KeyCode::Delete => {
-            if app.cursor_pos < app.input.len() {
-                let next = super::super::core::next_char_boundary(&app.input, app.cursor_pos);
-                app.remember_input_undo_state();
-                app.input.drain(app.cursor_pos..next);
-                app.reset_tab_completion();
-                app.sync_model_picker_preview_from_input();
-            }
-        }
-        KeyCode::Left => {
-            if app.cursor_pos > 0 {
-                app.cursor_pos = super::super::core::prev_char_boundary(&app.input, app.cursor_pos);
-            }
-        }
-        KeyCode::Right => {
-            if app.cursor_pos < app.input.len() {
-                app.cursor_pos = super::super::core::next_char_boundary(&app.input, app.cursor_pos);
-            }
-        }
-        KeyCode::Home => app.cursor_pos = 0,
-        KeyCode::End => app.cursor_pos = app.input.len(),
-        KeyCode::Tab => {
-            app.autocomplete();
-        }
-        KeyCode::Enter => {
-            queue_message_for_reconnect(app);
-        }
-        KeyCode::Up | KeyCode::PageUp => {
-            let inc = if code == KeyCode::PageUp { 10 } else { 1 };
-            app.scroll_up(inc);
-        }
-        KeyCode::Down | KeyCode::PageDown => {
-            let dec = if code == KeyCode::PageDown { 10 } else { 1 };
-            app.scroll_down(dec);
-        }
-        KeyCode::Esc => {
-            app.follow_chat_bottom();
-            input::clear_input_for_escape(app);
-        }
-        _ => {}
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]

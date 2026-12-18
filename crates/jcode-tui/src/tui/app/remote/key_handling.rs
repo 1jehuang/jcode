@@ -123,6 +123,7 @@ mod recovery_queue_guard_tests {
             input::PreparedInput {
                 raw_input: "[pasted text]".to_string(),
                 expanded: "expanded private prompt".to_string(),
+                file_chips: Vec::new(),
                 images: images.clone(),
             },
         );
@@ -158,6 +159,7 @@ mod recovery_queue_guard_tests {
             input::PreparedInput {
                 raw_input: "second".to_string(),
                 expanded: "expanded second".to_string(),
+                file_chips: Vec::new(),
                 images: Vec::new(),
             },
         );
@@ -614,7 +616,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             }
             app.upstream_provider = None;
             app.cancel_pending_provider_failover("Provider auto-switch canceled");
-            remote.set_model(model_name).await?;
+            // persist_default=true: the server saves the confirmed model as
+            // its config default once it validates the switch.
+            remote.set_model(model_name, true).await?;
             app.remote_model_switch_in_flight = true;
             return Ok(());
         }
@@ -631,15 +635,28 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 .unwrap_or("default");
             let efforts = app.remote_available_efforts();
             if efforts.is_empty() {
-                app.push_display_message(DisplayMessage::system(
-                    "Reasoning effort not available for this provider.".to_string(),
-                ));
+                // Switching is unavailable, but the server may still run
+                // a fixed effort (e.g. injected via OpenAI-compatible
+                // `extra_body`). Show it read-only instead of hiding it.
+                match app.remote_reasoning_effort_hint() {
+                    Some(effort) => {
+                        app.push_display_message(DisplayMessage::system(format!(
+                            "Reasoning effort not switchable for this provider.\nEffort: {} (fixed, from provider config)",
+                            app_mod::effort_display_label(&effort)
+                        )));
+                    }
+                    None => {
+                        app.push_display_message(DisplayMessage::system(
+                            "Reasoning effort not available for this provider.".to_string(),
+                        ));
+                    }
+                }
                 return Ok(());
             }
             let list: Vec<String> = efforts
                 .iter()
                 .map(|e| {
-                    if Some(*e) == current {
+                    if current == Some(e.as_str()) {
                         format!("{} <- current", app_mod::effort_display_label(e))
                     } else {
                         app_mod::effort_display_label(e).to_string()
@@ -662,20 +679,24 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 return Ok(());
             }
             let efforts = app.remote_available_efforts();
-            let Some(&level) = efforts.iter().find(|e| e.eq_ignore_ascii_case(level)) else {
+            let Some(level) = efforts
+                .iter()
+                .find(|e| e.eq_ignore_ascii_case(level))
+                .cloned()
+            else {
                 app.push_display_message(DisplayMessage::error(format!(
                     "Unsupported effort '{level}'. Available: {}",
                     efforts.join(", ")
                 )));
                 return Ok(());
             };
-            app.remote_reasoning_effort = Some(level.to_string());
+            app.remote_reasoning_effort = Some(level.clone());
             app.invalidate_model_picker_cache();
             app.set_status_notice(format!(
                 "Effort: {} (will apply to next request)",
-                app_mod::effort_display_label(level)
+                app_mod::effort_display_label(&level)
             ));
-            remote.set_reasoning_effort(level).await?;
+            remote.set_reasoning_effort(&level).await?;
             return Ok(());
         }
 
@@ -1153,6 +1174,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             // Enter has already moved the attachments out of the composer.
             let prepared = input::PreparedInput {
                 raw_input: prompt.to_string(),
+                file_chips: Vec::new(),
                 expanded: prompt.to_string(),
                 images: prepared.images,
             };
@@ -1243,6 +1265,14 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             app.push_display_message(DisplayMessage::error(
                 "Usage: /swarm [on|off|status]".to_string(),
             ));
+            return Ok(());
+        }
+
+        // `/sessions <query>` (and aliases) opens the picker pre-filtered
+        // with the search bar active.
+        if let Some(query) = super::super::commands::parse_session_picker_query(trimmed) {
+            app.open_session_picker_with_query(Some(query));
+            app.record_keybinding_slow(crate::tui::app::shortcut_hints::LearnableAction::Resume);
             return Ok(());
         }
 

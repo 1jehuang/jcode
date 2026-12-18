@@ -186,7 +186,7 @@ pub struct ResourceContent {
 }
 
 /// MCP server configuration
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct McpServerConfig {
     /// Command for stdio servers. Empty for remote (HTTP/SSE) servers, which
     /// are reached at `url` instead.
@@ -432,14 +432,59 @@ impl McpConfig {
         Ok(serde_json::from_str(&content)?)
     }
 
-    /// Save config to a JSON file
+    /// Save config to a JSON file.
+    ///
+    /// Writes a sibling temp file and atomically replaces the target so a
+    /// concurrent reader never sees a truncated file. The temp name is unique
+    /// per writer (process id + in-process counter) because this save runs
+    /// from both the toggle path, which holds [`McpConfigLock`], and the
+    /// first-run Codex import, which takes the same lock.
+    ///
+    /// An existing symlink is preserved by following it to its target:
+    /// replacing the link with a regular file would silently detach a
+    /// dotfiles-managed config. A failed write or rename removes the temp
+    /// file instead of leaving a stray sibling behind.
     pub fn save_to_file(&self, path: &std::path::Path) -> anyhow::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
-        Ok(())
+        // Follow a symlinked config to its real file. (Greptile 4817607201)
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut temp_path = path.as_os_str().to_owned();
+        temp_path.push(format!(".tmp-save-{}-{}", std::process::id(), seq));
+        let temp_path = std::path::PathBuf::from(temp_path);
+        // Drop the temp file on any failure after it is created.
+        // (Greptile 4817607207)
+        let mut temp = std::fs::OpenOptions::new();
+        temp.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            temp.mode(0o600);
+        }
+        let mut file = temp.open(&temp_path)?;
+        let result = (|| -> anyhow::Result<()> {
+            use std::io::Write;
+            file.write_all(json.as_bytes())?;
+            drop(file);
+            #[cfg(unix)]
+            if let Ok(existing) = std::fs::metadata(&path) {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(
+                    &temp_path,
+                    std::fs::Permissions::from_mode(existing.permissions().mode()),
+                )?;
+            }
+            std::fs::rename(&temp_path, &path)?;
+            Ok(())
+        })();
+        if result.is_err() && temp_path.exists() {
+            let _ = std::fs::remove_file(&temp_path);
+        }
+        result
     }
 
     /// Expand environment references only after all config sources have been
@@ -508,8 +553,20 @@ impl McpConfig {
             Err(_) => return,
         };
 
+        // Lock the import against a concurrent toggle write and re-check the
+        // missing-file condition inside the lock, so a toggle saved after the
+        // outer check is never overwritten by the imported snapshot.
+        // (Greptile 4835634496)
+        let jcode_dir = match crate::storage::jcode_dir() {
+            Ok(dir) => dir,
+            Err(_) => return,
+        };
+        let _lock = match super::mcp_toggle::lock_for_import(&jcode_dir) {
+            Ok(lock) => lock,
+            Err(_) => return,
+        };
         if jcode_mcp.exists() {
-            return; // Not first run
+            return; // A toggle created the file while we were locking.
         }
 
         let Ok(codex_config) = crate::storage::user_home_path(".codex/config.toml") else {
@@ -721,10 +778,18 @@ impl McpConfig {
         let claude_mcp_enabled = jcode_env::var_os("JCODE_DISABLE_CLAUDE_MCP").is_none();
 
         // Load jcode's own global config (~/.jcode/mcp.json)
+        // Its entries are the only source that carries saved toggles, so keep
+        // them aside and reapply after every other source has merged.
+        let mut saved_toggles = std::collections::HashMap::new();
         if let Ok(jcode_dir) = crate::storage::jcode_dir() {
             let jcode_mcp = jcode_dir.join("mcp.json");
             if jcode_mcp.exists() {
                 if let Ok(config) = Self::load_from_file(&jcode_mcp) {
+                    for (name, server) in &config.servers {
+                        if server.enabled.is_some() || server.disabled.is_some() {
+                            saved_toggles.insert(name.clone(), (server.enabled, server.disabled));
+                        }
+                    }
                     merged.servers.extend(config.servers);
                 }
             }
@@ -775,6 +840,16 @@ impl McpConfig {
             );
         }
 
+        // A later source may define a server whose saved toggle lives only in
+        // the global file, and that definition carries no flags. Reapply the
+        // saved toggles so a disabled server stays disabled across loads.
+        for (name, (enabled, disabled)) in saved_toggles {
+            if let Some(server) = merged.servers.get_mut(&name) {
+                server.enabled = enabled;
+                server.disabled = disabled;
+            }
+        }
+
         // Claude Code expands environment references after source precedence is
         // resolved, so remote servers receive already-expanded URLs and headers.
         merged.expand_environment_variables();
@@ -797,13 +872,17 @@ impl McpConfig {
     }
 
     /// Merge `incoming` over `existing`, except that a remote (HTTP/SSE) entry
-    /// never displaces a local stdio entry for the same name.
+    /// never displaces a local stdio entry for the same name (issue #653), and
+    /// a saved enabled/disabled toggle on the existing entry survives the
+    /// merge: live and project-local sources carry no toggle state, so their
+    /// definitions would otherwise silently re-enable a disabled server at
+    /// every load. (Greptile 4817607165)
     ///
-    /// Issue #653: a `type: http` entry in `~/.claude.json` used to overwrite a
-    /// working stdio server from `~/.jcode/mcp.json`. Remote servers are now
-    /// runnable, but a remote twin of a working local server typically needs a
-    /// separate login, so the local server keeps winning to avoid surprising
-    /// existing setups.
+    /// Only `~/.jcode/mcp.json` entries carry saved toggle state, and that
+    /// file loads first without going through this merge; every source here
+    /// follows normal precedence. The earlier blanket flag preservation let a
+    /// lower-precedence project entry keep a stale explicit flag and win
+    /// over a higher-precedence file. (4837151040)
     fn merge_servers_preferring_runnable(
         existing: &mut std::collections::HashMap<String, McpServerConfig>,
         incoming: std::collections::HashMap<String, McpServerConfig>,

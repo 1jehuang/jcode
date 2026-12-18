@@ -1,7 +1,7 @@
 use super::{App, DisplayMessage, ProcessingStatus, is_context_limit_error};
 use crate::bus::{
     BackgroundTaskCompleted, BackgroundTaskProgressEvent, BusEvent, InputShellCompleted,
-    ManualToolCompleted, UiActivity, UiActivityKind,
+    ManualToolCompleted, McpToggleCompleted, UiActivity, UiActivityKind,
 };
 use crate::message::{
     ContentBlock, Message, Role, background_task_status_notice,
@@ -103,6 +103,8 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     app.maybe_capture_runtime_memory_heartbeat();
     app.maybe_release_idle_heap();
     needs_redraw |= app.poll_idle_hibernation();
+    // Queue an automatic memory optimization pass when idle/bg-waiting.
+    app.poll_memory_optimize();
     // Surface the cold-cache transcript warning the moment the TTL expires
     // while idle, not only when the next request starts.
     needs_redraw |= app.maybe_push_idle_cold_cache_warning();
@@ -151,6 +153,7 @@ pub(super) fn handle_tick(app: &mut App) -> bool {
     needs_redraw |= app.prune_irrelevant_background_tasks();
     needs_redraw |= app.refresh_side_panel_linked_content_if_due();
     needs_redraw |= app.poll_model_picker_load();
+    needs_redraw |= app.maybe_flush_pending_model_config_persist();
     needs_redraw |= app.poll_session_picker_load();
     needs_redraw |= app.poll_session_picker_presence();
     needs_redraw |= app.poll_session_picker_search_submission();
@@ -238,6 +241,10 @@ pub(super) fn handle_bus_event(
         Ok(BusEvent::UiActivity(activity)) => handle_ui_activity(app, activity),
         Ok(BusEvent::GitStatusCompleted(result)) => {
             super::commands::handle_git_status_completed(app, result);
+            true
+        }
+        Ok(BusEvent::McpToggleCompleted(toggle)) => {
+            handle_mcp_toggle_completed(app, toggle);
             true
         }
         Ok(BusEvent::ProductivityReportReady(event)) => {
@@ -399,6 +406,25 @@ pub(super) fn handle_ui_activity(app: &mut App, activity: UiActivity) -> bool {
         app.set_status_notice(status_notice);
     }
     true
+}
+
+/// A local `/mcp enable|disable` toggle's background connect/disconnect work
+/// finished. Refresh the cached MCP state (local equivalent of the remote
+/// path's `McpStatus` handling) and surface a connection failure if enabling
+/// did not connect.
+pub(super) fn handle_mcp_toggle_completed(app: &mut App, toggle: McpToggleCompleted) {
+    app.refresh_mcp_server_names_blocking();
+    // The command reported "disabling…" while the background disconnect ran;
+    // confirm the final state now that it has actually finished.
+    if !toggle.enable && toggle.connect_error.is_none() {
+        app.set_status_notice(format!("MCP {}: disabled", toggle.server));
+    }
+    if let Some(error) = toggle.connect_error {
+        app.push_display_message(DisplayMessage::error(format!(
+            "MCP server '{}' enabled but failed to connect: {}.\nRun '/mcp enable {}' to retry.",
+            toggle.server, error, toggle.server
+        )));
+    }
 }
 
 fn handle_manual_tool_completed(app: &mut App, result: ManualToolCompleted) {
@@ -672,8 +698,18 @@ fn handle_input_shell_completed(app: &mut App, shell: InputShellCompleted) {
 pub(super) fn finish_turn(app: &mut App) {
     app.remember_terminal_title_work();
     let elapsed = app.visible_turn_elapsed();
+    app.token_accounting.total_input_tokens += app.streaming.streaming_input_tokens;
+    app.token_accounting.total_output_tokens += app.streaming.streaming_output_tokens;
+    // Window-average tok/s: record this turn's observed stream window
+    // (tokens plus streaming-only time), then reset the per-turn window.
+    app.token_accounting.record_stream_window(
+        app.streaming.streaming_tps_observed_output_tokens,
+        app.streaming.streaming_tps_observed_elapsed,
+    );
+    app.update_cost_impl();
     app.is_processing = false;
     app.status = ProcessingStatus::Idle;
+    app.emit_agent_status_osc();
     app.stream_message_ended = false;
     app.processing_started = None;
     app.interleave_message = None;

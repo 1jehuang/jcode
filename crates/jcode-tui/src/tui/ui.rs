@@ -25,6 +25,7 @@ pub use frame_rendering::draw;
 pub(crate) use frame_rendering::link_target_from_screen_with_state;
 
 use super::info_widget;
+use super::info_widget_layout;
 use super::markdown;
 use super::ui_diff::{
     DiffLineKind, ParsedDiffLine, collect_diff_lines, diff_add_color, diff_change_counts_for_tool,
@@ -1654,6 +1655,10 @@ struct CopyViewportSnapshot {
     visible_end: usize,
     content_area: Rect,
     left_margins: Vec<u16>,
+    /// Per display row, the wide-frame line and column range the row renders
+    /// when the pinned Overview band re-wraps the top rows. `None` means every
+    /// display row shows wide line `scroll + row` (the plain scrolled frame).
+    row_bindings: Option<Arc<Vec<viewport::CopyRowBinding>>>,
 }
 
 impl CopyViewportSnapshot {
@@ -1854,6 +1859,7 @@ fn record_copy_pane_snapshot(
                 visible_end,
                 content_area,
                 left_margins: left_margins.to_vec(),
+                row_bindings: None,
             });
         });
         return;
@@ -1873,6 +1879,7 @@ fn record_copy_pane_snapshot(
             visible_end,
             content_area,
             left_margins: left_margins.to_vec(),
+            row_bindings: None,
         });
     }
 }
@@ -1883,6 +1890,7 @@ fn record_copy_viewport_frame_snapshot(
     visible_end: usize,
     content_area: Rect,
     left_margins: &[u16],
+    row_bindings: Option<Arc<Vec<viewport::CopyRowBinding>>>,
 ) {
     if secondary_render_active() {
         return;
@@ -1898,6 +1906,7 @@ fn record_copy_viewport_frame_snapshot(
                     visible_end,
                     content_area,
                     left_margins: left_margins.to_vec(),
+                    row_bindings,
                 });
         });
         return;
@@ -1912,6 +1921,7 @@ fn record_copy_viewport_frame_snapshot(
                 visible_end,
                 content_area,
                 left_margins: left_margins.to_vec(),
+                row_bindings,
             });
     }
 }
@@ -2013,8 +2023,16 @@ pub(crate) fn record_copy_viewport_frame_snapshot_for_test(
     visible_end: usize,
     content_area: Rect,
     left_margins: &[u16],
+    row_bindings: Option<Arc<Vec<viewport::CopyRowBinding>>>,
 ) {
-    record_copy_viewport_frame_snapshot(prepared, scroll, visible_end, content_area, left_margins);
+    record_copy_viewport_frame_snapshot(
+        prepared,
+        scroll,
+        visible_end,
+        content_area,
+        left_margins,
+        row_bindings,
+    );
 }
 
 pub(crate) fn line_left_margins_for_area(lines: &[Line<'static>], area_width: u16) -> Vec<u16> {
@@ -2292,6 +2310,25 @@ pub(crate) fn copy_viewport_visible_range() -> Option<(usize, usize)> {
     Some((snapshot.scroll, snapshot.visible_end))
 }
 
+/// Screen row (content-area-relative offset added) currently rendering chat
+/// transcript line `abs_line`, or `None` when the line is off screen. Without
+/// a pinned band this is the identity window `abs_line - scroll`; with the
+/// band the top rows re-wrap narrow, so the row comes from the per-row
+/// bindings instead.
+#[cfg(test)]
+pub(crate) fn copy_viewport_display_row_for_line(abs_line: usize) -> Option<u16> {
+    let snapshot = copy_snapshot_for_pane(crate::tui::CopySelectionPane::Chat)?;
+    let rel_row = if let Some(bindings) = snapshot.row_bindings.as_ref() {
+        bindings
+            .iter()
+            .position(|binding| binding.wide_line == abs_line)?
+    } else {
+        abs_line.checked_sub(snapshot.scroll)?
+    };
+    (rel_row < snapshot.content_area.height as usize)
+        .then_some(snapshot.content_area.y + rel_row as u16)
+}
+
 #[cfg(test)]
 pub(crate) fn side_pane_visible_range() -> Option<(usize, usize)> {
     let snapshot = copy_snapshot_for_pane(crate::tui::CopySelectionPane::SidePane)?;
@@ -2426,8 +2463,10 @@ pub(crate) fn inline_image_expand_target_from_screen(column: u16, row: u16) -> O
     snapshot.inline_image_id_for_label_line(point.abs_line)
 }
 
-/// Return the transcript message index only for clicks on the trailing toggle
-/// badge. The summary and the empty cells after the badge stay selectable.
+/// If a screen click landed on a collapsed/expanded swarm notification's
+/// `▸ expand` / `▾ collapse` badge, return the transcript message index so the
+/// caller can toggle that notification. Only clicks on the trailing badge
+/// token count, so the tldr text itself stays selectable.
 pub(crate) fn swarm_expand_target_from_screen(column: u16, row: u16) -> Option<usize> {
     let point = copy_point_from_screen(column, row)?;
     if point.pane != crate::tui::CopySelectionPane::Chat {
@@ -2858,18 +2897,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
 
     // Calculate pending messages (queued + interleave) for numbering and layout
     let pending_count = input_ui::pending_prompt_count(app);
-    // When the composer shows a hint row, the queue preview takes the left of
-    // that row (hint goes right), so the input keeps the full width.
-    let queue_hint = if pending_count > 0 {
-        input_ui::composer_text_hint(app).map(|(hint, _)| hint.trim().chars().count() as u16 + 2)
+    let queue_width = if pending_count > 0 {
+        (chat_area.width / 3).min(42)
     } else {
-        None
+        0
     };
-    // The last preview can share the composer's hint row.
-    let queue_row_height = pending_count
-        .saturating_sub(usize::from(queue_hint.is_some()))
-        .min(usize::from(chat_area.height)) as u16;
-    let input_width = chat_area.width;
+    let input_width = chat_area.width - queue_width;
 
     // Count user messages to show next prompt number
     let next_prompt = input_ui::next_input_prompt_number(app);
@@ -2882,20 +2915,51 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             as u16;
     // Add 1 line for command suggestions, shell mode hints, or the Ctrl+Enter hint.
     let hint_line_height = input_ui::input_hint_line_height(app);
-    let inline_block_height: u16 = inline_ui_height(app);
+    let inline_block_height: u16 = inline_ui_height(app, chat_area.width);
     let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
     let blocker_height = blocker_lines
         .len()
         .min(usize::from(chat_area.height.saturating_sub(6))) as u16;
     let inline_ui_gap_height: u16 = blocker_height.max(if inline_block_height > 0 { 1 } else { 0 });
-    let composer_height = base_input_height + hint_line_height;
-    let input_height = composer_height.saturating_add(queue_row_height);
+    let input_height = base_input_height + hint_line_height;
 
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("prepare_messages".to_string());
     }
     let prep_start = Instant::now();
+    // Known before the prepare pass (it early-returns below for takeover kinds).
+    let onboarding_welcome = app.onboarding_welcome_active();
+    // Info-widget data must exist before the prepare pass: the pinned Overview
+    // HUD reserves a column at both wrap and render width, so the transcript
+    // must know the reserve while it wraps. `info_widget_data` is a pure
+    // snapshot read, safe to hoist above prepare.
+    let widget_data_start = Instant::now();
+    let widget_data = app.info_widget_data();
+    let widget_data_elapsed = widget_data_start.elapsed();
     let chat_left_inset = left_aligned_content_inset(chat_area.width, app.centered_mode());
+    // Pinned Overview HUD: when the render pass pins the Overview top-right,
+    // compute its band geometry (width x height) once here. The transcript is
+    // prepared full width; only the rows under the band re-wrap narrow at
+    // render time. The render gate (overlays + shortcut enabled, no donut, no
+    // swarm page, no fullscreen side panel, not onboarding) is mirrored here,
+    // and draw_messages drops the band for video export.
+    let pinned_overview_band = if app.info_widget_overlays_enabled()
+        && super::info_widget::is_enabled()
+        && !widget_data.is_empty()
+        && !super::idle_donut_active(app)
+        && !swarm_page_active
+        && !side_panel_fullscreen
+        && !onboarding_welcome
+    {
+        info_widget_layout::pinned_overview_band(chat_area, &widget_data).map(|(width, height)| {
+            viewport::PinnedBand {
+                height,
+                reserve: width,
+            }
+        })
+    } else {
+        None
+    };
     let wide_prepare_width = chat_area.width.saturating_sub(chat_left_inset);
     let narrow_prepare_width = wide_prepare_width.saturating_sub(1);
     let pinned_mermaid_aspect_ratio =
@@ -2921,8 +2985,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         note_prep_prepare_at(started.elapsed());
         prepared
     };
-
-    let onboarding_welcome = app.onboarding_welcome_active();
 
     // The guided onboarding phases (login import, OpenAI prompt, continue prompt)
     // are entirely key-driven and own the whole chat column: they render their own
@@ -3051,9 +3113,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     // A fresh cloud transcript is short even on a tall terminal. Keep enough
     // packed rows for the cloud card stack instead of hiding directory counts
     // above an otherwise unused lower half of the screen.
-    let widget_data_start = Instant::now();
-    let widget_data = app.info_widget_data();
-    let widget_data_elapsed = widget_data_start.elapsed();
     let cloud_card_height = if app.info_widget_overlays_enabled()
         && widget_data.cloud_info.is_some()
         && chat_area.width >= 120
@@ -3075,12 +3134,85 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     } else {
         0
     };
-    let content_height = prepared
-        .total_wrapped_lines()
-        .saturating_sub(clear_start.unwrap_or(0))
-        .saturating_add(pinned_band_height)
-        .max(1)
-        .min(u16::MAX as usize) as u16;
+    // With the pinned Overview band, the top rows re-wrap narrow and can
+    // expand into more display rows than the wide frame's line count, so a
+    // packed chunk sized to the raw count would cut the tail. Size the
+    // chunk to the band's own display accounting; in scroll mode the
+    // bottom-anchor fixpoint owns the same guarantee.
+    //
+    // The band narrows transcript rows only when the render pass can
+    // actually place the panel inside the packed messages area. Placement
+    // runs against chunks[0], whose packed height is `content_height`: a
+    // short conversation sizes the messages area to a few rows, placement
+    // rejects the panel below MIN_WIDGET_HEIGHT, and a reserved band would
+    // narrow rows around a panel that is never drawn. In packed mode only
+    // keep the band when the packed messages area can host the panel; in
+    // scroll mode the messages area is the remaining rows and keeps the
+    // band, matching the placement pass.
+    let packed_content_height = {
+        let start = clear_start.unwrap_or(0);
+        let total_lines = prepared.total_wrapped_lines();
+        total_lines
+            .saturating_sub(start)
+            .saturating_add(pinned_band_height)
+            .max(1)
+            .min(u16::MAX as usize) as u16
+    };
+    let terminal_clear_collapsed_early = !swarm_page_active && app.terminal_clear_collapsed();
+    let use_packed = terminal_clear_collapsed_early
+        || (!swarm_page_active
+            && !side_panel_fullscreen
+            && u64::from(packed_content_height.saturating_add(cloud_card_height))
+                + u64::from(fixed_height)
+                <= u64::from(available_height));
+    let pinned_overview_band = if !use_packed || terminal_clear_collapsed_early {
+        pinned_overview_band
+    } else {
+        // Packed: only reserve when the messages chunk can host the panel.
+        // Placement runs `pinned_overview_width` against the packed messages
+        // area, which needs `WidgetKind::Overview.min_height()` (8), not the
+        // generic `MIN_WIDGET_HEIGHT` floor (5): a 5-7 row conversation
+        // reserves the band yet fails placement, narrowing rows around a
+        // panel never drawn. `content_height` below depends on this decision,
+        // so the band-independent packed estimate (`packed_content_height`,
+        // floored by cloud cards) is the guaranteed height; a taller re-wrap
+        // only makes the real area larger, keeping reserve/render in agreement.
+        let packed_messages_height = packed_content_height.max(cloud_card_height);
+        match pinned_overview_band {
+            Some(band)
+                if packed_messages_height >= info_widget::WidgetKind::Overview.min_height() =>
+            {
+                Some(band)
+            }
+            _ => None,
+        }
+    };
+    let content_height = {
+        let start = clear_start.unwrap_or(0);
+        let total_lines = prepared.total_wrapped_lines();
+        let display_height = match pinned_overview_band {
+            Some(band) => {
+                let content_width = if chat_scrollbar_visible {
+                    narrow_prepare_width
+                } else {
+                    wide_prepare_width
+                };
+                viewport::packed_display_height(
+                    start,
+                    total_lines,
+                    band,
+                    pinned_band_height.min(u16::MAX as usize) as u16,
+                    content_width,
+                    &|from, to| prepared.materialize_line_slice(from, to),
+                )
+            }
+            None => total_lines.saturating_sub(start),
+        };
+        display_height
+            .saturating_add(pinned_band_height)
+            .max(1)
+            .min(u16::MAX as usize) as u16
+    };
     let content_height = content_height.max(cloud_card_height);
 
     // Terminal-style clear (Ctrl+L): the trailing spacer makes every visible
@@ -3139,20 +3271,15 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             ]
         })
         .split(chat_area);
-    // Keep the composer visible even when the queue exceeds the viewport.
-    let queue_row_height = queue_row_height.min(chunks[7].height.saturating_sub(composer_height));
     let input_area = Rect {
-        y: chunks[7].y + queue_row_height,
-        height: chunks[7].height.saturating_sub(queue_row_height),
         width: input_width,
         ..chunks[7]
     };
-    let shared_row = queue_hint.is_some() && input_area.height > hint_line_height;
     let queue_area = Rect::new(
-        chunks[7].x,
-        chunks[7].y,
-        input_width,
-        queue_row_height + u16::from(shared_row),
+        input_area.right(),
+        input_area.y,
+        queue_width,
+        input_area.height.min(1),
     );
     record_status_area(chunks[3]);
 
@@ -3161,7 +3288,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         capture.layout.use_packed = use_packed;
         capture.layout.estimated_content_height = content_height as usize;
         capture.layout.messages_area = Some(chunks[0].into());
-        if queue_area.height > 0 {
+        if queue_width > 0 {
             capture.layout.queued_area = Some(queue_area.into());
         }
         capture.layout.status_area = Some(chunks[3].into());
@@ -3302,6 +3429,7 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             messages_area,
             prepared.clone(),
             chat_scrollbar_visible,
+            pinned_overview_band,
         );
         chat_scrollbar = scrollbar;
         margins
@@ -3370,6 +3498,12 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         });
     }
     let chrome_start = Instant::now();
+    if queue_width > 0 {
+        if let Some(ref mut capture) = debug_capture {
+            capture.render_order.push("draw_queued".to_string());
+        }
+        input_ui::draw_queued(frame, app, queue_area, user_count + 1);
+    }
     if let Some(ref mut capture) = debug_capture {
         capture.render_order.push("draw_status".to_string());
     }
@@ -3396,19 +3530,6 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         user_count + pending_count + 1,
         &mut debug_capture,
     );
-    if queue_area.height > 0 {
-        if let Some(ref mut capture) = debug_capture {
-            capture.render_order.push("draw_queued".to_string());
-        }
-        input_ui::draw_queued_aligned(
-            frame,
-            app,
-            queue_area,
-            user_count + 1,
-            Alignment::Left,
-            queue_hint.unwrap_or(0),
-        );
-    }
 
     if overscroll_height > 0 {
         input_ui::draw_overscroll_status(frame, app, chunks[8]);
@@ -3419,15 +3540,17 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     }
     let chrome_elapsed = chrome_start.elapsed();
 
-    // Draw info widget overlays (skip during idle animation - they look out of place)
+    // Draw info widget overlays (skip during idle animation; respects the shortcut toggle)
     let mut widget_render_ms: Option<f32> = None;
     let mut placements: Vec<info_widget::WidgetPlacement> = Vec::new();
     let widget_bounds = messages_area;
     if app.info_widget_overlays_enabled()
+        && super::info_widget::is_enabled()
         && !widget_data.is_empty()
         && !show_donut
         && !swarm_page_active
         && !side_panel_fullscreen
+        && !onboarding_welcome
     {
         if let Some(ref mut capture) = debug_capture {
             capture.render_order.push("render_info_widgets".to_string());
@@ -3447,7 +3570,10 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
             // always true and useless; instead verify each placement still fits
             // within the free margin the layout reported for the rows it covers.
             for placement in &placements {
-                if widget_overlaps_content(placement, widget_bounds, &margins) {
+                if widget_overlaps_content(placement, widget_bounds, &margins)
+                    && !(placement.kind == info_widget::WidgetKind::Overview
+                        && pinned_overview_band.is_some())
+                {
                     capture.anomaly(format!(
                         "Info widget {:?} intrudes into content (rect {:?})",
                         placement.kind, placement.rect

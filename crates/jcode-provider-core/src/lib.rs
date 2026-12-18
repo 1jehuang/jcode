@@ -7,6 +7,7 @@ pub mod catalog_refresh;
 pub mod failover;
 pub mod fallback_pick;
 pub mod fingerprint;
+pub mod image_capability;
 pub mod model_id;
 pub mod model_names;
 pub mod models;
@@ -62,8 +63,9 @@ pub use models::{
 };
 pub use reasoning::{
     ANTIGRAVITY_EFFORT_SUFFIXES, DEEPSEEK_SELECTABLE_EFFORTS, OPENAI_SELECTABLE_EFFORTS,
-    OPENROUTER_SELECTABLE_EFFORTS, anthropic_selectable_efforts, antigravity_efforts_from_catalog,
-    canonical_reasoning_effort, inferred_reasoning_efforts, split_antigravity_model_effort,
+    OPENROUTER_SELECTABLE_EFFORTS, SWARM_EFFORTS, anthropic_selectable_efforts,
+    antigravity_efforts_from_catalog, canonical_reasoning_effort, inferred_reasoning_efforts,
+    split_antigravity_model_effort,
 };
 pub use selection::{
     ActiveProvider, ProviderAvailability, auto_default_provider, cli_provider_arg_for_session_key,
@@ -89,9 +91,7 @@ pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent>> + Send>>;
 /// Provider trait for LLM backends.
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// Bind requests to a stable application session for provider-side affinity.
-    /// This is distinct from a provider response id used to resume a stream.
-    /// Backends without session-affinity support can retain the default no-op.
+    /// Bind stable application-session affinity, not a provider response ID.
     fn set_session_id(&self, _session_id: &str) {}
 
     /// Set the workspace for a provider-owned agent runtime (for example ACP).
@@ -205,6 +205,18 @@ pub trait Provider: Send + Sync {
     /// Display name of the workspace executor selected by a relay, when
     /// confirmed by this session's active worker. Never a routing authority.
     fn execution_machine(&self) -> Option<String> {
+        None
+    }
+
+    /// Stable identity of the concrete endpoint/profile this runtime instance
+    /// serves, used to scope runtime capability records (image-input rejections)
+    /// so two profiles that share the `name()` slot do not share capability
+    /// state. `None` falls back to `name()`.
+    ///
+    /// The value must be stable for the lifetime of the runtime instance and
+    /// identical across all writers (record + lookup paths); the OpenRouter
+    /// slot returns its profile id or api base.
+    fn capability_scope(&self) -> Option<String> {
         None
     }
 
@@ -453,6 +465,20 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    /// The reasoning effort to display for this provider (info widget,
+    /// /context, remote metadata). Same as [`Provider::reasoning_effort`]
+    /// unless the provider injects an effort into request bodies outside the
+    /// switchable `/effort` state (e.g. OpenAI-compatible `extra_body`).
+    /// When both exist, the switchable `/effort` value wins here by design;
+    /// note `extra_body` is still merged last into requests, so a config that
+    /// sets both is ambiguous and should be avoided.
+    ///
+    /// Must not drive `/effort` switching, session restore, or prompt directives:
+    /// those keep using [`Provider::reasoning_effort`] / [`Provider::set_reasoning_effort`].
+    fn effective_reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort()
+    }
+
     /// Set the reasoning effort level (if applicable).
     fn set_reasoning_effort(&self, _effort: &str) -> Result<()> {
         Err(anyhow::anyhow!(
@@ -556,6 +582,11 @@ pub trait Provider: Send + Sync {
     /// api_method, detail) triple used to build the route entry. `None` for
     /// everything else (including the real OpenRouter aggregator).
     fn direct_openai_compatible_route_parts(&self) -> Option<(String, String, String)> {
+        None
+    }
+
+    /// Named `[providers.<name>]` profile id backing this runtime, if any.
+    fn named_provider_profile_id(&self) -> Option<String> {
         None
     }
 
@@ -935,6 +966,7 @@ pub enum RuntimeKey {
     Copilot,
     Gemini,
     Cursor,
+    CursorAcp,
     Bedrock,
     Antigravity,
     CodeAssistOAuth,
@@ -967,6 +999,7 @@ impl RuntimeKey {
             },
             ModelRouteApiMethod::Copilot => Self::Copilot,
             ModelRouteApiMethod::Cursor => Self::Cursor,
+            ModelRouteApiMethod::CursorAcp => Self::CursorAcp,
             ModelRouteApiMethod::Bedrock => Self::Bedrock,
             ModelRouteApiMethod::CodeAssistOAuth => Self::CodeAssistOAuth,
             ModelRouteApiMethod::Antigravity => Self::Antigravity,
@@ -999,6 +1032,7 @@ impl RuntimeKey {
             Self::Copilot => "copilot".to_string(),
             Self::Gemini => "gemini".to_string(),
             Self::Cursor => "cursor".to_string(),
+            Self::CursorAcp => "cursor-acp".to_string(),
             Self::Bedrock => "bedrock".to_string(),
             Self::Antigravity => "antigravity".to_string(),
             Self::CodeAssistOAuth => "code-assist-oauth".to_string(),
@@ -1087,14 +1121,15 @@ impl RouteSelection {
             }
             RuntimeKey::Copilot => format!("copilot:{model}"),
             RuntimeKey::Cursor => format!("cursor:{model}"),
+            RuntimeKey::CursorAcp => format!("cursor-acp:{model}"),
             RuntimeKey::Bedrock => format!("bedrock:{model}"),
             RuntimeKey::Antigravity => format!("antigravity:{model}"),
             RuntimeKey::GrokBuild => grok_build_model_spec(model),
-            RuntimeKey::Gemini
-            | RuntimeKey::CodeAssistOAuth
-            | RuntimeKey::RemoteCatalog
-            | RuntimeKey::Current
-            | RuntimeKey::Other { .. } => model.to_string(),
+            RuntimeKey::Gemini => format!("gemini:{model}"),
+            RuntimeKey::CodeAssistOAuth => format!("gemini:{model}"),
+            RuntimeKey::RemoteCatalog | RuntimeKey::Current | RuntimeKey::Other { .. } => {
+                model.to_string()
+            }
         }
     }
 }
@@ -1138,6 +1173,7 @@ pub enum ModelRouteApiMethod {
     },
     Copilot,
     Cursor,
+    CursorAcp,
     Bedrock,
     CodeAssistOAuth,
     /// Antigravity's own transport. Legacy catalogs spell it `https`; the
@@ -1183,6 +1219,7 @@ impl ModelRouteApiMethod {
             "openai-compatible" => Self::OpenAiCompatible { profile_id: None },
             "copilot" => Self::Copilot,
             "cursor" => Self::Cursor,
+            "cursor-acp" => Self::CursorAcp,
             "bedrock" => Self::Bedrock,
             "code-assist-oauth" => Self::CodeAssistOAuth,
             "https" => Self::Antigravity,
@@ -1271,6 +1308,7 @@ impl ModelRouteApiMethod {
             Self::OpenRouter => "openrouter".to_string(),
             Self::Copilot => "copilot".to_string(),
             Self::Cursor => "cursor".to_string(),
+            Self::CursorAcp => "cursor-acp".to_string(),
             Self::Bedrock => "bedrock".to_string(),
             Self::Antigravity => "https".to_string(),
             Self::RemoteCatalog => "remote-catalog".to_string(),
@@ -1312,7 +1350,7 @@ pub fn model_route_provider_labels_match(route_provider: &str, current_provider:
                 "copilot" | "copilotcode" | "githubcopilot",
                 "copilot" | "githubcopilot"
             )
-            | ("cursor", "cursor")
+            | ("cursor" | "cursor(api)", "cursor" | "cursor(api)")
             | ("bedrock" | "awsbedrock", "bedrock" | "awsbedrock")
             | ("openrouter", "openrouter" | "auto")
     )

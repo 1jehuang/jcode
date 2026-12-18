@@ -200,7 +200,10 @@ impl GrantLifecycle {
             .clone()
     }
 
-    pub(super) async fn grant(&self, provider: &str) -> Result<String> {
+    /// Renew the grant for the provider selected for this turn. Grants are
+    /// provider-bound, so switching models must not reuse another provider's
+    /// token.
+    pub(super) async fn grant_for(&self, provider: &str) -> Result<String> {
         self.grant_with(provider, || async {
             anyhow::ensure!(
                 !mobile_relay::execution(),
@@ -392,13 +395,13 @@ mod tests {
         );
         let next = fork.grant_with("anthropic", || async {
             // Renewal must not lock out a different provider.
-            assert_eq!(lifecycle.grant("openai").await?, primary);
+            assert_eq!(lifecycle.grant_for("openai").await?, primary);
             Ok(alternate("tenant"))
         });
         let next = tokio::time::timeout(Duration::from_secs(2), next).await??;
         assert!(next.starts_with("tenant:anthropic:"));
-        assert_eq!(lifecycle.grant("anthropic").await?, next);
-        assert_eq!(fork.grant("openai").await?, primary);
+        assert_eq!(lifecycle.grant_for("anthropic").await?, next);
+        assert_eq!(fork.grant_for("openai").await?, primary);
         Ok(())
     }
 
@@ -448,6 +451,43 @@ mod tests {
         assert_eq!(
             lifecycle.current("openai").lock().await.token,
             "tenant:openai:1.signature"
+        );
+    }
+
+    #[tokio::test]
+    async fn switched_provider_gets_an_isolated_matching_grant() {
+        let lifecycle = GrantLifecycle::new(
+            "unused".into(),
+            "tenant:openai:1.signature".into(),
+            "openai".into(),
+            "tenant".into(),
+        );
+        let anthropic = lifecycle
+            .grant_with("anthropic", || async {
+                Ok(GrantExchange {
+                    tenant_id: "tenant".into(),
+                    provider: "anthropic".into(),
+                    grant: format!("tenant:anthropic:{}.signature", now_unix_s() + 3600),
+                    expires_in: 3600,
+                    imported_providers: 0,
+                    stored_providers: vec![],
+                })
+            })
+            .await
+            .unwrap();
+        assert!(anthropic.starts_with("tenant:anthropic:"));
+        assert_eq!(
+            lifecycle.current("openai").lock().await.token,
+            "tenant:openai:1.signature"
+        );
+        assert_eq!(lifecycle.current("anthropic").lock().await.token, anthropic);
+        assert!(
+            lifecycle
+                .grant_with("anthropic", || async {
+                    panic!("a fresh provider grant must be reused")
+                })
+                .await
+                .is_ok()
         );
     }
     #[tokio::test]

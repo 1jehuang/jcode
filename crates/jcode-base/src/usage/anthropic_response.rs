@@ -94,6 +94,7 @@ mod tests {
             }
         }
         let _restore = Restore(jcode_env::var_os("JCODE_HOME"));
+        let _local_cache = super::remote_accounts::use_local_usage_cache_for_test();
         crate::env::set_var("JCODE_HOME", dir.path());
         f(tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -272,7 +273,7 @@ mod tests {
                 let new_tokens = auth::oauth::OAuthTokens {
                     access_token: "fixture-new-access".into(),
                     refresh_token: "fixture-new-refresh".into(),
-                    expires_at: chrono::Utc::now().timestamp_millis() + 7200_000,
+                    expires_at: chrono::Utc::now().timestamp_millis() + 7_200_000,
                     ..tokens
                 };
                 auth::oauth::save_claude_tokens_for_account(&new_tokens, &label).unwrap();

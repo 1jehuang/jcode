@@ -79,6 +79,7 @@ async fn mock_chat(
                 base,
                 auth,
                 true,
+                HeaderMap::new(),
                 "test",
                 &mut request,
                 can_adjust,
@@ -99,6 +100,11 @@ async fn mock_chat(
                 base,
                 auth,
                 false,
+                HeaderMap::new(),
+                Arc::new(std::collections::BTreeMap::new()),
+                Arc::new(Mutex::new(
+                    jcode_base::provider_catalog::RandomHeaderRotation::new(0),
+                )),
                 "test".into(),
                 request,
                 false,
@@ -106,6 +112,7 @@ async fn mock_chat(
                 pin,
                 "test/model".into(),
                 false,
+                "test-scope".into(),
             )
             .await;
         }

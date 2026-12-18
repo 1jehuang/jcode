@@ -167,7 +167,8 @@ fn synthetic_agent(config: bool) -> (tempfile::TempDir, AntigravityProvider) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("agy-synthetic");
-    std::fs::write(&script, r##"#!/usr/bin/env python3
+    let pending = dir.path().join("agy-synthetic.pending");
+    std::fs::write(&pending, r##"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 root = pathlib.Path(__file__).parent
 with (root/'launches').open('a') as f: f.write(str(os.getpid())+'\n')
@@ -207,7 +208,10 @@ for line in sys.stdin:
         raise AssertionError(method)
     send({'jsonrpc':'2.0','id':req['id'],'result':result})
 "##).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Publish only the closed, fully written executable: exec during
+    // an in-place write flush fails on Linux with ETXTBSY.
+    std::fs::rename(&pending, &script).unwrap();
     std::fs::write(dir.path().join("model"), "future-2099").unwrap();
     if config {
         std::fs::write(dir.path().join("config"), "").unwrap();

@@ -21,6 +21,11 @@ impl Config {
         {
             self.server.wake_mode = parsed;
         }
+        if let Ok(v) = jcode_env::var("JCODE_TERMINAL_STATUS_OSC9")
+            && let Some(parsed) = parse_env_bool(&v)
+        {
+            self.terminal_status_osc9 = parsed;
+        }
 
         // Keybindings
         if let Ok(v) = jcode_env::var("JCODE_SCROLL_UP_KEY") {
@@ -182,6 +187,22 @@ impl Config {
                 self.acp.tool_profile = trimmed.to_string();
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_ACP_PERMISSION")
+            && let Ok(existing) = jcode_env::var("JCODE_CURSOR_ACP_PERMISSION")
+        {
+            // JCODE_CURSOR_ACP_PERMISSION wins as the more specific runtime knob.
+            let trimmed = existing.trim();
+            if !trimmed.is_empty() {
+                self.acp.permission_mode = trimmed.to_string();
+            } else {
+                let _ = v; // keep config value as-is
+            }
+        } else if let Ok(v) = jcode_env::var("JCODE_ACP_PERMISSION") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.acp.permission_mode = trimmed.to_string();
+            }
+        }
 
         // Display
         if let Ok(v) = jcode_env::var("JCODE_DIFF_MODE") {
@@ -217,6 +238,16 @@ impl Config {
         if let Ok(v) = jcode_env::var("JCODE_DISPLAY_CENTERED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.display.centered = parsed;
+            }
+        }
+        if let Ok(v) = jcode_env::var("JCODE_SINGLE_OVERVIEW") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.display.single_overview = parsed;
+            }
+        }
+        if let Ok(v) = jcode_env::var("JCODE_OVERVIEW_PINNED") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.display.overview_pinned = parsed;
             }
         }
         if let Ok(v) = jcode_env::var("JCODE_QUEUE_MODE") {
@@ -406,6 +437,22 @@ impl Config {
                 self.features.kv_cache_miss_notices = parsed;
             }
         }
+        if let Ok(v) = jcode_env::var("JCODE_OUTPUT_FOLDING") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.features.output_folding = parsed;
+            }
+        }
+
+        if let Ok(v) = jcode_env::var("JCODE_DECISIONS") {
+            if let Some(parsed) = parse_env_bool(&v) {
+                self.features.decisions = parsed;
+            }
+        }
+        if let Ok(v) = jcode_env::var("JCODE_DECISION_TIMEOUT_SECS")
+            && let Ok(parsed) = v.trim().parse::<u64>()
+        {
+            self.features.decision_timeout_secs = parsed;
+        }
         if let Ok(v) = jcode_env::var("JCODE_UPDATE_CHANNEL")
             && let Some(channel) = UpdateChannel::parse(&v)
         {
@@ -479,9 +526,31 @@ impl Config {
                 Some(trimmed.to_string())
             };
         }
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_EFFORT") {
+            let trimmed = v.trim();
+            self.agents.memory_effort = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
         if let Ok(v) = jcode_env::var("JCODE_MEMORY_SIDECAR_ENABLED") {
             if let Some(parsed) = parse_env_bool(&v) {
                 self.agents.memory_sidecar_enabled = parsed;
+            }
+        }
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_SIDECAR_BACKEND") {
+            let trimmed = v.trim();
+            self.agents.memory_sidecar_backend = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+        }
+        if let Ok(v) = jcode_env::var("JCODE_MEMORY_SIDECAR_FALLBACK") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.agents.memory_sidecar_fallback = trimmed.to_string();
             }
         }
         if let Ok(v) = jcode_env::var("JCODE_MEMORY_EMBEDDING_BACKEND") {
@@ -932,6 +1001,29 @@ impl Config {
             self.provider.request_compression = v.trim().to_ascii_lowercase();
         }
 
+        if let Ok(v) = jcode_env::var("JCODE_RISK_GATE_ENABLED") {
+            // Match the bash gate (env_allows_gate): only explicit falsy
+            // spellings disable; truthy and unrecognized values keep it on.
+            self.provider.risk_gate_enabled = risk_gate::env_allows_gate(&v);
+        }
+        if let Ok(v) = jcode_env::var("JCODE_AUTO_RETRY_BASE_DELAY_SECS") {
+            if let Ok(parsed) = v.trim().parse::<u64>() {
+                self.provider.auto_retry_base_delay_secs =
+                    jcode_config_types::clamp_auto_retry_base_delay_secs(parsed);
+            }
+        }
+        if let Ok(v) = jcode_env::var("JCODE_AUTO_RETRY_ENABLED") {
+            if let Some(enabled) = parse_env_bool(&v) {
+                self.provider.auto_retry_enabled = enabled;
+            }
+        }
+        if let Ok(v) = jcode_env::var("JCODE_AUTO_RETRY_MAX_ATTEMPTS") {
+            if let Ok(parsed) = v.trim().parse::<u8>() {
+                if parsed > 0 {
+                    self.provider.auto_retry_max_attempts = parsed;
+                }
+            }
+        }
         // Copilot premium mode: env var overrides config
         // If set in config but not in env, propagate config -> env
         if let Ok(v) = jcode_env::var("JCODE_COPILOT_PREMIUM") {
@@ -964,12 +1056,52 @@ impl Config {
     }
 }
 
-fn parse_env_bool(raw: &str) -> Option<bool> {
-    match raw.trim().to_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Some(true),
-        "0" | "false" | "no" | "off" => Some(false),
-        _ => None,
+/// Single source of truth for `JCODE_RISK_GATE_ENABLED` parsing.
+///
+/// Truthy/falsy spellings and garbage semantics match the historical
+/// `parse_env_bool` behavior exactly: recognized falsy values disable the
+/// gate, anything else keeps it on.
+pub mod risk_gate {
+    /// Accepted truthy spellings (trimmed, case-insensitive).
+    pub const TRUTHY: &[&str] = &["1", "true", "yes", "on"];
+    /// Accepted falsy spellings (trimmed, case-insensitive).
+    pub const FALSY: &[&str] = &["0", "false", "no", "off"];
+
+    /// Parse a `JCODE_RISK_GATE_ENABLED` value: `Some(true/false)` for a
+    /// recognized spelling, `None` otherwise.
+    pub fn parse_env_value(raw: &str) -> Option<bool> {
+        let normalized = raw.trim().to_lowercase();
+        if TRUTHY.contains(&normalized.as_str()) {
+            Some(true)
+        } else if FALSY.contains(&normalized.as_str()) {
+            Some(false)
+        } else {
+            None
+        }
     }
+
+    /// The raw `JCODE_RISK_GATE_ENABLED` value if set.
+    pub fn env_override_raw() -> Option<String> {
+        jcode_env::var("JCODE_RISK_GATE_ENABLED").ok()
+    }
+
+    /// The effective gate decision for an env value: explicit falsy spellings
+    /// disable the gate; truthy spellings and anything unrecognized keep it on
+    /// (the historical behavior of the bash gate and the /settings display).
+    pub fn env_allows_gate(raw: &str) -> bool {
+        !FALSY.contains(&raw.trim().to_lowercase().as_str())
+    }
+
+    /// `Some(enabled)` when the raw env value is a recognized spelling, else
+    /// `None`. Kept for callers that need strict parsing; the gate decision
+    /// itself uses [`env_allows_gate`] so config and the bash gate agree.
+    pub fn env_override(raw: &str) -> Option<bool> {
+        parse_env_value(raw)
+    }
+}
+
+fn parse_env_bool(raw: &str) -> Option<bool> {
+    risk_gate::parse_env_value(raw)
 }
 
 fn parse_env_list(raw: &str) -> Vec<String> {
@@ -978,4 +1110,33 @@ fn parse_env_list(raw: &str) -> Vec<String> {
         .filter(|part| !part.is_empty())
         .map(ToString::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod risk_gate_tests {
+    use super::risk_gate;
+
+    #[test]
+    fn parses_truthy_and_falsy_spellings_case_insensitively() {
+        for (raw, expected) in [
+            ("1", Some(true)),
+            ("TRUE", Some(true)),
+            (" yes ", Some(true)),
+            ("On", Some(true)),
+            ("0", Some(false)),
+            ("False", Some(false)),
+            (" NO ", Some(false)),
+            ("Off", Some(false)),
+        ] {
+            assert_eq!(risk_gate::parse_env_value(raw), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn unrecognized_values_do_not_parse_but_keep_the_gate_on() {
+        for raw in ["", "garbage", "2", "enabled"] {
+            assert_eq!(risk_gate::parse_env_value(raw), None, "{raw:?}");
+            assert!(risk_gate::env_allows_gate(raw), "{raw:?}");
+        }
+    }
 }

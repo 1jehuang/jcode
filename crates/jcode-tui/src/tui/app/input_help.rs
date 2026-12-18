@@ -211,11 +211,17 @@ impl App {
             "compact-notifications" => {
                 "/compact-notifications\nShow whether swarm/file-activity notifications are compact.\n\n/compact-notifications on\nCollapse file-activity notifications to a single line (path · summary), dropping the intent and diff preview.\n\n/compact-notifications off\nRestore the full multi-line notification cards."
             }
+            "settings" => {
+                "/settings\nShow current settings: decision chooser, decision timeout, with saved defaults and active env overrides.\n\n/settings decisions on|off\nEnable or disable the ask_user decision chooser. When off, ask_user never blocks and the agent asks in plain text.\n\n/settings decision-timeout <secs>\nHow long ask_user waits before auto-picking the first option. 0 waits forever."
+            }
             "show-agentgrep-output" => {
                 "/show-agentgrep-output\nShow whether full agentgrep search output renders inline in the transcript.\n\n/show-agentgrep-output on\nRender the full agentgrep search results inline beneath each agentgrep call instead of just the one-line summary.\n\n/show-agentgrep-output off\nShow only the compact one-line agentgrep summary."
             }
             "latex" => {
                 "/latex\nShow the current LaTeX math rendering mode.\n\n/latex status\nShow the current mode.\n\n/latex on|off\nEnable image rendering or disable it in favor of Unicode text.\n\n/latex none|unicode|image\nnone keeps the raw $...$ source. unicode converts supported notation to terminal-friendly text math. image typesets each formula to a PNG and shows it with the terminal image protocol (needs latex+dvipng or pdflatex+pdftocairo installed).\n\nAliases: raw for none, text/terminal for unicode, png/images for image. The choice is saved to config.toml and applies to the session immediately. JCODE_LATEX_RENDERING overrides it when set."
+            }
+            "overview" => {
+                "/overview\nToggle between the consolidated single Overview panel and the classic separate info widgets, and save the choice to config.toml.\n\n/overview status\nShow the current style.\n\n/overview on\nOne consolidated Overview panel in the transcript margins.\n\n/overview off\nSeparate widgets (Swarm, Background, Compaction, Runtime, Usage, KV cache, Git, Commits) each dock on their own.\n\nThe same choice can be set in config.toml as display.single_overview, or overridden with JCODE_SINGLE_OVERVIEW=0/1."
             }
             "tool-call-details" => {
                 "/tool-call-details\nShow whether the dimmed technical detail (command, path, args) renders next to the model-provided intent on tool rows.\n\n/tool-call-details on\nShow the technical detail after the intent, e.g. `bash · Run tests · $ cargo test`.\n\n/tool-call-details off\nShow only the intent on tool rows that have one. Rows without an intent still show the technical detail, and error summaries always render."
@@ -262,5 +268,23 @@ impl App {
             &format!("{}+", jcode_tui_core::keybind::alt_label()),
         );
         Some(help)
+    }
+}
+
+/// Suggestion help must be `'static`. Each known level is passed as its own
+/// literal so the borrow off `effort_display_label` is static; configured
+/// custom levels fall back to a generic description.
+pub(super) fn effort_help_label(effort: &str) -> &'static str {
+    match effort {
+        "swarm" => effort_display_label("swarm"),
+        "max" => effort_display_label("max"),
+        "persistent" => effort_display_label("persistent"),
+        "xhigh" => effort_display_label("xhigh"),
+        "high" => effort_display_label("high"),
+        "medium" => effort_display_label("medium"),
+        "low" => effort_display_label("low"),
+        "none" => effort_display_label("none"),
+        "minimal" => effort_display_label("minimal"),
+        _ => "Set reasoning effort",
     }
 }

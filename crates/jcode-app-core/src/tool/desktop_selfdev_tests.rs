@@ -11,6 +11,7 @@ fn context(working_dir: Option<PathBuf>) -> ToolContext {
         tool_call_id: "test".into(),
         working_dir,
         stdin_request_tx: None,
+        decision_request_tx: None,
         graceful_shutdown_signal: None,
         execution_mode: super::super::ToolExecutionMode::AgentTurn,
     }
@@ -273,9 +274,10 @@ async fn reload_sends_c_and_requires_completion_acknowledgement() {
             server.write_all(reply).await.unwrap();
         });
         let result = host.reload(root.path(), 5).await;
-        assert_eq!(result.is_ok(), expected_ok);
         if expected_ok {
-            assert_eq!(result.unwrap(), true);
+            assert!(result.unwrap());
+        } else {
+            assert!(result.is_err());
         }
         receiver.await.unwrap();
     }

@@ -58,6 +58,27 @@ fn issue_1685_openference_json_rate_limit_uses_retry_after_seconds_not_max_rpm()
         .saturating_duration_since(std::time::Instant::now());
     assert!(wait <= std::time::Duration::from_secs(2), "{wait:?}");
     assert!(wait > std::time::Duration::from_secs(1), "{wait:?}");
+    let notice = app
+        .display_messages()
+        .last()
+        .expect("account router 429 notice");
+    assert_eq!(notice.title.as_deref(), Some("Account router"));
+    assert!(
+        notice.content.contains("\"max_rpm\":25"),
+        "429 notice should preserve full response body: {}",
+        notice.content
+    );
+}
+
+#[test]
+fn compact_provider_failure_preserves_full_429_response() {
+    let long_429 = format!(
+        "OpenAI-compatible chat request failed\n  endpoint: https://openrouter.ai/api/v1/chat/completions\n  model: anthropic/claude-sonnet-4.6\n  auth: OPENROUTER_API_KEY\n  status: 429 Too Many Requests\n  headers: retry-after: 30, x-ratelimit-remaining: 0\n  response: {{\"error\":{{\"code\":429,\"message\":\"Provider returned error\",\"metadata\":{{\"provider_name\":\"Anthropic\",\"raw\":\"{}\"}}}}}}",
+        "detailed-upstream-reason-".repeat(12)
+    );
+    assert!(long_429.len() > 400);
+    let shown = App::compact_provider_failure(&long_429);
+    assert_eq!(shown, long_429);
 }
 
 #[test]
@@ -70,7 +91,7 @@ fn issue_1685_stale_rate_limit_stops_after_bounded_resumes() {
     app.rate_limit_pending_message = Some(issue_1685_user_turn("continue the adapter", false, 0));
     let error = "429 Too Many Requests: rate limit exceeded, retry after 30 seconds";
 
-    for attempt in 1..=App::AUTO_RETRY_MAX_ATTEMPTS {
+    for attempt in 1..=app.effective_auto_retry_max_attempts() {
         app.last_submitted_input = Some("continue the adapter".to_string());
         app.is_processing = true;
         app.handle_server_event(
@@ -115,7 +136,7 @@ fn issue_1685_provider_dns_failure_has_bounded_resumes() {
     app.rate_limit_pending_message = Some(issue_1685_user_turn("continue the adapter", false, 0));
     let error = "Failed to send OpenAI-compatible chat request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known";
 
-    for attempt in 1..=App::AUTO_RETRY_MAX_ATTEMPTS {
+    for attempt in 1..=app.effective_auto_retry_max_attempts() {
         app.last_submitted_input = Some("continue the adapter".to_string());
         app.is_processing = true;
         app.handle_server_event(
@@ -227,9 +248,12 @@ fn accepted_stream_timeouts_do_not_restart_provider_retry_budget() {
             assert!(!app.auto_poke_incomplete_todos, "{error}");
             assert!(!app.auto_poke_default_on, "{error}");
             assert_eq!(app.input, "keep going", "{error}");
-            assert!(app.display_messages().iter().any(|message| {
-                message.content.contains("provider stream stalled")
-            }), "{error}");
+            assert!(
+                app.display_messages()
+                    .iter()
+                    .any(|message| { message.content.contains("provider stream stalled") }),
+                "{error}"
+            );
         }
     }
 }

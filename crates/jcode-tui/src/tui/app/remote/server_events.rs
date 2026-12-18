@@ -1,10 +1,4 @@
-#[path = "server_events_reload_guard.rs"]
-mod reload_guard;
-pub(super) use reload_guard::record_auto_reload_attempt;
-use reload_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
-#[cfg(test)]
-use reload_guard::{auto_reload_loop_guard_tripped_at, format_next_auto_reload_loop_guard};
-
+use super::auto_reload_loop_guard::{auto_reload_loop_guard_tripped, clear_auto_reload_loop_guard};
 use super::*;
 #[path = "server_events_event_dispatch.rs"]
 mod event_dispatch;
@@ -392,6 +386,29 @@ fn handle_server_event_inner(
             revised_prompt,
         ),
         ServerEvent::BatchProgress { progress } => {
+            // A `batch` parent swallows its sub-calls' `ToolDone` events, so
+            // a timed-out ask_user otherwise leaves its dead chooser open
+            // locking the input until the turn ends; retire it by request id
+            // (the server already auto-picked the answer).
+            for subcall in progress.subcalls.iter().filter(|subcall| {
+                matches!(
+                    subcall.state,
+                    crate::bus::BatchSubcallState::Succeeded
+                        | crate::bus::BatchSubcallState::Failed
+                )
+            }) {
+                if subcall.tool_call.name == "ask_user" {
+                    // ask_user request ids embed the subcall's full
+                    // ToolContext id (length-prefixed parent + subcall id);
+                    // compose the same id or this lookup never matches.
+                    app.retire_decision_by_request_id(&format!(
+                        "decision-{}:{}:{}",
+                        progress.tool_call_id.len(),
+                        progress.tool_call_id,
+                        subcall.tool_call.id
+                    ));
+                }
+            }
             app.batch_progress = Some(progress);
             false
         }
@@ -791,6 +808,13 @@ fn handle_server_event_inner(
             app.stream_buffer.clear();
             app.streaming_tool_calls.clear();
             app.batch_progress = None;
+            // A cancel/abort ends the turn that asked the question: the
+            // server-side response channel is gone with it, so drop any
+            // blocking chooser instead of leaving a dead card that would
+            // send answers nobody consumes. Queued questions from the same
+            // dead turn go too, and the published `blocked` OSC 9 status
+            // must flip back so stopped panes stop looking blocked.
+            app.clear_decisions_and_unblock();
             app.thought_line_inserted = false;
             app.thinking_prefix_emitted = false;
             app.thinking_buffer.clear();
@@ -945,6 +969,11 @@ fn handle_server_event_inner(
                 app.is_processing = false;
                 app.status = ProcessingStatus::Idle;
                 app.stream_message_ended = false;
+                // A finished turn cannot still be waiting on an ask_user
+                // chooser; drop a stale one so the input box frees up. Queued
+                // questions die with the turn as well, and the published
+                // `blocked` OSC 9 status resets so the pane reads working.
+                app.clear_decisions_and_unblock();
                 // Turn completed successfully; drop the saved prompt so a later
                 // unrelated failure cannot restore stale text into the input box.
                 app.last_submitted_input = None;
@@ -958,6 +987,12 @@ fn handle_server_event_inner(
                 app.thought_line_inserted = false;
                 app.thinking_prefix_emitted = false;
                 app.thinking_buffer.clear();
+                // Window-average tok/s: record this turn's observed stream
+                // window before the per-turn state resets.
+                app.token_accounting.record_stream_window(
+                    app.streaming.streaming_tps_observed_output_tokens,
+                    app.streaming.streaming_tps_observed_elapsed,
+                );
                 remote.clear_pending();
                 remote.reset_call_output_tokens_seen();
                 app.note_runtime_memory_event_force("turn_completed", "remote_turn_finished");
@@ -1107,11 +1142,39 @@ fn handle_server_event_inner(
             // A stale reset or a limit that never clears must not resend the
             // same turn forever. Rate-limit holds share the per-turn retry
             // budget, which begin_remote_send carries across resends.
+            // Snapshot the failed turn's payload before the cleanup below (and
+            // the retry-budget bookkeeping) clears it, so a fallback offer
+            // armed at a terminal no-retry point can resend it after the user
+            // accepts a switch to a working route. The snapshot must also run
+            // before the auto-retry-disabled drop: that drop clears the pending
+            // message and restores the raw input to the box, so a snapshot
+            // taken after it would arm the fallback offer with an empty
+            // payload (images lost, text never resent).
+            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
+                app_mod::FallbackResendPayload {
+                    content: pending.content.clone(),
+                    images: pending.images.clone(),
+                    is_system: pending.is_system,
+                    auto_retry: pending.auto_retry,
+                    retry_attempts: pending.retry_attempts,
+                    system_reminder: pending.system_reminder.clone(),
+                    raw_input: app.last_submitted_input.clone(),
+                    file_chips: app.last_submitted_file_chips.clone().unwrap_or_default(),
+                }
+            });
+            // Auto-retry disabled: do not arm a timed hold the client would
+            // only cancel when the deadline expires. Skip straight to the
+            // terminal error path so the failed prompt returns immediately.
+            if !app.effective_auto_retry_enabled() {
+                crate::tui::app::auto_retry_config::drop_pending_remote_retry(app);
+            }
             let rate_limit_retry_exhausted = reset_duration.is_some()
                 && app
                     .rate_limit_pending_message
                     .as_ref()
-                    .is_some_and(|pending| pending.retry_attempts >= App::AUTO_RETRY_MAX_ATTEMPTS);
+                    .is_some_and(|pending| {
+                        pending.retry_attempts >= app.effective_auto_retry_max_attempts()
+                    });
             if let Some(reset_duration) = reset_duration
                 && !rate_limit_retry_exhausted
                 && let Some(is_system) = app.rate_limit_pending_message.as_mut().map(|pending| {
@@ -1121,7 +1184,7 @@ fn handle_server_event_inner(
             {
                 app.rate_limit_reset = Some(Instant::now() + reset_duration);
                 let (rate_limit_line, nudged) =
-                    app.rate_limit_notice_with_nudge(reset_duration.as_secs());
+                    app.rate_limit_notice_with_nudge(reset_duration.as_secs(), &message);
                 app.push_turn_notice(DisplayMessage::system(rate_limit_line), &message);
                 if !nudged {
                     if is_system {
@@ -1148,21 +1211,6 @@ fn handle_server_event_inner(
             app.remote_resume_activity = None;
             app.batch_progress = None;
             app.streaming_tool_calls.clear();
-            // Snapshot the failed turn's payload before the cleanup below (and
-            // the retry-budget bookkeeping) clears it, so a fallback offer
-            // armed at a terminal no-retry point can resend it after the user
-            // accepts a switch to a working route.
-            let failed_fallback_payload = app.rate_limit_pending_message.as_ref().map(|pending| {
-                app_mod::FallbackResendPayload {
-                    content: pending.content.clone(),
-                    images: pending.images.clone(),
-                    is_system: pending.is_system,
-                    auto_retry: pending.auto_retry,
-                    retry_attempts: pending.retry_attempts,
-                    system_reminder: pending.system_reminder.clone(),
-                    raw_input: app.last_submitted_input.clone(),
-                }
-            });
             if !is_failover_prompt {
                 app.push_turn_notice(
                     DisplayMessage::error(
@@ -1176,6 +1224,11 @@ fn handle_server_event_inner(
             app.is_processing = false;
             app.status = ProcessingStatus::Idle;
             app.stream_message_ended = false;
+            // A fatal turn error ends the turn that asked the question;
+            // its server-side response channel is gone, so drop the chooser.
+            // Queued questions die with the turn, and the published
+            // `blocked` OSC 9 status resets so the pane reads working.
+            app.clear_decisions_and_unblock();
             let recovered_local = recover_local_interleave_to_queue(app, "request error");
             crate::tui::mermaid::clear_streaming_preview_diagram();
             app.thought_line_inserted = false;
@@ -1262,7 +1315,7 @@ fn handle_server_event_inner(
                 app.pause_exhausted_auto_resume(
                     format!(
                         "Rate-limit retry limit reached after {} automatic resumes. The provider still reports a limit. Your message is back in the input box. Wait for the limit to reset, check the provider account, or switch with /model.",
-                        App::AUTO_RETRY_MAX_ATTEMPTS
+                        app.effective_auto_retry_max_attempts()
                     ),
                     "Paused: provider limit did not clear",
                 );
@@ -1314,7 +1367,7 @@ fn handle_server_event_inner(
                 app.pause_exhausted_auto_resume(
                     format!(
                         "Connection retry limit reached after {} automatic resumes. Your message is back in the input box. Check the provider endpoint or DNS, then re-send or switch with /model.",
-                        App::AUTO_RETRY_MAX_ATTEMPTS
+                        app.effective_auto_retry_max_attempts()
                     ),
                     "Paused: provider connection did not recover",
                 );
@@ -1737,13 +1790,14 @@ fn handle_server_event_inner(
                     app.remote_todos_requested_at = None;
                 }
                 app.pinned_todos_checked_at = None;
+                app.remote_available_service_tiers = None;
                 app.usage_reset.openai_quota_rejected = false;
             }
             // The initial history snapshot predates an early Message sent on
-            // the same ordered connection, including hidden reload continuations
-            // which have no pending_startup_prompt_echo. Adopting its session id
-            // must not make that in-flight request idle or discard its retry payload.
-            // An actual session switch must still reset the old session's state.
+            // the same ordered connection (including hidden reload continuations
+            // with no pending_startup_prompt_echo). Adopting its session id must
+            // not idle that in-flight request or discard its retry payload; a
+            // real session switch still resets the old session's state.
             let preserve_startup_send = prev_session_id.is_none()
                 && !remote.has_loaded_history()
                 && app.is_processing
@@ -1763,6 +1817,8 @@ fn handle_server_event_inner(
                 app.thinking_prefix_emitted = false;
                 app.thinking_buffer.clear();
                 app.clear_live_usage_state();
+                // Stream windows belong to the old session (greptile 4900783152).
+                app.token_accounting.recent_stream_windows.clear();
                 app.token_accounting.total_cache_reported_input_tokens = 0;
                 app.token_accounting.total_cache_prompt_tokens = 0;
                 app.token_accounting.total_cache_read_tokens = 0;
@@ -1817,11 +1873,10 @@ fn handle_server_event_inner(
             }
             // Facts seeded from the last launch are only a first-frame guess.
             // When History reports a different model, drop them so the snapshot
-            // below is applied exactly as on a cold start (including the
-            // context-window lookup that only runs on a model change). When it
-            // is the same model, keep the remembered server-resolved window:
-            // re-deriving it from the static catalog could briefly show a
-            // different value until the resume ModelChanged lands.
+            // below is applied as on a cold start (including the context-window
+            // lookup that only runs on a model change). Same model: keep the
+            // remembered server-resolved window, re-deriving it from the static
+            // catalog could briefly show a different value.
             if app.remote_session_facts_provisional
                 && provider_model.as_deref() != app.remote_provider_model.as_deref()
             {
@@ -2472,6 +2527,10 @@ fn handle_server_event_inner(
                     Some((name.to_string(), count))
                 })
                 .collect();
+            app.mcp_config = crate::mcp::McpConfig::load_for_dir(
+                app.session.working_dir.as_deref().map(std::path::Path::new),
+            );
+            app.command_suggestions_cache.replace(None);
             // Keep MCP readiness non-intrusive. The footer/tool indicator reads
             // `mcp_server_names` directly, so avoid a transient status notice here:
             // status notices render near the prompt and can cover text while the
@@ -2912,15 +2971,19 @@ fn handle_server_event_inner(
                 app.push_turn_footer(duration);
             }
             let role = display_role.unwrap_or_else(|| {
-                crate::message::legacy_display_role(&content).map_or("user", |role| role.as_str()).to_owned()
+                crate::message::legacy_display_role(&content)
+                    .map_or("user", |role| role.as_str())
+                    .to_owned()
             });
             let injected_images = if jcode_session_types::transcript::is_human(&role) {
                 app.mark_soft_interrupt_injected(&content)
             } else {
                 Vec::new()
             };
-            if matches!(role.as_str(), "system" | "background_task")
-                && let Some(swarm) = super::super::remote_notifications::swarm_delivery_display_message(&content)
+            // A swarm delivery may still carry the provider-facing `user` role.
+            if matches!(role.as_str(), "user" | "system" | "background_task")
+                && let Some(swarm) =
+                    super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
                 app.push_display_message(swarm);
             } else if role == "background_task" {
@@ -3013,6 +3076,7 @@ fn handle_server_event_inner(
             display_prompt,
             prompt_chars: _,
             computed_age_ms,
+            entries: _,
         } => {
             // The server confirms actual context injection. A stale local
             // toggle must not hide what the model received.
@@ -3454,6 +3518,75 @@ fn handle_server_event_inner(
         }
         ServerEvent::PeerUserMessage { content } => {
             app.handle_peer_user_message(&content);
+            true
+        }
+        ServerEvent::DecisionRequest {
+            request_id,
+            question,
+            options,
+            tool_call_id: _,
+        } => {
+            if !app.is_processing {
+                // The turn that raised this question already ended on this
+                // client; decision forwarding lags the turn-end event, and
+                // the reply channel is gone, so showing the chooser would
+                // lock the input on a question whose answer goes nowhere.
+                crate::logging::warn(&format!(
+                    "Ignoring stale DecisionRequest {request_id}: the turn already stopped"
+                ));
+                return true;
+            }
+            let options: Vec<(String, Option<String>)> = options
+                .into_iter()
+                .map(|opt| (opt.label, opt.detail))
+                .collect();
+            if options.is_empty() {
+                crate::logging::warn("DecisionRequest with no options; ignoring");
+                return false;
+            }
+            app.push_display_message(DisplayMessage::system(format!("❓ {}", question)));
+            let new_decision = crate::tui::app::PendingDecision {
+                request_id,
+                question,
+                options,
+                selected: 0,
+                answer_draft: String::new(),
+            };
+            if app.pending_decision.is_some() {
+                // A second ask_user while the chooser is open: queue it
+                // instead of dropping the first reply channel; answered in
+                // order once the visible chooser resolves.
+                app.pending_decision_queue.push_back(new_decision);
+                app.set_status_notice("Another question is queued after the current one");
+                return true;
+            }
+            // The chooser owns the keyboard from here on; close any inline
+            // picker preview so it cannot sit atop the chooser. The draft is
+            // untouched, so editing the input after the answer reopens it.
+            if app
+                .inline_interactive_state
+                .as_ref()
+                .is_some_and(|picker| picker.preview)
+            {
+                app.inline_interactive_state = None;
+            }
+            // Scroll overlays and fullscreen pickers (/help, changelog, model
+            // status, commit log, image preview, session/login/account/usage)
+            // render instead of the chooser, hiding the question while it
+            // swallows Enter; close them all so it is visible and owns keys.
+            app.session_picker_overlay = None;
+            app.login_picker_overlay = None;
+            app.account_picker_overlay = None;
+            app.usage_overlay = None;
+            app.panel_image_preview = None;
+            app.commit_log_overlay = None;
+            app.changelog_scroll = None;
+            app.help_scroll = None;
+            app.model_status_scroll = None;
+            app.pending_decision = Some(new_decision);
+            // Turn blocked on the human: publish `blocked` via OSC 9 for herdr.
+            crate::tui::app::decision_osc9::emit_decision_osc9(true);
+            app.set_status_notice("Decision needed: pick a number, or type your own answer");
             true
         }
         _ => false,

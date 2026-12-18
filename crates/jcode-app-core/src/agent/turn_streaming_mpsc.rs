@@ -149,6 +149,16 @@ impl Agent {
                     display_prompt: memory.display_prompt.clone(),
                     prompt_chars: memory.prompt.chars().count(),
                     computed_age_ms,
+                    entries: (!memory.entry_scopes.is_empty()).then(|| {
+                        memory
+                            .entry_scopes
+                            .iter()
+                            .map(|(id, is_global)| crate::protocol::MemoryInjectionEntry {
+                                id: id.clone(),
+                                scope: if *is_global { "global" } else { "project" }.to_string(),
+                            })
+                            .collect()
+                    }),
                 });
                 let (memory_msg, persisted) = self.prepare_memory_injection_message(memory);
                 if !persisted {
@@ -1703,6 +1713,7 @@ impl Agent {
                     tool_call_id: tc.id.clone(),
                     working_dir: self.working_dir().map(PathBuf::from),
                     stdin_request_tx: self.stdin_request_tx.clone(),
+                    decision_request_tx: self.decision_request_tx.clone(),
                     graceful_shutdown_signal: Some(self.graceful_shutdown.clone()),
                     execution_mode: ToolExecutionMode::AgentTurn,
                 };
@@ -2051,7 +2062,7 @@ pub fn take_relayed_round(
         let (content, is_error) = results.remove(&tc.id).unwrap_or_default();
         user.push(ContentBlock::ToolResult {
             tool_use_id: tc.id.clone(),
-            content: cap_sdk_tool_content_for_history(&tc.name, content),
+            content: cap_sdk_tool_content_for_history(&tc.name, content, is_error),
             is_error: is_error.then_some(true),
         });
     }

@@ -302,6 +302,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "/show-agentgrep-output [status|on|off]",
         "Render full agentgrep search output inline in chat",
     ));
+    lines.push(help_entry(
+        "/overview [status|on|off]",
+        "Toggle the consolidated info panel vs separate widgets",
+    ));
     lines.push(help_entry("/config", "Show active configuration"));
     lines.push(help_entry("/config init", "Create default config file"));
     lines.push(help_entry("/config edit", "Open config in $EDITOR"));
@@ -376,6 +380,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     lines.push(help_entry(
         "/poke",
         "Poke model to resume with incomplete todos (on/off/status)",
+    ));
+    lines.push(help_entry(
+        "/fold",
+        "Toggle tool output folding (on/off/status)",
     ));
     lines.push(help_entry(
         "/plan [goal]",
@@ -624,6 +632,11 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
     lines.push(key_entry(
         "Ctrl+N",
         "Toggle favorite model (in /model picker)",
+    ));
+    lines.push(key_entry("Alt+M", "Mark memory model (in /model picker)"));
+    lines.push(key_entry(
+        "Ctrl+T",
+        "Cycle model target: current/default/swarm/memory (in /model picker)",
     ));
 
     lines.push(Line::from(""));

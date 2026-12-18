@@ -242,6 +242,10 @@ async fn malformed_or_unterminated_sse_cannot_authorize_recovery() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "test serializes access to process environment"
+)]
 async fn late_vault_conflict_cannot_replay_earlier_tools() {
     let _lock = crate::storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

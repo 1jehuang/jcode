@@ -99,9 +99,47 @@ pub fn anthropic_catalog_scope_for_route(oauth: bool) -> String {
         format!("oauth::{}", current_claude_account_scope())
     } else {
         use sha2::{Digest, Sha256};
-        let key = super::super::anthropic::load_anthropic_api_key().unwrap_or_default();
-        format!("api-key::{:x}", Sha256::digest(key.as_bytes()))
+        // Hash the *effective* key that signs direct catalog requests, not
+        // just the raw env key: a `[provider.headers]` x-api-key override (or
+        // a named-profile key via JCODE_ANTHROPIC_HEADERS) changes the account
+        // the catalog belongs to. Readers and writers must agree on the
+        // scope or a fresh refresh lands where readers never look (greptile
+        // 4900729251). The digest is a hash, never the key itself.
+        let effective_key = effective_anthropic_catalog_api_key();
+        format!("api-key::{:x}", Sha256::digest(effective_key.as_bytes()))
     }
+}
+
+/// The API key that would actually sign a direct Anthropic catalog fetch:
+/// the `JCODE_ANTHROPIC_HEADERS` / `[provider.headers]` x-api-key override
+/// when present, otherwise the plain credential from env or anthropic.env.
+fn effective_anthropic_catalog_api_key() -> String {
+    let from_json = jcode_env::var("JCODE_ANTHROPIC_HEADERS")
+        .ok()
+        .and_then(|raw| {
+            let headers: std::collections::BTreeMap<String, String> =
+                serde_json::from_str(&raw).ok()?;
+            headers
+                .into_iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("x-api-key"))
+                .map(|(_, value)| value)
+        });
+    if let Some(key) = from_json
+        && !key.trim().is_empty()
+    {
+        return key;
+    }
+    let config = crate::config::config();
+    let merged = crate::provider_catalog::merged_provider_header_overrides(&config.provider, None);
+    if let Some(key) = merged
+        .into_iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("x-api-key"))
+        .map(|(_, value)| value)
+        .filter(|key| !key.trim().is_empty())
+    {
+        return key;
+    }
+    super::super::anthropic::load_anthropic_api_key().unwrap_or_default()
 }
 
 pub(super) fn provider_runtime_scope_key(provider: &str, account_label: Option<&str>) -> String {

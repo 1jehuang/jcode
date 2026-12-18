@@ -98,7 +98,7 @@ fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
         assert!(app.current_message_id.is_none());
         assert!(app.rate_limit_pending_message.is_none());
         assert!(app.rate_limit_reset.is_none());
-        assert_eq!(app.hidden_queued_system_messages, [retry_reminder.clone()]);
+        assert_eq!(app.hidden_queued_system_messages, std::slice::from_ref(&retry_reminder));
         assert!(!app.display_messages().iter().any(|m| m.role == "error"));
         assert!(app.pending_fallback_offer.is_none());
 
@@ -115,7 +115,7 @@ fn test_busy_automatic_continuation_waits_for_running_turn_without_retrying() {
         rt.block_on(remote::handle_tick(&mut app, &mut remote));
         assert!(app.is_processing);
         assert!(app.current_message_id.is_none());
-        assert_eq!(app.hidden_queued_system_messages, [retry_reminder.clone()]);
+        assert_eq!(app.hidden_queued_system_messages, std::slice::from_ref(&retry_reminder));
 
         app.handle_server_event(
             crate::protocol::ServerEvent::MessageEnd { stop_reason: None },
@@ -1145,4 +1145,27 @@ fn peer_user_prompt_renders_as_user_message() {
                 .any(|msg| msg.role == "user" && msg.content == "can you show me what he sent?")
         );
     });
+}
+
+/// A reload while drafting must carry accepted file chips across the client
+/// restart: the restored draft shows the paths and re-attaches the same
+/// files on send (greptile: reload drops file attachments).
+#[test]
+fn test_save_input_for_reload_persists_file_chips() {
+    let mut app = create_test_app();
+    let session_id = format!("test-file-chips-reload-{}", std::process::id());
+
+    app.input = "review src/main.rs".to_string();
+    app.cursor_pos = app.input.len();
+    app.file_chips.push(std::path::PathBuf::from("src/main.rs"));
+
+    app.save_input_for_reload(&session_id);
+
+    let restored = App::restore_input_for_reload(&session_id).expect("reload state should exist");
+    assert_eq!(restored.input, "review src/main.rs");
+    assert_eq!(
+        restored.file_chips,
+        vec![std::path::PathBuf::from("src/main.rs")],
+        "accepted chips must survive the reload"
+    );
 }

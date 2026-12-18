@@ -202,6 +202,7 @@ pub(super) fn sanitized_error(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
     #[derive(Clone, Default)]

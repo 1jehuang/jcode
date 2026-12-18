@@ -425,3 +425,254 @@ fn cache_extend_saves_preference_and_reset_survives_reload() {
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), "[broken");
 }
+
+mod session_picker_query_parsing {
+    use super::super::parse_session_picker_query;
+
+    #[test]
+    fn extracts_query_from_all_three_aliases() {
+        assert_eq!(
+            parse_session_picker_query("/sessions deploy bug"),
+            Some("deploy bug")
+        );
+        assert_eq!(
+            parse_session_picker_query("/session refactor"),
+            Some("refactor")
+        );
+        assert_eq!(parse_session_picker_query("/resume api"), Some("api"));
+    }
+
+    #[test]
+    fn trims_surrounding_whitespace_from_query() {
+        assert_eq!(
+            parse_session_picker_query("/sessions   deploy  "),
+            Some("deploy")
+        );
+        assert_eq!(parse_session_picker_query("/session\ttabs"), Some("tabs"));
+    }
+
+    #[test]
+    fn bare_and_whitespace_only_commands_yield_no_query() {
+        assert_eq!(parse_session_picker_query("/sessions"), None);
+        assert_eq!(parse_session_picker_query("/session"), None);
+        assert_eq!(parse_session_picker_query("/resume"), None);
+        assert_eq!(parse_session_picker_query("/sessions   "), None);
+        assert_eq!(parse_session_picker_query("/session\t"), None);
+    }
+
+    #[test]
+    fn similar_longer_commands_do_not_match() {
+        assert_eq!(parse_session_picker_query("/resumeall"), None);
+        assert_eq!(parse_session_picker_query("/resume-all"), None);
+        assert_eq!(parse_session_picker_query("/sessions-all deploy"), None);
+        assert_eq!(parse_session_picker_query("/sessionship"), None);
+    }
+
+    #[test]
+    fn non_matching_input_yields_none() {
+        assert_eq!(parse_session_picker_query(""), None);
+        assert_eq!(parse_session_picker_query("/active"), None);
+        assert_eq!(parse_session_picker_query("sessions deploy"), None);
+        assert_eq!(parse_session_picker_query("/Save deploy"), None);
+    }
+}
+
+/// Behavioral tests for settings commands, driven through the real `App`
+/// dispatch path to cover status, persistence, and error handling.
+mod settings {
+    use crate::tui::app::commands_dispatch::dispatch_local_command;
+    use crate::tui::app::tests::create_test_app;
+
+    fn lock_shared_state() -> std::sync::MutexGuard<'static, ()> {
+        crate::storage::lock_test_env()
+    }
+
+    /// Text of the last message the app pushed, whatever its role.
+    fn last_message(app: &crate::tui::app::App) -> String {
+        app.display_messages
+            .last()
+            .map(|message| message.content.clone())
+            .unwrap_or_default()
+    }
+
+    fn with_clean_config(body: impl FnOnce()) {
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => crate::env::set_var("JCODE_HOME", value),
+                    None => crate::env::remove_var("JCODE_HOME"),
+                }
+                crate::config::Config::invalidate_cache();
+            }
+        }
+        let _lock = lock_shared_state();
+        // Scope a throwaway home before the first load/save so these tests
+        // never touch the developer's real ~/.jcode/config.toml, even when
+        // run alone with JCODE_HOME unset. The TempDir local itself keeps
+        // the directory alive to the end of this scope.
+        let previous = jcode_env::var_os("JCODE_HOME");
+        let temp = tempfile::tempdir().unwrap();
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::config::Config::invalidate_cache();
+        let _restore = Restore(previous);
+        {
+            let mut config = crate::config::Config::load();
+            config.provider.risk_gate_enabled = true;
+            config.features.decisions = true;
+            config.features.decision_timeout_secs = 0;
+            let _ = config.save();
+        }
+        body();
+    }
+
+    #[test]
+    fn settings_show_displays_risk_gate_and_decisions_status() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings"));
+            let output = last_message(&app);
+            assert!(
+                output.contains("Risk Gate ..... enabled"),
+                "unexpected /settings output: {output}"
+            );
+            assert!(
+                output.contains("Decision Chooser ..... enabled"),
+                "unexpected /settings output: {output}"
+            );
+            assert!(
+                output.contains("Decision Timeout ..... wait forever"),
+                "unexpected /settings output: {output}"
+            );
+        });
+    }
+
+    #[test]
+    fn settings_risk_gate_off_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate off"));
+            assert!(last_message(&app).contains("disabled"));
+            assert!(!crate::config::Config::load().provider.risk_gate_enabled);
+        });
+    }
+
+    #[test]
+    fn settings_risk_gate_on_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate off"));
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate on"));
+            assert!(last_message(&app).contains("enabled"));
+            assert!(crate::config::Config::load().provider.risk_gate_enabled);
+        });
+    }
+
+    #[test]
+    fn settings_risk_gate_invalid_value_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings risk-gate maybe"
+            ));
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn settings_bare_risk_gate_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings risk-gate"));
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn settings_decisions_off_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings decisions off"));
+            assert!(last_message(&app).contains("disabled"));
+            assert!(!crate::config::Config::load().features.decisions);
+        });
+    }
+
+    #[test]
+    fn settings_decisions_on_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings decisions off"));
+            assert!(dispatch_local_command(&mut app, "/settings decisions on"));
+            assert!(last_message(&app).contains("enabled"));
+            assert!(crate::config::Config::load().features.decisions);
+        });
+    }
+
+    #[test]
+    fn settings_decisions_invalid_value_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decisions maybe"
+            ));
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn settings_decision_timeout_persists_and_reports() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decision-timeout 30"
+            ));
+            assert!(last_message(&app).contains("30s"));
+            assert_eq!(
+                crate::config::Config::load().features.decision_timeout_secs,
+                30
+            );
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decision-timeout 0"
+            ));
+            assert!(last_message(&app).contains("wait forever"));
+            assert_eq!(
+                crate::config::Config::load().features.decision_timeout_secs,
+                0
+            );
+        });
+    }
+
+    #[test]
+    fn settings_decision_timeout_invalid_value_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(
+                &mut app,
+                "/settings decision-timeout soon"
+            ));
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn settings_unknown_subcommand_shows_usage() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(dispatch_local_command(&mut app, "/settings frobnicate"));
+            assert!(last_message(&app).contains("Usage"));
+        });
+    }
+
+    #[test]
+    fn non_settings_command_is_not_swallowed() {
+        with_clean_config(|| {
+            let mut app = create_test_app();
+            assert!(!dispatch_local_command(&mut app, "/setting"));
+        });
+    }
+}

@@ -434,10 +434,8 @@ fn compute_tier(
     }
 }
 
+#[allow(clippy::needless_bool)]
 fn detect_wsl() -> bool {
-    if jcode_env::var("WSL_DISTRO_NAME").is_ok() || jcode_env::var("WSLENV").is_ok() {
-        return true;
-    }
     #[cfg(target_os = "linux")]
     {
         if let Ok(v) = std::fs::read_to_string("/proc/version") {
@@ -447,7 +445,7 @@ fn detect_wsl() -> bool {
             }
         }
     }
-    false
+    jcode_env::var("WSL_DISTRO_NAME").is_ok() || jcode_env::var("WSLENV").is_ok()
 }
 
 fn detect_terminal() -> String {

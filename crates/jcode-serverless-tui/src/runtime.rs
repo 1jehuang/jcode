@@ -271,40 +271,6 @@ impl Drop for TerminalMode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dump_dimensions_are_validated_instead_of_silently_defaulting() {
-        assert_eq!(parse_dump_size("120x34").unwrap(), (120, 34));
-        for invalid in ["wide", "1x", "0x24", "60x0", "-1x24", "65536x24"] {
-            assert!(parse_dump_size(invalid).is_err(), "{invalid}");
-        }
-    }
-
-    #[test]
-    fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
-        let shared = Mutex::new(DashboardState {
-            notice: None,
-            gateway_url: "http://unused".into(),
-            demo: true,
-            snapshot: Some(demo_snapshot()),
-            billing: Default::default(),
-            aws_host: None,
-            last_error: None,
-            last_fetch_unix_s: 0,
-            poll_count: 7,
-        });
-        let _panic = std::panic::catch_unwind(|| {
-            let _guard = shared.lock().unwrap();
-            panic!("simulate interrupted poller update");
-        });
-        assert_eq!(dashboard_lock(&shared).poll_count, 7);
-        assert!(!shared.is_poisoned());
-    }
-}
-
 fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
     let (width, height) = size
         .split_once('x')
@@ -342,5 +308,39 @@ fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Res
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dump_dimensions_are_validated_instead_of_silently_defaulting() {
+        assert_eq!(parse_dump_size("120x34").unwrap(), (120, 34));
+        for invalid in ["wide", "1x", "0x24", "60x0", "-1x24", "65536x24"] {
+            assert!(parse_dump_size(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_poisoned_dashboard_lock_keeps_the_last_snapshot_available() {
+        let shared = Mutex::new(DashboardState {
+            notice: None,
+            gateway_url: "http://unused".into(),
+            demo: true,
+            snapshot: Some(demo_snapshot()),
+            billing: Default::default(),
+            aws_host: None,
+            last_error: None,
+            last_fetch_unix_s: 0,
+            poll_count: 7,
+        });
+        let _panic = std::panic::catch_unwind(|| {
+            let _guard = shared.lock().unwrap();
+            panic!("simulate interrupted poller update");
+        });
+        assert_eq!(dashboard_lock(&shared).poll_count, 7);
+        assert!(!shared.is_poisoned());
     }
 }

@@ -1,6 +1,7 @@
 use super::super::{PendingRemoteMessage, PendingSplitPrompt};
 use super::*;
 use crate::tui::app as app_mod;
+use std::path::PathBuf;
 
 #[expect(
     clippy::too_many_arguments,
@@ -172,6 +173,7 @@ pub(in crate::tui::app) fn restore_prepared_remote_input(
     app.input = prepared.recovery_text().to_owned();
     app.cursor_pos = app.input.len();
     app.pending_images = prepared.images;
+    app.file_chips = prepared.file_chips;
 }
 
 pub(in crate::tui::app) fn history_matches_pending_startup_prompt(app: &App) -> bool {
@@ -210,6 +212,13 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    // While the ask_user chooser is visible it owns the keyboard: the main
+    // input box is disabled and free-form answers live in the chooser's own
+    // "Your answer" row, so a stray submit must never start a new turn.
+    if app.pending_decision.is_some() {
+        app.set_status_notice("Answer the decision above (Esc dismisses it)");
+        return Ok(());
+    }
     if app.remote_model_switch_in_flight || app.auth_catalog_refresh_pending {
         crate::logging::info(&format!(
             "RECOVERY_SUBMISSION_DEFERRED session_id={:?} request_id={:?} reason=model_setup content_bytes={} images={} replacing_pending={}",
@@ -264,6 +273,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
     // Remember the typed prompt so we can restore it to the input box if this turn
     // fails (e.g. "token refresh needed"), instead of dropping it.
     app.last_submitted_input = Some(prepared.recovery_text().to_owned());
+    app.last_submitted_file_chips = Some(prepared.file_chips.clone());
     app.automatic_failover_targets.clear();
     app.automatic_failover_stopped = false;
     let echo_index = app.display_messages().len();
@@ -297,6 +307,7 @@ pub(in crate::tui::app) async fn submit_prepared_remote_input(
             system_reminder: None,
             auto_retry: false,
             retry_attempts: 0,
+            file_chips: prepared.file_chips,
         });
         app.push_display_message(DisplayMessage::error(format!(
             "Failed to send message: {error}"
@@ -341,6 +352,14 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
     // existing single-token command handling.
     let snapshot = app.current_skills_snapshot();
     let trimmed = raw_input.trim();
+
+    // `/mcp enable|disable` must flip the daemon's live manager and registry,
+    // not the client's placeholder ones, so the running agent actually loses
+    // or gains the server's tools. (Greptile 4836202149)
+    if super::mcp_remote_toggle::try_remote_mcp_toggle(app, remote, trimmed).await? {
+        return Ok(());
+    }
+
     let is_command_shaped = trimmed == "/?"
         || (input::parse_dropped_paths(&raw_input).is_none()
             && (snapshot.resolve_invocation(&raw_input).is_some()
@@ -400,6 +419,7 @@ pub(in crate::tui::app) async fn submit_remote_slash_input(
             raw_input: prepared.raw_input,
             expanded: expanded_prompt,
             images: prepared.images,
+            file_chips: prepared.file_chips,
         },
     )
     .await
@@ -432,6 +452,7 @@ pub(in crate::tui::app) async fn route_prepared_input_to_new_remote_session(
                     raw_input: prepared.raw_input,
                     expanded: prompt.content,
                     images: prompt.images,
+                    file_chips: prepared.file_chips,
                 });
             app.pending_split_model_override = None;
             app.pending_split_provider_key_override = None;
@@ -454,6 +475,7 @@ pub(in crate::tui::app) async fn route_prepared_input_to_new_remote_session(
                 raw_input: prepared.raw_input,
                 expanded: prompt.content,
                 images: prompt.images,
+                file_chips: prepared.file_chips,
             });
         app.pending_split_model_override = None;
         app.pending_split_provider_key_override = None;
@@ -685,22 +707,51 @@ pub(in crate::tui::app) fn apply_transcript_event(
 
 /// Composer state set aside while a voice transcript is sent as its own
 /// prompt, so text the user already typed is neither sent nor lost.
-fn stash_draft_for_voice(app: &mut App, transcript: &str) -> input::ComposerDraft {
-    let mut stash = input::ComposerDraft::default();
-    stash.swap(app);
+struct StashedDraft {
+    input: String,
+    cursor_pos: usize,
+    pasted_contents: Vec<String>,
+    pending_images: Vec<(String, String)>,
+    detached_images: std::collections::HashMap<usize, (String, String)>,
+    undo: Vec<app_mod::InputUndoEntry>,
+    // Chips attached to the draft. The voice submission path expands and
+    // consumes chips from the composer, so they must be stashed with the
+    // rest of the draft or a restore would bring back chip-less text.
+    file_chips: Vec<PathBuf>,
+}
+
+fn stash_draft_for_voice(app: &mut App, transcript: &str) -> StashedDraft {
+    let stash = StashedDraft {
+        input: std::mem::take(&mut app.input),
+        cursor_pos: std::mem::take(&mut app.cursor_pos),
+        pasted_contents: std::mem::take(&mut app.pasted_contents),
+        pending_images: std::mem::take(&mut app.pending_images),
+        detached_images: std::mem::take(&mut app.detached_images),
+        undo: std::mem::take(&mut app.input_undo_stack),
+        file_chips: std::mem::take(&mut app.file_chips),
+    };
     app.input = jcode_session_types::wrap_transcription(transcript);
     app.cursor_pos = app.input.len();
     stash
 }
 
-fn restore_draft_after_voice(app: &mut App, mut stash: input::ComposerDraft) {
+fn restore_draft_after_voice(app: &mut App, stash: StashedDraft) {
     // Submission consumes the composer. Anything left means it was kept (for
     // example an oversized prompt), which must not be silently replaced.
     if !app.input.is_empty() {
         return;
     }
-    stash.swap(app);
+    app.input = stash.input;
+    app.cursor_pos = stash.cursor_pos.min(app.input.len());
+    app.pasted_contents = stash.pasted_contents;
+    app.pending_images = stash.pending_images;
+    app.detached_images = stash.detached_images;
+    app.input_undo_stack = stash.undo;
+    // reset_tab_completion prunes chips against the current input text, which
+    // at this point is still the voice transcript. Restore the chips after
+    // the prune, alongside the draft text they belong to.
     app.reset_tab_completion();
+    app.file_chips = stash.file_chips;
     app.sync_model_picker_preview_from_input();
 }
 
@@ -821,6 +872,7 @@ mod ssh_slash_tests {
                         raw_input: command.to_string(),
                         expanded: command.to_string(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await
@@ -850,6 +902,7 @@ mod ssh_slash_tests {
                     raw_input: "/local".to_string(),
                     expanded: "/local".to_string(),
                     images: images.clone(),
+                    file_chips: Vec::new(),
                 },
             )
             .await
@@ -943,6 +996,7 @@ mod ssh_slash_tests {
                         raw_input: input.into(),
                         expanded: input.into(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await
@@ -991,6 +1045,7 @@ mod ssh_slash_tests {
                         raw_input: command.to_string(),
                         expanded: command.to_string(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await
@@ -1019,6 +1074,7 @@ mod ssh_slash_tests {
                         raw_input: command.to_string(),
                         expanded: command.to_string(),
                         images: Vec::new(),
+                        file_chips: Vec::new(),
                     },
                 )
                 .await

@@ -17,6 +17,8 @@ fn canonical_input_parts(request: &Value) -> (&[Value], Option<&Value>, Option<&
     (items, system, tools, count)
 }
 
+use display_routes_impl::append_swarm_sentinels;
+
 #[async_trait]
 impl Provider for OpenRouterProvider {
     fn runtime_display_name(&self) -> String {
@@ -77,6 +79,7 @@ impl Provider for OpenRouterProvider {
         }
         let responses_api =
             model_uses_responses_api(&self.api_base, self.profile_id.as_deref(), &model);
+        let model_key = Self::normalized_model_key(&self.model.read().await);
         let reasoning_effort = self.reasoning_effort();
         let thinking_override = Self::thinking_override();
         // Moonshot's dedicated Kimi coding endpoint enables thinking server-side
@@ -102,7 +105,7 @@ impl Provider for OpenRouterProvider {
         // (issue #815). Unlike Kimi, this only unlocks stored reasoning: it does
         // not synthesize the field when the prior turn did not return one.
         let direct_deepseek_model =
-            !self.supports_provider_features && Self::model_is_deepseek_family(&model);
+            !self.supports_provider_features && Self::model_key_is_deepseek_family(&model_key);
         let allow_reasoning =
             (self.supports_provider_features || kimi_coding_endpoint || direct_deepseek_model)
                 && thinking_enabled != Some(false);
@@ -169,14 +172,16 @@ impl Provider for OpenRouterProvider {
             });
         }
 
-        if let Some(max_tokens) = self.max_tokens {
+        // Per-model `max_output_tokens` from named-provider config overrides the
+        // runtime default (opencode `limit.output` parity).
+        let effective_max_tokens = self.max_output_tokens_for_key(&model_key);
+        if let Some(max_tokens) = effective_max_tokens {
             request["max_tokens"] = serde_json::json!(max_tokens);
         }
 
         let sent_reasoning_config = reasoning_effort.as_deref().is_some_and(|effort| {
-            let resolved =
-                jcode_base::prompt::swarm_root_reasoning_effort(effort).unwrap_or(effort);
-            self.apply_resolved_reasoning_effort(&mut request, resolved, strict_openai_schema)
+            let resolved = self.resolve_swarm_root_effort_for_request(effort);
+            self.apply_resolved_reasoning_effort(&mut request, &resolved, strict_openai_schema)
         });
 
         if !api_tools.is_empty() {
@@ -257,13 +262,23 @@ impl Provider for OpenRouterProvider {
         // provider-only fields cannot leak into `/responses`; configured extra
         // body fields remain an intentional escape hatch and are merged last.
         if responses_api {
+            // Responses requests must carry the same per-model settings the
+            // chat request does: the swarm sentinel resolved through the
+            // configured root effort and the map-aware wire value, plus the
+            // per-model `max_output_tokens` override. Passing the stored rung
+            // and the runtime default here dropped both for Responses models
+            // (per-model reasoning maps and limits silently stopped applying).
+            let resolved_effort = reasoning_effort
+                .as_deref()
+                .and_then(|effort| self.resolve_request_reasoning_effort(effort));
+            let responses_max_tokens = self.max_output_tokens_for_key(&model_key);
             request = super::opencode_go_responses::build_request(
                 &effective_messages,
                 tools,
                 system,
                 &model,
-                reasoning_effort.as_deref(),
-                self.max_tokens,
+                resolved_effort.as_deref(),
+                responses_max_tokens,
                 jcode_provider_openrouter::request::sanitize_tool_parameters_schema,
             );
             if let Some(extra) = self.extra_body.as_ref()
@@ -315,8 +330,23 @@ impl Provider for OpenRouterProvider {
         let send_openrouter_headers = self.send_openrouter_headers;
         let conversation_id = self.conversation_id.clone();
         let request_for_retries = request;
-        let model_for_stream = model.clone();
+        let http_header_overrides = self.http_header_overrides.clone();
+        let random_header_candidates = Arc::clone(&self.random_header_candidates);
+        let random_header_rotation = Arc::clone(&self.random_header_rotation);
+        // The stream records image-modality rejections under this model
+        // string, and its consumers (runtime `supports_image_input` and the
+        // `OpenRouterStream` provider-pin matching) compare against the bare
+        // model id that `set_model` normalizes into state. The raw state
+        // string can transiently carry a session-routing
+        // `<profile>:<model>` prefix (right after session restore, before
+        // `set_model` normalizes it, see #403); recording under that spelling
+        // would never match the stripped lookups, so hand the stream the
+        // same stripped form the lookups use.
+        let model_for_stream = self.strip_session_profile_prefix(&model).to_string();
         let provider_pin = Arc::clone(&self.provider_pin);
+        // Same capability scope `supports_image_input` looks up under: the
+        // stream records rejections under the identical key the lookup uses.
+        let capability_scope_key = self.capability_scope_key();
 
         tokio::spawn(async move {
             if tx
@@ -333,6 +363,9 @@ impl Provider for OpenRouterProvider {
                 api_base,
                 auth,
                 send_openrouter_headers,
+                http_header_overrides,
+                random_header_candidates,
+                random_header_rotation,
                 conversation_id,
                 request_for_retries,
                 false,
@@ -340,6 +373,7 @@ impl Provider for OpenRouterProvider {
                 provider_pin,
                 model_for_stream,
                 responses_api,
+                capability_scope_key,
             )
             .await;
         });
@@ -349,6 +383,10 @@ impl Provider for OpenRouterProvider {
 
     fn name(&self) -> &str {
         "openrouter"
+    }
+
+    fn capability_scope(&self) -> Option<String> {
+        Some(self.capability_scope_key())
     }
 
     fn display_name(&self) -> String {
@@ -364,10 +402,24 @@ impl Provider for OpenRouterProvider {
 
     fn supports_image_input(&self) -> bool {
         let raw_model = self.model();
-        let model_id = self
-            .strip_session_profile_prefix(&raw_model)
-            .trim()
-            .to_ascii_lowercase();
+        let stripped_model = self.strip_session_profile_prefix(&raw_model).trim();
+        let model_id = stripped_model.to_ascii_lowercase();
+        // A recorded runtime rejection (this endpoint/model answered "no
+        // image input" earlier, see `jcode_provider_core::image_capability`)
+        // is authoritative over the optimistic direct-endpoint default below,
+        // so follow-up requests filter images at build time. The lookup key is
+        // the same capability scope the streaming retry loop records under
+        // (profile id or endpoint base), so a rejection on one OpenAI-compatible
+        // profile never suppresses images for another profile serving the same
+        // model name. Rejection records preserve the exact model id spelling
+        // (case-sensitive), so the lookup uses the trimmed original id, not
+        // the lowercased form the static catalog tables key on.
+        if jcode_provider_core::image_capability::image_input_rejected(
+            &self.capability_scope_key(),
+            stripped_model,
+        ) {
+            return false;
+        }
         if let Some(supports_images) = self.static_image_input_support.get(&model_id) {
             return *supports_images;
         }
@@ -428,8 +480,13 @@ impl Provider for OpenRouterProvider {
         // untouched so cross-provider switches from a saved session still work.
         let trimmed = self.strip_session_profile_prefix(trimmed);
 
+        // The picker sends the display-name alias (from `models[].display_name`)
+        // back through `set_model`. Resolve it to the raw upstream id so the
+        // API request uses the identifier the endpoint actually expects.
+        let trimmed = self.resolve_display_name_to_id(trimmed);
+
         let (model_id, provider) = if self.supports_provider_features {
-            let (model_id, provider) = parse_model_spec(trimmed);
+            let (model_id, provider) = parse_model_spec(&trimmed);
             let model_id = if provider.is_some() {
                 jcode_base::provider::openrouter_catalog_model_id(&model_id).unwrap_or(model_id)
             } else {
@@ -452,13 +509,12 @@ impl Provider for OpenRouterProvider {
                 model_id
             );
         }
-        if let Ok(mut current) = self.model.try_write() {
-            *current = model_id.clone();
-        } else {
-            return Err(anyhow::anyhow!(
-                "Cannot change model while a request is in progress"
-            ));
-        }
+        let mut current = self
+            .model
+            .try_write()
+            .map_err(|_| anyhow::anyhow!("Cannot change model while a request is in progress"))?;
+        *current = model_id.clone();
+        drop(current);
 
         if self.supports_provider_features {
             if let Some(provider) = provider {
@@ -475,6 +531,16 @@ impl Provider for OpenRouterProvider {
             || self
                 .model_reasoning_config()
                 .and_then(|config| config.1.as_ref())
+                .is_some()
+            || self.model_reasoning_map().is_some()
+            // A per-model `reasoning = true` also enables the effort ladder
+            // (see `supports_openai_reasoning_effort`), so a switch to this
+            // model must re-resolve the configured effort too. Without this
+            // arm, a model configured with `reasoning = true` but no explicit
+            // `reasoning_effort` keeps whatever the previous model left in
+            // `reasoning_effort` instead of the configured default.
+            || self
+                .model_reasoning_override_for_key(&self.model_key_snapshot())
                 .is_some()
         {
             let configured = self.configured_effort_for_model();
@@ -509,6 +575,11 @@ impl Provider for OpenRouterProvider {
             .and_then(|effort| effort.clone())
     }
 
+    fn effective_reasoning_effort(&self) -> Option<String> {
+        self.reasoning_effort()
+            .or_else(|| self.extra_body_reasoning_effort())
+    }
+
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
         if !self.supports_any_reasoning_effort() {
             anyhow::bail!(
@@ -539,15 +610,39 @@ impl Provider for OpenRouterProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
+        // `reasoning = false` force-disables effort switching even when a map
+        // is present: the runtime rejects every rung, so advertising a ladder
+        // would offer choices that always fail (greptile F11).
+        if self.model_reasoning_override_for_key(&self.model_key_snapshot()) == Some(false) {
+            return vec![];
+        }
+        // A configured per-model reasoning map defines the ladder exactly:
+        // only enabled rungs are selectable (opencode per-level mapping). The
+        // swarm sentinels stay appended since they are Jcode UI modes resolved
+        // to the root effort before any map lookup.
+        if let Some(map) = self.model_reasoning_map() {
+            let mut efforts: Vec<&'static str> = jcode_base::config::REASONING_EFFORT_MAP_KEYS
+                .iter()
+                .copied()
+                .filter(|rung| map.rung(rung).is_some_and(|config| !config.disabled))
+                .collect();
+            efforts.extend(jcode_provider_core::reasoning::SWARM_EFFORTS);
+            return efforts;
+        }
+        // No-map ladders come from the shared constants, which predate the
+        // `swarm-deep` sentinel. The client ladder (`configured_reasoning_
+        // efforts_in`) appends both sentinels, so the runtime must accept
+        // them too; otherwise selecting the advertised rung bails with
+        // "not supported" (same append pattern as the map branch above).
         if self.supports_deepseek_reasoning_effort() {
-            jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec()
+            append_swarm_sentinels(jcode_provider_core::DEEPSEEK_SELECTABLE_EFFORTS.to_vec())
         } else if self.supports_openai_reasoning_effort() {
-            jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec()
+            append_swarm_sentinels(jcode_provider_core::OPENAI_SELECTABLE_EFFORTS.to_vec())
         } else if Self::profile_supports_unified_reasoning(
             self.profile_id.as_deref(),
             self.send_openrouter_headers,
         ) {
-            jcode_provider_core::OPENROUTER_SELECTABLE_EFFORTS.to_vec()
+            append_swarm_sentinels(jcode_provider_core::OPENROUTER_SELECTABLE_EFFORTS.to_vec())
         } else {
             vec![]
         }
@@ -558,9 +653,24 @@ impl Provider for OpenRouterProvider {
         // Static list is empty; use available_models_display for cached list.
         vec![]
     }
-
     fn available_models_display(&self) -> Vec<String> {
         let finalize = |models: Vec<String>| self.filter_profile_chat_supported_models(models);
+        // Replace raw model ids with their configured display name aliases so
+        // the picker shows the user-friendly name (opencode `name` parity).
+        let apply_display_names = |mut models: Vec<String>| {
+            if self.static_model_display_names.is_empty() {
+                return models;
+            }
+            for model in &mut models {
+                if let Some(display) = self
+                    .static_model_display_names
+                    .get(&model.to_ascii_lowercase())
+                {
+                    *model = display.clone();
+                }
+            }
+            models
+        };
         let with_current_model = |mut models: Vec<String>| {
             let current = self.model();
             if !current.trim().is_empty() && !models.iter().any(|model| model == &current) {
@@ -584,6 +694,100 @@ impl Provider for OpenRouterProvider {
 
         if !self.supports_model_catalog {
             if !self.static_models.is_empty() {
+                return finalize(apply_display_names(with_current_model(
+                    self.static_models.clone(),
+                )));
+            }
+            let model = self.model();
+            return finalize(apply_display_names(if model.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![model]
+            }));
+        }
+
+        if let Ok(cache) = self.models_cache.try_read()
+            && cache.fetched
+            && !cache.models.is_empty()
+        {
+            if let Some(cache_age) = cache
+                .cached_at
+                .and_then(|cached_at| current_unix_secs().map(|now| now.saturating_sub(cached_at)))
+            {
+                self.maybe_schedule_model_catalog_refresh(cache_age, "display memory cache");
+            }
+            return finalize(apply_display_names(merge_static_models(
+                cache.models.iter().map(|m| m.id.clone()).collect(),
+            )));
+        }
+
+        if let Some(cache_entry) = self.load_usable_model_disk_cache_entry() {
+            let cache_age = current_unix_secs()
+                .map(|now| now.saturating_sub(cache_entry.cached_at))
+                .unwrap_or(0);
+            if let Ok(mut cache) = self.models_cache.try_write() {
+                cache.models = cache_entry.models.clone();
+                cache.fetched = true;
+                cache.cached_at = Some(cache_entry.cached_at);
+            }
+            self.maybe_schedule_model_catalog_refresh(cache_age, "display disk cache");
+            return finalize(apply_display_names(merge_static_models(
+                cache_entry.models.into_iter().map(|m| m.id).collect(),
+            )));
+        }
+
+        // No memory or disk catalog yet. This commonly happens immediately after
+        // adding a new OpenAI-compatible endpoint from `/login`: the provider is
+        // hot-initialized, but the picker may render before the post-auth
+        // prefetch has completed. Make the picker path self-healing by starting
+        // the first `/models` fetch here, then return the best immediate
+        // fallback. The background refresh publishes ModelsUpdated, which
+        // invalidates/reopens the picker with the newly discovered models.
+        self.maybe_schedule_model_catalog_refresh(u64::MAX, "display cache miss");
+
+        if !self.static_models.is_empty() {
+            return finalize(apply_display_names(with_current_model(
+                self.static_models.clone(),
+            )));
+        }
+
+        let model = self.model();
+        finalize(apply_display_names(if model.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![model]
+        }))
+    }
+
+    fn available_models_for_switching(&self) -> Vec<String> {
+        // The cycle handler compares entries against the raw current model
+        // id, so this list must stay raw: applying display-name aliases here
+        // would make every comparison miss and reset the cycle to index 0,
+        // reporting successful switches while staying on the same model.
+        let finalize = |models: Vec<String>| self.filter_profile_chat_supported_models(models);
+        let with_current_model = |mut models: Vec<String>| {
+            let current = self.model();
+            if !current.trim().is_empty() && !models.iter().any(|model| model == &current) {
+                models.insert(0, current);
+            }
+            models
+        };
+        // Same merge rule as `available_models_display`: configured static
+        // models stay switchable next to the live/disk catalog.
+        let should_merge_static_models = self.should_merge_static_models_with_live_catalog();
+        let merge_static_models = |mut models: Vec<String>| {
+            if !should_merge_static_models {
+                return with_current_model(models);
+            }
+            for model in &self.static_models {
+                if !model.trim().is_empty() && !models.iter().any(|existing| existing == model) {
+                    models.push(model.clone());
+                }
+            }
+            with_current_model(models)
+        };
+        if !self.supports_model_catalog {
+            if !self.static_models.is_empty() {
                 return finalize(with_current_model(self.static_models.clone()));
             }
             let model = self.model();
@@ -598,55 +802,29 @@ impl Provider for OpenRouterProvider {
             && cache.fetched
             && !cache.models.is_empty()
         {
-            if let Some(cache_age) = cache
-                .cached_at
-                .and_then(|cached_at| current_unix_secs().map(|now| now.saturating_sub(cached_at)))
-            {
-                self.maybe_schedule_model_catalog_refresh(cache_age, "display memory cache");
-            }
-            return finalize(merge_static_models(
-                cache.models.iter().map(|m| m.id.clone()).collect(),
-            ));
+            let ids: Vec<String> = cache.models.iter().map(|m| m.id.clone()).collect();
+            return finalize(merge_static_models(ids));
         }
 
+        // No live memory catalog. Mirror `available_models_display`: fall
+        // back to the saved on-disk catalog first (a named provider /models
+        // fetch may have populated it), so configured models do not disappear
+        // from the switching list after a restart.
         if let Some(cache_entry) = self.load_usable_model_disk_cache_entry() {
-            let cache_age = current_unix_secs()
-                .map(|now| now.saturating_sub(cache_entry.cached_at))
-                .unwrap_or(0);
-            if let Ok(mut cache) = self.models_cache.try_write() {
-                cache.models = cache_entry.models.clone();
-                cache.fetched = true;
-                cache.cached_at = Some(cache_entry.cached_at);
-            }
-            self.maybe_schedule_model_catalog_refresh(cache_age, "display disk cache");
             return finalize(merge_static_models(
                 cache_entry.models.into_iter().map(|m| m.id).collect(),
             ));
         }
 
-        // No memory or disk catalog yet. This commonly happens immediately after
-        // adding a new OpenAI-compatible endpoint from `/login`: the provider is
-        // hot-initialized, but the picker may render before the post-auth
-        // prefetch has completed. Make the picker path self-healing by starting
-        // the first `/models` fetch here, then return the best immediate
-        // fallback. The background refresh publishes ModelsUpdated, which
-        // invalidates/reopens the picker with the newly discovered models.
-        self.maybe_schedule_model_catalog_refresh(u64::MAX, "display cache miss");
-
         if !self.static_models.is_empty() {
             return finalize(with_current_model(self.static_models.clone()));
         }
-
         let model = self.model();
         finalize(if model.trim().is_empty() {
             Vec::new()
         } else {
             vec![model]
         })
-    }
-
-    fn available_models_for_switching(&self) -> Vec<String> {
-        self.available_models_display()
     }
 
     fn model_routes(&self) -> Vec<jcode_provider_core::ModelRoute> {
@@ -681,8 +859,31 @@ impl Provider for OpenRouterProvider {
                 } else {
                     detail.clone()
                 };
+                let raw_model_id = self.resolve_display_name_to_id(&model);
+                let raw_model_key = Self::normalized_model_key(&raw_model_id);
+                let route_detail = if raw_model_id != model {
+                    // Runtime routes carry raw IDs; keep the display name only
+                    // as a detail marker so the picker can still show it.
+                    if route_detail.trim().is_empty() {
+                        format!("display: {model}")
+                    } else {
+                        format!("{route_detail}; display: {model}")
+                    }
+                } else {
+                    route_detail
+                };
+                let route_detail =
+                    if let Some(max_tokens) = self.max_output_tokens_for_key(&raw_model_key) {
+                        if route_detail.trim().is_empty() {
+                            format!("max output {}", max_tokens)
+                        } else {
+                            format!("{}; max output {}", route_detail, max_tokens)
+                        }
+                    } else {
+                        route_detail
+                    };
                 jcode_provider_core::ModelRoute {
-                    model,
+                    model: raw_model_id,
                     provider: provider_label.clone(),
                     api_method: api_method.clone(),
                     available: true,
@@ -867,6 +1068,12 @@ impl Provider for OpenRouterProvider {
             static_models: self.static_models.clone(),
             static_context_limits: self.static_context_limits.clone(),
             static_image_input_support: self.static_image_input_support.clone(),
+            static_model_display_names: self.static_model_display_names.clone(),
+            static_display_name_to_id: self.static_display_name_to_id.clone(),
+            static_model_reasoning: self.static_model_reasoning.clone(),
+            static_model_reasoning_maps: self.static_model_reasoning_maps.clone(),
+            static_model_max_output_tokens: self.static_model_max_output_tokens.clone(),
+            display_name: self.display_name.clone(),
             send_openrouter_headers: self.send_openrouter_headers,
             // A fork is a new conversation (new session or subagent), so it
             // gets its own stable id.
@@ -887,6 +1094,9 @@ impl Provider for OpenRouterProvider {
             )),
             endpoints_cache: Arc::clone(&self.endpoints_cache),
             endpoint_refresh: Arc::clone(&self.endpoint_refresh),
+            http_header_overrides: self.http_header_overrides.clone(),
+            random_header_candidates: Arc::clone(&self.random_header_candidates),
+            random_header_rotation: Arc::clone(&self.random_header_rotation),
         })
     }
 }
@@ -952,6 +1162,10 @@ impl OpenRouterProvider {
         let api_base = self.api_base.clone();
         let conversation_id = self.conversation_id.clone();
         let provider_pin = Arc::clone(&self.provider_pin);
+        let http_header_overrides = self.http_header_overrides.clone();
+        let random_header_candidates = Arc::clone(&self.random_header_candidates);
+        let random_header_rotation = Arc::clone(&self.random_header_rotation);
+        let capability_scope_key = self.capability_scope_key();
         tokio::spawn(async move {
             if tx
                 .send(Ok(StreamEvent::ConnectionType {
@@ -967,6 +1181,9 @@ impl OpenRouterProvider {
                 api_base,
                 auth,
                 false,
+                http_header_overrides,
+                random_header_candidates,
+                random_header_rotation,
                 conversation_id,
                 request,
                 true,
@@ -974,10 +1191,85 @@ impl OpenRouterProvider {
                 provider_pin,
                 model,
                 false,
+                capability_scope_key,
             )
             .await;
         });
         Ok(Box::pin(ReceiverStream::new(rx)))
+    }
+
+    /// Normalize an api base for the capability scope key: scheme and host
+    /// are case-insensitive URL parts and get lowercased, while the path is
+    /// case-sensitive (RFC 3986) and keeps its exact spelling so distinct
+    /// gateway routes (`/Text/v1` vs `/text/v1`) stay separate scopes.
+    fn normalized_endpoint_for_scope(api_base: &str) -> String {
+        let trimmed = api_base.trim();
+        let (prefix, rest) = match trimmed.find("://") {
+            Some(idx) => {
+                let (scheme, rest) = trimmed.split_at(idx + 3);
+                (scheme, rest)
+            }
+            None => ("", trimmed),
+        };
+        // Host runs until the first path char, query, or port colon; the port
+        // itself is also case-insensitive.
+        let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(host_end);
+        format!("{prefix}{}{tail}", authority.to_ascii_lowercase())
+    }
+
+    /// Stable capability-record scope for this runtime instance.
+    ///
+    /// Image-input rejections are recorded per concrete endpoint, not per
+    /// provider slot: named profiles are distinguished by profile id *and*
+    /// api base (a profile's `base_url` can be edited while another session
+    /// still holds the old endpoint), and endpoint-only runtimes (explicit
+    /// `OPENROUTER_BASE_URL`, autodetected Ollama/LM Studio) by their api base
+    /// alone. Profile id and api base are both stable for the instance lifetime
+    /// and both are known at construction, so record and lookup paths derive
+    /// the identical key. Falls back to the bare slot key when neither is
+    /// present.
+    pub(crate) fn capability_scope_key(&self) -> String {
+        let profile_part = self
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let api_base = self.api_base.trim();
+        if let Some(profile_id) = profile_part
+            && !api_base.is_empty()
+        {
+            return format!(
+                "{}::profile:{}::endpoint:{}",
+                jcode_provider_core::selection::provider_key(
+                    jcode_provider_core::selection::ActiveProvider::OpenRouter,
+                ),
+                profile_id.to_ascii_lowercase(),
+                Self::normalized_endpoint_for_scope(api_base),
+            );
+        }
+        if let Some(profile_id) = profile_part {
+            return format!(
+                "{}::profile:{}",
+                jcode_provider_core::selection::provider_key(
+                    jcode_provider_core::selection::ActiveProvider::OpenRouter,
+                ),
+                profile_id.to_ascii_lowercase(),
+            );
+        }
+        if !api_base.is_empty() {
+            return format!(
+                "{}::endpoint:{}",
+                jcode_provider_core::selection::provider_key(
+                    jcode_provider_core::selection::ActiveProvider::OpenRouter,
+                ),
+                Self::normalized_endpoint_for_scope(api_base),
+            );
+        }
+        jcode_provider_core::selection::provider_key(
+            jcode_provider_core::selection::ActiveProvider::OpenRouter,
+        )
+        .to_string()
     }
 
     /// The disk-cache namespace this provider's *foreground* catalog reads and
@@ -1005,6 +1297,26 @@ impl OpenRouterProvider {
     ) -> Option<jcode_provider_openrouter::DiskCache> {
         self.load_disk_cache_entry_for_this_profile()
             .filter(|entry| self.model_disk_cache_source_matches(entry))
+            // A catalog saved under a different effective header set (changed
+            // Authorization or routing header) must not be reused; the same
+            // endpoint can serve different models per header. Caches written
+            // before the fingerprint existed carry `None` and stay usable.
+            .filter(|entry| {
+                entry
+                    .source_headers_fingerprint
+                    .as_deref()
+                    .is_none_or(|stored| {
+                        stored
+                            == crate::catalog_fetch::http_header_overrides_fingerprint(
+                                &self.http_header_overrides,
+                                &self.random_header_candidates,
+                                self.random_header_rotation
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .every(),
+                            )
+                    })
+            })
     }
 
     /// Load this provider's own model disk cache, ignoring the process-global
@@ -1133,3 +1445,6 @@ impl OpenRouterProvider {
 #[cfg(test)]
 #[path = "openrouter_canonical_input_tests.rs"]
 mod canonical_input_tests;
+
+#[path = "openrouter_provider_impl_display.rs"]
+mod display_routes_impl;

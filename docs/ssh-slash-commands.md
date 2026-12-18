@@ -78,9 +78,13 @@ A blocked command must not silently execute against the laptop.
 | `/ssh` | Blocked | Nested SSH connection setup is not supported. |
 | `/remote` | Runtime | Manage the VM gateway status, pairing and config. Changes may require coordinated server restart, never automatic laptop restart. |
 | `/git` | Wire | `/git` and `/git status` run fixed `git status --short --branch` through daemon input-shell, using daemon CWD. Other arguments are rejected. |
+| `/overview` | UI | Toggle the client's consolidated Overview panel against separate margin widgets. The saved layout belongs to the displaying terminal, never to VM session storage. |
 | `/colors`, `/color`, `/alignment`, `/latex`, `/thinking-display`, `/thinking`, `/reasoning`, `/compact-notifications`, `/show-agentgrep-output`, `/tool-call-details` | UI | Client presentation preferences intentionally belong to the displaying terminal. Saved settings affect the laptop UI, never VM session storage. |
 | `/hotkeys`, `/keys`, `/keybindings` | UI | Inspect the displaying terminal's keys and personal hotkey usage, not VM keyboard state. |
+| `/settings` | UI | Read-only in SSH mode: `/settings` (or `show`/`status`) displays the laptop's risk-gate state, saved default and `JCODE_RISK_GATE_ENABLED` override. Toggling (`/settings risk-gate on|off`) is blocked with a notice; in SSH mode use `!` shell passthrough or edit laptop config directly. The gate runs server-side inside the bash tool on the host that executes commands. |
 | `/terminal-setup` | UI | Configure the terminal displaying the client. This intentionally changes client terminal settings, not VM settings. |
+| `/mcp` | UI + Wire | Status reads the attached host's MCP config locally. Enable and disable are daemon-routed: they save to the attached host's MCP config, connect or disconnect its live servers, and add or remove their tools. |
+| `/theme` | Blocked | Theme changes are unavailable in SSH mode. Neither laptop config nor VM storage is changed. |
 | `/commit`, `/merge`, `/commit-push`, `/commit-and-push` | Prompt | Agent executes git operations on the VM. These are not client-side git invocations. |
 | `/fast-release`, `/fast-macos-release`, `/merge-remote-release`, `/remote-release`, `/cut-release`, `/commit-push-release` | Prompt | Release instructions run through the VM agent. Host tools, credentials and platform builds must exist there. |
 | `/triage` | Prompt | Remote agent triage instruction. Requires the VM's GitHub access. |
@@ -100,6 +104,8 @@ A blocked command must not silently execute against the laptop.
 | `/jarvis` | UI + Wire | The displaying client plays spoken replies and registers its speech tool with the daemon. Use `/jarvis on`, `/jarvis status` or `/jarvis off`. Switching sessions clears the opt-in. |
 | `/voice`, `/dictate`, `/dictation` | Client input | Capture the displaying client microphone using its configured transcription service/command, then submit text through the remote input path. Requires client microphone setup. |
 | `/memory`, `/swarm` | Wire | Session feature toggles go to the daemon. |
+| `/memory_optimize` | Blocked | Store maintenance reads the laptop memory store; SSH clients must run it on the host. |
+| `/fold` | UI | Persists `features.output_folding` in the config of the machine running the TUI. Folding runs in the daemon that reads that config file (same machine for local sessions). |
 | `/test` | Prompt | Verification instruction is staged for the remote tick loop, not a laptop test process. |
 | `/initiatives`, `/goals` | Runtime | Explicit retired-feature notice, preserving old records. Does not resurrect obsolete tracking. |
 | `/loop` | UI + Wire | The client schedules follow-up turns for the attached session. Keep the TUI open and use `/loop status` or `/loop stop` to manage the timer. |

@@ -197,6 +197,9 @@ pub struct Agent {
     rewind_undo_snapshot: Option<RewindUndoSnapshot>,
     /// Channel for tools to request stdin input from the user
     stdin_request_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::tool::StdinInputRequest>>,
+    /// Channel for tools to request a decision from the user (ask_user)
+    decision_request_tx:
+        Option<tokio::sync::mpsc::UnboundedSender<crate::tool::DecisionInputRequest>>,
     /// Canonical reducer-backed view of runtime provider/model selection.
     provider_runtime_state: ProviderRuntimeState,
     /// When true, this session is an inline swarm worker: stream a throttled
@@ -291,7 +294,7 @@ impl Agent {
         disabled_tools: HashSet<String>,
     ) -> Self {
         let t = Instant::now();
-        provider.set_session_id(&session.id);
+        Self::bind_provider_context(provider.as_ref(), &session);
         let skills = SkillRegistry::shared_snapshot();
         let skills_ms = t.elapsed().as_millis();
         let tool_config = &crate::config::config().tools;
@@ -344,6 +347,7 @@ impl Agent {
             memory_enabled: crate::config::config().features.memory,
             rewind_undo_snapshot: None,
             stdin_request_tx: None,
+            decision_request_tx: None,
             provider_runtime_state: ProviderRuntimeState::observed(initial_provider_model),
             inline_output_tap: false,
             inline_tail: inline_tail::InlineTailBuffer::default(),
@@ -1038,24 +1042,6 @@ impl Agent {
             .map(std::path::Path::new)
             .and_then(jcode_selfdev_types::desktop_repo_root)
             .is_some()
-    }
-
-    pub(crate) fn set_working_dir_for_pending_context(&mut self, working_dir: Option<String>) {
-        if working_dir.is_some() {
-            if self.session.original_working_dir.is_none()
-                && self.session.working_dir != working_dir
-                && self
-                    .session
-                    .messages
-                    .iter()
-                    .any(|message| message.role == Role::User)
-            {
-                self.session.original_working_dir = self.session.working_dir.clone();
-            }
-            self.session.working_dir = working_dir;
-            self.unlock_tools();
-            self.session.refresh_initial_session_context_message();
-        }
     }
 
     /// Mark this agent session as closed and persist it.

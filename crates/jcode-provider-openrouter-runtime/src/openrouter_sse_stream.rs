@@ -72,13 +72,13 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
         402 => {
             "Hint: the provider reported a billing limit. Check your credit balance and spending limits in the provider dashboard, or switch models or providers with /model."
         }
-        429 => {
-            "Hint: the provider rate limited the request. Wait before trying again or switch models with /model."
-        }
         // Local servers (Ollama, LM Studio) answer 404 for a model that is
         // not installed or loaded, which their own hint already explains.
         404 if !is_local => {
             "Hint: the endpoint or model was not found. Check that the base URL includes the API version (usually /v1) and that the model exists on the provider."
+        }
+        429 if !is_local => {
+            "Hint: the provider rate limited the request (HTTP 429). Check the response headers and body above for the reason or retry window."
         }
         // The provider answered, so this is server-side overload or failure,
         // not connectivity (#1596). These are retried before surfacing.
@@ -87,6 +87,33 @@ fn http_status_hint(status: u16, api_base: &str, model: &str, body: &str) -> &'s
         }
         _ => endpoint_hint,
     }
+}
+
+fn format_rate_limit_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let mut parts: Vec<String> = headers
+        .iter()
+        .filter_map(|(name, value)| {
+            let key = name.as_str();
+            let relevant = key.eq_ignore_ascii_case("retry-after")
+                || key.starts_with("x-ratelimit")
+                || key.starts_with("ratelimit")
+                || key.eq_ignore_ascii_case("x-request-id")
+                || key.eq_ignore_ascii_case("cf-ray");
+            if !relevant {
+                return None;
+            }
+            let Ok(val) = value.to_str() else {
+                return None;
+            };
+            let val = val.trim();
+            (!val.is_empty()).then(|| format!("{key}: {val}"))
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    parts.sort();
+    Some(parts.join(", "))
 }
 
 // Only the official Chat Completions endpoint may replace its own implicit
@@ -152,6 +179,11 @@ pub(super) async fn run_stream_with_retries(
     api_base: String,
     auth: ProviderAuth,
     send_openrouter_headers: bool,
+    http_header_overrides: HeaderMap,
+    random_header_candidates: std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    random_header_rotation: std::sync::Arc<
+        std::sync::Mutex<jcode_base::provider_catalog::RandomHeaderRotation>,
+    >,
     conversation_id: String,
     mut request: Value,
     azure_responses: bool,
@@ -159,7 +191,23 @@ pub(super) async fn run_stream_with_retries(
     provider_pin: Arc<Mutex<Option<ProviderPin>>>,
     model: String,
     responses_api: bool,
+    capability_scope_key: String,
 ) {
+    // One modality retry: when the endpoint answers "this model cannot accept
+    // image input" for a request that carried `image_url` parts, rewrite the
+    // request with the images replaced by text markers and replay it once on
+    // the SAME profile. This is the streaming twin of the failover-layer retry
+    // in `MultiProvider::complete_with_failover`: HTTP errors surface here,
+    // inside the async stream, because the stream handle is handed back before
+    // the request is even sent.
+    let mut image_modality_retry_available =
+        jcode_provider_core::image_capability::request_contains_image_url_parts(&request);
+    // Set by the inner replay loop when an attempt fails for a non-modality
+    // (or after-partial-output) reason; consumed by the outer loop's
+    // transient-vs-deterministic classification. Deferred-init: the only
+    // read (`.take()` below) is always preceded by the assignment in the
+    // same outer-loop iteration.
+    let mut last_attempt_failure: Option<(anyhow::Error, bool, String)>;
     let mut last_error = None;
     let mut next_retry_delay = None;
     let config = jcode_base::config::config();
@@ -171,6 +219,11 @@ pub(super) async fn run_stream_with_retries(
     let retry_backoff_cap =
         std::time::Duration::from_secs(config.provider.retry_backoff_cap_secs.max(1));
 
+    // Outer loop: one iteration per user-visible retry attempt (config
+    // max_retries). Replays happen inside the same `attempt` so the modality
+    // retry never consumes one of the user's `max_retries` (with
+    // `max_retries = 1` a `continue` would exit the loop and end the
+    // stream silently).
     for attempt in 0..max_retries {
         if tx.is_closed() {
             return;
@@ -193,93 +246,171 @@ pub(super) async fn run_stream_with_retries(
             ));
         }
 
-        jcode_base::logging::info(&format!(
-            "API stream attempt {}/{} over HTTPS transport (model: {}, endpoint: {}, auth: {})",
-            attempt + 1,
-            max_retries,
-            model,
-            api_base,
-            auth.label()
-        ));
+        // Modality replay is an inner loop: a request that carried image
+        // parts may be rejected for the image modality and replayed once,
+        // rewritten with text markers, on the same attempt slot. Doing it
+        // with `continue` on the outer loop would silently swallow the
+        // failure when `max_retries == 1`: the loop would exit with
+        // `last_error` unset and the consumer would see an empty stream.
+        loop {
+            jcode_base::logging::info(&format!(
+                "API stream attempt {}/{} over HTTPS transport (model: {}, endpoint: {}, auth: {})",
+                attempt + 1,
+                max_retries,
+                model,
+                api_base,
+                auth.label()
+            ));
 
-        // Track whether this attempt streams replay-visible output so a
-        // mid-stream transport fault can roll the partial output back on the
-        // consumer before the retry replays the response from the top.
-        let (attempt_tx, attempt_guard) =
-            jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
+            // Track whether this attempt streams replay-visible output so a
+            // mid-stream transport fault can roll the partial output back on the
+            // consumer before the retry replays the response from the top.
+            let (attempt_tx, attempt_guard) =
+                jcode_provider_core::attempt_tracker::track_attempt_output(tx.clone());
 
-        // Retries use a fresh unpooled client: the fault that broke attempt N
-        // (e.g. TLS BadRecordMac from a corrupting middlebox) may also have
-        // poisoned other idle pooled connections opened through the same path,
-        // so reusing the shared pool can fail identically. A fresh client
-        // guarantees a brand-new TCP+TLS connection.
-        let attempt_client = if attempt == 0 {
-            client.clone()
-        } else {
-            jcode_provider_core::fresh_transport_client()
-        };
+            // Retries use a fresh unpooled client: the fault that broke attempt N
+            // (e.g. TLS BadRecordMac from a corrupting middlebox) may also have
+            // poisoned other idle pooled connections opened through the same path,
+            // so reusing the shared pool can fail identically. A fresh client
+            // guarantees a brand-new TCP+TLS connection.
+            let attempt_client = if attempt == 0 {
+                client.clone()
+            } else {
+                jcode_provider_core::fresh_transport_client()
+            };
 
-        match stream_response(
-            attempt_client,
-            api_base.clone(),
-            auth.clone(),
-            send_openrouter_headers,
-            &conversation_id,
-            &mut request,
-            can_adjust_limit && attempt == 0,
-            azure_responses,
-            attempt_tx,
-            Arc::clone(&provider_pin),
-            model.clone(),
-            responses_api,
-        )
-        .await
-        {
-            Ok(()) => {
-                let _ = attempt_guard.finish().await;
-                return;
-            }
-            Err(e) => {
-                let Some(saw_output) = attempt_guard
-                    .finish_checked(&tx, Some(&format!("{e:#}")))
-                    .await
-                else {
+            // Draw inside the replay loop so both outer retries and image-free
+            // replays receive a fresh header selection.
+            let attempt_headers = {
+                let mut rotation = random_header_rotation
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                jcode_base::provider_catalog::effective_provider_http_header_overrides(
+                    &http_header_overrides,
+                    &random_header_candidates,
+                    &mut rotation,
+                )
+            };
+            match stream_response(
+                attempt_client,
+                api_base.clone(),
+                auth.clone(),
+                send_openrouter_headers,
+                attempt_headers,
+                &conversation_id,
+                &mut request,
+                can_adjust_limit && attempt == 0,
+                azure_responses,
+                attempt_tx,
+                Arc::clone(&provider_pin),
+                model.clone(),
+                responses_api,
+            )
+            .await
+            {
+                Ok(()) => {
+                    let _ = attempt_guard.finish().await;
                     return;
-                };
-                // Full anyhow chain ({:#}) so a `.context(...)`-wrapped transport
-                // cause (e.g. TLS BadRecordMac) is visible to the classifier.
-                // A corrected POST is the last attempt, even if it encounters
-                // a transport error after the provider started producing output.
-                let adjusted_limit = can_adjust_limit && request.get("max_tokens").is_some();
-                if !adjusted_limit && retryable_stream_failure(&e) && attempt + 1 < max_retries {
-                    if saw_output {
-                        // Partial output already reached the consumer; tell it
-                        // to discard the partial attempt so the retried
-                        // response replays cleanly instead of duplicating.
-                        jcode_base::logging::warn(&format!(
-                            "Transient API error after partial output; rolling back partial attempt and retrying: {}",
-                            e
-                        ));
-                        let _ = tx
-                            .send(Ok(StreamEvent::RetryRollback {
-                                attempt: attempt + 2,
-                                max: max_retries,
-                            }))
-                            .await;
-                    } else {
-                        jcode_base::logging::info(&format!(
-                            "Transient API error, will retry: {}",
-                            e
-                        ));
-                    }
-                    next_retry_delay = jcode_provider_core::retry_after::retry_after_from_error(&e);
-                    last_error = Some(e);
-                    continue;
                 }
-
-                let _ = tx.send(Err(e)).await;
-                return;
+                Err(e) => {
+                    // Full anyhow chain ({:#}) so a `.context(...)`-wrapped transport
+                    // cause (e.g. TLS BadRecordMac) is visible to the classifier.
+                    let error_str = format!("{e:#}").to_lowercase();
+                    let Some(saw_output) =
+                        attempt_guard.finish_checked(&tx, Some(&error_str)).await
+                    else {
+                        return;
+                    };
+                    // Image-modality rejection: the endpoint is healthy, only the
+                    // `image_url` parts are unsupported by this model. Checked
+                    // BEFORE the transient-error classifier, which correctly
+                    // classifies the HTTP 400 as a deterministic client error:
+                    // here that is true for the pixel data, not for the request
+                    // shape. Replay the same request once with images replaced
+                    // by text markers, rolling back any metadata-only events
+                    // (ResolvedModel) so the replayed request re-emits them.
+                    if image_modality_retry_available
+                        && jcode_provider_core::image_capability::error_indicates_image_rejection(
+                            &error_str,
+                        )
+                    {
+                        image_modality_retry_available = false;
+                        // ResolvedModel (emitted for `response.created` on
+                        // Responses routes) counts as replay-visible, so a
+                        // rejection that arrives after it still must take this
+                        // path: nothing rendered, and metadata alone must not
+                        // block the image-free replay or the rejection record.
+                        // Replay consumers discard events up to the attempt
+                        // boundary via RetryRollback, so the metadata is
+                        // re-emitted by the replayed request. (4837668191)
+                        if saw_output {
+                            let _ = tx
+                                .send(Ok(StreamEvent::RetryRollback {
+                                    attempt: attempt + 2,
+                                    max: max_retries,
+                                }))
+                                .await;
+                        }
+                        jcode_provider_core::image_capability::record_image_input_rejection(
+                            Some(&capability_scope_key),
+                            &model,
+                            &error_str,
+                        );
+                        jcode_base::logging::warn(&format!(
+                            "Endpoint rejected image input for model {model}; \
+                             retrying once with images replaced by text markers"
+                        ));
+                        request = jcode_provider_core::image_capability::filter_image_url_parts_from_request(
+                            &request,
+                        );
+                        // Replay inside the same attempt slot: no sleep (the
+                        // failure is deterministic, not transient), no extra
+                        // attempt consumed.
+                        continue;
+                    }
+                    // Errors after partial output skip the image-rejection
+                    // path on purpose: the consumer already rendered the
+                    // tokens, a silent rewrite would duplicate them.
+                    last_attempt_failure = Some((e, saw_output, error_str));
+                    break;
+                }
             }
+        }
+
+        // The inner loop broke: either the failure was not a modality
+        // rejection, or it came after partial output. Classify transient
+        // vs deterministic here, on the last error observed.
+        if let Some((e, saw_output, _)) = last_attempt_failure.take() {
+            // A corrected POST is the last attempt, even if it encounters
+            // a transport error after the provider started producing output.
+            // The clamp inside `stream_response` sets `max_tokens` on the
+            // request, so its presence marks an adjusted-limit attempt.
+            let adjusted_limit = can_adjust_limit && request.get("max_tokens").is_some();
+            if !adjusted_limit && retryable_stream_failure(&e) && attempt + 1 < max_retries {
+                if saw_output {
+                    // Partial output already reached the consumer; tell it
+                    // to discard the partial attempt so the retried
+                    // response replays cleanly instead of duplicating.
+                    jcode_base::logging::warn(&format!(
+                        "Transient API error after partial output; rolling back partial attempt and retrying: {}",
+                        e
+                    ));
+                    let _ = tx
+                        .send(Ok(StreamEvent::RetryRollback {
+                            attempt: attempt + 2,
+                            max: max_retries,
+                        }))
+                        .await;
+                } else {
+                    jcode_base::logging::info(&format!("Transient API error, will retry: {}", e));
+                }
+                next_retry_delay = jcode_provider_core::retry_after::retry_after_from_error(&e);
+                last_error = Some(e);
+                continue;
+            }
+
+            let _ = tx.send(Err(e)).await;
+            return;
         }
     }
 
@@ -303,6 +434,7 @@ async fn stream_response(
     api_base: String,
     auth: ProviderAuth,
     send_openrouter_headers: bool,
+    http_header_overrides: HeaderMap,
     conversation_id: &str,
     request: &mut Value,
     can_adjust_limit: bool,
@@ -351,6 +483,12 @@ async fn stream_response(
     }
     req = apply_opencode_session_header(req, &api_base, conversation_id);
     req = apply_grok_cli_turn_headers(req, &auth, &model, conversation_id);
+    // Config-driven overrides apply last so they win over every built-in
+    // header, including the kimi coding-agent User-Agent and the client's
+    // default User-Agent.
+    if !http_header_overrides.is_empty() {
+        req = req.headers(http_header_overrides);
+    }
 
     // Clone only headers and transport, before serializing the (possibly very
     // large) conversation. Taking this builder makes the correction single-use.
@@ -390,6 +528,11 @@ async fn stream_response(
         let status = response.status();
         let same_endpoint = response.url().as_str() == url;
         let retry_after = jcode_provider_core::retry_after::retry_after(response.headers());
+        let rate_limit_headers = if status.as_u16() == 429 {
+            format_rate_limit_headers(response.headers())
+        } else {
+            None
+        };
         let Some(body) = while_consumer_open(
             &tx,
             jcode_base::util::http_error_body(response, "HTTP error"),
@@ -418,13 +561,18 @@ async fn stream_response(
         } else {
             http_status_hint(status.as_u16(), &api_base, &model, &body)
         };
+        let headers_line = match rate_limit_headers {
+            Some(hdrs) => format!("\n  headers: {hdrs}"),
+            None => String::new(),
+        };
         return Err(jcode_provider_core::retry_after::error_with_retry_after(
             format!(
-                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}\n  response: {}\n{}",
+                "{request_kind} request failed\n  endpoint: {}\n  model: {}\n  auth: {}\n  status: {}{}\n  response: {}\n{}",
                 url,
                 model,
                 auth.label(),
                 status,
+                headers_line,
                 body,
                 hint
             ),
@@ -518,6 +666,29 @@ async fn stream_response(
             }
             if matches!(event, StreamEvent::MessageEnd { .. }) {
                 saw_message_end = true;
+            }
+        } else if let StreamEvent::Error { message, .. } = &event {
+            // A 200-status SSE `error` event saying the model rejects images
+            // must reach the attempt loop's modality recovery, not be
+            // forwarded and swallowed: forwarding made stream_response return
+            // Ok(()) with the rejection neither recorded nor retried, so the
+            // turn failed and every later turn repeated the same rejected
+            // request. Return it as an error so the outer loop classifies it
+            // (image rejection, no output yet) and replays once with images
+            // filtered. Any other in-stream error stays forwarded: the
+            // consumer surfaces it after the stream closes, as before.
+            if jcode_provider_core::image_capability::error_indicates_image_rejection(message) {
+                return Err(anyhow::anyhow!(
+                    "OpenAI-compatible stream reported an image-modality rejection
+  endpoint: {}
+  model: {}
+  auth: {}
+  error: {}",
+                    url,
+                    model,
+                    auth.label(),
+                    message
+                ));
             }
         }
         let failed = matches!(event, StreamEvent::Error { .. });
@@ -840,5 +1011,25 @@ mod tests {
             http_status_hint(503, "http://localhost:11434/v1", "llama3.2", "")
                 .contains("ollama serve")
         );
+        let rate_hint = http_status_hint(429, "https://openrouter.ai/api/v1", "m", "");
+        assert!(rate_hint.contains("429"), "{rate_hint}");
+        assert!(!rate_hint.contains("network connectivity"), "{rate_hint}");
+    }
+
+    #[test]
+    fn format_rate_limit_headers_keeps_relevant_headers_only() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        headers.insert("retry-after", "15".parse().unwrap());
+        headers.insert("x-ratelimit-remaining", "0".parse().unwrap());
+        headers.insert("x-request-id", "req_123".parse().unwrap());
+        let formatted = format_rate_limit_headers(&headers).expect("headers formatted");
+        assert!(formatted.contains("retry-after: 15"), "{formatted}");
+        assert!(
+            formatted.contains("x-ratelimit-remaining: 0"),
+            "{formatted}"
+        );
+        assert!(formatted.contains("x-request-id: req_123"), "{formatted}");
+        assert!(!formatted.contains("content-type"), "{formatted}");
     }
 }

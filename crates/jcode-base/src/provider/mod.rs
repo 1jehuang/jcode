@@ -13,12 +13,18 @@ use catalog_memo::{RoutesMemoEntry, catalog_generation, next_catalog_scope};
 pub mod catalog_scheduler;
 pub mod copilot;
 pub mod cursor;
+mod cursor_acp_selection;
 mod dispatch;
 pub mod external;
 mod failover;
 mod fingerprint;
 pub mod gemini;
 mod image_clamp;
+// Test-only facade re-export: `provider/tests.rs` drives the modality
+// recovery paths through `super::image_capability`, the same facade the
+// production failover path uses.
+#[cfg(test)]
+pub use jcode_provider_core::image_capability;
 pub mod jcode;
 pub mod models;
 mod multi_provider;
@@ -30,6 +36,7 @@ mod registry;
 mod route_builders;
 mod routing;
 mod selection;
+mod session_context;
 mod startup;
 mod state;
 mod stream_start;
@@ -52,10 +59,11 @@ use std::time::Instant;
 
 pub use account_failover::{has_alternate_account_in_pool, has_eligible_alternate_account};
 pub use catalog_routes::{
-    append_simplified_anthropic_model_routes, remote_current_openai_compatible_route_for_model,
-    remote_model_is_server_copilot_only, remote_model_routes_fallback,
-    remote_model_routes_lightweight_fallback, remote_model_should_offer_copilot_route,
-    remote_openai_compatible_route_for_model, simplified_model_routes_for_picker,
+    append_simplified_anthropic_model_routes, configured_reasoning_efforts,
+    remote_current_openai_compatible_route_for_model, remote_model_is_server_copilot_only,
+    remote_model_routes_fallback, remote_model_routes_lightweight_fallback,
+    remote_model_should_offer_copilot_route, remote_openai_compatible_route_for_model,
+    simplified_model_routes_for_picker, simplified_model_routes_for_provider,
 };
 pub use jcode_provider_core::attempt_tracker;
 pub use jcode_provider_core::cli_provider_arg_for_session_key;
@@ -78,29 +86,27 @@ pub use jcode_provider_core::{
 };
 pub use jcode_provider_core::{ProviderFailoverPrompt, parse_failover_prompt_message};
 pub use route_builders::{
-    build_anthropic_oauth_route, build_chatgpt_web_route, build_copilot_route,
-    build_openai_api_key_route, build_openai_oauth_route, build_openrouter_auto_route,
-    build_openrouter_endpoint_route, build_openrouter_fallback_provider_route,
-    is_listable_model_name, listable_model_names_from_routes, openrouter_catalog_model_id,
+    active_named_profile_ids, build_anthropic_oauth_route, build_chatgpt_web_route,
+    build_copilot_route, build_openai_api_key_route, build_openai_oauth_route,
+    build_openrouter_auto_route, build_openrouter_endpoint_route,
+    build_openrouter_fallback_provider_route, is_listable_model_name,
+    listable_model_names_from_routes, named_profile_model_label, named_profile_model_labels,
+    openrouter_catalog_model_id,
 };
 pub(crate) use routing::{
     anthropic_api_key_route_availability, anthropic_oauth_route_availability,
 };
 
-/// Process-wide handle to the live agent provider.
-///
-/// The memory sidecar ([`crate::sidecar::Sidecar`]) needs to make small,
-/// cheap model calls (rerank / relevance / extraction). It has dedicated fast
-/// paths for OpenAI (codex-spark) and Claude (haiku) OAuth, but jcode also runs
-/// on Copilot, Antigravity, Gemini, Cursor, Bedrock, and OpenRouter. For those
-/// providers there is no standalone sidecar HTTP client, so the sidecar falls
-/// back to *this* handle and dispatches through the already-working
-/// [`Provider::complete_simple`] path. `Server::new` registers the active
-/// provider here at startup.
+/// Process-wide handle to the live agent provider, registered by `Server::new`
+/// so the memory sidecar can dispatch small model calls via
+/// [`Provider::complete_simple`] on providers without a sidecar HTTP client.
 static ACTIVE_PROVIDER: RwLock<Option<Arc<dyn Provider>>> = RwLock::new(None);
 
 /// Pick the newest usable Bedrock flagship from `routes`, if it should replace
 /// the placeholder default. Pure so it can be tested without AWS.
+///
+/// Only the placeholder is ever replaced, and only by a strictly newer
+/// frontier release; older or unparseable candidates keep the current model.
 fn bedrock_promoted_default(current: &str, routes: &[ModelRoute]) -> Option<String> {
     if current != bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL {
         return None;
@@ -110,13 +116,17 @@ fn bedrock_promoted_default(current: &str, routes: &[ModelRoute]) -> Option<Stri
         .filter(|route| route.available)
         .map(|route| route.model.as_str())
         .collect();
-    crate::auth::lifecycle::preferred_model_for_provider("bedrock", &usable)
-        .filter(|best| best != current)
+    let best = crate::auth::lifecycle::preferred_model_for_provider("bedrock", &usable)
+        .filter(|best| best != current)?;
+    if crate::auth::lifecycle::frontier_version_le(current, &best) {
+        return None;
+    }
+    Some(best)
 }
 
 fn promote_bedrock_placeholder_default(bedrock: &bedrock::BedrockProvider) {
-    // The hardcoded known list has unverified availability (newer Claude ids
-    // often need an inference profile), so only promote from a real catalog.
+    // The hardcoded known list has unverified availability, so only promote
+    // from a real catalog.
     if !bedrock.has_catalog() {
         return;
     }
@@ -133,6 +143,16 @@ pub(crate) fn new_bedrock_provider() -> bedrock::BedrockProvider {
     provider
 }
 
+/// Whether any message in the request carries an image block. Cheap pre-scan
+/// for the modality-rejection retry path so non-image requests never pay for
+/// the capability bookkeeping.
+fn messages_contain_images(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .any(|block| matches!(block, crate::message::ContentBlock::Image { .. }))
+}
+
 /// Register the live agent provider so background helpers (memory sidecar) can
 /// reach whatever provider the user is actually running on. Safe to call more
 /// than once; the most recent registration wins.
@@ -140,6 +160,17 @@ pub fn set_active_provider(provider: Arc<dyn Provider>) {
     *ACTIVE_PROVIDER
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+}
+
+/// Deep-fork a runtime whose `Provider::fork` already isolates model state
+/// (Gemini, Copilot API). Both keep their model in an internal
+/// `Arc<RwLock<String>>`; their `fork` implementations construct a fresh
+/// lock seeded from the current model, so `set_model` on the fork cannot leak
+/// back into the main agent's selection. Sidecar completions rely on this:
+/// `complete_via_provider` calls `set_model(memory_model)` on a forked handle,
+/// and the main conversation model must stay untouched.
+fn fork_shared_model_runtime(runtime: Arc<dyn Provider>) -> Arc<dyn Provider> {
+    runtime.fork()
 }
 
 /// Fetch the registered active provider, if any. Returns a forked handle so the
@@ -153,29 +184,25 @@ pub fn active_provider_fork() -> Option<Arc<dyn Provider>> {
         .map(|p| p.fork())
 }
 
-/// Provider-agnostic streaming idle-timeout budgets. See
-/// [`stream_timeout`] for the base budget and the reasoning-effort scaling that
-/// keeps long silent thinks from looking like dead connections (issue #434).
+/// Provider-agnostic streaming idle-timeout budgets; see [`stream_timeout`]
+/// for the base budget and reasoning-effort scaling (issue #434).
 pub use stream_timeout::{
     MAX_STREAM_IDLE_TIMEOUT_MULTIPLIER, max_stream_idle_timeout, stream_idle_timeout,
     stream_idle_timeout_for_effort, stream_idle_timeout_multiplier_for_effort,
 };
 
-/// Effective `[provider] request_compression` policy. Unknown values fall back
-/// to `Auto` (the shipped default) rather than silently disabling.
+/// Effective `[provider] request_compression` policy; unknown values fall back
+/// to the shipped `Auto` default.
 pub fn request_compression_mode() -> jcode_provider_core::request_compression::CompressionMode {
     use jcode_provider_core::request_compression::CompressionMode;
     CompressionMode::parse(&crate::config::config().provider.request_compression)
         .unwrap_or(CompressionMode::Auto)
 }
 
-/// Whether reasoning deltas should be persisted in session history for later
-/// provider context reconstruction.
-///
-/// Display is controlled separately by `display.show_thinking`. Persist only
-/// when a provider request builder can safely send the stored block back in
-/// the provider-native shape. Anthropic is included only because we preserve
-/// its thinking signatures in `ContentBlock::AnthropicThinking`.
+/// Whether reasoning deltas are persisted in session history for later provider
+/// context reconstruction. Display is controlled separately by
+/// `display.show_thinking`; Anthropic is included only because we preserve its
+/// thinking signatures in `ContentBlock::AnthropicThinking`.
 pub fn stores_reasoning_content_for_context(provider_name: &str) -> bool {
     if !crate::config::config().provider.preserve_reasoning_context {
         return false;
@@ -225,8 +252,8 @@ pub use self::models::{
     clear_claude_provider_unavailability_for_account_label, clear_model_unavailable_for_account,
     clear_openai_provider_unavailability_for_account_label, clear_provider_unavailable_for_account,
     context_limit_for_model, context_limit_for_model_with_provider, fetch_anthropic_model_catalog,
-    fetch_anthropic_model_catalog_oauth, fetch_openai_api_key_model_catalog,
-    fetch_openai_context_limits, fetch_openai_model_catalog,
+    fetch_anthropic_model_catalog_oauth, fetch_anthropic_model_catalog_with_headers,
+    fetch_openai_api_key_model_catalog, fetch_openai_context_limits, fetch_openai_model_catalog,
     finish_anthropic_model_catalog_refresh_for_scope, finish_openai_model_catalog_refresh,
     format_account_model_availability_detail, get_best_available_openai_model,
     is_model_available_for_account, is_transient_model_access_message, known_anthropic_model_ids,
@@ -285,6 +312,11 @@ pub struct MultiProvider {
     /// `jcode-provider-cursor-runtime` and is instantiated through
     /// `external::instantiate_external_provider`.
     cursor: RwLock<Option<Arc<dyn Provider>>>,
+    /// Cursor CLI ACP provider (external, hot-swappable). Held as
+    /// `dyn Provider`: the concrete runtime lives downstream in
+    /// `jcode-provider-cursor-acp-runtime` and is instantiated through
+    /// `external::instantiate_external_provider`.
+    cursor_acp: RwLock<Option<Arc<dyn Provider>>>,
     /// AWS Bedrock provider (native Converse/ConverseStream, IAM/SigV4)
     bedrock: RwLock<Option<Arc<bedrock::BedrockProvider>>>,
     /// OpenRouter API provider
@@ -299,7 +331,14 @@ pub struct MultiProvider {
     active_openai_compatible_profile: RwLock<Option<String>>,
     /// Stable application session identity, retained across runtime replacement.
     session_id: RwLock<Option<String>>,
+    working_dir: RwLock<Option<std::path::PathBuf>>,
     active: RwLock<ActiveProvider>,
+    /// Active external runtime not represented in the `ActiveProvider` enum
+    /// (currently only `"cursor-acp"`). When set, completions bypass the
+    /// normal `ActiveProvider`-based failover loop and dispatch directly to
+    /// the corresponding sub-provider. Cleared by `set_active_provider`.
+    active_external: RwLock<Option<String>>,
+    /// Use Claude CLI instead of direct API (legacy mode)
     /// Notifications generated during provider/account auto-selection.
     /// The TUI should drain and display these on session start.
     startup_notices: RwLock<Vec<String>>,
@@ -325,19 +364,6 @@ pub struct MultiProvider {
 }
 
 impl MultiProvider {
-    fn bound_session_id(&self) -> Option<String> {
-        self.session_id
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    fn bind_provider_session(&self, provider: &dyn Provider) {
-        if let Some(session_id) = self.bound_session_id() {
-            provider.set_session_id(&session_id);
-        }
-    }
-
     #[cfg(test)]
     fn same_provider_account_candidates(provider: ActiveProvider) -> Vec<String> {
         account_failover::same_provider_account_candidates(provider)
@@ -459,6 +485,96 @@ impl MultiProvider {
                 }
             };
             let attempt = self.await_account_stream_start(provider, attempt).await;
+            if let Err(err) = &attempt
+                && messages_contain_images(messages)
+                && jcode_provider_core::image_capability::error_indicates_image_rejection(
+                    &err.to_string(),
+                )
+            {
+                // Record under the same capability-scoped key the lookups
+                // use (concrete runtime identity for the multiplexed
+                // OpenRouter slot), so a text-only endpoint's rejection never
+                // suppresses images for a vision-capable endpoint serving the
+                // same model name behind the same provider slot.
+                jcode_provider_core::image_capability::record_image_input_rejection(
+                    Some(self.capability_key_for(provider).as_str()),
+                    &self.provider_model_for(provider),
+                    &err.to_string(),
+                );
+                crate::logging::warn(&format!(
+                    "Provider {} rejected image input for this model; \
+                     retrying once with images replaced by text markers",
+                    Self::provider_label(provider)
+                ));
+                if let Some(filtered) =
+                    image_clamp::filter_unsupported_outbound_images(messages, false)
+                {
+                    return self
+                        .complete_with_auto_reset_filtered(
+                            provider,
+                            &filtered,
+                            tools,
+                            mode,
+                            resume_session_id,
+                        )
+                        .await;
+                }
+                return attempt;
+            }
+            if may_reset
+                && let Err(error) = &attempt
+                && Self::classify_failover_error(error).should_mark_provider_unavailable()
+                && self
+                    .try_auto_banked_reset(
+                        provider,
+                        &Self::summarize_error(error),
+                        messages,
+                        tools,
+                        mode,
+                    )
+                    .await?
+            {
+                may_reset = false;
+                continue;
+            }
+            return attempt;
+        }
+    }
+
+    /// Same auto-reset loop as [`Self::complete_with_auto_reset`], but for the
+    /// image-filtered replay pass: the filtered snapshot already replaces
+    /// image blocks, so a second modality rejection here is terminal.
+    async fn complete_with_auto_reset_filtered(
+        &self,
+        provider: ActiveProvider,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        mode: CompletionMode<'_>,
+        resume_session_id: Option<&str>,
+    ) -> Result<EventStream> {
+        let mut may_reset = true;
+        loop {
+            let attempt = match mode {
+                CompletionMode::Unified { system } => {
+                    self.complete_on_provider(provider, messages, tools, system, resume_session_id)
+                        .await
+                }
+                CompletionMode::Split {
+                    system_static,
+                    system_dynamic,
+                } => {
+                    self.complete_split_on_provider(
+                        provider,
+                        messages,
+                        tools,
+                        system_static,
+                        system_dynamic,
+                        resume_session_id,
+                    )
+                    .await
+                }
+            };
+            let attempt = self.await_account_stream_start(provider, attempt).await;
             if may_reset
                 && let Err(error) = &attempt
                 && Self::classify_failover_error(error).should_mark_provider_unavailable()
@@ -489,6 +605,7 @@ impl MultiProvider {
         self.bind_auto_account_for_request(self.active_provider())?;
         self.spawn_anthropic_catalog_refresh_if_needed();
         self.spawn_openai_catalog_refresh_if_needed();
+        self.spawn_cursor_acp_catalog_refresh_if_needed();
 
         // Provider capabilities are authoritative at this request chokepoint.
         // Keep images in persisted history, but replace them in the ephemeral
@@ -499,16 +616,46 @@ impl MultiProvider {
             image_clamp::filter_unsupported_outbound_images(messages, self.supports_image_input());
         let messages: &[Message] = filtered_messages.as_deref().unwrap_or(messages);
 
-        // Downscale any images whose pixel dimensions exceed provider per-image
-        // limits before they reach the wire. Resuming a session with >20 large
-        // screenshots otherwise trips Anthropic's many-image 2000px cap and the
-        // whole turn is rejected (#381). Only clones when a clamp is required.
+        // Downscale oversized images before the wire: >20 large screenshots
+        // otherwise trip Anthropic's many-image 2000px cap (#381).
         let clamped_messages = image_clamp::clamp_outbound_images(messages);
         let messages: &[Message] = clamped_messages.as_deref().unwrap_or(messages);
 
-        // Deferred definitions are only meaningful to providers with native
-        // deferred loading. Never let them reach a provider that would send
-        // them as ordinary eager tools (which would also defeat the point).
+        // External runtimes (cursor-acp) bypass the failover loop and dispatch
+        // directly to their sub-provider.
+        if let Some(ext_key) = self.active_external_provider()
+            && ext_key == external::CURSOR_ACP_RUNTIME
+        {
+            let Some(cursor_acp) = self.cursor_acp_provider() else {
+                anyhow::bail!(
+                    "Cursor ACP runtime is not available. Ensure the Cursor CLI is installed and configured."
+                );
+            };
+            return match mode {
+                CompletionMode::Unified { system } => {
+                    cursor_acp
+                        .complete(messages, tools, system, resume_session_id)
+                        .await
+                }
+                CompletionMode::Split {
+                    system_static,
+                    system_dynamic,
+                } => {
+                    cursor_acp
+                        .complete_split(
+                            messages,
+                            tools,
+                            system_static,
+                            system_dynamic,
+                            resume_session_id,
+                        )
+                        .await
+                }
+            };
+        }
+
+        // Deferred definitions only make sense for providers with native
+        // deferred loading; never send them as ordinary eager tools.
         let eager_tools;
         let tools: &[ToolDefinition] =
             if !self.supports_deferred_tools() && tools.iter().any(|tool| tool.defer_loading) {
@@ -939,6 +1086,38 @@ impl MultiProvider {
             .then(|| (prefix.to_string(), rest.to_string()))
     }
 
+    /// Resolve a picker-emitted model string for a named provider profile
+    /// back to the raw model id. `named_provider_profile_routes` puts the
+    /// model's `display_name` in the route when one is configured, so the
+    /// picker hands us the label. The anthropic runtime only accepts raw ids
+    /// (its profile model list is built from `id` + `default_model`), and the
+    /// OpenRouter-compatible runtime resolves labels internally; this gives
+    /// the anthropic path the same reverse lookup.
+    fn resolve_named_profile_display_model(
+        config: &crate::config::NamedProviderConfig,
+        model: &str,
+    ) -> String {
+        let wanted = model.trim().to_ascii_lowercase();
+        if config
+            .models
+            .iter()
+            .any(|entry| entry.id.eq_ignore_ascii_case(&wanted))
+        {
+            return model.trim().to_string();
+        }
+        config
+            .models
+            .iter()
+            .find_map(|entry| {
+                entry
+                    .display_name
+                    .as_ref()
+                    .filter(|name| name.trim().eq_ignore_ascii_case(&wanted))
+                    .map(|_| entry.id.clone())
+            })
+            .unwrap_or_else(|| model.trim().to_string())
+    }
+
     /// Bind (or reuse) the runtime for a named config provider profile and
     /// select `model` on it (issue #444).
     fn set_model_on_named_provider_profile(&self, profile_name: &str, model: &str) -> Result<()> {
@@ -956,16 +1135,16 @@ impl MultiProvider {
             config.provider_type,
             crate::config::NamedProviderType::AnthropicCompatible
         ) {
-            crate::provider_catalog::apply_named_provider_profile_env(profile_name)?;
-            let provider =
-                external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME)
-                    .ok_or_else(|| anyhow::anyhow!("Anthropic runtime is not registered"))?;
-            crate::provider_catalog::clear_anthropic_profile_env();
-            provider.set_model(model)?;
-            *self
-                .anthropic
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(provider);
+            let raw_model = Self::resolve_named_profile_display_model(&config, model);
+            let provider = match self
+                .anthropic_provider()
+                .filter(|p| p.named_provider_profile_id().as_deref() == Some(profile_name))
+            {
+                Some(existing) => existing,
+                None => registry::instantiate_named_anthropic_profile(profile_name)?,
+            };
+            provider.set_model(&raw_model)?;
+            *self.anthropic.write().unwrap_or_else(|p| p.into_inner()) = Some(provider);
             self.clear_active_openai_compatible_profile();
             self.set_active_provider(ActiveProvider::Claude);
             return Ok(());
@@ -988,7 +1167,7 @@ impl MultiProvider {
                 let provider = external::instantiate_openrouter_runtime(
                     external::OpenRouterRuntimeSpec::NamedProfile {
                         name: profile_name.to_string(),
-                        config,
+                        config: Box::new(config),
                     },
                 )?;
                 registry
@@ -1061,16 +1240,23 @@ impl MultiProvider {
 
         match provider {
             ActiveProvider::Claude => {
-                let switching_from_named_anthropic = jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
-                    .ok()
-                    .and_then(|name| crate::config::config().providers.get(&name))
-                    .is_some_and(|profile| {
-                        matches!(
-                            profile.provider_type,
-                            crate::config::NamedProviderType::AnthropicCompatible
-                        )
-                    });
+                let switching_from_named_anthropic = self
+                    .anthropic_provider()
+                    .and_then(|p| p.named_provider_profile_id())
+                    .is_some()
+                    || jcode_env::var("JCODE_NAMED_PROVIDER_PROFILE")
+                        .ok()
+                        .and_then(|name| crate::config::config().providers.get(&name))
+                        .is_some_and(|p| {
+                            matches!(
+                                p.provider_type,
+                                crate::config::NamedProviderType::AnthropicCompatible
+                            )
+                        });
                 if switching_from_named_anthropic {
+                    let _env_guard = registry::ANTHROPIC_PROFILE_ENV_LOCK
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
                     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_ACTIVE");
                     crate::env::remove_var("JCODE_PROVIDER_PROFILE_NAME");
@@ -1078,22 +1264,16 @@ impl MultiProvider {
                     crate::env::set_var(
                         "JCODE_RUNTIME_PROVIDER",
                         match anthropic_credential_mode {
-                            Some(mode) => match mode {
-                                anthropic::AnthropicCredentialMode::ApiKey => "anthropic-api",
-                                anthropic::AnthropicCredentialMode::OAuth => "claude-oauth",
-                                anthropic::AnthropicCredentialMode::Auto => "claude",
-                            },
-                            None => "claude",
+                            Some(anthropic::AnthropicCredentialMode::ApiKey) => "anthropic-api",
+                            Some(anthropic::AnthropicCredentialMode::OAuth) => "claude-oauth",
+                            Some(anthropic::AnthropicCredentialMode::Auto) | None => "claude",
                         },
                     );
                     let official = external::instantiate_expected_external_provider(
                         external::ANTHROPIC_RUNTIME,
                     )
                     .ok_or_else(|| anyhow::anyhow!("Anthropic runtime is not registered"))?;
-                    *self
-                        .anthropic
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(official);
+                    *self.anthropic.write().unwrap_or_else(|p| p.into_inner()) = Some(official);
                 }
                 crate::provider_catalog::clear_anthropic_profile_env();
                 let model = model_name_for_provider(provider, model);
@@ -1194,17 +1374,12 @@ impl MultiProvider {
                     return Ok(());
                 }
 
-                // Decide whether the slot must be rebound to the real
-                // OpenRouter API-key runtime. Rebinding repairs a slot left
-                // flavored as a *known catalog profile* runtime by startup
-                // profile env (e.g. a Cerebras login applied globally, then
-                // the slot was built as Cerebras), so an OpenRouter-targeted
-                // switch reaches the real aggregator again. But a *custom*
-                // OpenAI-compatible endpoint (generic profile or named config
-                // profile) owns the slot
+                // Rebind a slot left flavored as a *known catalog profile*
+                // runtime by startup profile env (e.g. a Cerebras login applied
+                // globally) so an OpenRouter switch reaches the real aggregator.
+                // A *custom* OpenAI-compatible endpoint owns the slot
                 // legitimately: its model IDs are provider-local and must not
-                // be re-routed through OpenRouter (or fail outright because no
-                // OPENROUTER_API_KEY is configured).
+                // be re-routed (or fail on missing OPENROUTER_API_KEY).
                 let needs_rebind = match self.openrouter_provider().as_deref() {
                     None => true,
                     Some(provider) => {
@@ -1474,6 +1649,18 @@ impl MultiProvider {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cursor);
         }
 
+        let already_has_cursor_acp = self.cursor_acp_provider().is_some();
+        if !already_has_cursor_acp
+            && let Some(cursor_acp) =
+                external::instantiate_expected_external_provider(external::CURSOR_ACP_RUNTIME)
+        {
+            crate::logging::info("Hot-initialized Cursor ACP provider after login");
+            *self
+                .cursor_acp
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cursor_acp);
+        }
+
         let already_has_bedrock = self.bedrock_provider().is_some();
         if !already_has_bedrock && bedrock::BedrockProvider::has_credentials() {
             crate::logging::info("Hot-initialized AWS Bedrock provider after login");
@@ -1538,13 +1725,22 @@ impl MultiProvider {
         // through the canonical prefix-aware path. Handing the raw spec to a
         // single provider would make it reject the id and silently keep its
         // fallback default model.
-        if explicit_model_provider_prefix(model).is_some()
+        if model.starts_with("cursor-acp:")
+            || explicit_model_provider_prefix(model).is_some()
             || model.split_once(':').is_some_and(|(method, _)| {
                 jcode_provider_core::oauth_account_label(method).is_some()
             })
             || Self::openai_compatible_model_prefix(model).is_some()
         {
             return self.set_model(model);
+        }
+
+        if default_provider.is_some_and(|provider| {
+            provider
+                .trim()
+                .eq_ignore_ascii_case(external::CURSOR_ACP_RUNTIME)
+        }) {
+            return self.set_model_on_cursor_acp(model);
         }
 
         // A configured default_provider is a routing decision, not just a
@@ -1640,8 +1836,9 @@ impl MultiProvider {
         let prefix = match active {
             ActiveProvider::Claude => {
                 if let Some(anthropic) = self.anthropic_provider() {
-                    // OAuth/ApiKey emit their canonical model prefix; Auto keeps
-                    // the bare provider key (route without pinning a credential).
+                    if let Some(profile_id) = anthropic.named_provider_profile_id() {
+                        return format!("{profile_id}:{current_model}");
+                    }
                     anthropic
                         .credential_mode()
                         .auth_route(jcode_provider_core::DualAuthProvider::Anthropic)
@@ -1704,20 +1901,23 @@ impl Provider for MultiProvider {
         {
             provider.set_working_dir(dir);
         }
+        self.bind_working_dir(dir);
     }
 
     fn owns_agent_loop(&self) -> bool {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .is_some_and(|p| p.owns_agent_loop());
+        }
         self.active_provider() == ActiveProvider::Antigravity
             && self
                 .antigravity_provider()
-                .is_some_and(|provider| provider.owns_agent_loop())
+                .is_some_and(|p| p.owns_agent_loop())
     }
 
     fn set_session_id(&self, session_id: &str) {
-        *self
-            .session_id
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session_id.to_owned());
+        self.bind_session_id(session_id);
     }
 
     fn catalog_sharing_identity(&self) -> Option<String> {
@@ -1795,6 +1995,9 @@ impl Provider for MultiProvider {
     }
 
     fn name(&self) -> &str {
+        if self.active_external_provider().is_some() {
+            return "Cursor ACP";
+        }
         match self.active_provider() {
             ActiveProvider::Claude => "Claude",
             ActiveProvider::OpenAI => "OpenAI",
@@ -1808,6 +2011,9 @@ impl Provider for MultiProvider {
     }
 
     fn display_name(&self) -> String {
+        if self.active_external_provider().is_some() {
+            return self.name().to_string();
+        }
         // The OpenRouter slot multiplexes the public aggregator and every
         // direct OpenAI-compatible profile (NVIDIA NIM, DeepSeek, ...). Ask the
         // active execution runtime for its own label so the UI reflects the
@@ -1821,15 +2027,17 @@ impl Provider for MultiProvider {
     }
 
     fn model(&self) -> String {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|p| p.model())
+                .unwrap_or_else(|| "composer-2.5".to_string());
+        }
         match self.active_provider() {
-            ActiveProvider::Claude => {
-                // Prefer anthropic if available
-                if let Some(anthropic) = self.anthropic_provider() {
-                    anthropic.model()
-                } else {
-                    jcode_provider_core::DEFAULT_CLAUDE_MODEL.to_string()
-                }
-            }
+            ActiveProvider::Claude => self
+                .anthropic_provider()
+                .map(|p| p.model())
+                .unwrap_or_else(|| jcode_provider_core::DEFAULT_CLAUDE_MODEL.to_string()),
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .map(|o| o.model())
@@ -2012,6 +2220,22 @@ impl Provider for MultiProvider {
     }
 
     fn supports_image_input(&self) -> bool {
+        // A recorded runtime rejection is authoritative: the endpoint told us
+        // this exact model cannot accept images, so both the outbound filter
+        // and the turn loops must treat it as text-only even when the static
+        // capability answer (default-true for direct OpenAI-compatible
+        // endpoints) disagrees. The lookup is scoped the same way the
+        // record is (concrete runtime identity for the multiplexed
+        // OpenRouter slot), so a rejection on one endpoint never suppresses
+        // images for another endpoint serving the same model name.
+        let active = self.active_provider();
+        let key = self.capability_key_for(active);
+        if jcode_provider_core::image_capability::image_input_rejected(
+            &key,
+            &self.provider_model_for(active),
+        ) {
+            return false;
+        }
         self.active_execution_provider()
             .is_some_and(|p| p.supports_image_input())
     }
@@ -2038,6 +2262,7 @@ impl Provider for MultiProvider {
     fn set_model(&self, model: &str) -> Result<()> {
         self.spawn_anthropic_catalog_refresh_if_needed();
         self.spawn_openai_catalog_refresh_if_needed();
+        self.spawn_cursor_acp_catalog_refresh_if_needed();
         // Model/profile switches change route availability details; rebuild
         // the catalog on next read instead of serving the memoized copy.
         self.invalidate_routes_memo();
@@ -2092,6 +2317,19 @@ impl Provider for MultiProvider {
         // `--model jcode:gpt-5.5` silently stayed on the previous model.
         if let Some(target_model) = jcode_subscription_model_prefix(requested_model) {
             return self.set_model_on_jcode_subscription(target_model);
+        }
+
+        if let Some(model) = requested_model.strip_prefix("cursor-acp:") {
+            return self.set_model_on_cursor_acp(model);
+        }
+        // Bare ids belong to the active external runtime, explicit routes do not.
+        if self.active_external_provider().as_deref() == Some(external::CURSOR_ACP_RUNTIME)
+            && explicit_model_provider_prefix(requested_model).is_none()
+            && Self::named_provider_profile_model_prefix(requested_model).is_none()
+            && !requested_model.contains('@')
+            && Self::openai_compatible_model_prefix(requested_model).is_none()
+        {
+            return self.set_model_on_cursor_acp(requested_model);
         }
 
         if let Some((profile, target_model)) = Self::openai_compatible_model_prefix(requested_model)
@@ -2185,9 +2423,18 @@ impl Provider for MultiProvider {
             );
         }
 
+        // A runtime image-input rejection is scoped to the model that earned
+        // it: a successful switch gives the new model a fresh capability
+        // answer. The clear is deferred until the switch succeeds, because a
+        // FAILED switch leaves the previous model active, and wiping its
+        // capability restriction would let the very next request ship pixels
+        // to the endpoint that just rejected them. Only the switched model's
+        // own record is cleared; other sessions' rejections survive.
+        let previous_capability_key = self.capability_key_for(self.active_provider());
+        let previous_model = self.provider_model_for(self.active_provider());
         // Detect which provider an unprefixed model belongs to.
         let target_provider = provider_for_model(model);
-        if let Some(target_provider) = target_provider
+        let result = if let Some(target_provider) = target_provider
             && let Some(target) = provider_from_model_key(target_provider)
         {
             self.set_model_on_provider(target, model)
@@ -2201,7 +2448,14 @@ impl Provider for MultiProvider {
         } else {
             // Unknown model - try current provider.
             self.set_model_on_provider(self.active_provider(), model)
+        };
+        if result.is_ok() {
+            jcode_provider_core::image_capability::clear_image_input_override_for_model(
+                &previous_capability_key,
+                &previous_model,
+            );
         }
+        result
     }
 
     fn set_route_selection(&self, selection: &RouteSelection) -> Result<()> {
@@ -2214,6 +2468,14 @@ impl Provider for MultiProvider {
         // back into their legacy string specs.
         if selection.runtime_key == RuntimeKey::JcodeSubscription {
             return self.set_model_on_jcode_subscription(&selection.model);
+        }
+
+        if selection.runtime_key == RuntimeKey::CursorAcp {
+            return self.set_model_on_cursor_acp(&selection.model);
+        }
+        if matches!(selection.runtime_key, RuntimeKey::OpenRouter) {
+            return self
+                .set_model_on_provider(ActiveProvider::OpenRouter, &selection.routed_model_spec());
         }
 
         // Routing-prefix policy lives once in RouteSelection::routed_model_spec
@@ -2230,6 +2492,12 @@ impl Provider for MultiProvider {
     }
 
     fn available_models_for_switching(&self) -> Vec<String> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|p| p.available_models_for_switching())
+                .unwrap_or_default();
+        }
         match self.active_provider() {
             ActiveProvider::Claude => {
                 if let Some(anthropic) = self.anthropic_provider() {
@@ -2367,11 +2635,15 @@ impl Provider for MultiProvider {
     }
 
     fn handles_tools_internally(&self) -> bool {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|p| p.handles_tools_internally())
+                .unwrap_or(false);
+        }
         match self.active_provider() {
-            ActiveProvider::Claude => {
-                // Direct API does NOT handle tools internally - jcode executes them
-                false
-            }
+            // Direct API does not handle tools internally; jcode executes them.
+            ActiveProvider::Claude => false,
             ActiveProvider::OpenAI => self
                 .openai_provider()
                 .map(|o| o.handles_tools_internally())
@@ -2392,6 +2664,11 @@ impl Provider for MultiProvider {
     }
 
     fn reasoning_effort(&self) -> Option<String> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .and_then(|provider| provider.reasoning_effort());
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()
@@ -2408,7 +2685,39 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn effective_reasoning_effort(&self) -> Option<String> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .and_then(|p| p.effective_reasoning_effort());
+        }
+        match self.active_provider() {
+            ActiveProvider::Claude => self
+                .anthropic_provider()
+                .and_then(|provider| provider.effective_reasoning_effort()),
+            ActiveProvider::OpenAI => self
+                .openai_provider()
+                .and_then(|o| o.effective_reasoning_effort()),
+            ActiveProvider::Antigravity => self
+                .antigravity_provider()
+                .and_then(|a| a.effective_reasoning_effort()),
+            ActiveProvider::Copilot => self
+                .copilot_provider()
+                .and_then(|o| o.effective_reasoning_effort()),
+            ActiveProvider::OpenRouter => self
+                .active_openrouter_execution_provider()
+                .and_then(|o| o.effective_reasoning_effort()),
+            _ => None,
+        }
+    }
+
     fn set_reasoning_effort(&self, effort: &str) -> Result<()> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .ok_or_else(|| anyhow::anyhow!("Cursor ACP provider not available"))?
+                .set_reasoning_effort(effort);
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()
@@ -2437,6 +2746,12 @@ impl Provider for MultiProvider {
     }
 
     fn available_efforts(&self) -> Vec<&'static str> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|provider| provider.available_efforts())
+                .unwrap_or_default();
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self
                 .anthropic_provider()
@@ -2510,6 +2825,15 @@ impl Provider for MultiProvider {
     }
 
     fn native_compaction_mode(&self) -> Option<String> {
+        // External runtimes (Cursor ACP) are not in the `ActiveProvider` enum;
+        // route compaction capability through the external runtime when it is
+        // the effective active provider, so compaction does not fall back to
+        // the previously selected provider.
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .and_then(|p| p.native_compaction_mode());
+        }
         match self.active_provider() {
             ActiveProvider::OpenAI => self
                 .openai_provider()
@@ -2519,6 +2843,11 @@ impl Provider for MultiProvider {
     }
 
     fn native_compaction_threshold_tokens(&self) -> Option<usize> {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .and_then(|p| p.native_compaction_threshold_tokens());
+        }
         match self.active_provider() {
             ActiveProvider::OpenAI => self
                 .openai_provider()
@@ -2528,6 +2857,9 @@ impl Provider for MultiProvider {
     }
 
     fn transport(&self) -> Option<String> {
+        if self.active_external_provider().is_some() {
+            return self.cursor_acp_provider().and_then(|p| p.transport());
+        }
         match self.active_provider() {
             ActiveProvider::OpenAI => self.openai_provider().and_then(|o| o.transport()),
             _ => None,
@@ -2559,6 +2891,12 @@ impl Provider for MultiProvider {
     }
 
     fn supports_compaction(&self) -> bool {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|p| p.supports_compaction())
+                .unwrap_or(false);
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self.anthropic_provider().is_some(),
             ActiveProvider::OpenAI => self
@@ -2593,6 +2931,12 @@ impl Provider for MultiProvider {
     }
 
     fn uses_jcode_compaction(&self) -> bool {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|p| p.uses_jcode_compaction())
+                .unwrap_or(false);
+        }
         match self.active_provider() {
             ActiveProvider::Claude => self.anthropic_provider().is_some(),
             ActiveProvider::OpenAI => self
@@ -2629,6 +2973,19 @@ impl Provider for MultiProvider {
         existing_summary_text: Option<&str>,
         existing_openai_encrypted_content: Option<&str>,
     ) -> Result<NativeCompactionResult> {
+        if self.active_external_provider().is_some() {
+            let provider = self.cursor_acp_provider();
+            if let Some(cursor_acp) = provider {
+                return cursor_acp
+                    .native_compact(
+                        messages,
+                        existing_summary_text,
+                        existing_openai_encrypted_content,
+                    )
+                    .await;
+            }
+            return Err(anyhow::anyhow!("Cursor ACP provider unavailable"));
+        }
         match self.active_provider() {
             ActiveProvider::Claude => {
                 if let Some(anthropic) = self.anthropic_provider() {
@@ -2745,6 +3102,12 @@ impl Provider for MultiProvider {
     }
 
     fn context_window(&self) -> usize {
+        if self.active_external_provider().is_some() {
+            return self
+                .cursor_acp_provider()
+                .map(|p| p.context_window())
+                .unwrap_or(DEFAULT_CONTEXT_LIMIT);
+        }
         match self.active_provider() {
             ActiveProvider::Claude => {
                 if let Some(anthropic) = self.anthropic_provider() {
@@ -2796,11 +3159,7 @@ impl Provider for MultiProvider {
             lap = std::time::Instant::now();
         };
         mark("model_active", &mut laps);
-        let anthropic = if self.anthropic_provider().is_some() {
-            external::instantiate_expected_external_provider(external::ANTHROPIC_RUNTIME)
-        } else {
-            None
-        };
+        let anthropic = self.anthropic_provider().map(|p| p.fork());
         mark("anthropic", &mut laps);
         let openai = if self.openai_provider().is_some() {
             external::instantiate_expected_external_provider(external::OPENAI_RUNTIME)
@@ -2808,11 +3167,14 @@ impl Provider for MultiProvider {
             None
         };
         mark("openai", &mut laps);
+        // Copilot must be forked, not shared: `set_reasoning_effort` (memory
+        // sidecar pin) writes a live knob a shared Arc would leak to the main agent.
         let copilot_api = self
             .copilot_api
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+            .clone()
+            .map(fork_shared_model_runtime);
         let antigravity_provider = self
             .antigravity
             .read()
@@ -2822,7 +3184,8 @@ impl Provider for MultiProvider {
             .gemini
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
+            .clone()
+            .map(fork_shared_model_runtime);
         mark("copy", &mut laps);
         let cursor_provider = if self
             .cursor
@@ -2835,22 +3198,21 @@ impl Provider for MultiProvider {
             None
         };
         mark("cursor", &mut laps);
+        let cursor_acp_provider = self
+            .cursor_acp
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|p| p.fork());
         let bedrock_provider = if self.bedrock_provider().is_some() {
             Some(Arc::new(new_bedrock_provider()))
         } else {
             None
         };
         mark("bedrock", &mut laps);
-        let openrouter = if self
-            .openrouter
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some()
-        {
-            external::instantiate_openrouter_runtime(external::OpenRouterRuntimeSpec::Default).ok()
-        } else {
-            None
-        };
+        let openrouter = self.openrouter_provider().map(|p| p.fork());
+        let (openai_compatible_profiles, active_openai_compatible_profile) =
+            ProviderRegistry::new(self).fork_compatible_profiles();
 
         mark("openrouter", &mut laps);
         let provider = Self {
@@ -2860,12 +3222,15 @@ impl Provider for MultiProvider {
             antigravity: RwLock::new(antigravity_provider),
             gemini: RwLock::new(gemini_provider),
             cursor: RwLock::new(cursor_provider),
+            cursor_acp: RwLock::new(cursor_acp_provider),
             bedrock: RwLock::new(bedrock_provider),
             openrouter: RwLock::new(openrouter),
-            openai_compatible_profiles: RwLock::new(HashMap::new()),
-            active_openai_compatible_profile: RwLock::new(None),
+            openai_compatible_profiles: RwLock::new(openai_compatible_profiles),
+            active_openai_compatible_profile: RwLock::new(active_openai_compatible_profile),
             session_id: RwLock::new(self.bound_session_id()),
+            working_dir: RwLock::new(self.bound_working_dir()),
             active: RwLock::new(active),
+            active_external: RwLock::new(None),
             startup_notices: RwLock::new(Vec::new()),
             initial_provider: self.initial_provider,
             catalog_scope: self.catalog_scope,
@@ -2873,14 +3238,31 @@ impl Provider for MultiProvider {
             post_auth_refreshes_pending: Arc::clone(&self.post_auth_refreshes_pending),
         };
 
+        provider.bind_instantiated_providers();
         let runtimes_ms = fork_start.elapsed().as_millis();
         let catalog_start = std::time::Instant::now();
         provider.spawn_anthropic_catalog_refresh_if_needed();
         provider.spawn_openai_catalog_refresh_if_needed();
+        provider.spawn_cursor_acp_catalog_refresh_if_needed();
         let catalog_ms = catalog_start.elapsed().as_millis();
         let set_model_start = std::time::Instant::now();
-        let switch_request = self.fork_model_switch_request(active, &current_model);
-        let _ = provider.set_model(&switch_request);
+        if self.active_external_provider().is_some() {
+            // Cursor ACP was active on the template — replicate the selection
+            // on the fork instead of going through set_model, which cannot
+            // route bare cursor-acp model names.
+            if let Some(cursor_acp) = provider.cursor_acp_provider()
+                && let Err(err) = cursor_acp.set_model(&current_model)
+            {
+                crate::logging::warn(&format!(
+                    "Failed to preserve Cursor ACP model '{}' for forked session: {err}",
+                    current_model
+                ));
+            }
+            provider.set_active_provider_external("cursor-acp");
+        } else {
+            let switch_request = self.fork_model_switch_request(active, &current_model);
+            let _ = provider.set_model(&switch_request);
+        }
         crate::logging::info(&format!(
             "[TIMING] provider fork: runtimes={}ms ({}), catalog_spawn={}ms, set_model={}ms, total={}ms",
             runtimes_ms,
@@ -2906,6 +3288,9 @@ impl Provider for MultiProvider {
         // Reconstruction uses the same composition root. Selection, home,
         // reloadable config and auth/catalog revisions remain part of the key.
         provider.catalog_scope = self.catalog_scope;
+        if let Some(working_dir) = self.bound_working_dir() {
+            provider.set_working_dir(&working_dir);
+        }
 
         // An explicit CLI initial provider/model remains the starting selection
         // for new sessions, while each session can switch freely afterward.
@@ -2983,39 +3368,54 @@ mod bedrock_placeholder_default_tests {
         }
     }
 
+    /// The newest usable Claude in the catalog wins.
     #[test]
     fn bedrock_placeholder_promotes_to_newest_usable_claude() {
         let routes = vec![
             route(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, true),
+            route("anthropic.claude-opus-6-20270101-v1:0", true),
             route("anthropic.claude-sonnet-4-20250514-v1:0", true),
-            route("us.anthropic.claude-opus-6-v1", true),
             route("amazon.nova-pro-v1:0", true),
         ];
         assert_eq!(
             bedrock_promoted_default(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, &routes)
                 .as_deref(),
-            Some("us.anthropic.claude-opus-6-v1")
+            Some("anthropic.claude-opus-6-20270101-v1:0")
         );
     }
 
+    /// The placeholder is the shipped flagship; only-older catalogs never demote it.
+    #[test]
+    fn bedrock_placeholder_never_demotes_to_older_catalog_release() {
+        let routes = vec![
+            route(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, true),
+            route("anthropic.claude-sonnet-4-20250514-v1:0", true),
+            route("us.anthropic.claude-opus-4-6-v1", true),
+            route("amazon.nova-pro-v1:0", true),
+        ];
+        assert_eq!(
+            bedrock_promoted_default(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, &routes),
+            None
+        );
+    }
+
+    /// Newer-but-unusable routes are skipped, next newest wins.
     #[test]
     fn bedrock_placeholder_skips_unusable_routes() {
-        // A newer Opus that needs a missing inference profile is unavailable
-        // and must not become the default.
+        // A newer Opus needing a missing profile is unusable and skipped.
         let routes = vec![
-            route("anthropic.claude-opus-5-20260101-v1:0", false),
-            route("anthropic.claude-sonnet-4-20250514-v1:0", true),
+            route("anthropic.claude-opus-6-20270101-v1:0", false),
+            route("anthropic.claude-opus-5-6-20260101-v1:0", true),
         ];
         assert_eq!(
             bedrock_promoted_default(bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL, &routes)
                 .as_deref(),
-            Some("anthropic.claude-sonnet-4-20250514-v1:0")
+            Some("anthropic.claude-opus-5-6-20260101-v1:0")
         );
     }
 
-    /// End to end through the real construction path: a cached Bedrock catalog
-    /// on disk must make a freshly built provider start on the newest Claude
-    /// flagship instead of the 2024 placeholder; with no catalog it stays put.
+    /// End to end: a cached catalog promotes a strictly newer Claude release,
+    /// never an older one; no catalog or only-older keeps the shipped flagship.
     #[test]
     fn new_bedrock_provider_starts_on_newest_cached_flagship() {
         let _guard = crate::storage::lock_test_env();
@@ -3037,13 +3437,27 @@ mod bedrock_placeholder_default_tests {
         assert_eq!(
             fresh.model(),
             bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL,
-            "no catalog: keep placeholder rather than guess from the known list"
+            "no catalog: keep the shipped flagship rather than guess from the known list"
         );
 
         let cache = crate::storage::app_config_dir()
             .expect("config dir")
             .join("bedrock_models_cache.json");
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+
+        std::fs::write(
+            &cache,
+            serde_json::json!({
+                "models": ["anthropic.claude-3-5-sonnet-20241022-v2:0", "amazon.nova-pro-v1:0"],
+                "inference_profiles": [],
+                "region": null,
+                "fetched_at_rfc3339": "2026-10-01T00:00:00Z",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let older_only = new_bedrock_provider().model();
+
         std::fs::write(
             &cache,
             serde_json::json!({
@@ -3051,6 +3465,22 @@ mod bedrock_placeholder_default_tests {
                     "anthropic.claude-3-5-sonnet-20241022-v2:0",
                     "anthropic.claude-sonnet-4-20250514-v1:0",
                     "anthropic.claude-opus-6-v1:0",
+                ],
+                "inference_profiles": [],
+                "region": null,
+                "fetched_at_rfc3339": "2026-10-01T00:00:00Z",
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let upgraded = new_bedrock_provider().model();
+
+        std::fs::write(
+            &cache,
+            serde_json::json!({
+                "models": [
+                    "anthropic.claude-3-5-sonnet-20241022-v2:0",
+                    "anthropic.claude-opus-6-20270101-v1:0",
                 ],
                 "inference_profiles": [],
                 "region": null,
@@ -3073,7 +3503,19 @@ mod bedrock_placeholder_default_tests {
                 None => crate::env::remove_var(key),
             }
         }
-        assert_eq!(promoted, "anthropic.claude-opus-6-v1:0");
+        assert_eq!(
+            older_only,
+            bedrock::BedrockProvider::PLACEHOLDER_DEFAULT_MODEL,
+            "only-older catalog must not demote the shipped flagship"
+        );
+        assert_eq!(
+            upgraded, "anthropic.claude-opus-6-v1:0",
+            "catalog flagship strictly newer than the shipped default promotes"
+        );
+        assert_eq!(
+            promoted, "anthropic.claude-opus-6-20270101-v1:0",
+            "a newer catalog release still upgrades the default"
+        );
         assert_eq!(pinned, "anthropic.claude-3-5-haiku-20241022-v1:0");
     }
 

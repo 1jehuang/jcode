@@ -44,7 +44,7 @@ fn auto_poke_reminders_stay_out_of_visible_prompt_queue() {
 }
 
 #[test]
-fn queued_preview_renders_directly_above_the_input_row() {
+fn queued_preview_shares_the_input_row() {
     let app = TestState {
         input: "draft".into(),
         queued_messages: vec!["next task".into(), "later".into()],
@@ -63,11 +63,59 @@ fn queued_preview_renders_directly_above_the_input_row() {
         .iter()
         .position(|row| row.contains("draft"))
         .expect("draft input");
-    assert!(!rows[idx].contains("next task"), "{}", rows[idx]);
-    for (row, number, text) in [(idx - 2, "1 ", "next task"), (idx - 1, "2 ", "later")] {
-        assert!(rows[row].trim_start().starts_with(number), "{}", rows[row]);
-        assert!(rows[row].contains(text), "{}", rows[row]);
-        assert!(!rows[row].contains("+1"));
-    }
-    assert!(rows[idx].trim_start().starts_with('3'), "{}", rows[idx]);
+    // The queue preview shares the input row, right-aligned beside it.
+    let row = &rows[idx];
+    assert!(row.contains("next task +1"), "{}", row);
+    let draft_end = row.find("draft").map(|p| p + "draft".len());
+    let preview_start = row.find("next task");
+    assert!(
+        draft_end
+            .zip(preview_start)
+            .is_some_and(|(end, start)| start >= end),
+        "queue preview overlaps the input text: {}",
+        row
+    );
+}
+
+#[test]
+fn queued_messages_keep_hint_visible_on_the_shared_row() {
+    let app = TestState {
+        input: "follow-up".into(),
+        queued_messages: vec!["queued task".into()],
+        status: ProcessingStatus::Thinking(std::time::Instant::now()),
+        ..Default::default()
+    };
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| draw(frame, &app)).unwrap();
+    let rows: Vec<String> = terminal
+        .backend()
+        .buffer()
+        .content
+        .chunks(100)
+        .map(|cells| cells.iter().map(|cell| cell.symbol()).collect::<String>())
+        .collect();
+    let idx = rows
+        .iter()
+        .position(|row| row.contains("follow-up"))
+        .expect("draft input");
+    // The queue preview shares the input row, right-aligned beside the typed
+    // text, and the Ctrl/Cmd+Enter hint stays visible without overlapping it.
+    let shared = &rows[idx];
+    assert!(shared.contains("queued task"), "{}", shared);
+    assert!(
+        shared.contains("Ctrl/Cmd+Enter to queue"),
+        "hint hidden on shared row: {}",
+        shared
+    );
+    let preview_start = shared.find("queued task");
+    let hint_end = shared
+        .find("Ctrl/Cmd+Enter")
+        .map(|p| p + "Ctrl/Cmd+Enter to queue".len());
+    assert!(
+        preview_start
+            .zip(hint_end)
+            .is_some_and(|(start, end)| start >= end),
+        "hint overlaps the queue preview: {}",
+        shared
+    );
 }

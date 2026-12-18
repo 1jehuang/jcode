@@ -1,5 +1,10 @@
 use super::*;
 
+// `use super::*` here resolves through this module's own glob import, so the
+// nested test file sees the parent harness without growing the parent file.
+#[path = "acp_marker.rs"]
+mod acp_marker;
+
 #[test]
 fn subscribe_system_prompt_is_creation_only_and_preserves_empty() {
     for prompt in [None, Some("custom system prompt"), Some("")] {
