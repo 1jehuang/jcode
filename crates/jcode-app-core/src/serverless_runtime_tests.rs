@@ -168,7 +168,9 @@ async fn native_mock(
                             let body: serde_json::Value =
                                 serde_json::from_slice(&request[end + 4..end + 4 + length])
                                     .unwrap();
-                            if expected_effort == "persistent" {
+                            if expected_effort == "persistent-clock-history" {
+                                live_routes_tests::assert_persistent_clock_history(&body);
+                            } else if expected_effort == "persistent" {
                                 assert_eq!(
                                     body["reasoning"],
                                     serde_json::json!({"experimental":{"persistent":{"deadline":"24h"}}})

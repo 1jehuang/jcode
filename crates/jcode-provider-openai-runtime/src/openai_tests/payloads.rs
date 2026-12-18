@@ -791,12 +791,20 @@ fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settin
     prompt.timestamp = Some("2026-12-15T01:00:00Z".parse().unwrap());
     let history = [
         prompt,
+        assistant_tool_use(
+            "call_time",
+            "clock",
+            serde_json::json!({"action":"curr_time"}),
+        ),
+        ChatMessage::tool_result("call_time", "2026-12-15T01:00:01Z", false),
         assistant_tool_use("call_1", "read", serde_json::json!({})),
         ChatMessage::tool_result("call_1", "already ran", false),
     ];
     let (mut wire, repair) =
         provider.prepare_response_request(model, &history, &[], "instructions", false);
     assert!(persistent_reasoning::enabled(&wire));
+    assert_eq!(wire["input"][2]["name"], "jcode_local_clock");
+    assert_eq!(wire["input"][3]["call_id"], "call_time");
     let mut expected = wire.clone();
     expected["input"] =
         provider.response_request_for_model(model, &history, &[], "instructions", true)["input"]

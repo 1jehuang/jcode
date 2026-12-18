@@ -151,7 +151,27 @@ pub(super) enum Fallback {
     Native {
         sources: Vec<BudgetSource>,
         clock: Option<(usize, Value)>,
+        local_clock_calls: Vec<usize>,
     },
+}
+
+const LOCAL_CLOCK_HISTORY: &str = "jcode_local_clock";
+
+// The hosted clock reserves `clock` even in replayed function_call names.
+// A switch from Codex or client-budget Max can bring those calls across,
+// including before a compaction. Only change the outgoing history, never
+// the callable tool set, call IDs, outputs, or native clock_call items.
+fn alias_local_clock_calls(request: &mut Value) -> Vec<usize> {
+    let mut changed = Vec::new();
+    if let Some(input) = request["input"].as_array_mut() {
+        for (index, item) in input.iter_mut().enumerate() {
+            if item["type"] == "function_call" && item["name"] == "clock" {
+                item["name"] = LOCAL_CLOCK_HISTORY.into();
+                changed.push(index);
+            }
+        }
+    }
+    changed
 }
 
 pub(super) fn finish_request(
@@ -178,6 +198,7 @@ pub(super) fn finish_request(
         }
         _ if enabled(&request) => Some(Fallback::Native {
             sources: budget_sources(messages).collect(),
+            local_clock_calls: alias_local_clock_calls(&mut request),
             clock: api_tools.iter().enumerate().find_map(|(index, tool)| {
                 (tool["type"] == "function" && tool["name"] == "clock")
                     .then(|| (index, tool.clone()))
@@ -308,7 +329,12 @@ impl Fallback {
     /// so never guess a new activation point on a rejected replay.
     pub(super) fn apply(self, request: &mut Value) {
         request["reasoning"] = openai_stream_runtime::reasoning_payload("max");
-        let Self::Native { sources, clock } = self else {
+        let Self::Native {
+            sources,
+            clock,
+            local_clock_calls,
+        } = self
+        else {
             // Codex already has the local tools and exact client budgets.
             return;
         };
@@ -319,6 +345,16 @@ impl Fallback {
             }
         }
         if let Some(input) = request["input"].as_array_mut() {
+            // Restore before inserting budgets or stripping timing items. A
+            // different tool may already have used the historical alias.
+            for index in local_clock_calls {
+                if let Some(item) = input.get_mut(index)
+                    && item["type"] == "function_call"
+                    && item["name"] == LOCAL_CLOCK_HISTORY
+                {
+                    item["name"] = "clock".into();
+                }
+            }
             // Keep a recorded activation's absolute deadline in place. When
             // coming from OAuth there need not be any native timing items.
             let mut recorded = false;

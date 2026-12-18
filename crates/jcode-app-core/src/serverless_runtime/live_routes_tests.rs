@@ -500,6 +500,102 @@ async fn byok_gateway_v1_10_implicit_sol_fallback() -> Result<()> {
     Ok(())
 }
 
+const PRIOR_CLOCK_ID: &str = "call_prior_clock";
+const PRIOR_CLOCK_TIME: &str = "2026-12-07T14:20:00+00:00";
+
+pub(super) fn assert_persistent_clock_history(body: &serde_json::Value) {
+    use serde_json::json;
+
+    // Inspect every call and receipt, not only the expected ID. A duplicate
+    // or an unaliased function_call named clock must fail the comparison.
+    let input = body["input"].as_array().unwrap();
+    let replay: Vec<_> = input
+        .iter()
+        .filter(|item| {
+            matches!(
+                item["type"].as_str(),
+                Some("function_call" | "function_call_output" | "configuration_update")
+            )
+        })
+        .collect();
+    assert_eq!(
+        json!(replay),
+        json!([
+            {"type":"function_call", "call_id":PRIOR_CLOCK_ID, "name":"jcode_local_clock",
+             "arguments":r#"{"action":"curr_time"}"#},
+            {"type":"function_call_output", "call_id":PRIOR_CLOCK_ID, "output":PRIOR_CLOCK_TIME},
+            {"type":"configuration_update", "reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},
+             "tools":{"add":[{"definition":{"type":"clock"}}]}}
+        ])
+    );
+    assert!(body.get("reasoning").is_none());
+    assert!(body["tools"].as_array().unwrap().iter().all(|tool| {
+        tool["type"] != "clock" && tool["name"] != "clock" && tool["name"] != "jcode_local_clock"
+    }));
+}
+
+#[tokio::test]
+async fn byok_gateway_api_fallback_preserves_local_clock_history() -> Result<()> {
+    use jcode_serverless::auth_proxy::GRANT_HEADER;
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_api_fallback_preserves_local_clock_history")? {
+        return Ok(());
+    }
+    let storage = tempfile::tempdir()?;
+    let mut manifest: Value = serde_json::from_str(&openai_routing_response())?;
+    manifest["routing"]["routes"][0]["known_exhausted"] = true.into();
+    manifest["routing"]["routes"][1]["account_key"] = "openai-api".into();
+    let (provider, server) = openai_mock(vec![
+        ("get /v1/vault/routing ", 200, manifest.to_string()),
+        (
+            "x-jcode-provider: openai#2\r\n",
+            200,
+            credential(ALTERNATE_SECRET),
+        ),
+        (
+            "authorization: bearer sk-alternate-regression-secret|model|gpt-6.3-astra|effort|persistent-clock-history",
+            200,
+            responses_sse("ok"),
+        ),
+    ])
+    .await;
+    let signer = TenantGrantSigner::new(SecretString::new("clock-test-key"));
+    let grant = signer.issue(&TenantId::remote("clock-test")?, "openai", 60);
+    let gateway = start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.path().to_owned(),
+        provider.proxy_endpoint.clone(),
+        signer,
+        Arc::new(move |_, _| Ok(provider.fork())),
+    )
+    .await?;
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?
+        .post(format!("http://{}/v1/sessions/clock/turn", gateway.addr()))
+        .header(GRANT_HEADER, grant.expose())
+        .json(&json!({"provider":"openai", "prompt":"continue", "context": {
+            "route": {"model":"gpt-6.3-astra", "api_method":"openai-oauth@a"},
+            "allow_account_failover":true, "allow_model_fallback":false, "reasoning_effort":"persistent",
+            "history":[
+                {"role":"user", "content":[{"type":"text", "text":"What time is it?"}]},
+                {"role":"assistant", "content":[{"type":"tool_use", "id":PRIOR_CLOCK_ID, "name":"clock", "input":{"action":"curr_time"}}]},
+                {"role":"user", "content":[{"type":"tool_result", "tool_use_id":PRIOR_CLOCK_ID, "content":PRIOR_CLOCK_TIME}]},
+                {"role":"assistant", "content":[{"type":"text", "text":"14:20 UTC"}]}
+            ]
+        }}))
+        .send()
+        .await;
+    server.await?;
+    let result: Value = response?.error_for_status()?.json().await?;
+    assert_eq!(result["served_account"], "openai-api");
+    assert_eq!(result["served_model"], "gpt-6.3-astra");
+    assert_eq!(result["response"], "ok");
+    Ok(())
+}
+
 #[tokio::test]
 async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()> {
     use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};

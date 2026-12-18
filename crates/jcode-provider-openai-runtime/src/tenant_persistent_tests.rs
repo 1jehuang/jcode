@@ -252,6 +252,69 @@ fn persistent_failover_after_tool_output_does_not_change_the_call() {
 }
 
 #[tokio::test]
+async fn persistent_native_clock_never_claims_the_local_clock_namespace_in_history() {
+    let tools = [ToolDefinition::new(
+        "clock",
+        "UTC",
+        json!({"type":"object"}),
+    )];
+    for compacted in [false, true] {
+        let mut history = post_tool_history(compacted);
+        for (id, name) in [
+            ("time_1", "clock"),
+            ("other", "jcode_local_clock"),
+            ("time_2", "clock"),
+        ] {
+            history.splice(
+                1..1,
+                [
+                    assistant(vec![ContentBlock::ToolUse {
+                        id: id.into(),
+                        name: name.into(),
+                        input: json!({"action":"curr_time"}),
+                        thought_signature: None,
+                    }]),
+                    ChatMessage::tool_result(id, "already ran", false),
+                ],
+            );
+        }
+        let local = astra(true).request(&history, &tools, "");
+        assert_eq!(local["input"][2]["name"], "clock");
+        assert_eq!(local["tools"][0], build_tools(&tools)[0]);
+
+        let (endpoint, server) = mock(200, sse()).await;
+        let mut api = astra(false);
+        api.endpoint = endpoint;
+        let events: Vec<_> = api
+            .complete(&history, &tools, "", None)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(events.iter().all(Result::is_ok), "{events:?}");
+        assert_eq!(requests_sent(&events), 1);
+        let (_, wire) = server.await.unwrap();
+        let mut expected = build_responses_input(&history);
+        for i in [1, 5] {
+            assert_eq!(expected[i]["name"], "clock");
+            expected[i]["name"] = json!("jcode_local_clock");
+        }
+        if compacted {
+            assert_eq!(wire["tools"], json!([{"type":"clock"}]));
+        } else {
+            expected.push(update());
+        }
+        assert_eq!(wire["input"], json!(expected));
+        let (mut replay, repair) = api.request_for(&api.model(), &history, &tools, "");
+        assert_eq!(wire, replay);
+        repair.unwrap().apply(&mut replay);
+        assert_eq!(replay["input"], local["input"]);
+        assert_eq!(replay["tools"], json!(build_tools(&tools)));
+        assert_eq!(api.reasoning_effort().as_deref(), Some("persistent"));
+    }
+}
+
+#[tokio::test]
 async fn persistent_rejected_clock_retries_once_without_native_history() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut api = astra(false);
@@ -469,6 +532,11 @@ async fn persistent_switch_never_replays_policy_stop_other_errors_or_output() {
     );
     for (effort, status, body) in [
         ("persistent", 400, terminal.clone()),
+        (
+            "persistent",
+            400,
+            json!({"error":{"message":"The clock namespace is reserved for the hosted clock.","type":"invalid_request_error","param":"input[420].name","code":"invalid_value"}}).to_string(),
+        ),
         (
             "persistent",
             400,
