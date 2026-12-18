@@ -89,6 +89,76 @@ fn journal_append_tracks_metadata_hidden_offsets_and_visible_fingerprints() {
 }
 
 #[test]
+fn peer_ack_covers_only_the_verified_part_of_the_tail() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (mut session, path, progress, cursor) = seed(1);
+    let unchanged = cursor
+        .clone()
+        .advance(&path, &session.id, session_revision(&path), &progress)
+        .unwrap();
+    assert!(unchanged.messages.is_empty());
+    assert!(unchanged.session.messages.is_empty());
+    assert_eq!(unchanged.session.title, session.title);
+
+    session.add_message(Role::Assistant, vec![text("uploaded elsewhere")]);
+    session.add_message(Role::User, vec![text("<system-reminder>hidden")]);
+    session.save().unwrap();
+    let peer = cursor
+        .clone()
+        .advance(&path, &session.id, session_revision(&path), &progress)
+        .unwrap();
+    let ack = checkpoint(&path, &peer);
+    session.add_message(Role::Assistant, vec![text("not uploaded")]);
+    session.save().unwrap();
+    let revision = session_revision(&path);
+    let delta = cursor
+        .clone()
+        .advance(&path, &session.id, revision, &ack)
+        .unwrap();
+    assert_eq!(delta.messages, wire_messages(&session, ack.uploaded));
+    assert_eq!(delta.messages[0].seq, 4);
+    assert_eq!(delta.session.messages.len(), 3);
+    assert_eq!(
+        delta.fingerprint,
+        wire_fingerprint(&wire_messages(&session, 0), 5)
+    );
+    for malformed in [
+        SessionProgress {
+            fingerprint: ack.fingerprint.map(|v| !v),
+            ..ack.clone()
+        },
+        SessionProgress {
+            uploaded: ack.uploaded - 1,
+            ..ack.clone()
+        },
+        SessionProgress {
+            revision: ack.revision.map(|mut r| {
+                r[3] -= 1;
+                r
+            }),
+            ..ack.clone()
+        },
+        SessionProgress {
+            revision: ack.revision.map(|mut r| {
+                r[3] = u64::MAX;
+                r
+            }),
+            ..ack.clone()
+        },
+    ] {
+        assert!(
+            cursor
+                .clone()
+                .advance(&path, &session.id, revision, &malformed)
+                .is_none()
+        );
+    }
+    DIRTY_SESSIONS.lock().unwrap().clear();
+}
+
+#[test]
 fn journal_rejects_unconfirmed_progress_duplicate_ids_debug_and_mutable_images() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

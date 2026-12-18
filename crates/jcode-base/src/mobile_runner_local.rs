@@ -77,8 +77,7 @@ pub fn enabled() -> bool {
     if super::is_cloud_machine() || mobile_sync::session_source() != "local" {
         return false;
     }
-    let state = mobile_sync::load_state();
-    state.enabled && !state.phone_messages_off
+    mobile_sync::phone_messages_enabled()
 }
 
 /// Busy sessions first, then by id, so the cap never hides an active session

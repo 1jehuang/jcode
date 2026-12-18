@@ -479,6 +479,13 @@ pub fn is_enabled() -> bool {
     load_state_snapshot().enabled
 }
 
+/// Pollers need two flags from the same current read, not an owned copy of
+/// every session's upload progress in every per-run server.
+pub(crate) fn phone_messages_enabled() -> bool {
+    let state = load_state_snapshot();
+    state.enabled && !state.phone_messages_off
+}
+
 fn sync_still_enabled(generation: u64) -> bool {
     let state = load_state_snapshot();
     state.enabled && state.generation == generation

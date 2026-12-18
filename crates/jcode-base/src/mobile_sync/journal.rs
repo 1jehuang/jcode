@@ -1,7 +1,7 @@
 //! A small, process-local checkpoint for large transcripts. Only the normal
-//! loader can seed it. Reuse it for a strictly appended journal if the same
-//! snapshot and journal prefix are still present and durable progress exactly
-//! matches the checkpoint. A miss always falls back to Session::load_from_path.
+//! loader can seed it. Reuse it for sidecars and strictly appended journals
+//! when the snapshot, journal prefix and acknowledged wire history still match.
+//! A miss always falls back to Session::load_from_path.
 use super::*;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
@@ -80,7 +80,7 @@ fn id_digest(id: &str) -> u64 {
     hasher.finish()
 }
 
-// No message text, paths, titles, prompts, tool inputs or images are cached.
+// Keep only bounded display metadata, not the session or its message payloads.
 // A digest collision in the ID set merely forces a canonical reload.
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct Cursor {
@@ -88,7 +88,7 @@ pub(super) struct Cursor {
     revision: [u64; 4],
     journal_digest: [u8; 32],
     created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    meta: Box<Metadata>,
     ids: Vec<u64>,
     wire: DefaultHasher,
 }
@@ -103,6 +103,7 @@ struct Entry {
 // Every save writes a complete metadata record. Require the non-optional
 // fields, notably is_debug. If title is null, backfilling it can require an
 // old prompt, so deliberately fall back to the normal loader in that case.
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 struct Metadata {
     title: String,
@@ -119,9 +120,43 @@ struct Metadata {
     save_label: Option<String>,
 }
 
+impl Metadata {
+    fn from_session(session: &Session) -> Option<Self> {
+        let field = |s: &str| bounded_metadata(s).to_owned();
+        Some(Self {
+            title: field(session.title.as_deref()?.trim()),
+            custom_title: session.custom_title.as_deref().map(str::trim).map(field),
+            updated_at: session.updated_at,
+            model: session.model.as_deref().map(field),
+            working_dir: session.working_dir.as_deref().map(field),
+            _is_canary: session.is_canary,
+            // Require a valid status when parsing a record but never retain
+            // an arbitrary error payload in the display metadata cache.
+            _status: Default::default(),
+            is_debug: session.is_debug,
+            saved: session.saved,
+            save_label: session.save_label.as_deref().map(str::trim).map(field),
+        })
+    }
+
+    fn session(&self, id: &str, created_at: DateTime<Utc>) -> Session {
+        let mut session = Session::create_with_id(id.to_owned(), None, Some(self.title.clone()));
+        session.is_debug = self.is_debug;
+        session.created_at = created_at;
+        session.updated_at = self.updated_at;
+        session.custom_title = self.custom_title.clone();
+        session.model = self.model.clone();
+        session.working_dir = self.working_dir.clone();
+        session.saved = self.saved;
+        session.save_label = self.save_label.clone();
+        session
+    }
+}
+
 pub(super) struct Prepared {
     pub session: Session,
     pub messages: Vec<WireMessage>,
+    pub loaded_snapshot: bool,
     pub uploaded: usize,
     pub fingerprint: u64,
     pub cursor: Option<Cursor>,
@@ -135,12 +170,13 @@ impl Cursor {
         revision: [u64; 4],
         progress: &SessionProgress,
     ) -> Option<Prepared> {
+        let ack = progress.revision?;
         if progress.wire_version != WIRE_VERSION
-            || progress.revision != Some(self.revision)
-            || progress.fingerprint != Some(self.wire.finish())
-            || progress.uploaded != self.ids.len()
+            || ack[..2] != self.revision[..2]
             || revision[..2] != self.revision[..2]
-            || revision[3] <= self.revision[3]
+            || !(self.revision[3]..=revision[3]).contains(&ack[3])
+            || (ack[3] == self.revision[3] && ack != self.revision)
+            || (ack[3] == revision[3] && ack != revision)
             || identity(path)? != self.identity
         {
             return None;
@@ -150,8 +186,46 @@ impl Cursor {
         if Sha256::digest(prefix)[..] != self.journal_digest {
             return None;
         }
+        // Another daemon may have already uploaded part or all of the tail.
+        // Rebuild that exact prefix before trusting its count and fingerprint.
+        // This also handles a plan refresh with no new messages at all.
+        let (confirmed, pending) = tail.split_at((ack[3] - self.revision[3]) as usize);
+        let mut peer_messages = if confirmed.is_empty() {
+            Vec::new()
+        } else {
+            self.replay(id, confirmed)?.0.messages
+        };
+        if progress.uploaded != self.ids.len() || progress.fingerprint != Some(self.wire.finish()) {
+            return None;
+        }
+        let (mut session, messages) = self.replay(id, pending)?;
+        if !peer_messages.is_empty() {
+            // Git receipts consume the entire locally observed suffix, while
+            // the HTTP payload starts strictly after the peer's ACK.
+            peer_messages.append(&mut session.messages);
+            session.messages = peer_messages;
+        }
+        if session_revision(path) != revision || identity(path)? != self.identity {
+            return None;
+        }
+        self.revision = revision;
+        self.journal_digest = Sha256::digest(bytes).into();
+        Some(Prepared {
+            session,
+            messages,
+            loaded_snapshot: false,
+            uploaded: self.ids.len(),
+            fingerprint: self.wire.finish(),
+            cursor: Some(self),
+        })
+    }
+
+    fn replay(&mut self, id: &str, tail: &[u8]) -> Option<(Session, Vec<WireMessage>)> {
+        if tail.is_empty() {
+            return Some((self.meta.session(id, self.created_at), Vec::new()));
+        }
+        let offset = self.ids.len();
         let mut appended = Vec::new();
-        let mut latest = None;
         for line in tail.strip_suffix(b"\n")?.split(|byte| *byte == b'\n') {
             let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
                 crate::logging::debug("Mobile journal needs a full reload after an invalid entry");
@@ -159,11 +233,10 @@ impl Cursor {
             };
             // Stale or duplicate entries, torn writes and image decay require
             // the canonical loader's repair, dedupe and visibility policies.
-            if entry.meta.is_debug || entry.meta.updated_at <= self.updated_at {
+            if entry.meta.is_debug || entry.meta.updated_at <= self.meta.updated_at {
                 return None;
             }
-            self.updated_at = entry.meta.updated_at;
-            latest = Some(entry.meta);
+            *self.meta = entry.meta;
             for message in entry.append_messages {
                 if self.ids.len() == MAX_MESSAGES
                     || message
@@ -183,36 +256,23 @@ impl Cursor {
                 return None;
             }
         }
-        if session_revision(path) != revision || identity(path)? != self.identity {
+        let mut session = self.meta.session(id, self.created_at);
+        *self.meta = Metadata::from_session(&session)?;
+        session.messages = appended;
+        let messages: Vec<_> = wire_payload::wire_range(&session.messages, offset).collect();
+        if incremental_cache::external_images(&messages) {
             return None;
         }
-        let meta = latest?;
-        let mut session = Session::create_with_id(id.to_owned(), None, Some(meta.title));
-        session.is_debug = meta.is_debug;
-        session.created_at = self.created_at;
-        session.updated_at = meta.updated_at;
-        session.custom_title = meta.custom_title;
-        session.model = meta.model;
-        session.working_dir = meta.working_dir;
-        session.saved = meta.saved;
-        session.save_label = meta.save_label;
-        session.messages = appended;
-        let mut messages = wire_messages(&session, 0);
-        for message in &mut messages {
-            message.seq += progress.uploaded;
+        for message in &messages {
             message.hash(&mut self.wire);
         }
-        self.revision = revision;
-        self.journal_digest = Sha256::digest(bytes).into();
-        let external = incremental_cache::external_images(&messages);
-        Some(Prepared {
-            session,
-            messages,
-            uploaded: self.ids.len(),
-            fingerprint: self.wire.finish(),
-            cursor: (!external).then_some(self),
-        })
+        Some((session, messages))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SNAPSHOT_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) fn prepare(
@@ -228,6 +288,8 @@ pub(super) fn prepare(
         return Ok(Some(prepared));
     }
     let prior = identity(path);
+    #[cfg(test)]
+    SNAPSHOT_LOADS.set(SNAPSHOT_LOADS.get() + 1);
     let session = Session::load_from_path(path)?;
     if session.is_debug || session.messages.is_empty() {
         return Ok(None);
@@ -256,7 +318,7 @@ pub(super) fn prepare(
             revision,
             journal_digest: Sha256::digest(bytes).into(),
             created_at: session.created_at,
-            updated_at: session.updated_at,
+            meta: Box::new(Metadata::from_session(&session)?),
             ids,
             wire: rendered.wire,
         })
@@ -264,6 +326,7 @@ pub(super) fn prepare(
     Ok(Some(Prepared {
         session,
         messages: rendered.messages,
+        loaded_snapshot: true,
         uploaded,
         fingerprint,
         cursor,

@@ -18,12 +18,21 @@ mod tests;
 /// becomes at most one wire message; `seq` is the stored index so uploads are
 /// stable and idempotent.
 pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
-    session
-        .messages
+    wire_range(
+        &session.messages[start.min(session.messages.len())..],
+        start,
+    )
+    .collect()
+}
+
+pub(super) fn wire_range(
+    messages: &[crate::session::StoredMessage],
+    offset: usize,
+) -> impl Iterator<Item = WireMessage> + '_ {
+    messages
         .iter()
         .enumerate()
-        .skip(start)
-        .filter_map(|(seq, message)| {
+        .filter_map(move |(index, message)| {
             // Match desktop history visibility, including images accompanying
             // model-only generated-image visual context reminders.
             if message
@@ -101,7 +110,7 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                 );
             }
             Some(WireMessage {
-                seq,
+                seq: offset + index,
                 role,
                 display_text,
                 tool_calls,
@@ -111,7 +120,6 @@ pub fn wire_messages(session: &Session, start: usize) -> Vec<WireMessage> {
                 created_at: message.timestamp.map(|t| t.to_rfc3339()),
             })
         })
-        .collect()
 }
 
 pub(super) fn message_chunks(messages: &[WireMessage]) -> Vec<&[WireMessage]> {

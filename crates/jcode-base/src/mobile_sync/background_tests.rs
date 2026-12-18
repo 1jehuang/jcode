@@ -124,6 +124,88 @@ async fn no_upload(client: &reqwest::Client, listener: &TcpListener) {
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn periodic_owner_reuses_large_snapshot_across_peer_saves_and_plan_refreshes() {
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::new();
+    let id = "large-peer";
+    let mut session = fixture(id, 1);
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::ToolResult {
+            tool_use_id: "large".into(),
+            content: "x".repeat(2 * 1024 * 1024),
+            is_error: None,
+        }],
+    );
+    session.save().unwrap();
+    let path = crate::session::session_path(id).unwrap();
+    let plan = home.path().join("todos/large-peer-plan.json");
+    let before = journal::SNAPSHOT_LOADS.get();
+    for pass in 0..4 {
+        if pass == 2 {
+            session.model = Some("new model".into());
+            session.add_message(
+                Role::Assistant,
+                vec![ContentBlock::Text {
+                    text: "already uploaded by writer".into(),
+                    cache_control: None,
+                }],
+            );
+            session.save().unwrap();
+        }
+        // The writer has its own dirty set and has already committed its ACK.
+        DIRTY_SESSIONS.lock().unwrap().clear();
+        let count = session.messages.len();
+        let ack = SessionProgress {
+            wire_version: WIRE_VERSION,
+            revision: Some(session_revision(&path)),
+            mtime_ms: session_mtime_ms(&path),
+            uploaded: count,
+            fingerprint: Some(wire_fingerprint(&wire_messages(&session, 0), count)),
+        };
+        commit_progress(
+            load_state().generation,
+            &BTreeMap::from([(id.into(), ack.clone())]),
+        )
+        .unwrap();
+        let title = format!("updated plan {pass}");
+        storage::write_json_fast(&plan, &serde_json::json!({"title":title})).unwrap();
+        let body = metadata_upload(&client, &listener, id, true).await;
+        assert_eq!(body["title"], title);
+        if pass >= 2 {
+            assert_eq!(body["model"], "new model");
+        }
+        assert_eq!(load_state().sessions[id], ack);
+    }
+    session.add_message(
+        Role::User,
+        vec![ContentBlock::Text {
+            text: "not yet uploaded".into(),
+            cache_control: None,
+        }],
+    );
+    session.save().unwrap();
+    DIRTY_SESSIONS.lock().unwrap().clear();
+    let (pass, ()) = tokio::join!(sync_once(&client), async {
+        let (socket, body) = upload_fixture(&listener, id).await;
+        assert_eq!(body["messages"][0]["seq"], 3);
+        assert_eq!(body["messages"][0]["text"], "not yet uploaded");
+        respond(socket, "200 OK", "{}").await;
+    });
+    assert_eq!(pass.unwrap().messages_uploaded, 1);
+    assert_eq!(load_state().sessions[id].uploaded, 4);
+    assert_eq!(
+        journal::SNAPSHOT_LOADS.get() - before,
+        1,
+        "only the cold pass may load history"
+    );
+}
+
+#[tokio::test]
 async fn sidecar_refresh_after_external_plan_only_change() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

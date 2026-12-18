@@ -257,29 +257,38 @@ impl PrefixCache {
                 };
             }
         }
-        let mut messages = wire_messages(session, 0);
-        let mut wire = std::collections::hash_map::DefaultHasher::new();
-        let external_images = external_images(&messages);
-        let prefix_len = messages.partition_point(|message| message.seq < progress.uploaded);
-        for message in &messages[..prefix_len] {
-            message.hash(&mut wire);
-        }
-        let unchanged_prefix = progress.wire_version == WIRE_VERSION
+        // A cold daemon (or a checkpoint rewrite) still has to verify the
+        // prefix. Hash it one message at a time instead of allocating a second
+        // copy of a potentially huge transcript just to drain it immediately.
+        let mut wire = DefaultHasher::new();
+        let mut external = false;
+        let mut start = 0;
+        if progress.wire_version == WIRE_VERSION
+            && progress.fingerprint.is_some()
             && progress.uploaded <= session.messages.len()
-            && progress.fingerprint == Some(wire.finish());
-        for message in &messages[prefix_len..] {
+        {
+            for message in wire_payload::wire_range(&session.messages[..progress.uploaded], 0) {
+                message.hash(&mut wire);
+                external |= external_images(std::slice::from_ref(&message));
+            }
+            if progress.fingerprint == Some(wire.finish()) {
+                start = progress.uploaded;
+            } else {
+                wire = DefaultHasher::new();
+                external = false;
+            }
+        }
+        let messages = wire_messages(session, start);
+        for message in &messages {
             message.hash(&mut wire);
         }
         let mut source = SourceHasher::default();
         let cacheable = source.extend(&session.messages, 0);
         self.remember(session, cacheable.then_some(source), wire.clone());
-        if unchanged_prefix {
-            messages.drain(..prefix_len);
-        }
         Rendered {
+            external_images: external || external_images(&messages),
             messages,
             wire,
-            external_images,
         }
     }
 }
