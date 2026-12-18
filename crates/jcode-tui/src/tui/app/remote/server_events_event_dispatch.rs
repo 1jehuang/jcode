@@ -321,9 +321,9 @@ pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
         "selected serverless account is cooling down" => Some(
             "Jcode received your message, but this account is temporarily unavailable. Changing models on the same account won't clear the cooldown. Check /account or choose another account with /model.",
         ),
-        "selected serverless account has exhausted its usage quota" => Some(
-            "Jcode received your message, but this account is out of quota. Check /account for the reset or use /model to choose a different account, not just a different model.",
-        ),
+        "selected serverless account has exhausted its usage quota" => {
+            Some(App::HOSTED_QUOTA_NOTICE)
+        }
         detail
             if detail.starts_with("OpenAI API error 400 ")
                 && detail.contains("not supported when using Codex with a ChatGPT account") =>

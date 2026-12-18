@@ -110,7 +110,7 @@ pub(in super::super) async fn process_remote_followups(
             "route_confirmed",
         );
         let recovery_payload = payload.clone();
-        if let Err(error) = begin_remote_send(
+        let resend = begin_remote_send(
             app,
             remote,
             payload.content,
@@ -120,8 +120,9 @@ pub(in super::super) async fn process_remote_followups(
             payload.auto_retry,
             payload.retry_attempts.saturating_add(1),
         )
-        .await
-        {
+        .await;
+        let account_notice = app.finish_account_retry_notice(resend.is_ok());
+        if let Err(error) = resend {
             app.log_recovery_event(
                 crate::logging::LogLevel::Warn,
                 "RECOVERY_FALLBACK_SEND_FAILED",
@@ -133,7 +134,7 @@ pub(in super::super) async fn process_remote_followups(
                 error
             )));
             app.set_status_notice("Fallback resend failed");
-        } else if !payload.is_system {
+        } else if !payload.is_system && !account_notice {
             app.push_display_message(DisplayMessage::system(
                 "Retrying your message after switching routes. No need to send it again.",
             ));

@@ -2593,8 +2593,8 @@ fn handle_server_event_inner(
                 // Neither a resume nor a first-frame hint is a model switch.
                 let had_provisional_facts =
                     std::mem::take(&mut app.remote_session_facts_provisional);
-                let model_actually_changed = !had_provisional_facts
-                    && app.remote_provider_model.as_deref() != Some(model.as_str());
+                let same_model = app.remote_provider_model.as_ref() == Some(&model);
+                let model_actually_changed = !had_provisional_facts && !same_model;
                 app.update_context_limit_for_model(&model, context_window);
                 app.remote_provider_model = Some(model.clone());
                 app.clear_remote_startup_phase();
@@ -2603,6 +2603,16 @@ fn handle_server_event_inner(
                 }
                 let automatic_failover = automatic_route.is_some();
                 if let Some(selection) = automatic_route {
+                    // Manual offers share the acknowledgement fence, but only
+                    // automatic switches record their target for this turn.
+                    if same_model
+                        && app.is_serverless_session()
+                        && app.automatic_failover_targets.last()
+                            == Some(&selection.routed_model_spec())
+                        && let Some(account) = selection.account_label()
+                    {
+                        app.confirm_serverless_account_failover(account);
+                    }
                     app.session.route_api_method = Some(selection.api_method);
                 }
                 let acknowledged_provider = app

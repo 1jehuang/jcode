@@ -230,6 +230,11 @@ impl App {
     }
 
     pub(super) fn restore_failover_payload(&mut self, payload: super::FallbackResendPayload) {
+        // Both a denied ModelChanged and a route request Error restore the
+        // held payload. Keep the actionable error, not a promise to retry.
+        if self.is_serverless_session() && !self.automatic_failover_targets.is_empty() {
+            self.remove_failover_switching_message();
+        }
         self.log_recovery_event(
             crate::logging::LogLevel::Info,
             "RECOVERY_DRAFT_RESTORE",
@@ -372,34 +377,80 @@ impl App {
         format!("↪ Switching to {to_label} and retrying.")
     }
 
-    /// The in-flight switch line is superseded by the confirmed
-    /// "Switched to model" notice, which names the model and account.
-    fn remove_failover_switching_message(&mut self) {
-        if let Some(idx) = self.display_messages.iter().rposition(|message| {
-            message.role == "system"
-                && message.content.starts_with("↪ Switching to ")
+    pub(super) const HOSTED_QUOTA_NOTICE: &str = concat!(
+        "Jcode received your message, but this account is out of quota. ",
+        "Check /account for the reset or use /model to choose a different account, not just a different model."
+    );
+    const ACCOUNT_RETRY_TITLE: &str = "Account failover";
+
+    fn failover_notice_index(&self, matches: impl Fn(&DisplayMessage) -> bool) -> Option<usize> {
+        self.display_messages
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, message)| message.role != "user")
+            .find_map(|(idx, message)| {
+                (message.role == "system" && matches(message)).then_some(idx)
+            })
+    }
+
+    /// Return the position of the switch so notices arriving during the
+    /// acknowledgement wait cannot be mistaken for its original cause.
+    fn remove_failover_switching_message(&mut self) -> usize {
+        if let Some(idx) = self.failover_notice_index(|message| {
+            message.content.starts_with("↪ Switching to ")
                 && message.content.ends_with(" and retrying.")
         }) {
             self.remove_display_message(idx);
+            return idx;
         }
+        self.display_messages.len()
     }
 
-    /// The whole outcome of an automatic failover on one line. A spent
-    /// account's error says nothing the notice does not, so it is folded in
-    /// as the cause. Any other error stays visible above the notice.
-    pub(super) fn confirmed_failover_message(&mut self, model: &str, suffix: &str) -> String {
-        self.remove_failover_switching_message();
-        let usage_exhausted = self.display_messages.last().is_some_and(|message| {
+    /// Fold only the spent account's error into the switch notice.
+    fn take_failover_cause(&mut self) -> &'static str {
+        let end = self.remove_failover_switching_message();
+        if self.display_messages[..end].last().is_some_and(|message| {
             message.role == "error"
-                && jcode_provider_core::is_definitive_usage_exhaustion(&message.content)
-        });
-        let cause = if usage_exhausted {
-            self.remove_display_message(self.display_messages.len() - 1);
+                && (message.content == Self::HOSTED_QUOTA_NOTICE
+                    || jcode_provider_core::is_definitive_usage_exhaustion(&message.content))
+        }) {
+            self.remove_display_message(end - 1);
             "Usage limit reached. "
         } else {
             ""
-        };
+        }
+    }
+
+    pub(super) fn confirmed_failover_message(&mut self, model: &str, suffix: &str) -> String {
+        let cause = self.take_failover_cause();
         format!("✓ {cause}Switched to model: {model}{suffix}. Retrying.")
+    }
+
+    pub(super) fn confirm_serverless_account_failover(&mut self, account: &str) {
+        let cause = self.take_failover_cause();
+        self.push_display_message(
+            DisplayMessage::system(format!("✓ {cause}Switched to account {account}."))
+                .with_title(Self::ACCOUNT_RETRY_TITLE),
+        );
+    }
+
+    /// Only report retrying after the transport accepted the resend. Consume
+    /// the marker once so a later manual resend still gets its own notice.
+    pub(super) fn finish_account_retry_notice(&mut self, sent: bool) -> bool {
+        if !self.is_serverless_session() || self.automatic_failover_targets.is_empty() {
+            return false;
+        }
+        let Some(idx) = self.failover_notice_index(|message| {
+            message.title.as_deref() == Some(Self::ACCOUNT_RETRY_TITLE)
+        }) else {
+            return false;
+        };
+        let mut content = self.display_messages[idx].content.clone();
+        if sent {
+            content.push_str(" Retrying.");
+        }
+        self.replace_display_message_title_and_content(idx, None, content)
     }
 
     /// The countdown line is only meaningful while the countdown runs. Once the
