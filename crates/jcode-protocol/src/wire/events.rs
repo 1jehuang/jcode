@@ -1071,9 +1071,6 @@ pub enum ServerEvent {
         id: u64,
         session_id: String,
         new_session_id: String,
-        /// Nonblocking file-ownership conflicts with other active workers.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        warnings: Vec<String>,
     },
 
     /// Response to comm_list_models request
