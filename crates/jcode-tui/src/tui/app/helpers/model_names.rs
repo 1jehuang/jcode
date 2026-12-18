@@ -5,9 +5,16 @@ pub(crate) use jcode_provider_core::model_names::{
 };
 
 /// Short label for a named-provider model, from `[providers.<profile>.models]`
-/// `name`. Only the active profile applies, so profiles never fight over a row.
-pub(crate) fn named_profile_model_display_label(model_id: &str) -> Option<String> {
-    let profile_ids = crate::provider::active_named_profile_ids();
+/// `name`. An explicit owner takes precedence over process-local environment
+/// markers, which may belong to a different profile in a remote client.
+pub(crate) fn named_profile_model_display_label(
+    model_id: &str,
+    owner: Option<&str>,
+) -> Option<String> {
+    let profile_ids = match owner.map(str::trim).filter(|owner| !owner.is_empty()) {
+        Some(owner) => vec![owner.to_string()],
+        None => crate::provider::active_named_profile_ids(),
+    };
     if profile_ids.is_empty() {
         return None;
     }
@@ -31,25 +38,35 @@ fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option
     if model.is_empty() {
         return None;
     }
-    if let Some(label) = named_profile_model_display_label(model) {
-        return Some(label);
-    }
-    let provider = provider.map(str::trim).filter(|label| !label.is_empty())?;
-    if let Some(label) = crate::provider::named_profile_model_label(provider, model) {
-        return Some(label);
-    }
     let profiles = &crate::config::config().providers;
-    if let Some(profile_id) = profiles.keys().find(|id| id.eq_ignore_ascii_case(provider))
-        && let Some(label) = crate::provider::named_profile_model_label(profile_id, model)
-    {
-        return Some(label);
+    let owner = provider.map(str::trim).filter(|label| !label.is_empty());
+    if let Some(owner) = owner {
+        let profile_id = profiles.keys().find(|id| {
+            id.eq_ignore_ascii_case(owner)
+                || profiles.get(*id).is_some_and(|profile| {
+                    profile
+                        .display_name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(owner))
+                })
+        })?;
+        if let Some(label) = named_profile_model_display_label(model, Some(profile_id)) {
+            return Some(label);
+        }
+        let bare = model.strip_prefix(&format!("{profile_id}:"))?;
+        return crate::provider::named_profile_model_label(profile_id, bare);
     }
+
     // Agent overrides may spell the profile against the model
-    // (`llmg-coding:together_ai/...`), so peel that prefix off.
-    profiles.keys().find_map(|profile_id| {
+    // (`llmg-coding:together_ai/...`), so resolve that owner before consulting
+    // process-local active-profile markers.
+    if let Some(label) = profiles.keys().find_map(|profile_id| {
         let bare = model.strip_prefix(&format!("{profile_id}:"))?;
         crate::provider::named_profile_model_label(profile_id, bare)
-    })
+    }) {
+        return Some(label);
+    }
+    named_profile_model_display_label(model, None)
 }
 
 /// Best human-readable name for a model id on any surface: the configured
