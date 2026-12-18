@@ -120,6 +120,7 @@ fn runtime_frame_rows(data: &InfoWidgetData) -> (Vec<RuntimeRow>, RuntimeRow) {
         },
         text_color: rgb(140, 140, 150),
         wrap: true,
+        fallback_text: None,
     };
     (rows, footer)
 }
@@ -129,6 +130,10 @@ struct RuntimeRow {
     icon_color: Color,
     text: String,
     text_color: Color,
+    /// Narrower form used when `text` does not fit `max_len`. Identity rows
+    /// carry a vendor prefix the status line already states, so dropping it
+    /// keeps the model name itself visible instead of truncating it away.
+    fallback_text: Option<String>,
     /// Chrome placeholders (startup "Loading…" slots) truncate instead of
     /// wrapping: they are transient filler, and repo TUI style keeps UI chrome
     /// on one row. Only the test-only full-facts renderer reads it; the
@@ -144,6 +149,7 @@ impl Default for RuntimeRow {
             icon_color: Color::Reset,
             text: String::new(),
             text_color: Color::Reset,
+            fallback_text: None,
             wrap: true,
         }
     }
@@ -151,20 +157,36 @@ impl Default for RuntimeRow {
 
 impl RuntimeRow {
     fn into_line(self, max_len: usize) -> Line<'static> {
-        let line = if self.icon.is_empty() {
-            Line::from(Span::styled(
-                self.text,
-                Style::default().fg(self.text_color),
-            ))
-        } else {
-            Line::from(vec![
-                Span::styled(
-                    format!("{} ", self.icon),
-                    Style::default().fg(self.icon_color),
-                ),
-                Span::styled(self.text, Style::default().fg(self.text_color)),
-            ])
+        let Self {
+            icon,
+            icon_color,
+            text,
+            text_color,
+            fallback_text,
+            ..
+        } = self;
+        let build = |body: String| -> Line<'static> {
+            if icon.is_empty() {
+                Line::from(Span::styled(body, Style::default().fg(text_color)))
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("{icon} "), Style::default().fg(icon_color)),
+                    Span::styled(body, Style::default().fg(text_color)),
+                ])
+            }
         };
+        let line = build(text);
+        if line.width() <= max_len {
+            return line;
+        }
+        // The fuller form does not fit. Prefer the narrower one when it keeps
+        // the fact readable instead of truncating it into an ellipsis.
+        if let Some(fallback) = fallback_text {
+            let narrower = build(fallback);
+            if narrower.width() <= max_len {
+                return narrower;
+            }
+        }
         jcode_tui_render::truncate_line_with_ellipsis_to_width(&line, max_len)
     }
 
@@ -219,7 +241,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         let pretty = model_display_name(model, non_empty(data.provider_name.as_deref()));
         let mut text = non_empty(data.provider_name.as_deref())
             .map(|provider| format!("{provider} · {pretty}"))
-            .unwrap_or(pretty);
+            .unwrap_or_else(|| pretty.clone());
         if let Some(effort) = non_empty(data.reasoning_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
         }
@@ -229,6 +251,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text,
             text_color: rgb(220, 220, 230),
             wrap: true,
+            fallback_text: Some(pretty),
         });
     }
 
@@ -255,6 +278,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text,
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     } else if let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
         rows.push(RuntimeRow {
@@ -263,6 +287,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: format!("· {effort}"),
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     }
     // The memory row also appears for an effort-only setting
@@ -284,6 +309,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text,
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     } else if let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
         rows.push(RuntimeRow {
@@ -292,6 +318,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: format!("· {effort}"),
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -310,6 +337,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             },
             text_color: rgb(200, 140, 255),
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -320,6 +348,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: format!("via {upstream}"),
             text_color: rgb(220, 190, 120),
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -330,6 +359,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: connection.to_lowercase(),
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -344,6 +374,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: "queue mode on".to_string(),
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -357,6 +388,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: format!("{tps:.0} tok/s"),
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -374,6 +406,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
             text: session_parts.join(" · "),
             text_color: muted,
             wrap: true,
+            fallback_text: None,
         });
     }
 
@@ -539,6 +572,20 @@ name = "flash-2"
             let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
             assert!(!out.contains("🏠 · "), "provider {provider:?}: {out}");
         }
+    }
+
+    #[test]
+    fn identity_row_drops_provider_prefix_before_truncating_the_model_name() {
+        // A narrow Overview must not eat the model name to keep the vendor
+        // prefix: the status line already states the provider.
+        let mut d = data();
+        d.service_tier = None;
+        let wide = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
+        assert!(wide.contains("openai · GPT-5 Codex"), "{wide}");
+
+        let narrow = text(render_model_widget(&d, Rect::new(0, 0, 20, 8)).all_lines());
+        assert!(!narrow.contains("openai"), "prefix should go: {narrow}");
+        assert!(narrow.contains("GPT-5 Codex"), "model must survive: {narrow}");
     }
 
     #[test]
@@ -737,8 +784,9 @@ name = "flash-2"
         d.memory_model_override = Some("gemini-3.8-flash".to_string());
         d.memory_model_effort = Some("none".to_string());
         let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
-        // Known families get the pretty name; unknown ids stay byte-exact.
-        assert!(out.contains("🐝 glm-5.2 · low"), "{out}");
+        // Known families get the pretty name; an id with no curated family
+        // falls through to the picker prettifier, which title-cases it.
+        assert!(out.contains("🐝 GLM-5.2 · low"), "{out}");
         assert!(out.contains("🧠 Gemini 3.8 Flash · none"), "{out}");
         assert!(
             !out.contains("gemini-3.8-flash"),

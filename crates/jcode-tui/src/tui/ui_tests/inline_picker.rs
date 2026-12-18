@@ -376,13 +376,19 @@ name = "Juno"
         "raw id should not be the visible row title:\n{text}"
     );
 
-    // Without the profile active the row falls back to the raw id.
+    // The row's own provider still resolves the configured label without the
+    // profile env marker: remote clients render the daemon's routes and never
+    // carry that marker, so dropping it must not fall back to the raw id.
     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
     let lines = render_inline_picker(&state, 80, 12);
     let text = lines.join("\n");
     assert!(
-        text.contains("vendor/my-model"),
-        "no active profile keeps the raw id:\n{text}"
+        text.contains("Juno"),
+        "row provider keeps the configured label:\n{text}"
+    );
+    assert!(
+        !text.contains("vendor/my-model"),
+        "raw id must stay hidden without the profile env marker:\n{text}"
     );
 
     if let Some(prev_home) = prev_home {

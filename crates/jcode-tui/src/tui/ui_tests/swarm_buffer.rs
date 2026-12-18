@@ -569,9 +569,10 @@ fn widgets_render_detail_layer_without_repeating_status_line_facts() {
         1,
         "throughput appears once, in the Runtime footer:\n{frame}"
     );
-    for owned in [
-        "GPT-5.6", "74k", "256k", "29%", "OAuth", "OpenAI", "main", "~3", "↑1",
-    ] {
+    // The Overview Models section intentionally carries the model identity
+    // (provider plus display name plus effort): it and throughput in Runtime
+    // are the facts the panel owns. Everything else stays line-only.
+    for owned in ["74k", "256k", "29%", "OAuth", "main", "~3", "↑1"] {
         assert!(
             !widgets.contains(owned),
             "{owned:?} is a status-line fact and must not repeat in widgets:\n{frame}"
