@@ -1,5 +1,6 @@
 //! Best-effort local Git presence. Only the allowlisted summary leaves this
 //! module. Never wait on Git (or even its cache lock) to claim a message.
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,9 @@ static CACHE: LazyLock<Mutex<HashMap<PathBuf, Entry>>> = LazyLock::new(Default::
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub(super) fn cached(root: &Path) -> Option<Summary> {
-    let mut cache = CACHE.try_lock().ok()?;
+    let Ok(mut cache) = CACHE.try_lock() else {
+        return None;
+    };
     cache.retain(|_, e| e.requested.elapsed() < EXPIRE);
     let entry = cache.get(root);
     let sample = entry
@@ -83,7 +86,9 @@ pub(super) fn cached(root: &Path) -> Option<Summary> {
     }
     // Reserve the worktree before spawning, including on a cold miss. The
     // deadline includes waiting for a slot and is shorter than the cooldown.
-    let runtime = tokio::runtime::Handle::try_current().ok()?;
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return None;
+    };
     let requested = Instant::now();
     let root = root.to_owned();
     let sample = sample.cloned();
@@ -107,13 +112,13 @@ pub(super) fn cached(root: &Path) -> Option<Summary> {
     sample.map(|(_, summary)| summary)
 }
 
-async fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+async fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     // Pin the checkout even if .git disappears. Don't inherit GIT_DIR, an
     // alternate index, user filters, credentials or trace destinations.
     let mut child = jcode_env::tokio_command("git")
         .current_dir(root)
         .env_clear()
-        .env("PATH", jcode_env::var_os("PATH")?)
+        .env("PATH", jcode_env::var_os("PATH").context("missing PATH")?)
         .env("LC_ALL", "C")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -138,43 +143,49 @@ async fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+        .spawn()?;
     let mut bytes = Vec::new();
     child
         .stdout
-        .take()?
+        .take()
+        .context("missing Git stdout")?
         .take(MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .await
-        .ok()?;
-    (bytes.len() <= MAX_BYTES && child.wait().await.ok()?.success()).then_some(bytes)
+        .await?;
+    ensure!(bytes.len() <= MAX_BYTES, "Git output exceeds probe limit");
+    ensure!(child.wait().await?.success(), "Git probe command failed");
+    Ok(bytes)
 }
 
 async fn probe(root: &Path) -> Option<Summary> {
     // Share the same four-second budget, including the queue. A slow log
     // must not discard an already successful status/diff sample.
     let deadline = Instant::now() + Duration::from_secs(4);
-    let _permit = timeout_at(deadline, SLOTS.acquire()).await.ok()?.ok()?;
-    let (mut summary, oid) = timeout_at(deadline, probe_status(root)).await.ok()??;
+    let Ok(Ok(_permit)) = timeout_at(deadline, SLOTS.acquire()).await else {
+        return None;
+    };
+    let Ok(Ok((mut summary, oid))) = timeout_at(deadline, probe_status(root)).await else {
+        return None;
+    };
     if let Some(oid) = oid {
         let until = deadline.min(Instant::now() + Duration::from_secs(1));
-        if let Ok(Some(commits)) = timeout_at(until, recent_commits(root, &oid)).await {
+        if let Ok(Ok(commits)) = timeout_at(until, recent_commits(root, &oid)).await {
             summary.commits = commits;
         }
     }
     Some(summary)
 }
 
-async fn probe_status(root: &Path) -> Option<(Summary, Option<String>)> {
+async fn probe_status(root: &Path) -> Result<(Summary, Option<String>)> {
     // Status can run repository-defined clean/process filters even without a
     // diff. There is no general --no-filters for status, so skip those repos.
     let keys = git(root, &["config", "--name-only", "--null", "--list"]).await?;
-    if keys.split(|b| *b == 0).any(|key| {
-        key.starts_with(b"filter.") && (key.ends_with(b".clean") || key.ends_with(b".process"))
-    }) {
-        return None;
-    }
+    ensure!(
+        !keys.split(|b| *b == 0).any(|key| {
+            key.starts_with(b"filter.") && (key.ends_with(b".clean") || key.ends_with(b".process"))
+        }),
+        "Git status disabled for repositories with clean or process filters"
+    );
     let status = git(
         root,
         &[
@@ -188,7 +199,7 @@ async fn probe_status(root: &Path) -> Option<(Summary, Option<String>)> {
         ],
     )
     .await?;
-    let (mut summary, oid) = parse_status(&status)?;
+    let (mut summary, oid) = parse_status(&status).context("invalid Git status")?;
     if let Some(oid) = oid {
         // Compare staged + unstaged changes with the same HEAD as status.
         summary.lines = Some(if summary.changed == 0 {
@@ -208,13 +219,13 @@ async fn probe_status(root: &Path) -> Option<(Summary, Option<String>)> {
                 ],
             )
             .await?;
-            parse_lines(std::str::from_utf8(&stats).ok()?)?
+            parse_lines(&stats).context("invalid Git diff statistics")?
         });
     }
-    Some((summary, oid.map(str::to_owned)))
+    Ok((summary, oid.map(str::to_owned)))
 }
 
-async fn recent_commits(root: &Path, oid: &str) -> Option<Vec<Commit>> {
+async fn recent_commits(root: &Path, oid: &str) -> Result<Vec<Commit>> {
     // One walk from the exact object status reported. No author, message
     // body, filenames or notes. Count merges against their first parent.
     let log = git(
@@ -242,7 +253,7 @@ async fn recent_commits(root: &Path, oid: &str) -> Option<Vec<Commit>> {
         ],
     )
     .await?;
-    parse_commits(&log, oid)
+    parse_commits(&log, oid).context("invalid Git history")
 }
 
 fn valid_oid(oid: &str) -> bool {
@@ -259,12 +270,18 @@ fn parse_commits(bytes: &[u8], head: &str) -> Option<Vec<Commit>> {
     let mut commits = Vec::<Commit>::new();
     for index in 0..MAX_COMMITS {
         let Some(hash) = fields.next() else { break };
-        let hash = std::str::from_utf8(hash).ok()?;
+        let (Ok(hash), Ok(timestamp)) = (
+            std::str::from_utf8(hash),
+            std::str::from_utf8(fields.next()?),
+        ) else {
+            return None;
+        };
         if !valid_oid(hash) || hash.len() != head.len() || (index == 0 && hash != head) {
             return None;
         }
-        let timestamp = std::str::from_utf8(fields.next()?).ok()?;
-        let seconds = timestamp.parse::<u32>().ok()?;
+        let Ok(seconds) = timestamp.parse::<u32>() else {
+            return None;
+        };
         if !timestamp.bytes().all(|b| b.is_ascii_digit()) || seconds > 4_102_444_800 {
             return None;
         }
@@ -282,7 +299,7 @@ fn parse_commits(bytes: &[u8], head: &str) -> Option<Vec<Commit>> {
             hash: hash.to_owned(),
             timestamp: seconds,
             subject: safe_subject(subject),
-            lines: std::str::from_utf8(stats).ok().and_then(parse_lines),
+            lines: parse_lines(stats),
             session: false,
         });
     }
@@ -292,7 +309,7 @@ fn parse_commits(bytes: &[u8], head: &str) -> Option<Vec<Commit>> {
 fn safe_subject(bytes: &[u8]) -> String {
     // Check the entire title before truncation. A partial credential or path
     // must not leak just because its identifying suffix fell past the cap.
-    static SUSPICIOUS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    static SUSPICIOUS: LazyLock<Result<regex::Regex, regex::Error>> = LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{fffd}@/\\=]",
             r"|\b(?:https?:|www\.|mailto:|file:|localhost\b|[a-z0-9-]+\.[a-z]{2,}\b)",
@@ -301,15 +318,15 @@ fn safe_subject(bytes: &[u8]) -> String {
             r"|(?:authorization|bearer|api[ _-]?key|token|secret|passw(?:or)?d|pwd|credentials?|cookie)\s*:",
             r"|(?:\bbearer|--(?:password|token|secret|api-key))\s+|-----BEGIN ",
         ))
-        .expect("valid commit privacy filter")
     });
-    let Ok(title) = std::str::from_utf8(bytes) else {
+    // Never publish a title when the privacy filter is unavailable.
+    let (Ok(title), Ok(filter)) = (std::str::from_utf8(bytes), SUSPICIOUS.as_ref()) else {
         return String::new();
     };
     let opaque_key = title
         .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-' | '+'))
         .any(|word| word.len() >= 24 && word.bytes().any(|b| b.is_ascii_digit()));
-    if opaque_key || SUSPICIOUS.is_match(title) {
+    if opaque_key || filter.is_match(title) {
         return String::new();
     }
     let title = title.trim();
@@ -342,18 +359,25 @@ fn parse_status(bytes: &[u8]) -> Option<(Summary, Option<&str>)> {
         match record {
             [b'#', b' ', header @ ..] => {
                 if let Some(value) = header.strip_prefix(b"branch.head ") {
-                    let name = std::str::from_utf8(value).ok()?;
-                    branch = Some(match name {
-                        "(detached)" => "HEAD",
-                        _ if safe_branch(name) => name,
+                    branch = Some(match std::str::from_utf8(value) {
+                        Ok("(detached)") => "HEAD",
+                        Ok(name) if safe_branch(name) => name,
                         _ => return None,
                     });
                 } else if let Some(value) = header.strip_prefix(b"branch.oid ") {
-                    oid = Some(std::str::from_utf8(value).ok()?);
+                    let Ok(value) = std::str::from_utf8(value) else {
+                        return None;
+                    };
+                    oid = Some(value);
                 } else if let Some(value) = header.strip_prefix(b"branch.ab +") {
-                    let (a, b) = std::str::from_utf8(value).ok()?.split_once(" -")?;
-                    ahead = a.parse().ok()?;
-                    behind = b.parse().ok()?;
+                    let Ok(value) = std::str::from_utf8(value) else {
+                        return None;
+                    };
+                    let (a, b) = value.split_once(" -")?;
+                    let (Ok(a), Ok(b)) = (a.parse(), b.parse()) else {
+                        return None;
+                    };
+                    (ahead, behind) = (a, b);
                 }
             }
             [b'1' | b'u', b' ', ..] => changed += 1,
@@ -383,12 +407,15 @@ fn parse_status(bytes: &[u8]) -> Option<(Summary, Option<&str>)> {
     Some((summary, oid))
 }
 
-fn parse_lines(stats: &str) -> Option<Lines> {
+fn parse_lines(stats: &[u8]) -> Option<Lines> {
+    let Ok(stats) = std::str::from_utf8(stats) else {
+        return None;
+    };
     let mut lines = Lines::default();
     if !stats.is_empty() {
         for field in stats.trim().split(", ") {
             let (n, kind) = field.split_once(' ')?;
-            let n = n.parse().ok()?;
+            let Ok(n) = n.parse() else { return None };
             match kind {
                 "file changed" | "files changed" => (),
                 "insertion(+)" | "insertions(+)" => lines.added = n,

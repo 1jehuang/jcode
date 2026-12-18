@@ -82,7 +82,10 @@ fn encode(todos: &[TodoItem]) -> Option<Box<RawValue>> {
     if todos.len() > MAX_ITEMS {
         return None;
     }
-    let json = to_raw_value(todos).ok()?;
+    let Ok(json) = to_raw_value(todos) else {
+        crate::logging::debug("Mobile todo encoding failed, trying a smaller projection");
+        return None;
+    };
     let text = json.get();
     (text.len() <= MAX_JSON_UNITS || text.encode_utf16().count() <= MAX_JSON_UNITS).then_some(json)
 }
@@ -145,24 +148,36 @@ fn project(todos: &[TodoItem], source_bytes: usize) -> (Option<Box<RawValue>>, O
         }
     }
     let selected = window(todos, &progress);
+    let json = match encode_window(&selected) {
+        Ok(json) => Some(json),
+        Err(_) => {
+            crate::logging::debug("Mobile todo window encoding failed, omitting rows");
+            None
+        }
+    };
+    (json, Some(progress))
+}
+
+fn encode_window(selected: &[&TodoItem]) -> serde_json::Result<Box<RawValue>> {
     // Prefer preserving every open task to lengthy titles. If even short
     // titles don't fit, stop at the last whole task within the array budget.
+    let mut rows = Vec::new();
     for scale in [1, 4, 12] {
-        let mut rows = Vec::new();
+        rows.clear();
         let mut units = 2;
-        for item in &selected {
-            let row = to_raw_value(&compact(item, scale)).expect("serializable todo");
+        for item in selected {
+            let row = to_raw_value(&compact(item, scale))?;
             units += row.get().encode_utf16().count() + usize::from(!rows.is_empty());
             if units > MAX_JSON_UNITS {
                 break;
             }
             rows.push(row);
         }
-        if rows.len() == selected.len() || scale == 12 {
-            return (to_raw_value(&rows).ok(), Some(progress));
+        if rows.len() == selected.len() {
+            break;
         }
     }
-    unreachable!()
+    to_raw_value(&rows)
 }
 
 // Cache only bounded projections, never task state. Include both sidecars and
@@ -195,10 +210,10 @@ pub(super) struct Sidecars {
 }
 
 impl Sidecars {
-    fn read(path: &Path, plan_path: &Path) -> Option<Self> {
-        Some(Self {
-            todos: revision(path).ok()?,
-            plan: revision(plan_path).ok()?,
+    fn read(path: &Path, plan_path: &Path) -> std::io::Result<Self> {
+        Ok(Self {
+            todos: revision(path)?,
+            plan: revision(plan_path)?,
         })
     }
 }
@@ -212,7 +227,7 @@ pub(super) struct Watch(VecDeque<(String, Sidecars)>);
 
 impl Watch {
     pub(super) fn changed(&mut self, home: &Path, id: &str, retry: bool) -> bool {
-        let Some(current) = Sidecars::read(
+        let Ok(current) = Sidecars::read(
             &todo_file_path(home, id, TodoFile::Todos),
             &todo_file_path(home, id, TodoFile::Plan),
         ) else {
@@ -227,7 +242,11 @@ impl Watch {
             .into_iter()
             .flatten()
             .any(|r| {
-                retry || r.modified.elapsed().unwrap_or_default() <= Duration::from_secs(15 * 60)
+                // Treat timestamps ahead of the local clock as recent edits.
+                retry
+                    || r.modified
+                        .elapsed()
+                        .map_or(true, |age| age <= Duration::from_secs(15 * 60))
             })
         {
             return true;
@@ -250,9 +269,18 @@ static CACHE: Mutex<VecDeque<(CacheKey, Arc<Snapshot>)>> = Mutex::new(VecDeque::
 // Unlike UI readers, never turn a corrupt or unreadable file into a clear.
 fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Option<(T, usize)> {
     match std::fs::read(path) {
-        Ok(bytes) => Some((serde_json::from_slice(&bytes).ok()?, bytes.len())),
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(value) => Some((value, bytes.len())),
+            Err(_) => {
+                crate::logging::debug("Skipping malformed mobile todo sidecar");
+                None
+            }
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some((T::default(), 0)),
-        Err(_) => None,
+        Err(_) => {
+            crate::logging::debug("Skipping unreadable mobile todo sidecar");
+            None
+        }
     }
 }
 
@@ -266,7 +294,13 @@ pub(super) fn load(session: &Session) -> Arc<Snapshot> {
     };
     let path = todo_file_path(&home, id, TodoFile::Todos);
     let plan_path = todo_file_path(&home, id, TodoFile::Plan);
-    let sidecars = Sidecars::read(&path, &plan_path);
+    let sidecars = match Sidecars::read(&path, &plan_path) {
+        Ok(revisions) => Some(revisions),
+        Err(_) => {
+            crate::logging::debug("Mobile todo revisions unavailable, bypassing cache");
+            None
+        }
+    };
     let key = sidecars
         .filter(|s| s.todos.is_some_and(|rev| rev.len > MAX_JSON_UNITS as u64))
         .map(|s| (path.clone(), s));
@@ -283,9 +317,7 @@ pub(super) fn load(session: &Session) -> Arc<Snapshot> {
         plan.as_ref().unwrap_or(&TodoPlan::default()),
     )
     .map(|s| bounded_metadata(&s).to_owned());
-    let (todos, todo_progress) = items
-        .map(|(todos, len)| project(&todos, len))
-        .unwrap_or_default();
+    let (todos, todo_progress) = items.map_or((None, None), |(todos, len)| project(&todos, len));
     let snapshot = Arc::new(Snapshot {
         title,
         sidecars,

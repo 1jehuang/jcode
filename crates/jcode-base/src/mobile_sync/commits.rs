@@ -68,9 +68,8 @@ pub(super) fn observe(session: &Session, count: usize) {
     // A full load replaces all previous evidence. A journal suffix can only
     // extend the precise sequence boundary it was validated against.
     let mut evidence = prior
-        .map(|(_, e)| e)
-        .filter(|e| e.count > 0 && e.count + session.messages.len() == count)
-        .unwrap_or_default();
+        .filter(|(_, e)| e.count > 0 && e.count + session.messages.len() == count)
+        .map_or_else(Evidence::default, |(_, e)| e);
     for message in session.messages.iter().rev().take(2048).rev() {
         if message.timestamp.is_some_and(|t| t < session.created_at) {
             continue;
@@ -91,27 +90,25 @@ pub(super) fn observe(session: &Session, count: usize) {
 }
 
 pub(crate) fn receipts(id: &str) -> VecDeque<String> {
-    RECENT
-        .try_lock()
-        .ok()
-        .and_then(|cache| {
-            cache
-                .iter()
-                .find(|(key, _)| key == id)
-                .map(|(_, evidence)| evidence.hashes.clone())
-        })
-        .unwrap_or_default()
+    // Never block the runner heartbeat for optional attribution.
+    let Ok(cache) = RECENT.try_lock() else {
+        return VecDeque::new();
+    };
+    cache
+        .iter()
+        .find(|(key, _)| key == id)
+        .map_or_else(VecDeque::new, |(_, evidence)| evidence.hashes.clone())
 }
 
 #[test]
 fn creation_evidence_survives_partial_journal_and_resets_on_rewrite() {
     use crate::message::Role;
     let mut chat = Session::create_with_id("commit-source".into(), None, None);
-    let call = |id, command| {
-        serde_json::from_value::<ContentBlock>(serde_json::json!({
-            "type": "tool_use", "id": id, "name": "bash", "input": {"command": command}
-        }))
-        .unwrap()
+    let call = |id: &str, command: &str| ContentBlock::ToolUse {
+        id: id.to_owned(),
+        name: "bash".into(),
+        input: serde_json::json!({"command": command}),
+        thought_signature: None,
     };
     let result = |id: &str, hash: &str, error| ContentBlock::ToolResult {
         tool_use_id: id.to_owned(),

@@ -30,8 +30,13 @@ fn unsafe_branches_and_malformed_records_fail_closed() {
         assert!(parse_status(status.as_bytes()).is_none(), "{name:?}");
     }
     assert!(parse_status(b"# branch.oid not-a-hash\0# branch.head main\0").is_none());
+    assert!(parse_status(b"# branch.oid (initial)\0# branch.head \xff\0").is_none());
+    for counts in ["+x -1", "+1 -x", "+4294967296 -0"] {
+        let status = format!("# branch.oid (initial)\0# branch.head main\0# branch.ab {counts}\0");
+        assert!(parse_status(status.as_bytes()).is_none(), "{counts}");
+    }
     assert!(parse_status(b"# branch.oid (initial)\0# branch.head main\x002 rename\0").is_none());
-    assert!(parse_lines(" 1 file changed, 4294967296 insertions(+)").is_none());
+    assert!(parse_lines(b" 1 file changed, 4294967296 insertions(+)").is_none());
 }
 
 #[test]
@@ -39,7 +44,7 @@ fn filenames_cannot_impersonate_status_headers_or_escape_the_wire() {
     let (summary, _) = parse_status(
         b"# branch.oid abcdef0123456789abcdef0123456789abcdef01\0# branch.head (detached)\0\
           # branch.ab +3 -2\0\
-          2 R. rename\0# branch.head unsafe\0u UU conflict\0? \xff\n# branch.ab +0 -0\0",
+          2 R. rename\0# branch.head forged\0u UU conflict\0? \xff\n# branch.ab +0 -0\0",
     )
     .unwrap();
     assert_eq!(
@@ -118,6 +123,11 @@ fn log_parser_requires_pinned_complete_bounded_records() {
     let first = record(&head, "8");
     assert!(parse_commits(first.trim_end_matches('\0').as_bytes(), &head).is_none());
     assert!(parse_commits(first.repeat(MAX_COMMITS + 1).as_bytes(), &head).is_none());
+    // Invalid optional statistics do not invalidate an otherwise verified commit.
+    let wire = [first.as_bytes(), b"\xff"].concat();
+    let commits = parse_commits(&wire, &head).unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].lines, None);
     let sha256 = "b".repeat(64);
     let wire = format!(
         "\0{sha256}\x004102444800\0sk-private\0 1 file changed, 4294967296 insertions(+)\n"
@@ -247,7 +257,7 @@ async fn real_repo_counts_tracked_paths_and_head_lines_without_side_effects() ->
         root.join(".git/config"),
         format!("[big]\nkey={}\n", "x".repeat(MAX_BYTES)),
     )?;
-    assert!(git(root, &["config", "--get", "big.key"]).await.is_none());
+    assert!(git(root, &["config", "--get", "big.key"]).await.is_err());
     Ok(())
 }
 

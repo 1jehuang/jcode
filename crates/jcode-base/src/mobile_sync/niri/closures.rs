@@ -87,7 +87,10 @@ impl Tracker {
             .0
             .iter()
             .filter_map(|(id, watch)| {
-                (now - watch.missing_since? >= TimeDelta::seconds(5)).then_some(id.clone())
+                if now - watch.missing_since? < TimeDelta::seconds(5) {
+                    return None;
+                }
+                Some((id.clone(), watch.sole_client))
             })
             .collect();
         if due.is_empty() {
@@ -97,14 +100,14 @@ impl Tracker {
             return;
         };
         let transport = session::recent_window_closures(SETTLE + RETRY);
-        for id in due {
+        for (id, sole_client) in due {
             if registry.values().any(|current| current == &id) {
                 self.0.remove(&id);
                 continue;
             }
             // /resume and /clear can close the source without closing its
             // transport. Require a one-to-one move to another tiled session.
-            let switched = self.0[&id].sole_client.is_some_and(|pid| {
+            let switched = sole_client.is_some_and(|pid| {
                 registry
                     .get(&pid)
                     .and_then(|current| self.0.get(current))
@@ -112,7 +115,9 @@ impl Tracker {
                         other.missing_since.is_none() && other.sole_client == Some(pid)
                     })
             });
-            let watch = self.0.get_mut(&id).unwrap();
+            let Some(watch) = self.0.get_mut(&id) else {
+                continue;
+            };
             match watch.confirm(&id, now, transport.get(&id).copied(), switched) {
                 Ok(Some(at)) => sessions.push(Placement {
                     session_id: id,

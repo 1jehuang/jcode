@@ -63,7 +63,10 @@ impl FocusTimes {
                 }
                 let time = previous.get(&event).copied().or_else(|| {
                     let time = unix.checked_sub(monotonic - event)?;
-                    NonZeroU64::new(time.as_millis().try_into().ok()?)
+                    let Ok(millis) = time.as_millis().try_into() else {
+                        return None;
+                    };
+                    NonZeroU64::new(millis)
                 })?;
                 self.0.insert(event, time);
                 Some(time)
