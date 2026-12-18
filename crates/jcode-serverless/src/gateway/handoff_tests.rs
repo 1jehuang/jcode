@@ -75,6 +75,10 @@ impl Fixture {
     }
 
     fn post(&self, token: Option<&str>, body: &Value) -> reqwest::RequestBuilder {
+        self.post_turn("same-turn", token, body)
+    }
+
+    fn post_turn(&self, turn: &str, token: Option<&str>, body: &Value) -> reqwest::RequestBuilder {
         let path = if token.is_some() { "resume" } else { "turn" };
         let post = self
             .client
@@ -83,7 +87,7 @@ impl Fixture {
                 self.gateway.addr()
             ))
             .header(GRANT_HEADER, self.grant.expose())
-            .header(TURN_ID_HEADER, "same-turn")
+            .header(TURN_ID_HEADER, turn)
             .header("x-jcode-handoff", "v1")
             .json(body);
         match token {
@@ -151,6 +155,74 @@ fn native_request() -> Value {
         "submitting_client_env":"laptop", "route":{"model":"original"},
         "history":[{"role":"user","content":[{"type":"text","text":"prior"}]}]
     }})
+}
+
+#[tokio::test]
+async fn another_window_cannot_supersede_a_live_turn_by_default() {
+    let f = Fixture::new(600).await;
+    let body = native_request();
+    let id = uuid::Uuid::new_v4().to_string();
+    let first = f
+        .post_turn(&id, None, &body)
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for stale in [
+        None,
+        Some("1"),
+        Some(uuid::Uuid::new_v4().to_string().as_str()),
+    ] {
+        let mut post = f.post_turn("other-window", None, &body);
+        if let Some(stale) = stale {
+            post = post.header(SUPERSEDE_STALE_TURN_HEADER, stale);
+        }
+        let response = post.header(STREAM_TURN_HEADER, "1").send().await.unwrap();
+        assert_eq!(response.status(), 409);
+        assert_eq!(
+            response.text().await.unwrap(),
+            "session already has an active turn"
+        );
+    }
+    f.finish_round.notify_one();
+    let wire = first.text().await.unwrap();
+    assert!(wire.contains("finished here"), "{wire}");
+    assert!(!wire.contains("cancelled"));
+}
+
+#[tokio::test]
+async fn a_restarted_owner_can_supersede_only_its_recorded_turn() {
+    let f = Fixture::new(600).await;
+    let body = native_request();
+    let id = uuid::Uuid::new_v4().to_string();
+    let first = f
+        .post_turn(&id, None, &body)
+        .header(STREAM_TURN_HEADER, "1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let replacement = f
+        .post_turn("restarted", None, &body)
+        .header(STREAM_TURN_HEADER, "1")
+        .header(SUPERSEDE_STALE_TURN_HEADER, &id)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(
+        first
+            .text()
+            .await
+            .unwrap()
+            .contains("turn explicitly cancelled")
+    );
+    f.finish_round.notify_one();
+    assert!(replacement.text().await.unwrap().contains("finished here"));
 }
 
 #[tokio::test]

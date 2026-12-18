@@ -177,9 +177,8 @@ pub const CLIENT_VERSION_HEADER: &str = "x-jcode-client-version";
 pub const CLIENT_ENV_HEADER: &str = "x-jcode-client-env";
 use client_identity::{CLIENT_OS_HEADER, client_env, client_os, client_version};
 pub const TURN_ID_HEADER: &str = "x-jcode-turn-id";
-/// Set by a client that has no turn of its own in flight for the session, so
-/// any turn the gateway still runs for it is orphaned (e.g. the client's local
-/// server reloaded mid-turn) and may be cancelled in favor of this one.
+/// UUID of the exact turn left behind by a crashed client. Legacy clients sent
+/// `1` whenever their own process was idle, even if another window was live.
 pub const SUPERSEDE_STALE_TURN_HEADER: &str = "x-jcode-supersede-stale-turn";
 /// Client opt-in for a `text/event-stream` turn response: live text and token
 /// events, then one terminal `done` or `error` event. Older gateways ignore it
@@ -544,7 +543,7 @@ async fn handle_request(
     let mut saw_client_os = false;
     let mut saw_client_version = false;
     let mut turn_id_header: Option<String> = None;
-    let mut supersede_stale_turn = false;
+    let mut supersede_stale_turn = None;
     let mut stream_turn = false;
     let mut serving_model = false;
     let mut migration = handoff::Headers::default();
@@ -631,7 +630,7 @@ async fn handle_request(
             } else if key == TURN_ID_HEADER {
                 turn_id_header = Some(val.to_string());
             } else if key == SUPERSEDE_STALE_TURN_HEADER {
-                supersede_stale_turn = val == "1";
+                supersede_stale_turn = Some(val.to_owned());
             } else if key == STREAM_TURN_HEADER {
                 stream_turn = val == "1";
             } else if key == SERVING_MODEL_HEADER {
@@ -1419,7 +1418,9 @@ async fn handle_request(
         {
             if rest.ends_with("/resume") != migration.resume.is_some()
                 || (migration.resume.is_some()
-                    && (!migration.enabled || turn_id_header.is_none() || supersede_stale_turn))
+                    && (!migration.enabled
+                        || turn_id_header.is_none()
+                        || supersede_stale_turn.is_some()))
             {
                 return respond(
                     &mut stream,
@@ -1498,7 +1499,7 @@ async fn handle_request(
                 os_header,
                 handlers.turn_admission,
                 handlers.turn_executor,
-                supersede_stale_turn,
+                supersede_stale_turn.as_deref(),
                 stream_turn,
                 capabilities_header.as_deref().is_some_and(|caps| {
                     check_capabilities(Some(caps), &[CAP_TURN_RECOVERY_V1]).is_ok()

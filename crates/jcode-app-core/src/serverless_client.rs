@@ -21,6 +21,7 @@ mod credential_lifecycle;
 use credential_lifecycle::reupload_local_vault;
 pub use credential_lifecycle::{exchange_grant, exchange_grant_with_routing};
 mod exact_route;
+mod in_flight;
 mod mobile_relay;
 pub use mobile_relay::bootstrap_mobile_relay;
 pub(crate) use mobile_relay::execution as mobile_execution;
@@ -1281,52 +1282,6 @@ fn insert_account_slots(
 #[cfg(test)]
 #[path = "account_slot_tests.rs"]
 mod account_slot_tests;
-
-/// Per-process count of hosted turns in flight, keyed by session.
-mod in_flight {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-
-    fn map() -> &'static Mutex<HashMap<String, usize>> {
-        static MAP: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
-        MAP.get_or_init(Default::default)
-    }
-
-    pub(super) struct Guard(String);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(count) = map.get_mut(&self.0) {
-                *count -= 1;
-                if *count == 0 {
-                    map.remove(&self.0);
-                }
-            }
-        }
-    }
-
-    /// Returns the guard and whether this is the only in-flight turn.
-    pub(super) fn enter(session_id: &str) -> (Guard, bool) {
-        let mut map = map().lock().unwrap_or_else(|e| e.into_inner());
-        let count = map.entry(session_id.to_string()).or_default();
-        *count += 1;
-        (Guard(session_id.to_string()), *count == 1)
-    }
-
-    #[cfg(test)]
-    mod tests {
-        #[test]
-        fn only_sole_in_flight_turn_may_supersede() {
-            let (first, sole) = super::enter("in-flight-test");
-            assert!(sole);
-            let (_second, sole) = super::enter("in-flight-test");
-            assert!(!sole);
-            drop(first);
-            drop(_second);
-            assert!(super::enter("in-flight-test").1);
-        }
-    }
-}
 
 /// Execute a single turn on `POST /v1/sessions/<session_id>/turn`.
 pub async fn send_turn(

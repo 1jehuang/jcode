@@ -158,6 +158,7 @@ async fn after_submission(response: &[u8]) -> Result<String> {
     let server = async {
         let (mut socket, headers) = next_request(&listener).await;
         assert!(headers.starts_with("POST /v1/sessions/delivery/turn "));
+        assert!(!headers.contains(SUPERSEDE_STALE_TURN_HEADER));
         assert_eq!(
             header(&headers, CAPABILITIES_HEADER),
             "turns.v1,turns.recovery.v1"
@@ -482,7 +483,7 @@ async fn stop_during_handoff_prevents_continuation_submission() {
         native: None,
         progress_mode: conversation::ProgressMode::Stream,
         vault_sync: Default::default(),
-        supersede_stale: false,
+        supersede_stale: None,
         cancel: cancellation::register(
             &build_client(&gateway, None).unwrap(),
             &gateway,

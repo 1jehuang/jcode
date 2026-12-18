@@ -373,7 +373,7 @@ pub(super) async fn handle_live_turn(
     client_os: Option<&str>,
     admission: Option<TurnAdmission>,
     executor: Option<TurnExecutor>,
-    supersede_stale: bool,
+    supersede_stale: Option<&str>,
     stream_events: bool,
     recovery_events: bool,
     migration: handoff::Headers,
@@ -412,9 +412,11 @@ pub(super) async fn handle_live_turn(
             .cancellations,
     );
     let (tenant_key, token) = (ctx.tenant_id().as_key(), cancellation_token(turn_id));
-    let registered = if supersede_stale {
+    let registered = if let Some(previous) = supersede_stale.filter(|id| {
+        !token.is_empty() && *id != token && id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+    }) {
         cancellations
-            .register_superseding(tenant_key, session_id, token)
+            .register_superseding(tenant_key, session_id, token, previous)
             .await
     } else {
         cancellations.register(tenant_key, session_id, token)

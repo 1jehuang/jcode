@@ -473,38 +473,29 @@ impl TurnCancellations {
         })
     }
 
-    /// Register a turn, first cancelling any turn already active for the
-    /// session. Used when the submitting client knows the existing turn is
-    /// orphaned (its local server restarted, so nobody awaits its response).
-    /// Waits briefly for the stale turn to unwind before registering.
+    /// Only retire the named predecessor. Never chase a new owner that won
+    /// registration while the predecessor was unwinding.
     pub(super) async fn register_superseding(
         self: &Arc<Self>,
         tenant: &str,
         session: &str,
         token: &str,
+        previous: &str,
     ) -> Result<ActiveTurn> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        loop {
-            match self.register(tenant, session, token) {
-                Ok(active) => return Ok(active),
-                Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
-                Err(_) => {}
-            }
-            // The registry owns the only sender. Subscribe under its lock
-            // so removal cannot race the wait. Repeated Stop is not removal.
-            let mut stale =
-                {
-                    let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-                    let Some((signal, _)) = state.active.iter().find_map(|((t, s, _), entry)| {
-                        (t == tenant && s == session).then_some(entry)
-                    }) else {
-                        continue;
-                    };
-                    signal.send_replace(true);
-                    signal.subscribe()
-                };
+        let stale = {
+            let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+            let key = crate::isolation::turn_key(tenant, session, previous);
+            state.active.get(&key).map(|(signal, _)| {
+                signal.send_replace(true);
+                signal.subscribe()
+            })
+        };
+        // Removal drops the only sender. A repeated Stop is not removal.
+        if let Some(mut stale) = stale {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
             while let Ok(Ok(())) = tokio::time::timeout_at(deadline, stale.changed()).await {}
         }
+        self.register(tenant, session, token)
     }
 
     /// Only for the authenticated admin transcript. Never return the turn token.
@@ -1036,7 +1027,7 @@ mod tests {
         });
         let start = tokio::time::Instant::now();
         let next = registry
-            .register_superseding("a", "s", "new")
+            .register_superseding("a", "s", "new", "old")
             .await
             .unwrap();
         unwind.await.unwrap();
@@ -1044,7 +1035,15 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::ZERO);
         assert!(
             registry
-                .register_superseding("a", "s", "later")
+                .register_superseding("a", "s", "later", "old")
+                .await
+                .is_err()
+        );
+        assert!(!*next.signal.borrow());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(
+            registry
+                .register_superseding("a", "s", "later", "new")
                 .await
                 .is_err()
         );

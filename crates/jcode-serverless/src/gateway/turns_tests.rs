@@ -355,7 +355,7 @@ async fn admitted_turn(
             None,
             admission,
             executor,
-            false,
+            None,
             stream_events,
             true,
             Default::default(),
