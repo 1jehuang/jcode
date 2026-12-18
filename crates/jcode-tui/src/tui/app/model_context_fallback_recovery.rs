@@ -18,6 +18,32 @@ fn hosted_result_unconfirmed(reason: &str) -> bool {
 }
 
 impl App {
+    /// History names the transport (`serverless`), not the provider family.
+    /// A new TUI session stub may not have any route yet. Without the live
+    /// label the first pooled login can be offered as its own replacement.
+    fn fallback_source_method(&self, model: &str) -> String {
+        use jcode_provider_core::ResolvedCredential;
+        if self.is_remote
+            && self.is_serverless_session()
+            && !self.remote_session_facts_provisional
+            && let Some(family @ ("openai" | "claude")) = self.hosted_family(Some(model))
+        {
+            match self.remote_resolved_credential {
+                Some(ResolvedCredential::Oauth) => {
+                    if let Some(label) = &self.remote_provider_oauth_account_label {
+                        let method = format!("{family}-oauth@{label}");
+                        if jcode_provider_core::oauth_account_label(&method).is_some() {
+                            return method;
+                        }
+                    }
+                }
+                Some(ResolvedCredential::ApiKey) => return format!("{family}-api"),
+                _ => {}
+            }
+        }
+        self.current_route_api_method().unwrap_or_default()
+    }
+
     /// Keep the actionable cause visible without dumping nested transport errors
     /// or repeated request/configuration advice into the transcript.
     pub(in super::super) fn compact_provider_failure(reason: &str) -> String {
@@ -112,7 +138,8 @@ impl App {
         let routes = self.fallback_candidate_routes();
         let current_model = self.current_model_for_fallback();
         let current_provider = self.current_provider_label_for_fallback();
-        let current_api_method = self.current_route_api_method().unwrap_or_default();
+        let current_api_method = self.fallback_source_method(&current_model);
+        let relay = self.is_serverless_session();
 
         // A credential failure (expired OAuth session, failed token refresh,
         // broken API key) breaks every route behind that credential, so widen
@@ -169,6 +196,13 @@ impl App {
                     _ => None,
                 };
                 prefix.is_some_and(|prefix| {
+                    if relay {
+                        // The daemon also fails closed when a legacy source
+                        // could be the excluded account.
+                        return !pool.excluded.iter().any(|key| {
+                            key == prefix.trim_end_matches(':') || key.starts_with(prefix)
+                        });
+                    }
                     let excluded_all = !pool.excluded.is_empty()
                         && pool.excluded.iter().any(|key| key.starts_with(prefix))
                         && !pool.members.iter().any(|key| key.starts_with(prefix));
@@ -176,17 +210,17 @@ impl App {
                 })
             }
         };
+        let config = crate::config::Config::load().provider;
         let eligibility = jcode_provider_core::AutomaticFailoverEligibility {
-            automatic_consent: crate::config::Config::load()
-                .provider
-                .cross_provider_failover
+            automatic_consent: config.cross_provider_failover
                 == crate::config::CrossProviderFailoverMode::Countdown,
             // A source whose credential is broken cannot serve the turn at all,
             // so leaving it needs no opt-in. Otherwise an automatic switch into
             // a non-pooled route (e.g. Cursor with an expired login) stalled on
             // a manual Ctrl+Y offer instead of continuing to the next route.
             // Targets must still be pool-approved below.
-            source_pool_member: source_is_pooled || options.credential_failure,
+            // The serverless daemon must verify both ends even on a 429.
+            source_pool_member: source_is_pooled || (!relay && options.credential_failure),
             // Evaluate the target independently after ranking. This initial
             // gate only decides whether automatic candidates can be offered.
             target_pool_approved: true,
@@ -208,6 +242,15 @@ impl App {
         if automatic {
             // Never let an excluded preferred route hide an approved later one.
             let approved = ranked.iter().map(|index| &routes[*index]).find(|route| {
+                if relay && !config.same_provider_account_failover {
+                    let family = |method: &str| {
+                        jcode_provider_core::AuthRoute::parse(method.split('@').next()?)
+                            .map(|route| route.provider)
+                    };
+                    if family(&route.api_method) == family(&current_api_method) {
+                        return false;
+                    }
+                }
                 let selection = crate::provider::RouteSelection::from_model_route(route);
                 jcode_provider_core::AutomaticFailoverEligibility {
                     target_pool_approved:
