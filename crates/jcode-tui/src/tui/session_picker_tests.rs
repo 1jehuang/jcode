@@ -2563,6 +2563,42 @@ fn search_highlights_match_in_preview_and_scrolls_to_it() {
 }
 
 #[test]
+fn preview_search_jumps_to_user_prompt_before_earlier_tool_or_reply_text() {
+    // Earlier assistant text mentions the word first, but the user's own
+    // prompt later in the transcript is where the search must land.
+    let mut session = make_session_with_many_turns("prompt_first", 60);
+    session.messages_preview[1].content = "assistant mentions zorblax early".to_string();
+    let prompt_idx = session
+        .messages_preview
+        .iter()
+        .rposition(|msg| msg.role == "user")
+        .unwrap();
+    session.messages_preview[prompt_idx].content = "please zorblax the router".to_string();
+    let mut picker = SessionPicker::new(vec![session]);
+    picker.focus = PaneFocus::Preview;
+    picker.search_query = "zorblax".to_string();
+    picker.auto_scroll_preview = true;
+    let text = buffer_text(&mut picker, 100, 16);
+    assert!(
+        text.contains("please zorblax the router"),
+        "preview should show the user's prompt, got: {text}"
+    );
+}
+
+#[test]
+fn search_hint_prefers_user_prompt_over_generated_intent() {
+    let mut session = make_session("hint", "hint", false, SessionStatus::Closed);
+    session.user_intention = Some("Generated routing summary".to_string());
+    session.first_user_prompt = Some("fix the routing bug".to_string());
+    let mut picker = SessionPicker::new(vec![session.clone()]);
+    picker.search_query = "routing".to_string();
+    let rows = picker.render_session_item_lines(&session, false);
+    let text: String = rows.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("prompt: fix the routing bug"), "{text}");
+    assert!(!text.contains("intent:"), "{text}");
+}
+
+#[test]
 fn preview_without_search_has_no_highlight_and_scrolls_to_bottom() {
     let session = make_session_with_many_turns("nosrch", 60);
     let mut picker = SessionPicker::new(vec![session]);
