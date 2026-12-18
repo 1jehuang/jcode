@@ -217,42 +217,86 @@ fn menubar_enabled_in_config() -> bool {
     crate::config::config().menubar.enabled
 }
 
-/// True when another process of this uid looks like a `jcode menubar` helper
-/// (see [`menubar_helper_pids`]).
+/// True when another process of this uid looks like a `jcode menubar` helper.
 #[cfg(target_os = "macos")]
 fn other_menubar_helper_alive() -> bool {
+    !live_menubar_helper_pids().is_empty()
+}
+
+#[cfg(target_os = "macos")]
+fn live_menubar_helper_pids() -> Vec<u32> {
     let uid = jcode_sys::getuid();
     let Ok(output) = jcode_env::command("/bin/ps")
-        .args(["-U", &uid.to_string(), "-o", "pid=,args="])
+        .args(["-U", &uid.to_string(), "-o", "pid="])
         .stderr(std::process::Stdio::null())
         .output()
     else {
-        return false;
+        return Vec::new();
     };
-    let listing = String::from_utf8_lossy(&output.stdout);
-    !menubar_helper_pids(&listing, std::process::id()).is_empty()
+    if !output.status.success() {
+        return Vec::new();
+    }
+    menubar_helper_pids(
+        &String::from_utf8_lossy(&output.stdout),
+        std::process::id(),
+        |pid| {
+            let Ok(args) = jcode_sys::proc_args(pid) else {
+                return None;
+            };
+            Some(args)
+        },
+    )
 }
 
-/// Parse `ps -o pid=,args=` output and return pids whose argv is exactly
-/// `<.../jcode*> menubar`, excluding `self_pid`.
+/// Enumerate only uid-scoped PIDs and inspect each candidate's preserved argv.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn menubar_helper_pids(ps_output: &str, self_pid: u32) -> Vec<u32> {
+fn menubar_helper_pids(
+    ps_output: &str,
+    self_pid: u32,
+    mut read_args: impl FnMut(u32) -> Option<Vec<u8>>,
+) -> Vec<u32> {
     ps_output
         .lines()
         .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let Ok(pid) = parts.next()?.parse::<u32>() else {
+            let Ok(pid) = line.trim().parse::<u32>() else {
                 return None;
             };
-            let exe = parts.next()?;
-            let arg = parts.next()?;
-            if parts.next().is_some() || arg != "menubar" || pid == self_pid {
+            if pid == self_pid || pid == 0 {
                 return None;
             }
-            let name = std::path::Path::new(exe).file_name()?.to_str()?;
-            name.starts_with("jcode").then_some(pid)
+            is_menubar_process_args(&read_args(pid)?).then_some(pid)
         })
         .collect()
+}
+
+/// KERN_PROCARGS2 starts with native argc, an executable path, padding, then
+/// NUL-terminated argv and environment. Only exactly two argv entries qualify.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_menubar_process_args(bytes: &[u8]) -> bool {
+    let Some((argc, mut rest)) = bytes.split_first_chunk::<4>() else {
+        return false;
+    };
+    if i32::from_ne_bytes(*argc) != 2 {
+        return false;
+    }
+    let Some(exe_end) = rest.iter().position(|&byte| byte == 0) else {
+        return false;
+    };
+    let exe = &rest[..exe_end];
+    let name = exe.rsplit(|&byte| byte == b'/').next().unwrap_or(exe);
+    if !name.starts_with(b"jcode") {
+        return false;
+    }
+    rest = &rest[exe_end..];
+    rest = &rest[rest.iter().take_while(|&&byte| byte == 0).count()..];
+    let Some(argv0_end) = rest.iter().position(|&byte| byte == 0) else {
+        return false;
+    };
+    rest = &rest[argv0_end + 1..];
+    let Some(arg_end) = rest.iter().position(|&byte| byte == 0) else {
+        return false;
+    };
+    &rest[..arg_end] == b"menubar"
 }
 
 /// Resolve the directory holding the *global* (per-OS-user) menu bar singleton
