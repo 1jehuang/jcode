@@ -115,6 +115,8 @@ pub enum ProviderChoice {
     Celeris,
     #[value(alias = "venice-ai", alias = "veniceai", alias = "venice.ai")]
     Venice,
+    #[value(alias = "trymorse", alias = "morse-ai")]
+    Morse,
     YoloAuto,
     #[value(alias = "lm-studio")]
     Lmstudio,
@@ -195,6 +197,7 @@ impl ProviderChoice {
             Self::MuseSubscription => "muse-subscription",
             Self::Celeris => "celeris",
             Self::Venice => "venice",
+            Self::Morse => "morse",
             Self::YoloAuto => "yolo-auto",
             Self::Lmstudio => "lmstudio",
             Self::Ollama => "ollama",
@@ -380,6 +383,10 @@ const PROVIDER_CHOICE_LOGIN_PROVIDERS: &[(ProviderChoice, LoginProviderDescripto
     (
         ProviderChoice::Venice,
         crate::provider_catalog::VENICE_LOGIN_PROVIDER,
+    ),
+    (
+        ProviderChoice::Morse,
+        crate::provider_catalog::MORSE_LOGIN_PROVIDER,
     ),
     (
         ProviderChoice::YoloAuto,
@@ -1587,6 +1594,7 @@ async fn init_provider_with_model_policy(
         | ProviderChoice::MetaMuse
         | ProviderChoice::Celeris
         | ProviderChoice::Venice
+        | ProviderChoice::Morse
         | ProviderChoice::YoloAuto
         | ProviderChoice::Lmstudio
         | ProviderChoice::Ollama

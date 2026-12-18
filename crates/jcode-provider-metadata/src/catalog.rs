@@ -479,6 +479,21 @@ pub const VENICE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
     requires_api_key: true,
 };
 
+// Morse's `/v1/models` listing is public and marks each model `uncensored`
+// true or false, so the full catalog is discovered after login;
+// `default_model` keeps a model Morse serves selected until then, so a cold
+// start never sends the OpenRouter default to Morse.
+pub const MORSE_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfile {
+    id: "morse",
+    display_name: "Morse",
+    api_base: "https://inference.trymorse.ai/v1",
+    api_key_env: "MORSE_API_KEY",
+    env_file: "morse.env",
+    setup_url: "https://console.trymorse.ai",
+    default_model: Some("deepseek/deepseek-v4.1-flash"),
+    requires_api_key: true,
+};
+
 // Yolo-Auto is an OpenAI-compatible gateway. Its `/v1/models` listing is
 // authenticated, so the full catalog is discovered with the account key after
 // login; `default_model` keeps the documented `yolo` alias selected until that
@@ -505,7 +520,7 @@ pub const OPENAI_COMPAT_PROFILE: OpenAiCompatibleProfile = OpenAiCompatibleProfi
     requires_api_key: true,
 };
 
-pub(crate) const OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
+pub(crate) const OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 46] = [
     OPENCODE_PROFILE,
     OPENCODE_GO_PROFILE,
     ZAI_PROFILE,
@@ -547,6 +562,7 @@ pub(crate) const OPENAI_COMPAT_PROFILES: [OpenAiCompatibleProfile; 45] = [
     MUSE_SUBSCRIPTION_PROFILE,
     CELERIS_PROFILE,
     VENICE_PROFILE,
+    MORSE_PROFILE,
     YOLO_AUTO_PROFILE,
     LMSTUDIO_PROFILE,
     OLLAMA_PROFILE,
@@ -1263,6 +1279,19 @@ pub const VENICE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     order: LoginProviderSurfaceOrder::new(Some(38), Some(38), Some(38), Some(38), Some(38)),
 };
 
+pub const MORSE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
+    id: "morse",
+    display_name: "Morse",
+    auth_kind: LoginProviderAuthKind::ApiKey,
+    auth_state_key: LoginProviderAuthStateKey::OpenRouterLike,
+    auth_status_method: "API key",
+    aliases: &["trymorse", "morse-ai"],
+    menu_detail: "OpenAI-compatible private inference, uncensored open-weight models",
+    recommended: false,
+    target: LoginProviderTarget::OpenAiCompatible(MORSE_PROFILE),
+    order: LoginProviderSurfaceOrder::new(Some(38), Some(38), Some(38), Some(38), Some(38)),
+};
+
 pub const YOLO_AUTO_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescriptor {
     id: "yolo-auto",
     display_name: "Yolo-Auto",
@@ -1289,7 +1318,7 @@ pub const GOOGLE_LOGIN_PROVIDER: LoginProviderDescriptor = LoginProviderDescript
     order: LoginProviderSurfaceOrder::new(Some(13), None, None, None, None),
 };
 
-pub(crate) const LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
+pub(crate) const LOGIN_PROVIDERS: [LoginProviderDescriptor; 58] = [
     AUTO_IMPORT_LOGIN_PROVIDER,
     CLAUDE_LOGIN_PROVIDER,
     ANTHROPIC_API_LOGIN_PROVIDER,
@@ -1337,6 +1366,7 @@ pub(crate) const LOGIN_PROVIDERS: [LoginProviderDescriptor; 57] = [
     MUSE_SUBSCRIPTION_LOGIN_PROVIDER,
     CELERIS_LOGIN_PROVIDER,
     VENICE_LOGIN_PROVIDER,
+    MORSE_LOGIN_PROVIDER,
     YOLO_AUTO_LOGIN_PROVIDER,
     LMSTUDIO_LOGIN_PROVIDER,
     OLLAMA_LOGIN_PROVIDER,
