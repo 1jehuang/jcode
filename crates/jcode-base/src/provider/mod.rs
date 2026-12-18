@@ -611,6 +611,7 @@ impl MultiProvider {
         let sequence = Self::fallback_sequence(active);
         let mut notes: Vec<String> = Vec::new();
         let mut failover_reason: Option<String> = None;
+        let mut active_runtime_missing = false;
         let (estimated_input_chars, estimated_input_tokens) =
             Self::estimate_request_input(messages, tools, mode);
 
@@ -643,15 +644,14 @@ impl MultiProvider {
             }
 
             if !self.provider_is_configured(candidate) {
-                let note = format!("{}: not configured", label);
-                if candidate == active {
-                    crate::logging::warn(&format!(
-                        "Failover{}: skipping active provider {} (not configured)",
-                        mode.log_suffix(),
-                        label
-                    ));
-                }
-                notes.push(note);
+                // Only the reconciled slot check establishes a missing runtime.
+                // Keep looking for an approved route before suggesting login.
+                active_runtime_missing = true;
+                crate::logging::warn(&format!(
+                    "Failover{}: skipping active provider {} (not configured)",
+                    mode.log_suffix(),
+                    label
+                ));
                 continue;
             }
 
@@ -762,6 +762,9 @@ impl MultiProvider {
             }
         }
 
+        if active_runtime_missing {
+            return Err(Self::missing_provider_error());
+        }
         Err(self.no_provider_available_error(&notes))
     }
 

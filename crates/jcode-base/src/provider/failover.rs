@@ -70,6 +70,12 @@ impl MultiProvider {
             .collect()
     }
 
+    pub(super) fn missing_provider_error() -> anyhow::Error {
+        anyhow::anyhow!(
+            "No model provider configured for this request. Use `/login` to connect a provider or `/model` to select a configured model."
+        )
+    }
+
     pub(super) fn no_provider_available_error(&self, notes: &[String]) -> anyhow::Error {
         let mut msg = "No tokens/providers left: no usable provider right now. Anthropic/OpenAI usage may be exhausted and GitHub Copilot is not authenticated or currently unavailable.".to_string();
         if !notes.is_empty() {
