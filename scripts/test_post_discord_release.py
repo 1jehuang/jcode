@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import io
+from email import policy
+from email.parser import BytesParser
 import tempfile
 import json
 import re
@@ -13,6 +15,7 @@ import subprocess
 import threading
 import unittest
 import urllib.error
+import zipfile
 from unittest import mock
 
 
@@ -70,26 +73,41 @@ class DiscordReleaseTests(unittest.TestCase):
             with mock.patch.object(MODULE, "ANNOUNCEMENT_DIR", Path(directory)):
                 self.assertIsNone(MODULE.load_announcement("missing"))
                 self.assertIsNone(MODULE.load_announcement("../v-test"))
-                for value in ([], {}, [""], [4], ["😀" * 1001], ["a", "x" * 2001]):
+                for value in ([], {}, [""], [4], ["a", {"content": "  "}]):
                     path.write_text(json.dumps(value))
                     with self.subTest(value_type=type(value)), self.assertRaises(RuntimeError):
                         MODULE.load_announcement("v-test")
-                path.write_text(json.dumps(["😀" * 1000, "second"]))
-                self.assertEqual(MODULE.load_announcement("v-test"), ["😀" * 1000, "second"])
+                sections = ["😀" * 1001, "second"]
+                path.write_text(json.dumps(sections))
+                self.assertEqual(MODULE.load_announcement("v-test"), sections)
+                post = MODULE.format_override(sections, "https://example.test/release")
+                self.assertLessEqual(MODULE.utf16_len(post), MODULE.DISCORD_LIMIT)
+                self.assertIn("<https://example.test/release>", post)
                 path.write_text("not json")
                 with self.assertRaises(RuntimeError):
                     MODULE.load_announcement("v-test")
 
-    def multipart_http(self, *, fail_receipt=False, fail_delivery=False, fail_pending=False):
+    def announcement_http(self, *, fail_receipt=False, fail_delivery=False, fail_pending=False):
         release = {"id": 100, "body": "notes", "html_url": "https://example.test/v-test"}
         posts = []
         patches = []
 
         def request(req, timeout):
             if "discord.test" in req.full_url:
-                posts.append(json.loads(req.data))
+                self.assertIn("wait=true", req.full_url)
+                self.assertIn(":pending -->", release["body"])
+                content_type = req.get_header("Content-type")
+                if content_type.startswith("multipart/form-data"):
+                    raw = f"Content-Type: {content_type}\r\n\r\n".encode() + req.data
+                    form = BytesParser(policy=policy.default).parsebytes(raw)
+                    payload, *files = form.iter_parts()
+                    data = json.loads(payload.get_payload(decode=True))
+                    data["files"] = [(f.get_filename(), f.get_payload(decode=True)) for f in files]
+                    posts.append(data)
+                else:
+                    posts.append(json.loads(req.data))
                 if fail_delivery:
-                    raise urllib.error.URLError("response lost")
+                    raise urllib.error.URLError("response lost: private-webhook-token")
                 # Simulate a concurrent human edit while Discord is in flight.
                 release["body"] += "\nhuman edit"
                 result = {"id": str(len(posts))}
@@ -108,66 +126,79 @@ class DiscordReleaseTests(unittest.TestCase):
 
         return release, posts, patches, request
 
-    def run_multipart(self):
-        return MODULE.announce_release(repository="owner/repo", tag="v-test", token="fake",
+    def run_announcement(self, tag="v-test"):
+        return MODULE.announce_release(repository="owner/repo", tag=tag, token="fake",
                                        webhook_url="https://discord.test/webhook")
 
-    def test_multipart_http_receipts_and_resume(self) -> None:
-        release, posts, patches, request = self.multipart_http()
-        with (mock.patch.object(MODULE, "load_announcement", return_value=["first", "second"]),
+    def test_sections_share_one_http_post_and_one_receipt(self) -> None:
+        release, posts, patches, request = self.announcement_http()
+        parts = [("### Visual & UI\n- first", []), ("### Visual & UI (continued)\n- second", []),
+                 ("### Fixes\n- third", [])]
+        with (mock.patch.object(MODULE, "load_announcement_parts", return_value=parts),
               mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request)):
-            self.assertEqual(self.run_multipart(), "2")
-            self.assertEqual([p["content"] for p in posts], ["first", "second"])
-            self.assertTrue(all(p["allowed_mentions"] == {"parse": []} for p in posts))
-            self.assertEqual(sum("human edit" in p for p in patches), 4)
+            self.assertEqual(self.run_announcement(), "1")
+            self.assertEqual(posts, [{"content": "### Visual & UI\n- first\n- second\n\n### Fixes\n- third",
+                                      "allowed_mentions": {"parse": []}}])
+            self.assertEqual(len(patches), 2)
+            self.assertIn("human edit", patches[-1])
             self.assertIn("sent:1", release["body"])
-            self.assertIn("sent:2", release["body"])
+            self.assertEqual(len(MODULE.delivery_records(release["body"], "v-test")), 1)
             self.assertIn(MODULE.announcement_marker("v-test"), release["body"])
-            self.assertIsNone(self.run_multipart())
-            self.assertEqual(len(posts), 2)
-            # A lost final marker is safe: all individual receipts remain.
+            self.assertIsNone(self.run_announcement())
+            # A lost final marker is safe: the confirmed receipt remains.
             release["body"] = release["body"].replace(MODULE.announcement_marker("v-test"), "")
-            self.run_multipart()
-            self.assertEqual(len(posts), 2)
-            # Resume from the first durable receipt, not the beginning.
-            release["body"] = patches[1]
-            self.run_multipart()
-            self.assertEqual([p["content"] for p in posts], ["first", "second", "second"])
+            self.run_announcement()
+            self.assertEqual(len(posts), 1)
+            self.assertIn(MODULE.announcement_marker("v-test"), release["body"])
 
     def test_pending_checkpoint_blocks_duplicates_after_uncertain_delivery(self) -> None:
         for failure in ("receipt", "delivery"):
-            release, posts, _, request = self.multipart_http(
+            release, posts, _, request = self.announcement_http(
                 fail_receipt=failure == "receipt", fail_delivery=failure == "delivery")
             with (self.subTest(failure=failure),
-                  mock.patch.object(MODULE, "load_announcement", return_value=["first", "second"]),
+                  mock.patch.object(MODULE, "load_announcement_parts", return_value=[("first", []), ("second", [])]),
                   mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request),
                   mock.patch("sys.stderr", new_callable=io.StringIO) as stderr):
-                self.run_multipart()
-                self.assertIn("Partial Discord announcement", stderr.getvalue())
+                if failure == "delivery":
+                    with self.assertRaisesRegex(RuntimeError, "delivery or receipt uncertain") as failure_info:
+                        self.run_announcement()
+                    self.assertNotIn("private-webhook-token", str(failure_info.exception))
+                else:
+                    self.assertEqual(self.run_announcement(), "1")
+                    self.assertIn("delivery or receipt uncertain", stderr.getvalue())
+                self.assertNotIn("private-webhook-token", stderr.getvalue())
                 self.assertIn("pending", release["body"])
                 with self.assertRaisesRegex(RuntimeError, "Reconcile manually"):
-                    self.run_multipart()
+                    self.run_announcement()
                 self.assertEqual(len(posts), 1)
                 self.assertNotIn(MODULE.announcement_marker("v-test"), release["body"])
 
     def test_pending_write_failure_never_sends(self) -> None:
-        _, posts, _, request = self.multipart_http(fail_pending=True)
-        with (mock.patch.object(MODULE, "load_announcement", return_value=["first"]),
-              mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request),
+        _, posts, _, request = self.announcement_http(fail_pending=True)
+        with (mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request),
               self.assertRaises(urllib.error.URLError)):
-            self.run_multipart()
+            self.run_announcement()
         self.assertEqual(posts, [])
 
     def test_changed_manifest_refuses_resume(self) -> None:
-        release, posts, patches, request = self.multipart_http()
+        release, posts, patches, request = self.announcement_http()
         with mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request):
-            with mock.patch.object(MODULE, "load_announcement", return_value=["first", "second"]):
-                self.run_multipart()
-            release["body"] = patches[1]
-            with (mock.patch.object(MODULE, "load_announcement", return_value=["changed", "second"]),
+            with mock.patch.object(MODULE, "load_announcement_parts", return_value=[("first", [])]):
+                self.run_announcement()
+            release["body"] = patches[0]
+            with (mock.patch.object(MODULE, "load_announcement_parts", return_value=[("changed", [])]),
                   self.assertRaisesRegex(RuntimeError, "content changed")):
-                self.run_multipart()
-        self.assertEqual(len(posts), 2)
+                self.run_announcement()
+        self.assertEqual(len(posts), 1)
+
+    def test_incomplete_legacy_release_never_restarts_as_one_post(self) -> None:
+        release, posts, patches, request = self.announcement_http()
+        release["body"] += "\n" + MODULE.multipart_marker("v-test", "oldhash", 1, "sent:123")
+        release["body"] += "\n" + MODULE.multipart_marker("v-test", "oldhash", 2, "pending")
+        with (mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request),
+              self.assertRaisesRegex(RuntimeError, "Reconcile manually")):
+            self.run_announcement()
+        self.assertEqual((posts, patches), ([], []))
 
     def test_preview_is_commit_list_with_single_link(self) -> None:
         body = (
@@ -265,7 +296,7 @@ Fast startup.
         thread.start()
         try:
             result = MODULE.post_to_discord(
-                webhook_url=f"http://127.0.0.1:{server.server_port}/webhook?thread_id=1",
+                webhook_url=f"http://127.0.0.1:{server.server_port}/webhook?thread_id=1&wait=false",
                 content="Release @everyone",
             )
         finally:
@@ -276,6 +307,7 @@ Fast startup.
         self.assertEqual(result["id"], "discord-message-123")
         self.assertIn("thread_id=1", WebhookHandler.request_path)
         self.assertIn("wait=true", WebhookHandler.request_path)
+        self.assertNotIn("wait=false", WebhookHandler.request_path)
         self.assertEqual(
             WebhookHandler.payload,
             {"content": "Release @everyone", "allowed_mentions": {"parse": []}},
@@ -343,34 +375,14 @@ Fast startup.
         post.assert_not_called()
 
     def test_announce_refetches_before_writing_marker(self) -> None:
-        initial = {
-            "id": 54,
-            "name": "v0.54.0",
-            "body": "initial notes",
-            "html_url": "https://example.test/v0.54.0",
-            "draft": False,
-        }
-        latest = {**initial, "body": "notes edited during post"}
-        with (
-            mock.patch.object(MODULE, "fetch_release", side_effect=[initial, latest]),
-            mock.patch.object(
-                MODULE, "post_to_discord", return_value={"id": "message-54"}
-            ),
-            mock.patch.object(MODULE, "mark_release_announced") as mark,
-        ):
-            result = MODULE.announce_release(
-                repository="owner/repo",
-                tag="v0.54.0",
-                token="token",
-                webhook_url="https://discord.test/webhook",
-            )
-        self.assertEqual(result, "message-54")
-        mark.assert_called_once_with(
-            repository="owner/repo",
-            release=latest,
-            tag="v0.54.0",
-            token="token",
-        )
+        release, posts, patches, request = self.announcement_http()
+        with mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request):
+            self.assertEqual(self.run_announcement("v0.54.0"), "1")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["content"], "## v0.54.0\nnotes")
+        self.assertIn("human edit", release["body"])
+        self.assertNotIn("pending", release["body"])
+        self.assertIn(MODULE.announcement_marker("v0.54.0"), patches[-1])
 
     def test_linux_selfdev_includes_all_highlights_bundled_commits_and_clean_text(self) -> None:
         base = "0" * 40
@@ -706,7 +718,7 @@ Fast startup.
                 with self.assertRaisesRegex(RuntimeError, "escapes"):
                     MODULE.load_announcement_parts("v1.0.5")
 
-    def test_long_stable_release_auto_splits_via_multipart(self) -> None:
+    def test_long_stable_release_posts_one_digest_and_link(self) -> None:
         url = "https://github.com/1jehuang/jcode/releases/tag/v0.96.0"
         body = (
             "### Highlights\n\n"
@@ -715,42 +727,58 @@ Fast startup.
             + "\n".join(f"- Fix item {i}: " + ("bugfix explanation " * 10) for i in range(10))
             + "\n\n**Full changelog**: https://github.com/1jehuang/jcode/compare/v0.95.0...v0.96.0\n"
         )
-        parts = MODULE.format_messages(tag="v0.96.0", name="v0.96.0", body=body, url=url)
-        self.assertGreater(len(parts), 1)
-        self.assertLessEqual(len(parts), MODULE.MAX_AUTO_MULTIPART)
-        for part in parts:
-            self.assertLessEqual(MODULE.utf16_len(part), MODULE.DISCORD_LIMIT)
-            # Never leave an orphan heading at the very end of a chunk.
-            self.assertFalse(part.splitlines()[-1].startswith("### "))
-        joined = "\n".join(parts)
-        self.assertIn("Highlight item 0:", joined)
-        self.assertIn("Fix item 9:", joined)
-        self.assertIn("<https://github.com/1jehuang/jcode/compare/v0.95.0...v0.96.0>", joined)
-
-        # Verify announce_release uses receipt-backed multipart delivery for long stable releases.
-        release, posts, _, request = self.multipart_http()
+        release, posts, _, request = self.announcement_http()
         release["body"] = body
         release["name"] = "v0.96.0"
         release["html_url"] = url
-        with (
-            mock.patch.object(MODULE, "load_announcement", return_value=None),
-            mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request),
-        ):
-            MODULE.announce_release(
-                repository="1jehuang/jcode",
-                tag="v0.96.0",
-                token="fake",
-                webhook_url="https://discord.test/webhook",
-            )
-        self.assertEqual(len(posts), len(parts))
+        with mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request):
+            self.assertEqual(self.run_announcement("v0.96.0"), "1")
+            self.assertIsNone(self.run_announcement("v0.96.0"))
+        self.assertEqual(len(posts), 1)
+        content = posts[0]["content"]
+        self.assertLessEqual(MODULE.utf16_len(content), MODULE.DISCORD_LIMIT)
+        self.assertIn("Highlight item 0:", content)
+        self.assertTrue(content.endswith(f"\n… (full notes: <{url}>)"))
         self.assertIn(MODULE.announcement_marker("v0.96.0"), release["body"])
 
-        # Massive body caps cleanly at MAX_AUTO_MULTIPART with a full-notes link.
-        huge_body = "\n".join(f"- Huge item {i}: " + ("x" * 180) for i in range(120))
-        capped = MODULE.format_messages(tag="v0.96.0", name="v0.96.0", body=huge_body, url=url)
-        self.assertEqual(len(capped), MODULE.MAX_AUTO_MULTIPART)
-        self.assertTrue(capped[-1].endswith(f"\n… (full notes: <{url}>)"))
-        self.assertTrue(all(MODULE.utf16_len(p) <= MODULE.DISCORD_LIMIT for p in capped))
+    def test_digest_has_no_dangling_section_heading(self) -> None:
+        body = "### Highlights\n- A complete bullet\n\n### Fixes\n\n- " + "🙂" * 3000
+        text = MODULE.format_message(tag="v1", name="v1", body=body, url="https://example.test/v1")
+        self.assertIn("A complete bullet", text)
+        self.assertNotIn("### Fixes", text)
+        self.assertLessEqual(MODULE.utf16_len(text), MODULE.DISCORD_LIMIT)
+
+    def test_ten_unique_comparisons_need_no_archive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            images = [Path(tmp) / f"image-{i}.png" for i in range(10)]
+            for image in images:
+                image.write_bytes(b"tiny png")
+            files = MODULE.discord_files(images + [images[0]])
+            self.assertEqual([name for name, _ in files], [image.name for image in images])
+
+    def test_real_four_part_release_ships_all_comparisons_in_one_request(self) -> None:
+        tag = "v1.10.0"
+        release, posts, _, request = self.announcement_http()
+        release["html_url"] = f"https://github.com/1jehuang/jcode/releases/tag/{tag}"
+        parts = MODULE.load_announcement_parts(tag)
+        self.assertEqual(len(parts), 4)
+        expected = [path.read_bytes() for _, paths in parts for path in paths]
+        self.assertEqual(len(expected), 14)
+        with mock.patch.object(MODULE.urllib.request, "urlopen", side_effect=request):
+            self.assertEqual(self.run_announcement(tag), "1")
+            self.assertIsNone(self.run_announcement(tag))
+        self.assertEqual(len(posts), 1)
+        post = posts[0]
+        self.assertIn("# jcode v1.10.0", post["content"])
+        self.assertIn(release["html_url"], post["content"])
+        self.assertNotIn("(continued)", post["content"])
+        self.assertLessEqual(MODULE.utf16_len(post["content"]), MODULE.DISCORD_LIMIT)
+        self.assertEqual(post["allowed_mentions"], {"parse": []})
+        files = post["files"]
+        self.assertEqual(len(files), 10)
+        self.assertEqual([data for _, data in files[:-1]], expected[:9])
+        with zipfile.ZipFile(io.BytesIO(files[-1][1])) as extra:
+            self.assertEqual([extra.read(name) for name in extra.namelist()], expected[9:])
 
     def test_discover_selfdev_attachments_finds_only_new_images_in_range(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

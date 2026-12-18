@@ -10,11 +10,15 @@ consumed by jcode.sh and the GitHub release body.
 - `index.json` - newest-first list of released versions with dates, so
   consumers can discover entries without directory listings.
 - `discord/v<version>.json` - optional custom Discord announcement override.
-  Omit it for normal single-message releases so Discord automatically posts the
-  full GitHub release notes rendered from `v<version>.json`. Only add one when
-  a custom (usually multi-part) Discord post is genuinely needed, and if one
-  already exists when editing `v<version>.json`, update or remove it in the same
-  commit so Discord never posts a stale override.
+  Omit it unless you need custom copy or before/after images. If an override
+  exists when editing `v<version>.json`, update or remove it in the same commit
+  so Discord never posts stale notes.
+
+Discord gets **one message per release**. Put the most important changes first.
+The sender uses the GitHub notes or joins the override's `messages` sections
+in order. Do not split notes to fit Discord or add continuation headings. If
+the result exceeds 2,000 UTF-16 units, the post keeps a short digest and a link
+to the full release. The full changelog belongs on GitHub.
 
 ## Entry schema
 
@@ -79,8 +83,10 @@ consumed by jcode.sh and the GitHub release body.
   Create `changelog/discord/v<version>.json` with the current `changelog_sha256`
   and full notes. Use `{"content": "...", "attachments": ["...png"]}` entries
   in `messages`. Copy visual bullets verbatim and attach one distinct comparison
-  per bullet in order on the message containing it. Top-level attachments apply
-  only to the first message. Check with `python3 -m unittest scripts/test_post_discord_release.py`.
+  per bullet in order on the entry containing it. Top-level attachments come
+  first. Up to ten files appear directly. For larger sets, the first nine
+  previews and a ZIP of the remaining comparisons share the same post.
+  Check with `python3 -m unittest scripts/test_post_discord_release.py`.
 - `title` is optional. Use it only when a release has an obvious theme.
 - Keep the full commit log as the source of truth; the changelog is a
   user-facing layer over it, never a replacement.

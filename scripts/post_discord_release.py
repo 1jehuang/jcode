@@ -6,12 +6,12 @@ GitHub deliberately suppresses most follow-up events created by that token, so
 the publisher explicitly dispatches the same workflow used for external release
 events and manual backfills.
 
-Optional changelog/discord/<tag>.json files contain a nonempty JSON array of
-content strings, each at most 2000 UTF-16 code units. They are sent verbatim.
-Multipart delivery checkpoints each part in the release body. An unresolved
-`pending` checkpoint requires manual reconciliation: confirm whether Discord
-received that part, then replace its state with `sent:<message-id>` if delivered,
-or remove that checkpoint only after confirming no message was delivered.
+Optional changelog/discord/<tag>.json files contain ordered sections of a
+single announcement. Never send a continuation, even for older manifests.
+An unresolved `pending` checkpoint requires manual reconciliation: confirm
+whether Discord received the message, then replace its state with
+`sent:<message-id>` if delivered, or remove that checkpoint only after
+confirming no message was delivered.
 Never simply rerun or delete a pending checkpoint after an uncertain delivery.
 The workflow's per-tag concurrency group must serialize runs of this script.
 """
@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import html
+import io
 import mimetypes
 from pathlib import Path
 import json
@@ -32,10 +33,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from typing import Any
 
 
 DISCORD_LIMIT = 2_000
+DISCORD_FILE_LIMIT = 10
 MARKER_PREFIX = "jcode-discord-announced"
 PLATFORM_BLOCK = re.compile(
     r"\n?<!-- jcode-platform-availability:start -->.*?"
@@ -80,7 +83,6 @@ VISUAL_CHANGE_RE = re.compile(
     r")\b",
     re.I,
 )
-MAX_AUTO_MULTIPART = 4
 
 
 def is_visual_change(bullet: str) -> bool:
@@ -137,19 +139,22 @@ def truncate_stable_message(message: str, url: str) -> str:
     if utf16_len(message) <= DISCORD_LIMIT:
         return message
     suffix = f"\n… (full notes: <{url}>)"
-    budget = max(0, DISCORD_LIMIT - utf16_len(suffix))
-    out: list[str] = []
-    used = 0
-    for ch in message:
-        width = utf16_len(ch)
-        if used + width > budget:
+    budget = DISCORD_LIMIT - utf16_len(suffix)
+    if budget < 1:
+        raise ValueError("Release URL is too long for a Discord announcement")
+    # Prefer complete bullets. Do not end the digest with an empty section.
+    lines: list[str] = []
+    remaining = budget
+    for line in message.splitlines():
+        cost = utf16_len(line) + (1 if lines else 0)
+        if cost > remaining:
             break
-        out.append(ch)
-        used += width
-    prefix = "".join(out)
-    last_nl = prefix.rfind("\n")
-    if last_nl > 0 and utf16_len(prefix[:last_nl]) >= budget // 2:
-        prefix = prefix[:last_nl].rstrip()
+        lines.append(line)
+        remaining -= cost
+    while lines and (not lines[-1].strip() or re.match(r"^#{1,6}\s", lines[-1])):
+        lines.pop()
+    # Even an unusually long first paragraph should have a useful preview.
+    prefix = "\n".join(lines).rstrip() or truncate_utf16(message, budget, suffix="")
     return prefix + suffix
 
 
@@ -366,75 +371,17 @@ def format_message(*, tag: str, name: str, body: str, url: str) -> str:
     return truncate_stable_message(message, url)
 
 
-def split_stable_message(message: str, url: str, *, max_parts: int = MAX_AUTO_MULTIPART) -> list[str]:
-    if utf16_len(message) <= DISCORD_LIMIT:
-        return [message]
-    lines = message.splitlines()
-    chunks: list[str] = []
-    current: list[str] = []
-
-    def joined(items: list[str]) -> str:
-        return "\n".join(items).strip()
-
-    idx = 0
-    while idx < len(lines):
-        line = lines[idx]
-        # Keep a section heading attached to the first non-empty line below it.
-        group = [line]
-        if re.match(r"^#{1,6}\s+\S", line):
-            look = idx + 1
-            while look < len(lines) and lines[look].strip() == "":
-                group.append(lines[look])
-                look += 1
-            if look < len(lines) and not re.match(r"^#{1,6}\s+\S", lines[look]):
-                group.append(lines[look])
-                look += 1
-            next_idx = look
+def format_override(sections: list[str], url: str) -> str:
+    """The legacy `messages` array describes sections, not separate posts."""
+    text = ""
+    for section in sections:
+        section = section.strip()
+        continuation = re.match(r"(#{1,6} .+) \(continued\)\n", section, re.I)
+        if continuation and continuation[1] in text.splitlines():
+            text += "\n" + section[continuation.end():].lstrip()
         else:
-            next_idx = idx + 1
-
-        candidate = current + group
-        if utf16_len(joined(candidate)) <= DISCORD_LIMIT:
-            current = candidate
-            idx = next_idx
-            continue
-
-        if current:
-            chunks.append(joined(current))
-            current = []
-            if len(chunks) == max_parts - 1:
-                remainder = "\n".join(lines[idx:]).strip()
-                if remainder:
-                    chunks.append(truncate_stable_message(remainder, url))
-                return [c for c in chunks if c]
-            continue
-
-        # A single line/group exceeds DISCORD_LIMIT on its own.
-        raw_group = "\n".join(group).strip()
-        if len(chunks) >= max_parts - 1:
-            remainder = "\n".join(lines[idx:]).strip()
-            chunks.append(truncate_stable_message(remainder, url))
-            return [c for c in chunks if c]
-        chunks.append(truncate_utf16(raw_group, DISCORD_LIMIT))
-        idx = next_idx
-
-    if current:
-        text = joined(current)
-        if text:
-            chunks.append(text)
-    return chunks or [truncate_stable_message(message, url)]
-
-
-def format_messages(*, tag: str, name: str, body: str, url: str) -> list[str]:
-    if (
-        re.fullmatch(r"selfdev-linux-[0-9a-f]{40}", tag)
-        or re.fullmatch(r"v1\.0\.0-preview\.[1-9][0-9]*", tag)
-    ):
-        return [format_message(tag=tag, name=name, body=body, url=url)]
-    title = f"## {tag}" + (f" — {name}" if name and name != tag else "")
-    notes = release_notes_for_discord(body)
-    message = title if not notes else f"{title}\n{notes}"
-    return split_stable_message(message, url)
+            text += ("\n\n" if text else "") + section
+    return truncate_stable_message(text, url)
 
 
 def github_request(
@@ -472,8 +419,8 @@ def fetch_release(*, repository: str, tag: str, token: str) -> dict[str, Any]:
 def discord_webhook_url(webhook_url: str) -> str:
     parts = urllib.parse.urlsplit(webhook_url)
     query = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
-    if not any(key == "wait" for key, _ in query):
-        query.append(("wait", "true"))
+    query = [(key, value) for key, value in query if key != "wait"]
+    query.append(("wait", "true"))
     return urllib.parse.urlunsplit(
         (
             parts.scheme,
@@ -483,6 +430,22 @@ def discord_webhook_url(webhook_url: str) -> str:
             parts.fragment,
         )
     )
+
+
+def discord_files(attachments: list[Path]) -> list[tuple[str, bytes]]:
+    """Keep previews in order and bundle overflow rather than sending another post."""
+    attachments = list(dict.fromkeys(attachments))
+    if len(attachments) <= DISCORD_FILE_LIMIT:
+        return [(path.name, path.read_bytes()) for path in attachments]
+    previews = attachments[:DISCORD_FILE_LIMIT - 1]
+    extra = io.BytesIO()
+    with zipfile.ZipFile(extra, "w") as archive:
+        for index, path in enumerate(attachments[len(previews):], len(previews) + 1):
+            name = path.name.replace("\\", "_")
+            archive.writestr(f"{index:02d}-{name}", path.read_bytes())
+    return [(path.name, path.read_bytes()) for path in previews] + [
+        ("more-comparisons.zip", extra.getvalue())
+    ]
 
 
 def build_discord_multipart(
@@ -498,9 +461,9 @@ def build_discord_multipart(
         payload_bytes,
         b"\r\n",
     ])
-    for index, file_path in enumerate(attachments):
-        mime_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-        filename = file_path.name.replace('"', "")
+    for index, (filename, data) in enumerate(discord_files(attachments)):
+        mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        filename = re.sub(r'["\r\n\\]', "_", filename)
         chunks.extend([
             f"--{boundary}\r\n".encode("ascii"),
             (
@@ -508,7 +471,7 @@ def build_discord_multipart(
                 f'filename="{filename}"\r\n'
             ).encode("utf-8"),
             f"Content-Type: {mime_type}\r\n\r\n".encode("ascii"),
-            file_path.read_bytes(),
+            data,
             b"\r\n",
         ])
     chunks.append(f"--{boundary}--\r\n".encode("ascii"))
@@ -544,22 +507,6 @@ def post_to_discord(
     if not result.get("id"):
         raise RuntimeError("Discord accepted the webhook but returned no message id")
     return result
-
-
-def mark_release_announced(
-    *, repository: str, release: dict[str, Any], tag: str, token: str
-) -> None:
-    body = release.get("body") or ""
-    marker = announcement_marker(tag)
-    if marker in body:
-        return
-    updated_body = f"{body.rstrip()}\n\n{marker}\n"
-    github_request(
-        f"https://api.github.com/repos/{repository}/releases/{release['id']}",
-        token=token,
-        method="PATCH",
-        payload={"body": updated_body},
-    )
 
 
 ANNOUNCEMENT_DIR = Path(__file__).resolve().parent.parent / "changelog" / "discord"
@@ -671,8 +618,8 @@ def load_announcement_parts(tag: str) -> list[tuple[str, list[Path]]] | None:
                 raise ValueError(f"message {index + 1} must be a string or object")
             if not isinstance(content, str) or not content.strip():
                 raise ValueError(f"message {index + 1} must be a nonempty string")
-            if utf16_len(content) > DISCORD_LIMIT:
-                raise ValueError(f"message {index + 1} exceeds 2000 UTF-16 units")
+            # The wire limit applies once to the combined, formatted post. Authors
+            # need not divide a full changelog into 2,000-unit chunks anymore.
             combined_attachments = (top_attachments if index == 0 else []) + entry_attachments
             parts.append((content, combined_attachments))
     except (OSError, ValueError, UnicodeError) as error:
@@ -710,82 +657,74 @@ def multipart_marker(tag: str, digest: str, index: int, state: str) -> str:
     return f"<!-- jcode-discord-part:{tag}:{digest}:{index}:{state} -->"
 
 
-def announce_multipart(
+def delivery_records(body: str, tag: str) -> list[tuple[str, str, str]]:
+    # Existing releases can contain one checkpoint per part of an older post.
+    return re.findall(r"<!-- jcode-discord-part:" + re.escape(tag)
+                      + r":([^:]+):(\d+):([^ ]+) -->", body)
+
+
+def announce_once(
     *,
     repository: str,
+    release: dict[str, Any],
     tag: str,
     token: str,
     webhook_url: str,
-    messages: list[str],
-    attachments_per_part: list[list[Path]] | None = None,
+    content: str,
+    attachments: list[Path],
 ) -> str | None:
-    digest = hashlib.sha256(json.dumps(messages, ensure_ascii=True).encode()).hexdigest()
-    last_id = None
+    if not content.strip() or utf16_len(content) > DISCORD_LIMIT:
+        raise ValueError("Invalid Discord announcement length")
+    # Keep the single-part digest and marker format compatible with existing
+    # receipts. A partial legacy delivery must never restart as a new post.
+    digest = hashlib.sha256(json.dumps([content], ensure_ascii=True).encode()).hexdigest()
+    body = release.get("body") or ""
+    records = delivery_records(body, tag)
+    marker = announcement_marker(tag)
 
-    def latest() -> dict[str, Any]:
-        release = fetch_release(repository=repository, tag=tag, token=token)
-        body = release.get("body") or ""
-        if release.get("draft"):
-            raise RuntimeError(f"Refusing to announce draft release {tag}")
-        parts = re.findall(r"<!-- jcode-discord-part:" + re.escape(tag)
-                           + r":([^:]+):(\d+):([^ ]+) -->", body)
-        for saved_digest, _, state in parts:
-            if saved_digest != digest:
-                raise RuntimeError("Announcement content changed after posting began")
-            if state == "pending":
-                raise RuntimeError("Unresolved Discord pending delivery. Reconcile manually before retrying")
-        return release
-
-    def persist(release: dict[str, Any], body: str) -> None:
+    def persist(updated: str) -> None:
         github_request(
             f"https://api.github.com/repos/{repository}/releases/{release['id']}",
-            token=token, method="PATCH", payload={"body": body},
+            token=token, method="PATCH", payload={"body": updated},
         )
 
-    for index, content in enumerate(messages, 1):
-        release = latest()
-        body = release.get("body") or ""
-        if already_announced(body, tag):
-            return last_id
-        receipt_prefix = multipart_marker(tag, digest, index, "sent:")[:-4]
-        if receipt_prefix in body:
-            continue
-        pending = multipart_marker(tag, digest, index, "pending")
-        # A durable intent checkpoint closes the lost-response duplicate window.
-        persist(release, f"{body.rstrip()}\n\n{pending}\n")
-        part_attachments = (
-            attachments_per_part[index - 1]
-            if attachments_per_part and index - 1 < len(attachments_per_part)
-            else None
+    if records:
+        if len(records) != 1 or records[0][:2] != (digest, "1"):
+            raise RuntimeError("Announcement content changed or legacy delivery incomplete. Reconcile manually")
+        if not re.fullmatch(r"sent:\S+", records[0][2]):
+            raise RuntimeError("Unresolved Discord pending delivery. Reconcile manually before retrying")
+        # A confirmed receipt is enough to repair a missing final marker.
+        persist(f"{body.rstrip()}\n\n{marker}\n")
+        return None
+
+    pending = multipart_marker(tag, digest, 1, "pending")
+    persist(f"{body.rstrip()}\n\n{pending}\n")
+    message_id = None
+    try:
+        message = post_to_discord(
+            webhook_url=webhook_url, content=content, attachments=attachments or None,
         )
-        try:
-            message = post_to_discord(
-                webhook_url=webhook_url,
-                content=content,
-                attachments=part_attachments or None,
-            )
-            last_id = str(message["id"])
-            # Fetch again to preserve edits made during webhook delivery.
-            release = fetch_release(repository=repository, tag=tag, token=token)
-            body = release.get("body") or ""
-            if pending not in body:
-                raise RuntimeError("Pending checkpoint disappeared during delivery")
-            receipt = multipart_marker(tag, digest, index, f"sent:{last_id}")
-            persist(release, body.replace(pending, receipt))
-        except Exception as error:
-            # Do not report a retryable workflow failure after a possible public
-            # side effect. The durable pending checkpoint blocks future sends.
-            print(f"::warning::Partial Discord announcement {tag}, part {index}/{len(messages)}: "
-                  f"delivery or receipt uncertain ({error}). STOP: manually reconcile the pending "
-                  "checkpoint with Discord before retrying.", file=sys.stderr)
-            return last_id
-    release = latest()
-    body = release.get("body") or ""
-    for index in range(1, len(messages) + 1):
-        if multipart_marker(tag, digest, index, "sent:")[:-4] not in body:
-            raise RuntimeError(f"Missing Discord receipt for part {index}; refusing final marker")
-    mark_release_announced(repository=repository, release=release, tag=tag, token=token)
-    return last_id
+        message_id = str(message["id"])
+        print(f"Posted {tag} to Discord as message {message_id}")
+        # Preserve edits made during delivery. Record the ID and final marker
+        # in the same write, leaving the pending barrier on uncertain delivery.
+        latest = fetch_release(repository=repository, tag=tag, token=token)
+        body = latest.get("body") or ""
+        if latest["id"] != release["id"] or pending not in body:
+            raise RuntimeError("Pending checkpoint disappeared during delivery")
+        receipt = multipart_marker(tag, digest, 1, f"sent:{message_id}")
+        body = body.replace(pending, receipt)
+        if marker not in body:
+            body = f"{body.rstrip()}\n\n{marker}\n"
+        persist(body)
+    except Exception as error:
+        # Transport exceptions can contain the webhook token.
+        detail = (f"Discord delivery or receipt uncertain for {tag} ({type(error).__name__}). "
+                  "Reconcile the pending checkpoint with Discord before retrying.")
+        if message_id is None:
+            raise RuntimeError(detail) from None
+        print(f"::warning::{detail}", file=sys.stderr)
+    return message_id
 
 
 def parse_args() -> argparse.Namespace:
@@ -878,69 +817,20 @@ def announce_release(
         print(f"Discord announcement for {tag} is already recorded; skipping")
         return None
 
-    messages = load_announcement(tag)
-    if messages is not None:
-        parts = load_announcement_parts(tag)
-        attachments_per_part = (
-            [atts for _, atts in parts]
-            if parts is not None and [content for content, _ in parts] == messages
-            else None
+    parts = load_announcement_parts(tag)
+    if parts is not None:
+        content = format_override([text for text, _ in parts], release["html_url"])
+        attachments = [path for _, files in parts for path in files]
+    else:
+        content = format_message(
+            tag=tag, name=release.get("name") or tag, body=body, url=release["html_url"],
         )
-        return announce_multipart(
-            repository=repository,
-            tag=tag,
-            token=token,
-            webhook_url=webhook_url,
-            messages=messages,
-            attachments_per_part=attachments_per_part,
-        )
+        attachments = discover_selfdev_attachments(tag=tag, body=body)
 
-    formatted_messages = format_messages(
-        tag=tag,
-        name=release.get("name") or tag,
-        body=body,
-        url=release["html_url"],
+    return announce_once(
+        repository=repository, release=release, tag=tag, token=token,
+        webhook_url=webhook_url, content=content, attachments=attachments,
     )
-    selfdev_attachments = discover_selfdev_attachments(tag=tag, body=body)
-    if len(formatted_messages) > 1:
-        attachments_per_part = (
-            [selfdev_attachments] + [[] for _ in formatted_messages[1:]]
-            if selfdev_attachments
-            else None
-        )
-        return announce_multipart(
-            repository=repository,
-            tag=tag,
-            token=token,
-            webhook_url=webhook_url,
-            messages=formatted_messages,
-            attachments_per_part=attachments_per_part,
-        )
-
-    content = formatted_messages[0]
-    message = post_to_discord(
-        webhook_url=webhook_url,
-        content=content,
-        attachments=selfdev_attachments or None,
-    )
-    message_id = str(message["id"])
-    print(f"Posted {tag} to Discord as message {message_id}")
-
-    # Re-fetch immediately before patching so an edit made while the Discord
-    # request was in flight is not overwritten with the initially fetched body.
-    try:
-        latest_release = fetch_release(repository=repository, tag=tag, token=token)
-        mark_release_announced(
-            repository=repository, release=latest_release, tag=tag, token=token
-        )
-    except Exception as error:  # noqa: BLE001 - best-effort after public side effect
-        # A marker write failure must not turn a successful public post into a
-        # failed workflow that an operator is likely to rerun and duplicate.
-        print(
-            f"::warning::Discord post succeeded, but the release marker failed: {error}",
-            file=sys.stderr,
-        )
-    return message_id
 
 
 def main() -> int:
@@ -968,7 +858,7 @@ def main() -> int:
         detail = error.read().decode("utf-8", errors="replace")
         print(f"HTTP {error.code} while announcing {tag}: {detail}", file=sys.stderr)
         return 1
-    except (RuntimeError, urllib.error.URLError) as error:
+    except (RuntimeError, ValueError, urllib.error.URLError) as error:
         print(f"Could not announce {tag}: {error}", file=sys.stderr)
         return 1
 
