@@ -231,7 +231,15 @@ def process(root, repo, head, event, status, source):
             'Candidate is not the pinned patch on public master')
     update('publishing', f'{tag} at {sha}: waiting for exact-commit CI, tag, builds and verification')
     with checkout(repo, sha) as tree:
-        driver(tree, 'publish', tag, '--auto-patch', '--sha', sha)
+        try:
+            driver(tree, 'publish', tag, '--auto-patch', '--sha', sha)
+        except subprocess.CalledProcessError as exc:
+            # A green summary with missing mandatory job evidence (e.g. a partial
+            # rerun) blocks every later event. Say exactly how to unblock it.
+            raise ci.Rejected(
+                f'{tag} at {sha} was not published. If its CI run shows success, rerun ALL jobs '
+                f'(not only failed ones) on that commit, or push a fix to master so the next '
+                f'tick advances to it. Then run patch_release.py run') from exc
     update('verified', f'{tag} at {sha}: publication and downloads verified')
 
 
