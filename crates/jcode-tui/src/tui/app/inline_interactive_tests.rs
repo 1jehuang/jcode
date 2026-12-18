@@ -955,3 +955,54 @@ name = "Juno"
     }
     crate::config::Config::invalidate_cache();
 }
+
+#[test]
+fn picker_label_resolves_from_the_row_provider_without_profile_env() {
+    // Remote clients render the daemon's routes with the profile's display
+    // name on the row but without its env marker. The row must still show the
+    // configured `name` instead of the routing id.
+    let _guard = crate::storage::lock_test_env();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let prev_home = jcode_env::var_os("JCODE_HOME");
+    let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+    let prev_namespace = jcode_env::var_os("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    crate::env::set_var("JCODE_HOME", temp.path());
+    crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+    crate::env::remove_var("JCODE_OPENROUTER_CACHE_NAMESPACE");
+    let config_path = crate::config::Config::path().expect("config path");
+    std::fs::create_dir_all(config_path.parent().expect("config parent"))
+        .expect("create config parent");
+    std::fs::write(
+        &config_path,
+        r#"
+[providers.my-gateway]
+type = "openai-compatible"
+base_url = "https://gateway.example.test/v1"
+
+[[providers.my-gateway.models]]
+id = "fireworks/accounts/deployments/flash-2"
+name = "flash-2"
+"#,
+    )
+    .expect("write config");
+    crate::config::Config::invalidate_cache();
+
+    let entry = picker_entry("fireworks/accounts/deployments/flash-2", "my-gateway", 0);
+    let label = crate::tui::app::helpers::model_names::picker_model_display_name(
+        &entry.name,
+        entry.active_option().map(|option| option.provider.as_str()),
+    );
+    assert_eq!(label, "flash-2");
+
+    for (key, value) in [
+        ("JCODE_HOME", prev_home),
+        ("JCODE_NAMED_PROVIDER_PROFILE", prev_marker),
+        ("JCODE_OPENROUTER_CACHE_NAMESPACE", prev_namespace),
+    ] {
+        match value {
+            Some(value) => crate::env::set_var(key, value),
+            None => crate::env::remove_var(key),
+        }
+    }
+    crate::config::Config::invalidate_cache();
+}

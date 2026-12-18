@@ -22,6 +22,17 @@ pub(crate) fn pretty_model(model: &str) -> String {
     }
 }
 
+/// Model label for a status line with a provider fact beside it: configured
+/// profile name first, curated family next, picker prettification last. The
+/// provider fact already states the vendor, so no extra prefix is added here.
+pub(crate) fn status_model(model: &str, provider: Option<&str>) -> String {
+    let label = crate::tui::app::helpers::model_names::model_display_name(model, provider);
+    match label.strip_prefix("Claude ") {
+        Some(rest) if !rest.trim().is_empty() => rest.to_string(),
+        _ => label,
+    }
+}
+
 /// Home-relative directory label, e.g. `/home/me/jcode` -> `~/jcode`. Does not
 /// shorten intermediate path segments.
 pub(crate) fn dir_label(path: &str) -> String {
@@ -79,6 +90,26 @@ mod tests {
         // Non-Claude ids are untouched.
         assert_eq!(pretty_model("gpt-5.5"), "GPT-5.5");
         assert_eq!(pretty_model("gemini-2.5-pro"), "Gemini 2.5 Pro");
+    }
+
+    #[test]
+    fn status_model_reads_routing_ids_as_names() {
+        // Gateway routing ids carry deployment paths; the status line must not
+        // print them verbatim when a readable name exists.
+        assert_eq!(
+            status_model(
+                "fireworks_revolut-non-coding/accounts/revolut-non-coding/deployments/flash-2",
+                None
+            ),
+            "Flash 2"
+        );
+        assert_eq!(
+            status_model("together_ai/revolut-ltd/large-1", None),
+            "Large 1"
+        );
+        // Known families keep their curated spelling.
+        assert_eq!(status_model("claude-opus-4-8", None), "Opus 4.8");
+        assert_eq!(status_model("gpt-5.1-codex-max", None), "GPT-5.1 Codex Max");
     }
 
     #[test]

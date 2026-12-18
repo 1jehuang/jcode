@@ -1216,7 +1216,7 @@ pub(super) fn draw_overscroll_status(frame: &mut Frame, app: &dyn TuiState, area
             .or_else(|| overscroll_auth_label(data.auth_method)),
         provider: overscroll_provider(&provider, &model),
         model: (!model.is_empty() && !overscroll_is_placeholder(&model))
-            .then(|| session_facts::pretty_model(&model)),
+            .then(|| session_facts::status_model(&model, Some(&provider))),
         effort: data
             .reasoning_effort
             .as_deref()
@@ -1280,7 +1280,7 @@ pub(crate) fn preview_overscroll_line_for_host(
             .model
             .as_ref()
             .filter(|name| !name.is_empty() && !overscroll_is_placeholder(name))
-            .map(|name| session_facts::pretty_model(name)),
+            .map(|name| session_facts::status_model(name, data.provider_name.as_deref())),
         effort: data
             .reasoning_effort
             .as_deref()

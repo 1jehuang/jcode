@@ -8,6 +8,7 @@
 
 use super::InfoWidgetData;
 use super::frame::{self, Framed};
+use crate::tui::app::helpers::model_names::model_display_name;
 use crate::tui::color_support::rgb;
 use ratatui::prelude::*;
 
@@ -212,10 +213,10 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
     // Selected (default) model + effort first: the primary identity of the
     // session. The home icon marks the default model the session runs on;
     // the status line shows a shortened form, the panel carries the provider
-    // plus the model's display name when one is known, else the raw id.
+    // plus the model's configured name, curated family name, or picker
+    // prettification. The raw wire id is never the panel's label.
     if let Some(model) = non_empty(data.model.as_deref()) {
-        let pretty = crate::tui::app::helpers::model_names::pretty_known_model_family(model)
-            .unwrap_or_else(|| model.to_string());
+        let pretty = model_display_name(model, non_empty(data.provider_name.as_deref()));
         let mut text = non_empty(data.provider_name.as_deref())
             .map(|provider| format!("{provider} · {pretty}"))
             .unwrap_or(pretty);
@@ -243,8 +244,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         let mut text = if inherited {
             "inherit coordinator".to_string()
         } else {
-            crate::tui::app::helpers::model_names::pretty_known_model_family(model)
-                .unwrap_or_else(|| model.to_string())
+            model_display_name(model, non_empty(data.provider_name.as_deref()))
         };
         if !inherited && let Some(effort) = non_empty(data.swarm_model_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
@@ -273,8 +273,7 @@ fn runtime_rows(data: &InfoWidgetData) -> Vec<RuntimeRow> {
         let mut text = if inherited {
             "inherit coordinator".to_string()
         } else {
-            crate::tui::app::helpers::model_names::pretty_known_model_family(model)
-                .unwrap_or_else(|| model.to_string())
+            model_display_name(model, non_empty(data.provider_name.as_deref()))
         };
         if !inherited && let Some(effort) = non_empty(data.memory_model_effort.as_deref()) {
             text.push_str(&format!(" · {effort}"));
@@ -466,12 +465,64 @@ mod tests {
     }
 
     #[test]
-    fn identity_row_falls_back_to_raw_id_for_unknown_models() {
-        // Unknown/namespaced ids stay byte-exact: no half-prettified guess.
+    fn identity_row_prettifies_routing_ids_instead_of_showing_them_raw() {
+        // Gateway deployment ids carry routing paths. The panel is an indicator,
+        // not a copy-paste surface, so it shows a readable name.
         let mut d = data();
-        d.model = Some("qwen/qwen3-coder-480b".to_string());
-        let out = text(render_model_widget(&d, Rect::new(0, 0, 40, 8)).all_lines());
-        assert!(out.contains("openai · qwen/qwen3-coder-480b"), "{out}");
+        d.model = Some(
+            "fireworks_revolut-non-coding/accounts/revolut-non-coding/deployments/flash-2"
+                .to_string(),
+        );
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 60, 8)).all_lines());
+        assert!(out.contains("Flash 2"), "{out}");
+        assert!(!out.contains("deployments"), "{out}");
+        assert!(!out.contains("fireworks_revolut"), "{out}");
+    }
+
+    #[test]
+    fn identity_row_uses_configured_model_name_from_the_provider_profile() {
+        // A `[providers.<profile>.models] name` is the operator's chosen label.
+        // Remote clients do not inherit the daemon's profile env marker, so the
+        // provider label reported by the session must resolve it too.
+        let _env = crate::storage::lock_test_env();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let prev_home = jcode_env::var_os("JCODE_HOME");
+        let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
+        crate::env::set_var("JCODE_HOME", temp.path());
+        crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
+        let config_path = crate::config::Config::path().expect("config path");
+        std::fs::create_dir_all(config_path.parent().expect("config parent"))
+            .expect("create config dir");
+        std::fs::write(
+            &config_path,
+            r#"
+[providers.label-gateway]
+base_url = "https://gateway.example.test/v1"
+
+[[providers.label-gateway.models]]
+id = "fireworks/accounts/deployments/flash-2"
+name = "flash-2"
+"#,
+        )
+        .expect("write config");
+        crate::config::Config::invalidate_cache();
+
+        let mut d = data();
+        d.model = Some("fireworks/accounts/deployments/flash-2".to_string());
+        d.provider_name = Some("label-gateway".to_string());
+        let out = text(render_model_widget(&d, Rect::new(0, 0, 60, 8)).all_lines());
+        assert!(out.contains("label-gateway · flash-2"), "{out}");
+
+        for (key, value) in [
+            ("JCODE_HOME", prev_home),
+            ("JCODE_NAMED_PROVIDER_PROFILE", prev_marker),
+        ] {
+            match value {
+                Some(value) => crate::env::set_var(key, value),
+                None => crate::env::remove_var(key),
+            }
+        }
+        crate::config::Config::invalidate_cache();
     }
 
     #[test]

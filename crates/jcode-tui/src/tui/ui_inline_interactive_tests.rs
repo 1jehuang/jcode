@@ -731,12 +731,22 @@ name = "Juno"
         "label applies to effort rows too"
     );
 
-    // Unnamed models keep whatever the pretty-name policy renders.
+    // The row's own provider resolves the label, so a client without the
+    // daemon's profile env marker (remote sessions) still shows the name.
     crate::env::remove_var("JCODE_NAMED_PROVIDER_PROFILE");
     assert_eq!(
         picker_entry_pretty_name(&entry),
+        "Juno",
+        "row provider resolves the label without the env marker"
+    );
+
+    // A row owned by another provider must not borrow the label.
+    let mut foreign = entry.clone();
+    foreign.options[0].provider = "other-gw".to_string();
+    assert_eq!(
+        picker_entry_pretty_name(&foreign),
         "vendor/my-model",
-        "without an active profile the raw id stays"
+        "labels stay scoped to the owning profile"
     );
 
     if let Some(prev_home) = prev_home {

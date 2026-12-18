@@ -1092,3 +1092,25 @@ fn caption_cells_show_score_and_do_not_wrap() {
         assert!((0..18).all(|x| buffer[(x, 1)].symbol() == " "));
     }
 }
+
+#[test]
+fn overscroll_status_shows_model_name_not_the_routing_id() {
+    // The line under the input is an indicator. Gateway deployment paths must
+    // read as model names there, and the provider fact stays beside them.
+    let data = crate::tui::info_widget::InfoWidgetData {
+        model: Some(
+            "fireworks_revolut-non-coding/accounts/revolut-non-coding/deployments/flash-2".into(),
+        ),
+        provider_name: Some("llmg-non-coding".into()),
+        ..Default::default()
+    };
+    let line = preview_overscroll_line(&data, 120);
+    let text = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>();
+    assert!(text.contains("Flash 2"), "{text}");
+    assert!(text.contains("llmg-non-coding"), "{text}");
+    assert!(!text.contains("deployments"), "{text}");
+}
