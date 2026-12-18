@@ -17,10 +17,13 @@ pub(super) fn hosted_daemon() -> bool {
         .is_ok_and(|value| !value.trim().is_empty())
 }
 
-/// A hint for History and Reload replies only. Admission below is authoritative:
-/// a peer can start work after this check, including before its first stream.
-pub(super) fn hosted_turn_running() -> bool {
-    hosted_daemon() && !crate::turn_cancel_registry::active_session_ids().is_empty()
+/// History and Reload each hold one request reservation. Background workers
+/// can outlive their turns. This is a hint only: a peer can start work before
+/// the listener reserves idle below.
+pub(super) fn hosted_reload_busy() -> bool {
+    hosted_daemon()
+        && (!crate::turn_cancel_registry::active_session_ids().is_empty()
+            || crate::runtime_activity::global().has_other_activity())
 }
 
 /// A hosted stream is a relay, not the owner of the turn. Interrupting it

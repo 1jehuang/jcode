@@ -26,7 +26,7 @@ const RELOAD_RESTORE_MARKER_MAX_AGE: Duration = Duration::from_secs(60);
 // An update hint makes the TUI defer applying History and request a forced
 // reload before attach. A new window must be able to join a busy daemon.
 fn advertise_reload() -> bool {
-    !super::reload::hosted_turn_running() && server_has_newer_binary()
+    !super::reload::hosted_reload_busy() && server_has_newer_binary()
 }
 
 #[path = "history_timing.rs"]

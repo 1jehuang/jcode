@@ -1027,11 +1027,12 @@ pub(super) async fn handle_reload(
     }
 
     let request_id = crate::id::new_id("reload");
-    // Even automatic TUI updates use force=true. Force bypasses the version
-    // check, not the requirement to keep a hosted turn's relay alive.
+    // Even a forced hosted reload must wait for idle admission. Starting
+    // rejects new turns and implies an interruption to recovery, so only
+    // await_reload_signal can publish it on a hosted daemon.
     let hosted = super::reload::hosted_daemon();
-    let deferred = super::reload::hosted_turn_running();
-    if !deferred {
+    let deferred = super::reload::hosted_reload_busy();
+    if !hosted {
         mark_remote_reload_started(&request_id);
     }
 
@@ -1052,7 +1053,7 @@ pub(super) async fn handle_reload(
     let notice = if deferred {
         Some(ServerEvent::ReloadProgress {
             step: "deferred".into(),
-            message: "A hosted turn is running. The server will reload when idle.".into(),
+            message: "The hosted server is busy. It will reload when idle.".into(),
             success: None,
             output: None,
         })
