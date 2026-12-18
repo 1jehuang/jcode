@@ -13,6 +13,19 @@ mod session_restore;
 mod session_lease_check;
 
 impl Agent {
+    /// Internal continuation of an existing turn. This exact reminder is sent
+    /// only by the F2 client after verifying the local daemon's History.
+    pub const LOCAL_RESUME_REMINDER: &str = concat!(
+        "<system-reminder>\n",
+        "The user switched this interrupted serverless session to local execution. ",
+        "Continue the user's latest request from the last unfinished step using the restored ",
+        "conversation, tool results and todos. Do not ask for resubmission or stop to announce ",
+        "the switch. Check what completed or is still running before acting. Never repeat ",
+        "completed work or start duplicate background tasks. If a tool's outcome is uncertain, ",
+        "verify its effects first. If you cannot verify a consequential action, ask before ",
+        "retrying it. Finish and validate the remaining work.\n</system-reminder>"
+    );
+
     /// Run a single turn with the given user message
     pub async fn run_once(&mut self, user_message: &str) -> Result<()> {
         self.run_once_with_attachments(user_message, Vec::new())
@@ -170,12 +183,48 @@ impl Agent {
         self.emit_context_messages_since(alert_start, &event_tx);
 
         let system_reminder = system_reminder.filter(|value| !value.trim().is_empty());
+        // The F2 client renders its own switch notice. Keep the instruction
+        // out of both the live context echo and the rendered transcript.
+        let local_resume = user_message.trim().is_empty()
+            && images.is_empty()
+            && system_reminder.as_deref() == Some(Self::LOCAL_RESUME_REMINDER);
+        if local_resume {
+            anyhow::ensure!(
+                self.uses_local_provider(),
+                "Local continuation requires a local provider"
+            );
+            // The first local turn persists the hidden reminder before making
+            // any calls. A second window can acquire the session lock after
+            // completion, but must not continue the same request again. Tool
+            // results and synthetic user-role messages are not new requests.
+            let messages = &self.session.messages;
+            let start = messages
+                .iter()
+                .rposition(|message| {
+                    matches!(
+                        message.display_role,
+                        Some(crate::session::StoredDisplayRole::System)
+                    ) && message.content.iter().any(|block| {
+                        matches!(block,
+                        ContentBlock::Text { text, .. } if text == Self::LOCAL_RESUME_REMINDER)
+                    })
+                })
+                .map_or(0, |i| i + 1);
+            anyhow::ensure!(
+                crate::session::last_user_prompt(&messages[start..]).is_some(),
+                "Local continuation stopped: the request is missing or was already continued. Check the transcript before retrying."
+            );
+        }
         // A reminder-only turn (e.g. reload recovery) used to persist an empty
         // user message, so the model saw a blank prompt and asked about it.
         // Carry the reminder as the turn's message instead.
         let (user_message, system_reminder, display_role, continues_turn) = match system_reminder {
             Some(reminder) if user_message.trim().is_empty() && images.is_empty() => (
-                std::borrow::Cow::Owned(format!("[auto] {}", reminder.trim())),
+                std::borrow::Cow::Owned(if local_resume {
+                    reminder
+                } else {
+                    format!("[auto] {}", reminder.trim())
+                }),
                 None,
                 display_role.or(Some(crate::session::StoredDisplayRole::System)),
                 true,
@@ -199,9 +248,10 @@ impl Agent {
             continues_turn,
         )?;
         // Jarvis input already has a user echo (or a turn-start pickup).
-        if continues_turn
-            || display_role
-                .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser)
+        if !local_resume
+            && (continues_turn
+                || display_role
+                    .is_some_and(|role| role != crate::session::StoredDisplayRole::JarvisUser))
         {
             self.emit_context_messages_since(input_start, &event_tx);
         }

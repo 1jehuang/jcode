@@ -9,14 +9,44 @@ use uuid::Uuid;
 
 pub(super) struct Guard(File);
 
+/// The local client no longer has the gateway environment. Carry only the
+/// opaque lock identity, never a URL, grant or writable file path.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub struct HostedTurnKey([u8; 32]);
+
+impl HostedTurnKey {
+    fn new(gateway: &str, session: &str) -> Self {
+        Self(Sha256::digest(format!("{}\0{session}", gateway.trim_end_matches('/'))).into())
+    }
+
+    pub fn for_session(session: &str) -> Self {
+        let url = super::optional_serverless_env(super::SERVERLESS_URL_ENV);
+        Self::new(
+            url.as_deref().unwrap_or(super::DEFAULT_SERVERLESS_URL),
+            session,
+        )
+    }
+
+    fn acquire(&self) -> Result<Guard, TryLockError> {
+        let directory = crate::storage::runtime_dir().join("jcode-hosted-turns");
+        std::fs::create_dir_all(&directory).map_err(TryLockError::Error)?;
+        let name = self
+            .0
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        Guard::acquire(&directory.join(name))
+    }
+
+    /// Exclude competing windows without recording or taking over a turn.
+    /// Unlike hosted submission, local continuation has no gateway arbiter.
+    pub fn reserve_local_resume(&self) -> Result<File, TryLockError> {
+        self.acquire().map(|guard| guard.0)
+    }
+}
+
 pub(super) fn enter(gateway: &str, session: &str) -> anyhow::Result<Option<Guard>> {
-    let name = Sha256::digest(format!("{}\0{session}", gateway.trim_end_matches('/')));
-    let directory = crate::storage::runtime_dir().join("jcode-hosted-turns");
-    let path = directory.join(format!("{name:x}"));
-    match std::fs::create_dir_all(&directory)
-        .map_err(TryLockError::Error)
-        .and_then(|_| Guard::acquire(&path))
-    {
+    match HostedTurnKey::new(gateway, session).acquire() {
         Ok(guard) => Ok(Some(guard)),
         Err(TryLockError::WouldBlock) => anyhow::bail!(
             "hosted turn outcome unknown: session already has an active turn in another window"
@@ -80,6 +110,40 @@ impl Drop for Recorded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_resume_reserves_the_original_endpoint_without_touching_the_marker() {
+        let _lock = crate::storage::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let _dir = jcode_env::EnvVarGuard::set("JCODE_RUNTIME_DIR", root.path());
+        let url = "http://127.0.0.1:12345";
+        let key = {
+            let _endpoint = jcode_env::EnvVarGuard::set(super::super::SERVERLESS_URL_ENV, url);
+            HostedTurnKey::for_session("test")
+        };
+        let owner = enter(url, "test").unwrap().unwrap();
+        assert!(matches!(
+            key.reserve_local_resume(),
+            Err(TryLockError::WouldBlock)
+        ));
+        let prior = Uuid::new_v4();
+        let mut file = owner.0;
+        file.write_all(prior.to_string().as_bytes()).unwrap();
+        drop(file);
+        let local = key.reserve_local_resume().unwrap();
+        assert!(enter(url, "test").is_err());
+        assert!(enter(url, "other").is_ok());
+        drop(local);
+        assert_eq!(
+            enter(url, "test")
+                .unwrap()
+                .unwrap()
+                .record(&Uuid::new_v4().to_string())
+                .unwrap()
+                .1,
+            Some(prior)
+        );
+    }
 
     #[test]
     fn only_an_abandoned_marker_authorizes_the_exact_predecessor() {

@@ -54,7 +54,15 @@ fn per_run_socket(owner: u32) -> String {
 }
 
 fn matches_run_owner(socket: &Path, owner: u32) -> bool {
-    owner > 0 && socket == Path::new(&per_run_socket(owner))
+    owner > 0
+        && (socket == Path::new(&per_run_socket(owner))
+            || socket
+                .to_str()
+                .and_then(|path| path.strip_prefix(&format!("/tmp/jcode-local-{owner}-")))
+                .and_then(|name| name.strip_suffix(".sock"))
+                .is_some_and(|nonce| {
+                    nonce.len() == 32 && nonce.bytes().all(|b| b.is_ascii_hexdigit())
+                }))
 }
 
 /// Remember the socket independently of the grant: offline fallback and a
@@ -65,6 +73,16 @@ pub fn use_per_run_socket() -> String {
     crate::env::set_var(RUN_OWNER_ENV, owner.to_string());
     super::set_socket_path(&socket);
     socket
+}
+
+/// F2 re-execs on the same PID on Unix. Reusing the per-PID socket would
+/// reconnect to the relay, and a shared daemon may have cached an older copy
+/// of this conversation. Start a fresh local agent from the saved journal.
+pub fn use_local_resume_socket() {
+    let owner = std::process::id();
+    let nonce = uuid::Uuid::new_v4().simple();
+    crate::env::set_var(RUN_OWNER_ENV, owner.to_string());
+    super::set_socket_path(&format!("/tmp/jcode-local-{owner}-{nonce}.sock"));
 }
 
 /// A secondary TUI can win the spawn lock after a crash. It may have received
@@ -534,6 +552,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn local_resume_socket_requires_both_the_owner_and_a_fresh_nonce() {
+        let _guard = EnvGuard::capture(&[RUN_OWNER_ENV, "JCODE_SOCKET"]);
+        let owner = std::process::id();
+        let hosted = use_per_run_socket();
+        use_local_resume_socket();
+        let local = super::super::socket_path();
+        assert_ne!(local, Path::new(&hosted));
+        assert_eq!(per_run_server_owner(&local), Some(owner));
+        assert!(!matches_run_owner(&local, owner + 1));
+        assert!(!matches_run_owner(
+            Path::new("/tmp/jcode-local-42-shared.sock"),
+            42
+        ));
+        use_local_resume_socket();
+        assert_ne!(local, super::super::socket_path());
     }
 
     #[test]

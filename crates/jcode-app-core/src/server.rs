@@ -455,7 +455,7 @@ use self::reload_state::{
 pub(crate) use self::lifecycle::reserve_per_run_delivery;
 pub use self::lifecycle::{
     configure_temporary_server, per_run_server_owner, restore_legacy_server_lifetime,
-    temporary_server_enabled, use_per_run_socket,
+    temporary_server_enabled, use_local_resume_socket, use_per_run_socket,
 };
 #[cfg(unix)]
 pub use self::socket::spawn_server_notify;
