@@ -91,6 +91,10 @@ pub(in super::super) async fn process_remote_followups(
         return;
     }
 
+    if app.dispatch_local_resume(remote).await {
+        return;
+    }
+
     if !app.remote_model_switch_in_flight
         && !app.is_processing
         && let Some(payload) = app.pending_fallback_resend.take()

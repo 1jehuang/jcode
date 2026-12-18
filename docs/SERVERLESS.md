@@ -477,6 +477,21 @@ polls and lookups for other turns do not suppress handoff. A disconnect after
 the gateway has already yielded can still leave an unclaimed receipt until
 expiry.
 
+## Continuing locally after a terminal failure
+
+When the terminal offers **F2**, it can reopen the same saved conversation in a
+fresh local daemon. Wait for the switch confirmation. F2 does not resubmit your
+prompt. It asks the model to continue the unfinished work, check prior tool
+results and verify uncertain actions first. Unsent text and attachments stay
+in this window's composer. The serverless badge disappears, and the provider,
+model and account indicators reflect the local route.
+
+Another active turn, a pending retry or queued input can block the switch.
+If the saved request or route can't be confirmed locally, Jcode stops rather
+than sending on a different account. Check the transcript and use `/model` or
+`/login` to repair a missing route. If delivery is uncertain, check the
+session before retrying. Switching runtimes does not undo completed work.
+
 ## Rolling a production gateway
 
 Use `scripts/serverless/jcode-serverless-roll`, not a restart or an in-place

@@ -1177,8 +1177,8 @@ pub struct App {
     // Interactive "switch to next best model/method and resend" offer surfaced
     // after a provider turn error; accepted with a keypress.
     pending_fallback_offer: Option<PendingFallbackOffer>,
-    // A local resume is tied to the failed session, never to a resend payload.
-    local_resume_offer: Option<String>,
+    // F2 is scoped to one failed request. Never mix it into the reload or user queues.
+    local_resume: Option<serverless_recovery::LocalResume>,
     // Remote sessions: the failed turn payload staged by an accepted fallback
     // offer, dispatched once the server confirms the route switch.
     pending_fallback_resend: Option<FallbackResendPayload>,

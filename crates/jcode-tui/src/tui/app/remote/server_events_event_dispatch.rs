@@ -71,12 +71,19 @@ pub(in crate::tui::app) fn handle_server_event(
             latest_turn_id,
         } => {
             let previous = app.remote_turn_fence.active.clone();
+            let new_generation = app
+                .remote_turn_fence
+                .different_generation(&runtime_generation);
+            let newer_turn = app.remote_turn_fence.newer_turn(latest_turn_id);
             if app.remote_turn_fence.bootstrap(
                 session_id,
                 runtime_generation,
                 latest_turn_id,
                 turn_id,
             ) {
+                if new_generation || newer_turn {
+                    app.expire_local_resume_offer();
+                }
                 if previous != app.remote_turn_fence.active
                     && app.remote_turn_fence.active.is_some()
                 {
@@ -101,6 +108,7 @@ pub(in crate::tui::app) fn handle_server_event(
                     app.status = ProcessingStatus::Idle;
                     app.processing_started = None;
                     app.remote_resume_activity = None;
+                    app.finish_local_resume_if_idle();
                     return changed;
                 }
             }
@@ -112,6 +120,7 @@ pub(in crate::tui::app) fn handle_server_event(
                 return false;
             }
             if !same_turn {
+                app.expire_local_resume_offer();
                 app.streaming.response_output.reset();
                 app.mark_stream_usage_call_boundary();
                 remote.reset_call_output_tokens_seen();
@@ -220,6 +229,7 @@ pub(in crate::tui::app) fn handle_server_event(
                     if !app.is_processing && app.current_message_id == Some(rejected_id) {
                         app.current_message_id = None;
                     }
+                    app.finish_local_resume_if_idle();
                     return redraw;
                 }
                 if let ServerEvent::Error { message, .. } = &event {
@@ -252,11 +262,23 @@ pub(in crate::tui::app) fn handle_server_event(
         }
         return false;
     }
-    let is_error = matches!(&event, ServerEvent::Error { .. });
+    // Capture the failed input's identity before Error restores the composer
+    // and consumes the pending request. Control replies must not arm F2.
+    let offer = match &event {
+        ServerEvent::Error { id, message, .. }
+            if app.current_message_id == Some(*id)
+                || (identity.is_some() && app.current_message_id.is_none()) =>
+        {
+            app.local_resume_target(message).map(|target| {
+                (
+                    target,
+                    app.input.is_empty() && app.pending_images.is_empty(),
+                )
+            })
+        }
+        _ => None,
+    };
     let mut redraw = handle_server_event_inner(app, event, remote);
-    if is_error {
-        redraw |= app.offer_local_resume();
-    }
     if let Some(identity) = identity
         && terminal
     {
@@ -266,6 +288,12 @@ pub(in crate::tui::app) fn handle_server_event(
             app.remote_turn_fence.complete(&identity);
             app.deferred_stream_done_identity = None;
         }
+    }
+    if let Some((offer, composer_was_empty)) = offer {
+        redraw |= app.offer_local_resume(offer, composer_was_empty);
+    }
+    if terminal {
+        app.finish_local_resume_if_idle();
     }
     redraw
 }

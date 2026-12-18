@@ -1227,6 +1227,7 @@ pub(super) fn handle_disconnect(
     state: &mut RemoteRunState,
     reason: Option<RemoteDisconnectReason>,
 ) {
+    app.local_resume_disconnected();
     // The daemon may have applied the switch, but the acknowledgement was
     // lost. Never wait on an old connection's request ID or blindly resend.
     if app.pending_automatic_failover_request_id.is_some() {
@@ -1421,6 +1422,7 @@ async fn recover_stuck_remote_history(app: &mut App, remote: &mut RemoteConnecti
                     .to_string(),
             ));
             app.set_status_notice("Session history not loading - try /restart");
+            app.stop_waiting_for_local_history();
             // Clear last_attempt so we don't repeat the message every tick, but
             // keep attempts at max so we don't re-enter the retry path.
             app.remote_history_recovery_last_attempt = None;
@@ -1913,6 +1915,12 @@ fn handle_disconnected_key_internal(
     }
 
     if input::handle_scroll_overlay_key(app, code)? {
+        return Ok(());
+    }
+
+    // The relay may disappear after it delivered a terminal error. F2
+    // needs only the saved session, not a working connection to that relay.
+    if app.handle_local_resume_key(code, modifiers) {
         return Ok(());
     }
 

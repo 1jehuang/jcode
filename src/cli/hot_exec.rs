@@ -56,6 +56,20 @@ enum RestartMode {
     Local,
 }
 
+const LOCAL_RESUME_ENV: &str = "JCODE_LOCAL_RESUME";
+
+/// Only the replacement client can consume the draft. Do not pass an
+/// auto-continuation instruction to the daemon, its tools or a later launch.
+pub(super) fn take_local_resume(session: Option<&str>, local: bool) -> Option<u32> {
+    let marker = jcode_env::var(LOCAL_RESUME_ENV).ok()?;
+    crate::env::remove_var(LOCAL_RESUME_ENV);
+    let (owner, target) = marker.split_once(':')?;
+    if !local || target.is_empty() || Some(target) != session {
+        return None;
+    }
+    owner.parse().ok().filter(|pid| *pid != 0)
+}
+
 fn restart_command(
     exe: &std::path::Path,
     session_id: &str,
@@ -75,6 +89,11 @@ fn restart_command(
                 .env_remove("JCODE_PER_RUN_SERVER_OWNER_PID")
                 .env_remove("JCODE_SERVERLESS")
                 .env_remove("JCODE_SERVERLESS_HOST")
+                .env_remove("JCODE_RELOAD_FAST_START")
+                .env(
+                    LOCAL_RESUME_ENV,
+                    format!("{}:{session_id}", std::process::id()),
+                )
                 .arg("--no-serverless");
             cmd
         }
@@ -610,6 +629,11 @@ mod tests {
         assert_eq!(cmd.get_program(), exe.as_os_str());
         let args: Vec<_> = cmd.get_args().collect();
         assert_eq!(&args[..3], ["--no-serverless", "--resume", "session_test"]);
+        let marker = format!("{}:session_test", std::process::id());
+        assert!(
+            cmd.get_envs().any(|(key, value)| key == LOCAL_RESUME_ENV
+                && value == Some(std::ffi::OsStr::new(&marker)))
+        );
         assert!(
             !args
                 .iter()
@@ -641,6 +665,23 @@ mod tests {
             jcode_env::var("JCODE_SERVERLESS_GRANT").unwrap(),
             "test-grant"
         );
+    }
+
+    #[test]
+    fn hot_restart_local_marker_is_session_scoped_and_consumed_before_spawn() {
+        let _lock = crate::storage::lock_test_env();
+        for (marker, local, expected) in [
+            ("42:session_test", true, Some(42)),
+            ("42:session_test", false, None),
+            ("42:other", true, None),
+            ("0:session_test", true, None),
+            ("session_test", true, None),
+        ] {
+            let _marker = jcode_env::EnvVarGuard::set(LOCAL_RESUME_ENV, marker);
+            assert_eq!(take_local_resume(Some("session_test"), local), expected);
+            assert!(jcode_env::var_os(LOCAL_RESUME_ENV).is_none());
+            assert!(take_local_resume(Some("session_test"), true).is_none());
+        }
     }
 
     #[test]

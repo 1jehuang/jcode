@@ -151,6 +151,11 @@ impl App {
             self.remote_available_service_tiers = None;
             if self.remote_session_id.is_some() {
                 self.accept_startup_pastes = false;
+                // A failed-turn offer cannot follow a switch, even if we
+                // switch back. AwaitingHistory checks the actual attach ID.
+                if !self.awaiting_local_history() {
+                    self.local_resume = None;
+                }
             }
             self.remote_session_id = Some(session_id.to_owned());
         }

@@ -17,6 +17,10 @@ fn remote_redraw_deadline(
     history_redraw: bool,
     now: Instant,
 ) -> Option<tokio::time::Instant> {
+    if app.restart_local_requested.is_some() {
+        // This is the last frame before exec, not a coalescible idle update.
+        return None;
+    }
     const UNFOCUSED_IDLE_REDRAW_MIN_INTERVAL: Duration = Duration::from_secs(1);
     let idle_until =
         (!history_redraw && !app.client_focused() && !app.unfocused_redraw_warranted())

@@ -122,7 +122,7 @@ pub(in crate::tui::app) async fn begin_remote_send_with_origin(
         app.cloud_recovery_auto_pending = false;
     }
     app.current_message_id = Some(msg_id);
-    app.local_resume_offer = None;
+    app.expire_local_resume_offer();
     app.deferred_stream_done_id = None;
     app.is_processing = true;
     app.status = ProcessingStatus::Sending;

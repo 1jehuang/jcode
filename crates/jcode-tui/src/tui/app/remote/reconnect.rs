@@ -306,7 +306,7 @@ async fn wait_for_reload_handoff_before_reconnect(
     bus: &mut broadcast::Receiver<BusEvent>,
     state: &mut RemoteRunState,
 ) -> Result<Option<ConnectOutcome>> {
-    if !reload_handoff_active(state) {
+    if app.awaiting_local_history() || !reload_handoff_active(state) {
         return Ok(None);
     }
 
@@ -802,6 +802,7 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         }
 
         let must_reload_client = !crate::tui::is_ssh_remote()
+            && !app.local_resume_needs_snapshot()
             && (state.server_reload_in_progress || app.has_newer_binary());
 
         if must_reload_client {
@@ -854,6 +855,7 @@ pub(in crate::tui::app) async fn handle_post_connect<B: ratatui::backend::Backen
         && !hints.has_client_reload_marker
         && !history_already_loaded;
     let same_session_reload_fast_path = !crate::tui::is_ssh_remote()
+        && !app.local_resume_needs_snapshot()
         && should_use_same_session_fast_path(
             state.reconnect_attempts > 0,
             session_to_resume,
@@ -969,7 +971,9 @@ pub(super) fn load_reload_reconnect_hints(
     app: &mut App,
     session_to_resume: Option<&str>,
 ) -> ReloadReconnectHints {
-    if crate::tui::is_ssh_remote() {
+    if crate::tui::is_ssh_remote()
+        || session_to_resume.is_some_and(|id| app.handles_local_recovery(id))
+    {
         return ReloadReconnectHints::default();
     }
     let reload_ctx_for_session = session_to_resume.and_then(|sid| {
@@ -1083,6 +1087,9 @@ pub(in crate::tui::app) fn finalize_reload_reconnect(
     hints: ReloadReconnectHints,
     reconnected_after_disconnect: bool,
 ) {
+    if session_to_resume.is_some_and(|id| app.handles_local_recovery(id)) {
+        return;
+    }
     let should_queue_reload_continuation = hints.reload_ctx_for_session.is_some();
     crate::logging::info(&format!(
         "Reload continuation check: should_queue={}, reload_info_empty={}, has_ctx={}, has_marker={}",
