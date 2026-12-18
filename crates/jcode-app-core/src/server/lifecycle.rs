@@ -226,7 +226,8 @@ pub(crate) fn temporary_server_policy_from_env() -> Option<TemporaryServerPolicy
     })
 }
 
-pub(crate) fn temporary_server_enabled() -> bool {
+/// True for explicit daemon lifetime markers, not a client grant or socket name.
+pub fn temporary_server_enabled() -> bool {
     env_truthy(TEMP_SERVER_ENV)
         || jcode_env::var(SERVER_SCOPE_ENV)
             .ok()

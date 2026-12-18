@@ -149,6 +149,39 @@ async fn removing_server_session_clears_active_pid_marker() {
 }
 
 #[test]
+fn private_server_retention_uses_a_smaller_debounced_budget() {
+    let _lock = crate::storage::lock_test_env();
+    let _threshold = jcode_env::EnvVarGuard::remove("JCODE_HEAP_RETENTION_TRIM_MB");
+    let private = super::heap_retention_policy(true).unwrap();
+    assert_eq!(private.threshold_bytes, 8 * 1024 * 1024);
+    assert_eq!(private.check_interval, Duration::from_secs(20));
+    assert_eq!(private.debounce, Duration::from_secs(15));
+
+    let shared = super::heap_retention_policy(false).unwrap();
+    assert_eq!(
+        shared.threshold_bytes,
+        crate::process_memory::DEFAULT_RETENTION_TRIM_THRESHOLD_BYTES
+    );
+    assert_eq!(shared.check_interval, Duration::from_secs(120));
+    assert_eq!(shared.debounce, Duration::from_secs(60));
+}
+
+#[test]
+fn private_server_retention_honors_explicit_thresholds_and_opt_out() {
+    let _lock = crate::storage::lock_test_env();
+    for temporary in [true, false] {
+        for mb in [2, 64, 128] {
+            let _threshold =
+                jcode_env::EnvVarGuard::set("JCODE_HEAP_RETENTION_TRIM_MB", mb.to_string());
+            let policy = super::heap_retention_policy(temporary).unwrap();
+            assert_eq!(policy.threshold_bytes, mb * 1024 * 1024);
+        }
+        let _disabled = jcode_env::EnvVarGuard::set("JCODE_HEAP_RETENTION_TRIM_MB", "0");
+        assert!(super::heap_retention_policy(temporary).is_none());
+    }
+}
+
+#[test]
 fn configured_server_name_normalizes_operator_labels() {
     assert_eq!(
         super::normalize_configured_server_name(" Mount Cloud/Fabian ").as_deref(),

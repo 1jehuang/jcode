@@ -150,11 +150,7 @@ fn run_main() -> Result<()> {
     // image left running, before this image spawns anything of its own.
     jcode::inherited_children::start();
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-
-    runtime.block_on(async { jcode::run().await })
+    jcode::cli::startup::run_with_runtime()
 }
 
 /// True when invoked as `jcode setup-hotkey --listen-macos-hotkey`.
