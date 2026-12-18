@@ -10,10 +10,13 @@ pub(super) fn supported(model: &str, effort: Option<&str>) -> bool {
 }
 
 fn client_budget(start: Option<chrono::DateTime<chrono::Utc>>) -> Value {
+    budget_until(start.and_then(|ts| ts.checked_add_signed(chrono::Duration::hours(24))))
+}
+
+fn budget_until(deadline: Option<chrono::DateTime<chrono::Utc>>) -> Value {
     // Legacy transcripts can lack timestamps. A wall-clock fallback changes
     // the prefix (and extends the budget) on every retry or tool callback.
-    let deadline = start
-        .and_then(|ts| ts.checked_add_signed(chrono::Duration::hours(24)))
+    let deadline = deadline
         .map(|ts| ts.to_rfc3339())
         .unwrap_or_else(|| "24 hours after the start of this task".to_owned());
     json!({"role":"developer", "content":format!(
@@ -92,23 +95,41 @@ fn user_item_sources(message: &ChatMessage) -> impl Iterator<Item = &ChatMessage
     })
 }
 
-/// Never move an already-sent developer message to the newest user-role
-/// item. That invalidates the WebSocket cursor even on an append-only turn.
-pub(super) fn insert_client_budgets(input: &mut Vec<Value>, messages: &[ChatMessage]) {
-    let mut sources = messages
+pub(super) enum BudgetSource {
+    Context,
+    Prompt(Option<chrono::DateTime<chrono::Utc>>),
+}
+
+fn budget_sources(messages: &[ChatMessage]) -> impl Iterator<Item = BudgetSource> {
+    messages
         .iter()
         .filter(|m| m.role == Role::User)
-        .flat_map(user_item_sources);
+        .flat_map(user_item_sources)
+        .map(|message| {
+            if starts_task(message) {
+                BudgetSource::Prompt(message.timestamp)
+            } else {
+                BudgetSource::Context
+            }
+        })
+}
+
+pub(super) fn insert_client_budgets(input: &mut Vec<Value>, messages: &[ChatMessage]) {
+    insert_budgets(input, budget_sources(messages));
+}
+
+/// Never move an already-sent developer message to the newest user-role
+/// item. That invalidates the WebSocket cursor even on an append-only turn.
+fn insert_budgets(input: &mut Vec<Value>, mut sources: impl Iterator<Item = BudgetSource>) {
     let mut out = Vec::with_capacity(input.len() + 1);
     let mut needs_budget = true;
     for item in input.drain(..) {
         if item["type"] == "compaction" {
             needs_budget = true;
         } else if item["role"] == "user"
-            && let Some(source) = sources.next()
-            && starts_task(source)
+            && let Some(BudgetSource::Prompt(start)) = sources.next()
         {
-            out.push(client_budget(source.timestamp));
+            out.push(client_budget(start));
             needs_budget = false;
         } else if needs_budget && item["type"] == "function_call" {
             // A native compaction can hide the prompt but retain a tool
@@ -120,6 +141,48 @@ pub(super) fn insert_client_budgets(input: &mut Vec<Value>, messages: &[ChatMess
         out.push(item);
     }
     *input = out;
+}
+
+/// Turn-local proof that the builder actually selected Persistent. Neither
+/// `effort: disabled` nor transcript text is authorization to change effort.
+/// Keep only the anchors and local clock, not a second copy of the history.
+pub(super) enum Fallback {
+    Codex,
+    Native {
+        sources: Vec<BudgetSource>,
+        clock: Option<(usize, Value)>,
+    },
+}
+
+pub(super) fn finish_request(
+    mut request: Value,
+    messages: &[ChatMessage],
+    api_tools: &[Value],
+    requested: Option<&str>,
+) -> (Value, Option<Fallback>) {
+    if !supported(request["model"].as_str().unwrap_or_default(), requested) {
+        return (request, None);
+    }
+    // Codex and compacted API switches already use a client budget. The
+    // latter is already at Max and has nothing further to downgrade.
+    let fallback = match request["reasoning"]["effort"].as_str() {
+        Some("disabled" | "max") => {
+            let codex = request["reasoning"]["effort"] == "disabled";
+            if let Some(input) = request["input"].as_array_mut() {
+                insert_client_budgets(input, messages);
+            }
+            codex.then_some(Fallback::Codex)
+        }
+        _ if enabled(&request) => Some(Fallback::Native {
+            sources: budget_sources(messages).collect(),
+            clock: api_tools.iter().enumerate().find_map(|(index, tool)| {
+                (tool["type"] == "function" && tool["name"] == "clock")
+                    .then(|| (index, tool.clone()))
+            }),
+        }),
+        _ => None,
+    };
+    (request, fallback)
 }
 
 /// A compaction starts a new replay window. The first deadline in that
@@ -191,18 +254,80 @@ pub(super) fn enabled(request: &Value) -> bool {
                 .is_some_and(|input| input.iter().any(is_update)))
 }
 
-/// A compatible endpoint that rejects the hosted clock cannot accept any of
-/// its historical state either. Never mutate the actual session or preference.
-pub(super) fn without_clock(request: &Value) -> Value {
-    let mut fallback = request.clone();
-    if let Some(tools) = fallback["tools"].as_array_mut() {
-        tools.retain(|tool| tool["type"] != "clock");
+impl Fallback {
+    /// Only exact validation failures, never a quoted message in another
+    /// error, a policy code, or an error carrying additional diagnostics.
+    pub(super) fn rejection(&self, body: &str) -> Option<&'static str> {
+        const SWITCH: &str =
+            "Use a configuration_update to switch to persistent reasoning after the first request.";
+        let body = body.trim();
+        let parsed = serde_json::from_str::<Value>(body).ok();
+        let message = if let Some(error) = &parsed {
+            let mut fields = error.as_object()?;
+            if fields.len() == 1
+                && let Some(error) = fields.get("error")
+            {
+                fields = error.as_object()?;
+            }
+            let mut message = None;
+            for (key, value) in fields {
+                match key.as_str() {
+                    "message" | "detail" if message.is_none() => message = Some(value.as_str()?),
+                    "type" | "code" if value.is_null() || value == "invalid_request_error" => {}
+                    "param" if value.is_null() || value.is_string() => {}
+                    _ => return None,
+                }
+            }
+            message?
+        } else {
+            body
+        };
+        match message {
+            SWITCH => Some("OpenAI rejected the Persistent reasoning switch"),
+            "Unsupported tool type: clock" if matches!(self, Self::Native { .. }) => {
+                Some("OpenAI rejected clock")
+            }
+            _ => None,
+        }
     }
-    if let Some(input) = fallback["input"].as_array_mut() {
-        strip_timing(input);
+
+    /// The encrypted context can conceal earlier output. A configuration
+    /// update adding the hosted clock also requires unabridged tool history,
+    /// so never guess a new activation point on a rejected replay.
+    pub(super) fn apply(self, request: &mut Value) {
+        request["reasoning"] = openai_stream_runtime::reasoning_payload("max");
+        let Self::Native { sources, clock } = self else {
+            // Codex already has the local tools and exact client budgets.
+            return;
+        };
+        if let Some(tools) = request["tools"].as_array_mut() {
+            tools.retain(|tool| tool["type"] != "clock");
+            if let Some((index, clock)) = clock {
+                tools.insert(index.min(tools.len()), clock);
+            }
+        }
+        if let Some(input) = request["input"].as_array_mut() {
+            // Keep a recorded activation's absolute deadline in place. When
+            // coming from OAuth there need not be any native timing items.
+            let mut recorded = false;
+            for item in input
+                .iter_mut()
+                .rev()
+                .take_while(|i| i["type"] != "compaction")
+            {
+                if item["type"] == "reasoning_deadline"
+                    && let Some(deadline) = item["deadline"].as_str().and_then(|s| s.parse().ok())
+                {
+                    *item = budget_until(Some(deadline));
+                    recorded = true;
+                }
+            }
+            strip_timing(input);
+            if !recorded {
+                insert_budgets(input, sources.into_iter());
+            }
+        }
     }
-    fallback["reasoning"] = openai_stream_runtime::reasoning_payload("max");
-    fallback
 }
 
 fn strip_timing(input: &mut Vec<Value>) {

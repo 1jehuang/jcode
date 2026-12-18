@@ -110,8 +110,10 @@ impl TenantOpenAIProvider {
             .or_else(|| OpenAIProvider::default_reasoning_effort_for_model(model))
     }
 
+    #[cfg(test)]
     fn request(&self, messages: &[ChatMessage], tools: &[ToolDefinition], system: &str) -> Value {
         self.request_for(&self.current_model(), messages, tools, system)
+            .0
     }
 
     fn request_for(
@@ -120,7 +122,7 @@ impl TenantOpenAIProvider {
         messages: &[ChatMessage],
         tools: &[ToolDefinition],
         system: &str,
-    ) -> Value {
+    ) -> (Value, Option<persistent_reasoning::Fallback>) {
         let hosted = native_web_search::hosted_tools_with_config(
             &jcode_base::config::WebSearchConfig::default(),
             model,
@@ -151,7 +153,7 @@ impl TenantOpenAIProvider {
                 effort.to_owned()
             }
         });
-        let mut request = OpenAIProvider::build_response_request(
+        let request = OpenAIProvider::build_response_request(
             model,
             system.to_owned(),
             input,
@@ -164,8 +166,7 @@ impl TenantOpenAIProvider {
             None,
             None,
         );
-        OpenAIProvider::apply_client_budget(&mut request, messages, wire_effort.as_deref());
-        request
+        persistent_reasoning::finish_request(request, messages, &api_tools, wire_effort.as_deref())
     }
 }
 
@@ -178,7 +179,8 @@ impl Provider for TenantOpenAIProvider {
         system: &str,
         _resume: Option<&str>,
     ) -> Result<EventStream> {
-        let mut request = self.request(messages, tools, system);
+        let (mut request, mut persistent_fallback) =
+            self.request_for(&self.current_model(), messages, tools, system);
         let video = video::Turn::attach(&mut request, messages, self.spec.oauth, true)?;
         let first_model = openai_request_model(&request);
         // An account failover preference is not permission to switch models.
@@ -216,6 +218,7 @@ impl Provider for TenantOpenAIProvider {
                     tx.clone(),
                     Some(&endpoint),
                     video.as_ref(),
+                    persistent_fallback.take(),
                 )
                 .await;
                 let Some((provider, messages, tools, system)) = &retry_inputs else {
@@ -248,7 +251,7 @@ impl Provider for TenantOpenAIProvider {
                     return;
                 }
                 tried.push((*next).to_owned());
-                request = provider.request_for(next, messages, tools, system);
+                request = provider.request_for(next, messages, tools, system).0;
             };
             if let Err(error) = result {
                 let error = match error {

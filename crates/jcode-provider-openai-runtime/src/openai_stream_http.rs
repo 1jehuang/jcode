@@ -17,6 +17,7 @@ pub(crate) async fn stream_response(
         tx,
         None,
         None,
+        None,
     )
     .await
 }
@@ -36,6 +37,7 @@ pub(crate) async fn stream_response_explicit(
     tx: mpsc::Sender<Result<StreamEvent>>,
     tenant_endpoint: Option<&str>,
     video: Option<&video::Turn>,
+    mut persistent_fallback: Option<persistent_reasoning::Fallback>,
 ) -> Result<(), OpenAIStreamFailure> {
     let mut current = std::borrow::Cow::Borrowed(request);
     let mut detail = initial_status_detail;
@@ -55,7 +57,8 @@ pub(crate) async fn stream_response_explicit(
         let mut round = Round {
             tenant_endpoint,
             video: exchange.as_mut(),
-            rejected_clock: false,
+            persistent_fallback: persistent_fallback.as_ref(),
+            persistent_rejection: None,
         };
         stream_one(
             client.clone(),
@@ -67,8 +70,12 @@ pub(crate) async fn stream_response_explicit(
             &mut round,
         )
         .await?;
-        if round.rejected_clock {
-            current = std::borrow::Cow::Owned(persistent_reasoning::without_clock(&current));
+        // Consume permission on the first round even on success. A subsequent
+        // video continuation already has provider output and must not replay.
+        if let (Some(reason), Some(fallback)) =
+            (round.persistent_rejection, persistent_fallback.take())
+        {
+            fallback.apply(current.to_mut());
             // The rejected request did not write a cache entry. Replace its
             // observation with the actual retry, which strips timing items and
             // changes the tool list. Only this exceptional path needs to rehash.
@@ -92,7 +99,7 @@ pub(crate) async fn stream_response_explicit(
                     return Ok(());
                 }
             }
-            detail = "Persistent unavailable: OpenAI rejected clock. Retrying at Max.".into();
+            detail = format!("Persistent unavailable: {reason}. Retrying at Max.");
             continue;
         }
         let (Some(turn), Some(state)) = (video, exchange.as_mut()) else {
@@ -115,7 +122,8 @@ pub(crate) async fn stream_response_explicit(
 struct Round<'a> {
     tenant_endpoint: Option<&'a str>,
     video: Option<&'a mut video::Exchange>,
-    rejected_clock: bool,
+    persistent_fallback: Option<&'a persistent_reasoning::Fallback>,
+    persistent_rejection: Option<&'static str>,
 }
 
 async fn stream_one(
@@ -274,7 +282,7 @@ async fn stream_one(
         };
         // A stop can be in a sibling detail field that quota formatting or
         // request-shape recovery would discard. Never turn it into a retry.
-        if let Some(stop) = jcode_provider_core::recovery::turn_stop(&body) {
+        if let Some(stop) = jcode_provider_core::recovery::error_body_stop(&body) {
             return Err(OpenAIStreamFailure::Other(anyhow::anyhow!(
                 "{} OpenAI API error {status}: {body}",
                 stop.marker()
@@ -309,17 +317,13 @@ async fn stream_one(
             ],
         );
 
-        // Some gateways reject the clock that the model requires for persistent
-        // reasoning. Only retry a pre-stream validation failure, never a live turn.
+        // Never infer replay permission from an SSE error or an outer hosted
+        // error string. This request was rejected before the stream started.
         if status == StatusCode::BAD_REQUEST
-            && persistent_reasoning::enabled(request)
-            && serde_json::from_str::<Value>(&body).is_ok_and(|error| {
-                error["detail"] == "Unsupported tool type: clock"
-                    || error["error"]["message"] == "Unsupported tool type: clock"
-            })
+            && let Some(fallback) = round.persistent_fallback
+            && let Some(reason) = fallback.rejection(&body)
         {
-            // Removing both forms of Persistent makes this strictly one-shot.
-            round.rejected_clock = true;
+            round.persistent_rejection = Some(reason);
             return Ok(());
         }
 

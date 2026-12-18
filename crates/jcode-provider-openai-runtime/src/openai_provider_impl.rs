@@ -153,7 +153,8 @@ impl Provider for OpenAIProvider {
                 .await;
         }
 
-        let mut request = self.response_request(messages, tools, system).await;
+        let (mut request, mut persistent_fallback) =
+            self.response_request(messages, tools, system).await;
         let is_chatgpt_mode = Self::is_chatgpt_mode(&*self.credentials.read().await);
         let video = video::Turn::attach(&mut request, messages, is_chatgpt_mode, false)?;
         let input = request["input"]
@@ -185,6 +186,8 @@ impl Provider for OpenAIProvider {
             OpenAITransportMode::Auto => Self::should_prefer_websocket(&model_id),
         };
         if use_websocket_transport {
+            // A later HTTPS fallback may follow a live WebSocket response.
+            persistent_fallback = None;
             let warmed = self
                 .prewarm
                 .take_ready(&request, &*self.credentials.read().await);
@@ -616,6 +619,7 @@ impl Provider for OpenAIProvider {
                             attempt_tx,
                             None,
                             video.as_ref(),
+                            persistent_fallback.take(),
                         )
                         .await
                     };

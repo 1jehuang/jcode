@@ -781,6 +781,33 @@ fn persistent_compacted_api_failover_keeps_tool_results_and_client_deadline() {
 }
 
 #[test]
+fn persistent_direct_repair_preserves_the_original_prompt_budget_and_wire_settings() {
+    let _guard = jcode_base::storage::lock_test_env();
+    let model = "gpt-6.3-astra";
+    let provider = OpenAIProvider::new(api_key_creds("sk-test-repair"));
+    provider.set_model(model).unwrap();
+    provider.set_reasoning_effort("persistent").unwrap();
+    let mut prompt = user_text("read this");
+    prompt.timestamp = Some("2026-12-15T01:00:00Z".parse().unwrap());
+    let history = [
+        prompt,
+        assistant_tool_use("call_1", "read", serde_json::json!({})),
+        ChatMessage::tool_result("call_1", "already ran", false),
+    ];
+    let (mut wire, repair) =
+        provider.prepare_response_request(model, &history, &[], "instructions", false);
+    assert!(persistent_reasoning::enabled(&wire));
+    let mut expected = wire.clone();
+    expected["input"] =
+        provider.response_request_for_model(model, &history, &[], "instructions", true)["input"]
+            .take();
+    expected["reasoning"] = serde_json::json!({"effort":"max","summary":"auto"});
+    repair.unwrap().apply(&mut wire);
+    assert_eq!(wire, expected);
+    assert_eq!(provider.reasoning_effort().as_deref(), Some("persistent"));
+}
+
+#[test]
 fn persistent_client_budget_keeps_the_wire_prefix_across_notifications() {
     let _guard = jcode_base::storage::lock_test_env();
     let model = "gpt-6.3-astra";
