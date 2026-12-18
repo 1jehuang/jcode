@@ -49,6 +49,10 @@ pub fn is_auto_api_key_login_alias(input: &str) -> bool {
 /// Normalize a pasted API key by trimming whitespace, stripping an optional
 /// leading `Bearer ` header prefix, and removing matching surrounding quotes.
 pub fn normalize_pasted_api_key(raw: &str) -> String {
+    pasted_key(raw).to_owned()
+}
+
+fn pasted_key(raw: &str) -> &str {
     let mut key = raw.trim();
     if let Some(stripped) = key
         .strip_prefix("Bearer ")
@@ -63,7 +67,29 @@ pub fn normalize_pasted_api_key(raw: &str) -> String {
     {
         key = key[1..key.len() - 1].trim();
     }
-    key.to_string()
+    key
+}
+
+/// Unlike login, chat must not treat a prefix alone, a short identifier or a
+/// sentence about a key as a credential. Never validate or save a chat paste.
+pub fn is_standalone_api_key(input: &str) -> bool {
+    let key = pasted_key(input);
+    let Some(prefix) = api_key_prefix(key) else {
+        return false;
+    };
+    let tail = &key[prefix.len()..];
+    tail.len() >= 16
+        && tail
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-+/=".contains(&b))
+}
+
+fn api_key_prefix(word: &str) -> Option<&'static str> {
+    UNAMBIGUOUS_KEY_PREFIXES
+        .iter()
+        .map(|&(prefix, _)| prefix)
+        .chain(["sk-", "jck_"])
+        .find(|prefix| word.starts_with(prefix))
 }
 
 /// Whether `provider` can be authenticated by saving an API key directly.
@@ -167,6 +193,31 @@ pub fn format_api_key_candidates(candidates: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_only_intercepts_standalone_key_shaped_pastes() {
+        for key in [
+            "hf_0123456789abcdefghijABCDEFGHIJ",
+            "  Bearer 'sk-proj-0123456789abcdef'\n",
+            "jck_live_0123456789abcdef",
+            "sk-0123456789abcdef",
+            "AIza0123456789abcdef",
+        ] {
+            assert!(is_standalone_api_key(key));
+        }
+        for text in [
+            "hi",
+            "hf_hub_download",
+            "task-0123456789abcdef",
+            "sk-<redacted>",
+            "Why does hf_0123456789abcdef fail?",
+            "hf_0123456789abcdef\nmore text",
+            "/login key",
+            "hf_0123456789abcdef()",
+        ] {
+            assert!(!is_standalone_api_key(text));
+        }
+    }
 
     #[test]
     fn detects_unambiguous_vendor_prefixes() {
