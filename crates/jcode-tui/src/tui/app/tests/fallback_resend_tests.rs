@@ -209,7 +209,7 @@ fn serverless_quota_never_cycles_back_to_the_first_login() {
     for third in [false, true] {
         with_temp_jcode_home(|| {
             let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI");
-            let _ = crate::auth::codex::upsert_account_from_tokens(
+            let source = crate::auth::codex::upsert_account_from_tokens(
                 "openai-source",
                 "fake-source",
                 "fixture-source-refresh",
@@ -217,11 +217,12 @@ fn serverless_quota_never_cycles_back_to_the_first_login() {
                 None,
             )
             .unwrap();
+            app.remote_provider_oauth_account_label = Some(source.clone());
             crate::provider::populate_account_models_for_scope(
-                "openai-source",
+                &source,
                 vec![ASTRA.into(), "gpt-5.4".into()],
             );
-            let labels = ["openai-source", "openai-2", "openai-1"];
+            let labels = [source.as_str(), "openai-2", "openai-1"];
             let labels = &labels[..if third { 3 } else { 2 }];
             crate::auth::account_pool::AccountPool {
                 members: labels
@@ -259,6 +260,10 @@ fn serverless_quota_never_cycles_back_to_the_first_login() {
                 &mut connection,
             );
             rt.block_on(remote::handle_tick(&mut app, &mut connection));
+            assert_eq!(
+                app.automatic_failover_targets[0].exhausted_account,
+                Some(format!("openai:{source}"))
+            );
             let id = app.pending_automatic_failover_request_id.unwrap();
             app.handle_server_event(
                 ServerEvent::ModelChanged {
