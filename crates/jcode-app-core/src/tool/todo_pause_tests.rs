@@ -222,6 +222,38 @@ async fn requires_user_auth_validates_updates_clears_and_ends_with_the_todo() {
 }
 
 #[tokio::test]
+async fn hosted_cancellation_removes_only_the_callers_todo_and_archives_it() {
+    let _lock = crate::storage::lock_test_env();
+    let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));
+    let dir = tempfile::tempdir().unwrap();
+    crate::env::set_var("JCODE_HOME", dir.path());
+    let tool = TodoTool::new();
+    for id in [
+        "tenant-a::session",
+        "tenant-b::session",
+        "gateway-swarm:::worker",
+    ] {
+        let ctx = || ToolContext {
+            session_id: id.into(),
+            ..context()
+        };
+        tool.execute(json!({"todos":[item(json!({}))]}), ctx())
+            .await
+            .unwrap();
+        tool.execute(
+            json!({"cancel":[{"name":"Deploy","reason":"Withdrawn"}]}),
+            ctx(),
+        )
+        .await
+        .unwrap();
+        assert!(load_todos(id).unwrap().is_empty());
+        let history = crate::todo::store::load_cancellations(dir.path(), id).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].todo.content, "Deploy");
+    }
+}
+
+#[tokio::test]
 async fn cancel_archives_original_only_after_all_edits_and_dependencies_validate() {
     let _lock = crate::storage::lock_test_env();
     let _home = HomeGuard(jcode_env::var_os("JCODE_HOME"));

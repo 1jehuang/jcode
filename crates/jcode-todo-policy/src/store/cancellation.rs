@@ -29,13 +29,30 @@ fn directory(home: &Path) -> PathBuf {
 }
 
 pub fn path(home: &Path, session: &str) -> io::Result<PathBuf> {
-    if !super::is_safe_session_id(session) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid todo session ID",
-        ));
-    }
-    Ok(directory(home).join(format!("{session}.json")))
+    // The gateway uses tenant::session for coordinators and a disjoint
+    // gateway-swarm:::id namespace for workers. Validate each part separately
+    // rather than permitting colons in local IDs or filesystem components.
+    let component = |id: &str| {
+        if super::is_safe_session_id(id) {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid todo session ID",
+            ))
+        }
+    };
+    let root = directory(home);
+    let (dir, id) = if let Some(worker) = session.strip_prefix("gateway-swarm:::") {
+        (root.join("workers"), worker)
+    } else if let Some((tenant, id)) = session.split_once("::") {
+        component(tenant)?;
+        (root.join("tenants").join(tenant), id)
+    } else {
+        (root, session)
+    };
+    component(id)?;
+    Ok(dir.join(format!("{id}.json")))
 }
 
 pub fn load_cancellations(home: &Path, session_id: &str) -> io::Result<Vec<TodoCancellation>> {
@@ -61,7 +78,9 @@ pub fn append_cancellations(
             "cancellation reason must not be blank",
         ));
     }
-    fs::create_dir_all(directory(home))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
     // A stable lock inode protects the read/modify/rename sequence across processes.
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -78,6 +97,41 @@ pub fn append_cancellations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_history_requires_safe_components_and_keeps_namespaces_distinct() {
+        let home = Path::new("home");
+        let keys = [
+            "s",
+            "one::s",
+            "two::s",
+            "gateway-swarm::s",
+            "gateway-swarm:::s",
+        ];
+        let paths = keys.map(|key| path(home, key).unwrap());
+        assert_eq!(paths[0], directory(home).join("s.json"));
+        assert_eq!(
+            paths.iter().collect::<std::collections::HashSet<_>>().len(),
+            keys.len()
+        );
+        for invalid in [
+            "",
+            "::s",
+            "one::",
+            "one:s",
+            "one:::s",
+            "one::two::s",
+            "../x::s",
+            "..::s",
+            "one::../s",
+            "one::a\\b",
+            "gateway-swarm:::",
+            "gateway-swarm:::../s",
+        ] {
+            assert!(path(home, invalid).is_err(), "{invalid}");
+        }
+        assert!(path(home, &format!("{}::s", "x".repeat(129))).is_err());
+    }
 
     #[test]
     fn history_is_independent_atomic_and_session_scoped() {
