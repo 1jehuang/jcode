@@ -4697,6 +4697,7 @@ dependencies = [
  "jcode-env",
  "jcode-protocol",
  "jcode-provider-core",
+ "jcode-provider-metadata",
  "jcode-tool-types",
  "reqwest 0.12.28",
  "rustix 1.1.3",

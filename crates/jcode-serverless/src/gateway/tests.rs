@@ -210,6 +210,78 @@ async fn gateway_isolates_tenant_sessions_and_rejects_unauthenticated() {
 }
 
 #[tokio::test]
+async fn chat_keys_never_reach_checkpoints_or_turn_dispatch() {
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let signer = TenantGrantSigner::new(SecretString::new("guard-test-signer"));
+    let grant = signer.issue(&TenantId::remote("guard").unwrap(), "openai", 60);
+    let gateway = ServerlessGateway::start(
+        "127.0.0.1:0".parse().unwrap(),
+        root.path().to_owned(),
+        "http://127.0.0.1:0".into(),
+        signer,
+    )
+    .await
+    .unwrap();
+    let key = "hf_0123456789abcdefghijklmnopqrstuvwxyz";
+    let turn = "/v1/sessions/start/turn";
+    for (path, body) in [
+        (turn, json!({"provider":"openai", "prompt":key})),
+        (
+            turn,
+            json!({"provider":"openai", "prompt":"", "context":{
+                "current_message":{"role":"user", "content":[{"type":"text", "text":key}]}
+            }}),
+        ),
+        (
+            "/v1/sessions/start/turns/first/interleave",
+            json!({"content":key}),
+        ),
+    ] {
+        let reply = http_call(
+            gateway.addr(),
+            "POST",
+            path,
+            Some(grant.expose()),
+            &body.to_string(),
+        )
+        .await;
+        assert!(
+            reply.contains("400 Bad Request") && reply.contains("/login key"),
+            "{reply}"
+        );
+        assert!(!reply.contains(key));
+    }
+    let store = root.path().join("tenants/guard");
+    assert!(!store.join("sessions/start.checkpoint.json").exists());
+    assert!(!store.join("onboarding.json").exists());
+    assert!(super::turn_log::read(root.path(), "guard", "start").is_empty());
+    let status = http_call(gateway.addr(), "GET", "/v1/admin/status", None, "").await;
+    assert!(status.contains(r#""total_turns":0"#));
+}
+
+#[test]
+fn chat_keys_in_legacy_failed_history_do_not_block_the_next_message() {
+    use serde_json::json;
+    let key = "hf_0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut request: TurnRequest = serde_json::from_value(json!({
+        "prompt": "hello", "context": {"history":[
+            {"role":"user", "content":[{"type":"text", "text":key}]},
+            {"role":"assistant", "content":[{"type":"text", "text":"code sample"}]},
+            {"role":"user", "content":[{"type":"tool_result", "text":key}]}
+        ]}
+    }))
+    .unwrap();
+    request.guard_chat_keys().unwrap();
+    let history = &request.context.as_ref().unwrap().history;
+    assert_eq!(history[0]["content"][0]["text"], "[redacted key]");
+    assert_eq!(history[1]["content"][0]["text"], "code sample");
+    assert_eq!(history[2]["content"][0]["text"], key);
+    assert_eq!(request.prompt, "hello");
+}
+
+#[tokio::test]
 async fn gateway_executes_live_turns_through_auth_proxy_with_zero_cross_tenant_leakage() {
     use crate::auth_proxy::{AuthProxyServer, TenantSecretVault};
 

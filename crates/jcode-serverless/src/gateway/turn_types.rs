@@ -76,6 +76,48 @@ pub struct TurnRequest {
     pub provider: String,
 }
 
+impl TurnRequest {
+    /// A legacy relay can send both a flat preview and an authoritative native
+    /// message. Check both before committing an SSE response or a checkpoint.
+    pub(super) fn guard_chat_keys(&mut self) -> Result<(), &'static str> {
+        use jcode_provider_metadata::{chat_key_warning, is_standalone_api_key};
+
+        if let Some(warning) = chat_key_warning(&self.prompt) {
+            return Err(warning);
+        }
+        let Some(context) = &mut self.context else {
+            return Ok(());
+        };
+        if let Some(current) = &context.current_message
+            && let Some(blocks) = current["content"].as_array()
+        {
+            for block in blocks {
+                if block["type"] == "text"
+                    && let Some(warning) = block["text"].as_str().and_then(chat_key_warning)
+                {
+                    return Err(warning);
+                }
+            }
+        }
+        // Some clients include failed attempts in their next submission. Don't
+        // forward a prior paste or force the user to abandon the conversation.
+        for message in &mut context.history {
+            if message["role"] == "user"
+                && let Some(blocks) = message.get_mut("content").and_then(|v| v.as_array_mut())
+            {
+                for block in blocks {
+                    if block["type"] == "text"
+                        && block["text"].as_str().is_some_and(is_standalone_api_key)
+                    {
+                        block["text"] = "[redacted key]".into();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TurnResult {
     /// Provider measurements supplied by the trusted turn executor only.

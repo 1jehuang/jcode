@@ -81,7 +81,22 @@ pub fn is_standalone_api_key(input: &str) -> bool {
     tail.len() >= 16
         && tail
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-+/=".contains(&b))
+            .all(|b| b.is_ascii_alphanumeric() || (prefix != "hf_" && b"_.-+/=".contains(&b)))
+}
+
+/// A chat paste is never consent to import a key or change billing routes.
+pub fn chat_key_warning(input: &str) -> Option<&'static str> {
+    if !is_standalone_api_key(input) {
+        return None;
+    }
+    let key = pasted_key(input);
+    Some(if key.starts_with("jck_") {
+        "This looks like a Jcode key. It was not sent to a model. Use /login jcode to sign in instead."
+    } else if key.starts_with("hf_") {
+        "This looks like a Hugging Face token. It was not sent to a model. Run /login key and paste the token only when prompted."
+    } else {
+        "This looks like an API key. It was not sent to a model. Run /login key and paste the key only when prompted."
+    })
 }
 
 fn api_key_prefix(word: &str) -> Option<&'static str> {
@@ -208,6 +223,7 @@ mod tests {
         for text in [
             "hi",
             "hf_hub_download",
+            "hf_hub_download_cache_dir",
             "task-0123456789abcdef",
             "sk-<redacted>",
             "Why does hf_0123456789abcdef fail?",

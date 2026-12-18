@@ -229,12 +229,16 @@ pub(super) async fn resume_checkpoint(
     );
     let checkpoint = saved;
     let token = cancellation_token(checkpoint.pending_turn_id.as_deref());
-    let request = TurnRequest {
+    let mut request = TurnRequest {
         plan_title: None,
         context: checkpoint.context.clone(),
         prompt: checkpoint.prompt.clone(),
         provider: checkpoint.provider.clone(),
     };
+    if let Err(warning) = request.guard_chat_keys() {
+        seal_dispatch(&ctx, &checkpoint, false)?;
+        bail!(warning);
+    }
     lease.admit(token, None).await?;
     let transcript = load_transcript(&ctx, &checkpoint.session_id)?;
     // Register the original cancellation identity before waiting for admission.
@@ -380,11 +384,17 @@ pub(super) async fn handle_live_turn(
         session: session_id,
         metrics: &metrics,
     };
-    let Ok(req) = serde_json::from_slice::<TurnRequest>(body) else {
+    let Ok(mut req) = serde_json::from_slice::<TurnRequest>(body) else {
         return errors
             .plain(stream, "400 Bad Request", "invalid turn json")
             .await;
     };
+    // A handoff resumes already committed work, not a fresh chat submission.
+    if migration.resume.is_none()
+        && let Err(warning) = req.guard_chat_keys()
+    {
+        return respond(stream, "400 Bad Request", "text/plain", warning.as_bytes()).await;
+    }
     if turn_id.is_some_and(|id| !valid_session_id(id)) {
         return errors
             .plain(stream, "400 Bad Request", "invalid turn id")
