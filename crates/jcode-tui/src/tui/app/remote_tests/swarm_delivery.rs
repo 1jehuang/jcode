@@ -150,6 +150,40 @@ fn agent_completion_wakes_never_become_user_prompts() {
 }
 
 #[test]
+fn agent_completion_wakes_do_not_acknowledge_identical_client_input() {
+    let mut app = create_test_app();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    let mut remote = crate::tui::backend::RemoteConnection::dummy();
+    remote.mark_history_loaded();
+    let content = "Agent jaguar completed their work.\n\nFinal response:\nTests passed.";
+    for role in [None, Some("user")] {
+        app.pending_soft_interrupts.push(content.into());
+        handle_server_event(
+            &mut app,
+            soft_interrupt_injected(content, role),
+            &mut remote,
+        );
+        assert_eq!(app.display_messages().last().unwrap().role, "swarm");
+        assert_eq!(app.pending_soft_interrupts, [content]);
+
+        handle_server_event(
+            &mut app,
+            ServerEvent::SoftInterruptInjected {
+                content: content.into(),
+                display_role: role.map(str::to_owned),
+                point: "A".into(),
+                tools_skipped: None,
+                client_ids: vec!["client-paste".into()],
+            },
+            &mut remote,
+        );
+        assert_eq!(app.display_messages().last().unwrap().role, "user");
+        assert!(app.pending_soft_interrupts.is_empty());
+    }
+}
+
+#[test]
 fn lane_aware_completion_handoff_is_a_swarm_row() {
     let mut app = create_test_app();
     let rt = tokio::runtime::Runtime::new().unwrap();

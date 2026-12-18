@@ -38,6 +38,8 @@ mod kv_cache_miss_tests;
 
 #[path = "server_events/cache_miss.rs"]
 mod cache_miss;
+#[path = "server_events/soft_interrupt.rs"]
+mod soft_interrupt;
 use cache_miss::handle_kv_cache_miss;
 #[cfg(test)]
 #[path = "runtime_identity_tests.rs"]
@@ -2903,7 +2905,7 @@ fn handle_server_event_inner(
             display_role,
             point,
             tools_skipped,
-            ..
+            client_ids,
         } => {
             crate::logging::info(&format!(
                 "REMOTE_INTERRUPT_EVENT_RECEIVED kind=soft_interrupt_injected session={:?} point={} display_role={:?} tools_skipped={:?} content_bytes={} content_chars={} pending_soft_interrupts={}",
@@ -2915,34 +2917,16 @@ fn handle_server_event_inner(
                 content.chars().count(),
                 app.pending_soft_interrupts.len()
             ));
-            let ops = app.stream_buffer.flush();
-            app.apply_stream_ops(ops);
-            if !app.streaming.streaming_text.is_empty() {
-                let duration = app.display_turn_duration_secs();
-                let flushed = app.take_streaming_text();
-                let flushed = app.collapse_reasoning_for_commit(flushed);
-                if !flushed.trim().is_empty() {
-                    app.push_display_message(DisplayMessage {
-                        role: "assistant".to_string(),
-                        content: flushed,
-                        tool_calls: vec![],
-                        duration_secs: duration,
-                        title: None,
-                        tool_data: None,
-                    });
-                }
-                app.push_turn_footer(duration);
-            }
-            let role = display_role.unwrap_or_else(|| {
-                crate::message::legacy_display_role(&content).map_or("user", |role| role.as_str()).to_owned()
-            });
+            soft_interrupt::flush_stream(app);
+            let role = soft_interrupt::display_role(display_role, &content, &client_ids);
             let injected_images = if jcode_session_types::transcript::is_human(&role) {
                 app.mark_soft_interrupt_injected(&content)
             } else {
                 Vec::new()
             };
             if matches!(role.as_str(), "system" | "background_task")
-                && let Some(swarm) = super::super::remote_notifications::swarm_delivery_display_message(&content)
+                && let Some(swarm) =
+                    super::super::remote_notifications::swarm_delivery_display_message(&content)
             {
                 app.push_display_message(swarm);
             } else if role == "background_task" {
