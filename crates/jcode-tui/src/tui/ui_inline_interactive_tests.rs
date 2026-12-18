@@ -674,7 +674,6 @@ fn picker_pretty_name_shows_configured_label_and_keeps_raw_id_for_filter() {
     let prev_marker = jcode_env::var_os("JCODE_NAMED_PROVIDER_PROFILE");
     crate::env::set_var("JCODE_HOME", temp.path());
     crate::env::set_var("JCODE_NAMED_PROVIDER_PROFILE", "label-gw");
-    crate::config::Config::invalidate_cache();
 
     let config_path = crate::config::Config::path().expect("config path");
     std::fs::create_dir_all(config_path.parent().expect("config parent"))
@@ -692,6 +691,9 @@ name = "Juno"
 "#,
     )
     .expect("write config");
+    // Invalidate after the write: the cached config would otherwise predate
+    // the profile this test just created.
+    crate::config::Config::invalidate_cache();
 
     let entry = crate::tui::PickerEntry {
         name: "vendor/my-model".to_string(),

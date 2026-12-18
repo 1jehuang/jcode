@@ -24,7 +24,8 @@ pub(crate) fn named_profile_model_display_label(model_id: &str) -> Option<String
 /// Remote clients never carry the daemon's profile env markers, so the
 /// provider label on the row or session has to resolve the profile too. Only
 /// that profile's labels apply: two profiles listing the same wire id must
-/// never fight over the text.
+/// never fight over the text. Label lookup goes through the shared provider
+/// helper so every field alias the config accepts is honored.
 fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option<String> {
     let model = model.trim();
     if model.is_empty() {
@@ -33,49 +34,22 @@ fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option
     if let Some(label) = named_profile_model_display_label(model) {
         return Some(label);
     }
-    let providers = &crate::config::config().providers;
-    let label_in = |profile: &crate::config::NamedProviderConfig| {
-        profile
-            .models
-            .iter()
-            .find(|entry| entry.id.trim() == model)
-            .and_then(|entry| entry.name.as_deref())
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map(ToString::to_string)
-    };
-
-    if let Some(provider) = provider.map(str::trim).filter(|label| !label.is_empty()) {
-        if let Some(label) = providers.get(provider).and_then(&label_in) {
-            return Some(label);
-        }
-        if let Some((_, profile)) = providers
-            .iter()
-            .find(|(id, _)| id.eq_ignore_ascii_case(provider))
-            && let Some(label) = label_in(profile)
-        {
-            return Some(label);
-        }
-        // Per-model overrides may name the profile explicitly
-        // (`llmg-coding:together_ai/...`), so peel that prefix off.
-        for (profile_id, profile) in providers {
-            let prefix = format!("{profile_id}:");
-            if let Some(bare) = model.strip_prefix(&prefix)
-                && let Some(entry) = profile
-                    .models
-                    .iter()
-                    .find(|entry| entry.id.trim() == bare.trim())
-                && let Some(label) = entry
-                    .name
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-            {
-                return Some(label.to_string());
-            }
-        }
+    let provider = provider.map(str::trim).filter(|label| !label.is_empty())?;
+    if let Some(label) = crate::provider::named_profile_model_label(provider, model) {
+        return Some(label);
     }
-    None
+    let profiles = &crate::config::config().providers;
+    if let Some(profile_id) = profiles.keys().find(|id| id.eq_ignore_ascii_case(provider))
+        && let Some(label) = crate::provider::named_profile_model_label(profile_id, model)
+    {
+        return Some(label);
+    }
+    // Agent overrides may spell the profile against the model
+    // (`llmg-coding:together_ai/...`), so peel that prefix off.
+    profiles.keys().find_map(|profile_id| {
+        let bare = model.strip_prefix(&format!("{profile_id}:"))?;
+        crate::provider::named_profile_model_label(profile_id, bare)
+    })
 }
 
 /// Best human-readable name for a model id on any surface: the configured
