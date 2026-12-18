@@ -191,8 +191,8 @@ def publish(tag, sha, *, auto_patch=False):
                 # Runs after exact-SHA CI. The earlier allocation can be hours old.
                 require_open_patch(tag)
                 # Master may have moved to a new version since allocation.
-                subprocess.run(['git', 'fetch', '--quiet', 'origin', 'master'], check=True, timeout=1200)
-                subprocess.run(['git', 'merge-base', '--is-ancestor', sha, 'FETCH_HEAD'], check=True, timeout=60)
+                subprocess.run(['git', 'fetch', '--quiet', 'origin', 'master'], cwd=ROOT, check=True, timeout=1200)
+                subprocess.run(['git', 'merge-base', '--is-ancestor', sha, 'FETCH_HEAD'], cwd=ROOT, check=True, timeout=60)
                 live = re.search(r'(?m)^version = "([^"]+)"', output('git', 'show', 'FETCH_HEAD:Cargo.toml'))
                 if not live or f'v{live[1]}' != tag:
                     raise ci.Rejected(f'Public master no longer prepares {tag}')
