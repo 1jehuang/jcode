@@ -154,6 +154,14 @@ async fn has_live_headless_worker(sessions: &SessionAgents, swarm_state: &SwarmS
         .any(|member| member.is_headless && live_sessions.contains(&member.session_id))
 }
 
+/// F2 can start a fresh daemon before the old one finishes its EOF cleanup.
+pub(crate) fn another_daemon_owns_session(session_id: &str) -> bool {
+    crate::storage::active_pids_dir()
+        .and_then(|dir| std::fs::read_to_string(dir.join(session_id)).ok())
+        .and_then(|pid| pid.trim().parse::<u32>().ok())
+        .is_some_and(|pid| pid != std::process::id())
+}
+
 /// Remove a live server session and its process-presence marker as one
 /// lifecycle operation. Server-owned sessions all share the long-running
 /// server PID, so leaving the marker behind makes presence UIs count the
@@ -164,7 +172,9 @@ pub(super) async fn remove_session_entry(
 ) -> Option<Arc<Mutex<Agent>>> {
     let removed = sessions.remove(session_id).await;
     if removed.is_some() {
-        crate::storage::unregister_active_pid(session_id);
+        if !another_daemon_owns_session(session_id) {
+            crate::storage::unregister_active_pid(session_id);
+        }
         crate::session_env::remove_session_env(session_id);
     }
     removed

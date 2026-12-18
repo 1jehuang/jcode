@@ -1087,13 +1087,34 @@ impl Agent {
         );
     }
 
+    fn persist_session_exit(&mut self, status: SessionStatus) {
+        // A close normally checkpoints the entire in-memory conversation. An
+        // old relay must not replace a newer local route or erase a completed
+        // continuation just because its socket closed last.
+        if self.provider.name() == "serverless"
+            && (crate::server::another_daemon_owns_session(&self.session.id)
+                || self.session.relay_storage_changed())
+        {
+            logging::info(&format!(
+                "Skipping stale relay exit save for {}",
+                self.session.id
+            ));
+            return;
+        }
+        self.persist_soft_interrupt_snapshot();
+        if let SessionStatus::Crashed { message } = status {
+            self.session.mark_crashed(message);
+        } else {
+            self.session.mark_closed();
+        }
+        if !self.session.messages.is_empty() {
+            self.persist_session_best_effort("session exit state");
+        }
+    }
+
     fn mark_closed_with_reason(&mut self, end_reason: crate::telemetry::SessionEndReason) {
         self.finish_concurrency_tracking();
-        self.persist_soft_interrupt_snapshot();
-        self.session.mark_closed();
-        if !self.session.messages.is_empty() {
-            self.persist_session_best_effort("session close state");
-        }
+        self.persist_session_exit(SessionStatus::Closed);
         self.upload_transcript_telemetry(end_reason);
         // A deferred (never begun) session has nothing to end. Ending anyway
         // would close whichever session currently owns the process slot.
@@ -1125,11 +1146,7 @@ impl Agent {
 
     pub fn mark_crashed(&mut self, message: Option<String>) {
         self.finish_concurrency_tracking();
-        self.persist_soft_interrupt_snapshot();
-        self.session.mark_crashed(message);
-        if !self.session.messages.is_empty() {
-            self.persist_session_best_effort("session crash state");
-        }
+        self.persist_session_exit(SessionStatus::Crashed { message });
         self.upload_transcript_telemetry(crate::telemetry::SessionEndReason::Unknown);
         crate::telemetry::record_crash(
             self.provider.name(),

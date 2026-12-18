@@ -90,6 +90,7 @@ pub(super) enum PersistVectorMode {
 #[derive(Debug, Clone, Default)]
 pub(super) struct SessionPersistState {
     pub(super) snapshot_exists: bool,
+    pub(super) relay_version: Option<super::prewarm::Fingerprint>,
     pub(super) messages_len: usize,
     pub(super) env_snapshots_len: usize,
     pub(super) memory_injections_len: usize,

@@ -627,9 +627,33 @@ impl Session {
         }
     }
 
+    pub fn has_serverless_route(&self) -> bool {
+        self.provider_key.as_deref() == Some("serverless")
+            || self
+                .runtime
+                .as_deref()
+                .is_some_and(|runtime| runtime.to_ascii_lowercase().contains("serverless"))
+    }
+
+    /// An idle relay can outlive its window. A later checkpoint or journal
+    /// append belongs to another writer, not to this copy's shutdown path.
+    pub fn relay_storage_changed(&self) -> bool {
+        self.persist_state
+            .relay_version
+            .is_some_and(|saved| prewarm::fingerprint(&self.id) != Some(saved))
+    }
+
     fn reset_persist_state(&mut self, snapshot_exists: bool) {
         self.persist_state = SessionPersistState {
             snapshot_exists,
+            relay_version: if snapshot_exists
+                && !self.externally_stored
+                && self.has_serverless_route()
+            {
+                prewarm::fingerprint(&self.id)
+            } else {
+                None
+            },
             messages_len: self.messages.len(),
             env_snapshots_len: self.env_snapshots.len(),
             memory_injections_len: self.memory_injections.len(),

@@ -148,6 +148,21 @@ async fn removing_server_session_clears_active_pid_marker() {
     );
 }
 
+#[tokio::test]
+async fn removing_server_session_preserves_successor_daemon_presence() {
+    let _guard = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home_guard = ScopedEnvVar::set("JCODE_HOME", home.path());
+    let agent = test_agent(Arc::new(StreamingMockProvider::default())).await;
+    let id = agent.lock().await.session_id().to_owned();
+    let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
+        HashMap::from([(id.clone(), agent)]),
+    ));
+    crate::storage::register_active_pid(&id, std::process::id() + 1);
+    assert!(remove_session_entry(&sessions, &id).await.is_some());
+    assert!(super::another_daemon_owns_session(&id));
+}
+
 #[test]
 fn private_server_retention_uses_a_smaller_debounced_budget() {
     let _lock = crate::storage::lock_test_env();

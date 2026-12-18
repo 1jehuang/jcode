@@ -323,14 +323,7 @@ impl Agent {
     /// session's route metadata is rewritten to match, so swarm workers and
     /// later resumes inherit the route this session actually runs on.
     pub(crate) fn restore_session_model_from_session(&mut self) {
-        if self.uses_local_provider()
-            && (self.session.provider_key.as_deref() == Some("serverless")
-                || self
-                    .session
-                    .runtime
-                    .as_deref()
-                    .is_some_and(|runtime| runtime.to_ascii_lowercase().contains("serverless")))
-        {
+        if self.uses_local_provider() && self.session.has_serverless_route() {
             return self.restore_relay_route_locally();
         }
         let Some(model) = self.session.model.clone() else {
