@@ -133,7 +133,7 @@ async fn busy_snapshot(request: Snapshot) -> Result<(TurnIdentity, Vec<ServerEve
                     None,
                     false,
                     true,
-                    true,
+                    false,
                     None,
                 )
                 .await
