@@ -41,15 +41,19 @@ fn configured_model_display_label(model: &str, provider: Option<&str>) -> Option
     let profiles = &crate::config::config().providers;
     let owner = provider.map(str::trim).filter(|label| !label.is_empty());
     let matching_profile = owner.and_then(|owner| {
-        profiles.keys().find(|id| {
-            id.eq_ignore_ascii_case(owner)
-                || profiles.get(*id).is_some_and(|profile| {
-                    profile
-                        .display_name
-                        .as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(owner))
+        profiles
+            .keys()
+            .find(|id| id.eq_ignore_ascii_case(owner))
+            .or_else(|| {
+                profiles.keys().find(|id| {
+                    profiles.get(*id).is_some_and(|profile| {
+                        profile
+                            .display_name
+                            .as_deref()
+                            .is_some_and(|name| name.eq_ignore_ascii_case(owner))
+                    })
                 })
-        })
+            })
     });
     if let Some(profile_id) = matching_profile {
         if let Some(label) = named_profile_model_display_label(model, Some(profile_id)) {

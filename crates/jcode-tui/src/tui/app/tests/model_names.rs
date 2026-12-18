@@ -27,6 +27,35 @@ name = "Active Label"
     crate::config::invalidate_config_cache();
 }
 
+fn write_model_name_config_with_key_collision() {
+    let home = jcode_env::var_os("JCODE_HOME").expect("test JCODE_HOME should be set");
+    std::fs::write(
+        std::path::PathBuf::from(home).join("config.toml"),
+        r#"
+[providers.a]
+type = "openai-compatible"
+name = "z"
+base_url = "https://first.example.test/v1"
+auth = "none"
+
+[[providers.a.models]]
+id = "vendor/shared-model"
+name = "A Label"
+
+[providers.z]
+type = "openai-compatible"
+base_url = "https://exact.example.test/v1"
+auth = "none"
+
+[[providers.z.models]]
+id = "vendor/shared-model"
+name = "Exact Key Label"
+"#,
+    )
+    .expect("write colliding model-name test config");
+    crate::config::invalidate_config_cache();
+}
+
 #[test]
 fn explicit_provider_owner_wins_over_active_profile_marker() {
     with_temp_jcode_home(|| {
@@ -94,6 +123,21 @@ fn model_profile_prefix_wins_over_active_profile_marker() {
                 None,
             ),
             "Owner Label"
+        );
+    });
+}
+
+#[test]
+fn exact_provider_key_wins_over_another_profiles_display_name() {
+    with_temp_jcode_home(|| {
+        write_model_name_config_with_key_collision();
+
+        assert_eq!(
+            super::helpers::model_names::model_display_name(
+                "vendor/shared-model",
+                Some("z"),
+            ),
+            "Exact Key Label"
         );
     });
 }
