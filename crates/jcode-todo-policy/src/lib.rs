@@ -771,7 +771,7 @@ pub fn build_auto_poke_message(incomplete_count: usize) -> String {
 
 fn auto_poke_body(incomplete_count: usize) -> String {
     format!(
-        "You have {} incomplete todo{}. {AUTO_POKE_CONTINUE}",
+        "You have {} incomplete todo{}. {AUTO_POKE_CONTINUE} {AUTO_POKE_GUIDANCE}",
         incomplete_count,
         if incomplete_count == 1 { "" } else { "s" },
     )
@@ -780,6 +780,7 @@ fn auto_poke_body(incomplete_count: usize) -> String {
 /// Asks for real progress: an earlier "or update the todo tool" let a todo
 /// edit alone count as an answer.
 const AUTO_POKE_CONTINUE: &str = "Keep working on them.";
+const AUTO_POKE_GUIDANCE: &str = "Don't wait for a user reply or ask again for permission you already have. Continue all authorized work. This reminder is not approval. If only a step requiring explicit approval remains, state what you need once and stop.";
 const LEGACY_AUTO_POKE_CONTINUE: &str = "update the todo tool.";
 
 const SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
@@ -947,7 +948,11 @@ pub fn is_auto_poke_message(message: &str) -> bool {
     };
     (trimmed.starts_with("You have ")
         && first_line.contains(" incomplete todo")
-        && (first_line.ends_with(AUTO_POKE_CONTINUE)
+        && (first_line
+            .strip_suffix(AUTO_POKE_GUIDANCE)
+            .unwrap_or(first_line)
+            .trim_end()
+            .ends_with(AUTO_POKE_CONTINUE)
             || first_line.ends_with(LEGACY_AUTO_POKE_CONTINUE))
         && (trimmed == first_line
             || trimmed[first_line.len()..].starts_with("\nActionable todos:")))

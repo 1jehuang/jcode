@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn actionable_reminder_contains_only_header_and_list() {
+fn actionable_reminder_continues_authorized_work_without_granting_permission() {
     let todos = [
         ("standalone-capture", "Capture standalone native source CLI"),
         ("standalone-gates", "Validate standalone capture and ship"),
@@ -16,11 +16,13 @@ fn actionable_reminder_contains_only_header_and_list() {
         ..Default::default()
     });
     let message = build_actionable_poke_message(&todos);
-    assert_eq!(
-        message,
-        "<system-reminder>\nAutomated continuation from Jcode, not a message from the user.\nYou have 3 incomplete todos. Keep working on them.\nActionable todos:\n- \"Capture standalone native source CLI\"\n- \"Validate standalone capture and ship\"\n- \"Complete consistent native input capture\"\n</system-reminder>"
-    );
-    assert!(is_auto_poke_message(&message));
+    assert!(message.ends_with("\nActionable todos:\n- \"Capture standalone native source CLI\"\n- \"Validate standalone capture and ship\"\n- \"Complete consistent native input capture\"\n</system-reminder>"));
+    for poke in [message, build_auto_poke_message(1)] {
+        assert!(is_auto_poke_message(&poke));
+        assert!(poke.contains("Don't wait for a user reply"));
+        assert!(poke.contains("This reminder is not approval"));
+        assert!(poke.contains("once and stop"));
+    }
 }
 
 #[test]

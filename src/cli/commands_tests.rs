@@ -729,10 +729,7 @@ fn run_auto_poke_followup_prioritizes_incomplete_todos() {
         Some(RunAutoPokeFollowUp::Incomplete { count, message }) => {
             assert_eq!(count, 1);
             assert!(crate::todo::is_auto_poke_message(&message));
-            assert_eq!(
-                crate::todo::unwrap_auto_poke_reminder(&message),
-                "You have 1 incomplete todo. Keep working on them."
-            );
+            assert_eq!(message, crate::todo::build_auto_poke_message(1));
         }
         _ => panic!("expected incomplete-todo follow-up"),
     }
