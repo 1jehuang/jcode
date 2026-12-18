@@ -145,6 +145,7 @@ fn definitive_usage_exhaustion(lower: &str) -> bool {
         "you have reached your usage limit",
         "you have reached your weekly limit",
         "usage exhausted",
+        "selected serverless account has exhausted its usage quota",
         "quota exhausted",
         "quota has been exhausted",
         "quota_exhausted",
@@ -293,6 +294,8 @@ mod tests {
     #[test]
     fn definitive_exhaustion_excludes_ambiguous_rate_limits() {
         for message in [
+            "hosted turn not replayable: selected serverless account has exhausted its usage quota",
+            "hosted turn outcome unknown: selected serverless account has exhausted its usage quota",
             "429 rate_limit_error: This request would exceed your account's rate limit. Please try again later.",
             "429 Too Many Requests",
             "quota exceeded",
@@ -303,6 +306,7 @@ mod tests {
             assert!(!is_definitive_usage_exhaustion(message), "{message}");
         }
         for message in [
+            "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota (retry_after_secs=60)",
             "usage_limit_reached: The usage limit has been reached",
             "You have reached your usage limit",
             "You have reached your weekly limit",
