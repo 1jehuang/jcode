@@ -168,6 +168,9 @@ mod recovery_queue_guard_tests {
 /// The composer can hot-reload independently of its daemon. Catch a stale
 /// connection before dispatching a turn, queueing or steering with a clip.
 fn take_remote_draft(app: &mut App, remote: &RemoteConnection) -> Option<input::PreparedInput> {
+    if app.intercept_login_or_chat_key() {
+        return None;
+    }
     input::promote_dropped_images(app);
     if let Some(reason) = remote.video_send_error(&app.pending_images) {
         app.push_display_message(DisplayMessage::error(reason));

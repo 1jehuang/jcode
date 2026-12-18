@@ -452,6 +452,13 @@ pub(super) fn parse_dropped_paths(text: &str) -> Option<Vec<PathBuf>> {
 }
 
 pub(super) fn handle_text_paste(app: &mut App, text: String) {
+    if app.pending_login.is_none()
+        && app.input.trim().is_empty()
+        && let Some(warning) = crate::provider_catalog::chat_key_warning(&text)
+    {
+        app.reject_chat_key(warning);
+        return;
+    }
     crate::logging::info(&format!(
         "Text paste: {} chars, {} lines",
         text.len(),
@@ -2021,11 +2028,7 @@ pub(super) fn route_prompt_to_new_session_local(app: &mut App) -> bool {
 }
 
 pub(super) fn handle_alternate_enter(app: &mut App) {
-    if app.pending_login.is_some() {
-        app.submit_input();
-        return;
-    }
-    if try_queue_command(app) {
+    if app.intercept_login_or_chat_key() || try_queue_command(app) {
         return;
     }
 
@@ -2889,8 +2892,7 @@ pub(super) fn handle_global_control_shortcuts(
 }
 
 pub(super) fn handle_enter(app: &mut App) -> bool {
-    if app.pending_login.is_some() {
-        app.submit_input();
+    if app.intercept_login_or_chat_key() {
         return true;
     }
     promote_dropped_images(app);
@@ -3805,10 +3807,14 @@ impl App {
 
     /// Submit input - just sets up message and flags, processing happens in next loop iteration
     pub(super) fn submit_input(&mut self) {
-        let command = expand_paste_placeholders(self, &self.input)
-            .trim()
-            .to_string();
-        if !super::commands_cloud::check_cloud_handoff_input(self, &command) {
+        let command = expand_paste_placeholders(self, &self.input);
+        if self.pending_login.is_none()
+            && let Some(warning) = crate::provider_catalog::chat_key_warning(&command)
+        {
+            self.reject_chat_key(warning);
+            return;
+        }
+        if !super::commands_cloud::check_cloud_handoff_input(self, command.trim()) {
             return;
         }
         if self.cloud_handoff_blocks_work()

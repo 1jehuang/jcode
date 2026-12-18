@@ -534,6 +534,9 @@ fn queue_transcript_input(app: &mut App) {
 }
 
 fn submit_transcript_input(app: &mut App) {
+    if app.intercept_login_or_chat_key() {
+        return;
+    }
     // An armed new-session prompt takes precedence over steering or queueing.
     if input::route_prompt_to_new_session_local(app) {
         return;
@@ -552,6 +555,9 @@ async fn submit_remote_transcript_input(
     app: &mut App,
     remote: &mut RemoteConnection,
 ) -> Result<()> {
+    if app.intercept_login_or_chat_key() {
+        return Ok(());
+    }
     input::promote_dropped_images(app);
     if let Some(reason) = remote.video_send_error(&app.pending_images) {
         app.push_display_message(DisplayMessage::error(reason));
