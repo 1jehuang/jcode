@@ -148,9 +148,8 @@ fn repeated_update_hints_cannot_strand_a_prompt_before_history() {
         handle_server_event(&mut app, history, &mut remote);
         assert!(remote.has_loaded_history());
         assert_eq!(remote.session_id(), Some("session_held_prompt"));
-        for _ in 0..3 {
-            rt.block_on(process_remote_followups(&mut app, &mut remote));
-        }
+        // No further server event is guaranteed after a notice-only reload.
+        rt.block_on(process_remote_followups(&mut app, &mut remote));
         assert_eq!(app.server_auto_reload_attempts, expected);
         assert!(app.pending_prompt_before_history.is_none());
         assert!(app.is_processing);
@@ -260,8 +259,11 @@ fn hosted_reload_rearms_held_input_on_quiet_socket_without_clobbering_draft() {
     crate::server::write_reload_state("pending", "old", crate::server::ReloadPhase::Starting, None);
     let mut app = create_test_app();
     app.is_remote = true;
+    app.auto_server_reload = true;
+    app.server_auto_reload_attempts = 3;
     app.remote_server_has_update = Some(true);
     app.remote_provider_name = Some("serverless".into());
+    app.remote_session_id = Some("session_held_prompt".into());
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut remote = RemoteConnection::dummy();
@@ -285,6 +287,22 @@ fn hosted_reload_rearms_held_input_on_quiet_socket_without_clobbering_draft() {
         app.pending_prompt_before_history.as_ref().unwrap().expanded,
         "held"
     );
+    // Catalog hydration also sends History. Its update hint is deferred
+    // behind the same deadline as the user's prompt.
+    let mut catalog = startup_history("session_held_prompt");
+    if let ServerEvent::History {
+        server_has_update,
+        provider_name,
+        ..
+    } = &mut catalog
+    {
+        *server_has_update = Some(true);
+        *provider_name = Some("serverless".into());
+    }
+    handle_server_event(&mut app, catalog, &mut remote);
+    rt.block_on(process_remote_followups(&mut app, &mut remote));
+    assert!(app.pending_server_reload);
+    assert!(!app.is_processing);
     crate::server::clear_reload_marker();
     app.remote_queue_retry_not_before = Some(Instant::now());
     rt.block_on(handle_tick(&mut app, &mut remote));

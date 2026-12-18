@@ -1489,8 +1489,10 @@ fn hosted_reload_delay(app: &App, remote: &RemoteConnection) -> Option<Duration>
 /// history as loaded, so the reload must be allowed to fire while history is
 /// still pending, otherwise the connection stalls indefinitely on
 /// "Loading session...".
-async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnection) {
+/// Returns true only when follow-ups must wait for a reload or admission.
+async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnection) -> bool {
     app.pending_server_reload = false;
+    let mut requested = false;
     if app.auto_server_reload {
         // Defense-in-depth for issue #277: a correct reload only needs to
         // happen once. If we keep being told a newer binary is available
@@ -1507,6 +1509,7 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
             app.set_status_notice("Server auto-reload paused (possible loop)");
         } else {
             app.server_auto_reload_attempts += 1;
+            requested = true;
             app.append_reload_message("Reloading server with newer binary...");
             if let Err(err) = remote.reload().await {
                 app.push_display_message(DisplayMessage::error(format!(
@@ -1527,7 +1530,9 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
     {
         app.remote_queue_retry_not_before = Some(Instant::now() + delay);
         app.set_status_notice("Waiting for server reload before sending");
+        return true;
     }
+    requested
 }
 
 /// How long a queued follow-up may sit undispatched on an idle client before
