@@ -2521,11 +2521,21 @@ fn handle_server_event_inner(
                     }
                     _ => None,
                 };
-                let expected_provider =
-                    jcode_provider_core::parse_provider_hint(&selection.provider_label);
-                let actual_provider = provider_name
-                    .as_deref()
-                    .and_then(jcode_provider_core::parse_provider_hint);
+                // The relay acknowledges the transport, not the catalog's
+                // display label (e.g. `OpenAI (work)`). Do not treat an
+                // unparseable label as permission to accept any provider.
+                let provider_matches = if app.is_serverless_session()
+                    && expected_credential == Some(ResolvedCredential::Oauth)
+                {
+                    provider_name.as_deref() == Some("serverless")
+                        && selection.account_label().is_some()
+                } else {
+                    let expected = jcode_provider_core::parse_provider_hint(&selection.provider_label);
+                    let actual = provider_name
+                        .as_deref()
+                        .and_then(jcode_provider_core::parse_provider_hint);
+                    expected.is_none_or(|provider| actual == Some(provider))
+                };
                 let matches = selection.model == model
                     && selection.account_label().is_none_or(|label| {
                         provider_oauth_account_label.as_deref() == Some(label)
@@ -2533,7 +2543,7 @@ fn handle_server_event_inner(
                     && expected_credential.is_none_or(|credential| {
                         resolved_credential == Some(credential)
                     })
-                    && expected_provider.is_none_or(|provider| actual_provider == Some(provider));
+                    && provider_matches;
                 (!matches).then(|| {
                     "The server did not confirm the requested failover model/account. Automatic resend stopped. Use /model to choose a route and resend.".to_string()
                 })
