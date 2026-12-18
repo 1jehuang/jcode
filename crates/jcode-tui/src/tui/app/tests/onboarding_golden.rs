@@ -267,7 +267,7 @@ fn onboarding_golden_walks_every_phase() {
 
     // 2. Login with detected imports: the default SUMMARY screen. It lists
     // everything we detected read-only and lands focus on a preselected
-    // import action, with secondary import/telemetry controls beside it.
+    // Continue action with Import less beside it.
     {
         let review = ImportReview::new(vec![
             ExternalAuthReviewCandidate::fixture("OpenAI/Codex", "Codex auth.json"),
@@ -296,7 +296,8 @@ fn onboarding_golden_walks_every_phase() {
             "no subscription pill: {text}"
         );
         assert!(text.contains("Import less"), "import-less pill: {text}");
-        assert!(text.contains("Telemetry"), "telemetry pill label: {text}");
+        assert!(!text.contains("Telemetry"), "no telemetry button: {text}");
+        assert_eq!(text.matches('◖').count(), 2, "two summary actions: {text}");
         assert!(
             text.contains('\u{25D6}') && text.contains('\u{25D7}'),
             "pill rounded end caps: {text}"
@@ -508,49 +509,6 @@ fn onboarding_golden_walks_failure_and_async_states() {
     }
 }
 
-/// Golden render of the "Telemetry settings" sub-page reached from the import
-/// summary. A preselected Continue button on top, then one checkbox per
-/// telemetry category with dim captions, prompts and transcripts first.
-#[test]
-fn onboarding_golden_telemetry_settings_page() {
-    use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::ImportReview;
-
-    let mut review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
-        "OpenAI/Codex",
-        "Codex auth.json",
-    )])
-    .unwrap();
-    review.open_telemetry();
-    let app = app_in_phase(OnboardingPhase::Login {
-        import: Some(review),
-    });
-    let text = render_onboarding_text(&app, 80, 34);
-    dump("Telemetry settings page", &text);
-    assert!(text.contains("Telemetry settings"), "title: {text}");
-    let continue_at = text.find("Continue").expect("Continue button");
-    let content_at = text
-        .find("Prompts and transcripts")
-        .expect("content row");
-    assert!(continue_at < content_at, "Continue sits above the checkboxes: {text}");
-    for label in [
-        "Basic usage stats",
-        "Crash reports",
-        "Feature usage",
-        "Token and cost usage",
-        "Connected accounts",
-    ] {
-        assert!(text.contains(label), "{label}: {text}");
-    }
-    assert!(text.contains("○") && text.contains("●"), "dots: {text}");
-    assert!(text.contains("/telemetry"), "later-change hint: {text}");
-    // The import summary is hidden while the sub-page is open.
-    assert!(
-        !text.contains("We found 1 existing login"),
-        "summary hidden: {text}"
-    );
-}
-
 /// Generate a reviewable image for every state in the onboarding graph
 /// (`onboarding_graph.rs`), rendered through the exact widget tree the live
 /// flow uses. Welcome-card states render via the onboarding welcome layout;
@@ -561,7 +519,7 @@ fn onboarding_golden_telemetry_settings_page() {
 #[ignore = "artifact generator; run scripts/capture_onboarding.sh"]
 fn onboarding_import_happy_path_images() {
     use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::{ImportReview, SummaryPill};
+    use crate::tui::app::onboarding_flow::ImportReview;
 
     let output_dir = jcode_env::var_os("JCODE_ONBOARDING_SCREENSHOT_DIR")
         .map(std::path::PathBuf::from)
@@ -599,8 +557,7 @@ fn onboarding_import_happy_path_images() {
 
     // ---- login_import: detected-logins summary, Import preselected ----
     {
-        let mut review = ImportReview::new(many_candidates()).unwrap();
-        review.focus_summary_pill(SummaryPill::Continue);
+        let review = ImportReview::new(many_candidates()).unwrap();
         let app = app_in_phase(OnboardingPhase::Login {
             import: Some(review),
         });
@@ -615,23 +572,6 @@ fn onboarding_import_happy_path_images() {
             import: Some(review),
         });
         write_onboarding_svg(&output_dir, "login-import-choose.svg", &app, width, height);
-    }
-
-    // ---- login_import (telemetry sub-page) ----
-    {
-        let mut review = ImportReview::new(many_candidates()).unwrap();
-        review.focus_summary_pill(SummaryPill::Telemetry);
-        review.open_telemetry();
-        let app = app_in_phase(OnboardingPhase::Login {
-            import: Some(review),
-        });
-        write_onboarding_svg(
-            &output_dir,
-            "login-import-telemetry.svg",
-            &app,
-            width,
-            height,
-        );
     }
 
     // ---- import committed, async import running (transient progress card) ----

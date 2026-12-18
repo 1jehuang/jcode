@@ -6,7 +6,6 @@
 
 use super::onboarding_flow::{
     ExternalCli, ImportReview, OnboardingFlow, OnboardingPendingValidation, OnboardingPhase,
-    SummaryPill,
 };
 use super::{App, DisplayMessage, SessionPickerMode};
 use crate::import::repo_ranking::{self, SessionLocation};
@@ -299,10 +298,7 @@ impl App {
         self.set_status_notice("Login: opening OpenAI sign-in (or type /login for others)");
     }
 
-    /// Advance out of a login phase once credentials are available. Prompt and
-    /// transcript content sharing stays off unless the user explicitly opted in
-    /// on the "Telemetry settings" page, so we only write the default when no
-    /// choice has been recorded. Advance straight to model selection.
+    /// Advance after login without changing the user's telemetry preferences.
     /// No-op unless the flow is in a login phase.
     pub(super) fn onboarding_after_login(&mut self) {
         if !matches!(
@@ -411,9 +407,6 @@ impl App {
         // overlay (picker / sign-in) is open we let Esc close that first.
         if code == KeyCode::Esc
             && self.inline_interactive_state.is_none()
-            // The telemetry settings sub-page owns Esc (it means "go back to the
-            // import screen"), so the global bail-out does not apply there.
-            && !self.onboarding_telemetry_page_open()
             && self.session_picker_overlay.is_none()
             && self.login_picker_overlay.is_none()
             && self.account_picker_overlay.is_none()
@@ -502,8 +495,7 @@ impl App {
     }
 
     /// Handle a key while the "continue where you left off?" prompt is up.
-    /// Yes/No sit side by side (default highlight is "Yes"), matching the
-    /// import and telemetry-consent prompts:
+    /// Yes/No sit side by side (default highlight is "Yes"):
     ///   - Left / h  -> highlight "Yes"
     ///   - Right / l -> highlight "No"
     ///   - Up / Down / k / j / Tab -> toggle
@@ -564,87 +556,39 @@ impl App {
     /// Returns true if the key was consumed.
     ///
     /// The screen has two modes:
-    ///   * Summary: detected logins plus Continue, Import less, and Telemetry
-    ///     pills. Arrows/Tab move; Enter/Space commits.
+    ///   * Summary: arrows/Tab switch between Continue and Import less.
+    ///     Enter/Space activates the focused action.
     ///   * Choose (checkbox list): per-login Yes/No rows.
     ///     - Up / Down / k / j -> move the cursor between logins
     ///     - Left / h / y -> choose "Yes" (import) for the highlighted login
     ///     - Right / l / n -> choose "No" (skip) for the highlighted login
     ///     - Space -> toggle the highlighted login between Yes and No
-    ///     - Enter -> import every "Yes" login and finish
+    ///     - Enter -> toggle a login, or commit when Continue is focused
     fn handle_onboarding_import_review_key(&mut self, code: KeyCode) -> bool {
         // `finished` means the user committed the import (so we kick it off
         // outside the borrow).
         let mut finished = false;
-        // Set when the user committed a telemetry level, so we persist it
-        // outside the review borrow.
-        let mut telemetry_choice = None;
         {
             let Some(review) = self.onboarding_import_review_mut() else {
                 return false;
             };
-            if let Some(settings) = review.telemetry.as_mut() {
-                // Telemetry settings sub-page: Continue button on top
-                // (focused), then one checkbox per category. Up/Down move,
-                // Space/Enter toggle a row, Enter on Continue saves and
-                // returns, a/n set all on/off, Esc returns unchanged.
-                match code {
-                    KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => settings.step(false),
-                    KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => settings.step(true),
-                    KeyCode::Char('a') | KeyCode::Char('A') => settings.set_all(true),
-                    KeyCode::Char('n') | KeyCode::Char('N') => settings.set_all(false),
-                    // Left = Yes, Right = No on a category row, like the
-                    // "Import less" page.
-                    KeyCode::Left
-                    | KeyCode::Char('h')
-                    | KeyCode::Char('y')
-                    | KeyCode::Char('Y')
-                        if settings.cursor > 0 =>
-                    {
-                        settings.checked[settings.cursor - 1] = true
-                    }
-                    KeyCode::Right | KeyCode::Char('l') if settings.cursor > 0 => {
-                        settings.checked[settings.cursor - 1] = false
-                    }
-                    KeyCode::Esc => review.close_telemetry(),
-                    KeyCode::Enter | KeyCode::Char(' ') => {
-                        if !settings.toggle() {
-                            telemetry_choice = Some(*settings);
-                            review.close_telemetry();
-                            // Saving returns focus to Continue so the next
-                            // Enter moves onboarding forward.
-                            review.summary_pill = SummaryPill::Continue;
-                            review.continue_focused = true;
-                        }
-                    }
-                    _ => return false,
-                }
-            } else if !review.choosing {
-                // Summary: Continue, Import less, and Telemetry pills.
-                // Arrows/Tab move; Enter/Space commits the focused one.
+            if !review.choosing {
                 match code {
                     KeyCode::Left
+                    | KeyCode::Right
                     | KeyCode::Up
-                    | KeyCode::BackTab
-                    | KeyCode::Char('h')
-                    | KeyCode::Char('k') => review.summary_step(false),
-                    KeyCode::Right
                     | KeyCode::Down
+                    | KeyCode::BackTab
                     | KeyCode::Tab
-                    | KeyCode::Char('j')
-                    | KeyCode::Char('l') => review.summary_step(true),
-                    // c is a direct shortcut into choose mode.
-                    KeyCode::Char('c') | KeyCode::Char('C') => review.enter_choose_mode(),
-                    // t jumps straight to the telemetry settings page.
-                    KeyCode::Char('t') | KeyCode::Char('T') => review.open_telemetry(),
-                    // y = "yes, import everything" regardless of pill focus, so
-                    // the timeout is never a forced wait.
-                    KeyCode::Char('y') | KeyCode::Char('Y') => finished = true,
-                    KeyCode::Enter | KeyCode::Char(' ') => match review.summary_pill {
-                        SummaryPill::Continue => finished = true,
-                        SummaryPill::ImportLess => review.enter_choose_mode(),
-                        SummaryPill::Telemetry => review.open_telemetry(),
-                    },
+                    | KeyCode::Char('h' | 'j' | 'k' | 'l') => {
+                        review.continue_focused = !review.continue_focused;
+                    }
+                    KeyCode::Char('c' | 'C') => review.enter_choose_mode(),
+                    KeyCode::Char('y' | 'Y') => finished = true,
+                    KeyCode::Enter | KeyCode::Char(' ') if review.continue_focused => {
+                        finished = true;
+                    }
+                    KeyCode::Enter | KeyCode::Char(' ') => review.enter_choose_mode(),
                     _ => return false,
                 }
             } else {
@@ -671,17 +615,6 @@ impl App {
                     _ => return false,
                 }
             }
-        }
-        if let Some(level) = telemetry_choice {
-            self.onboarding_telemetry_choice_made = true;
-            if self.onboarding_sim_active() {
-                // A rehearsal must leave this machine's real settings alone.
-                self.set_status_notice(format!("{} (rehearsal, not saved)", level.status_label()));
-            } else {
-                level.persist();
-                self.set_status_notice(level.status_label());
-            }
-            return true;
         }
         if finished {
             self.onboarding_finish_import_review();
@@ -862,18 +795,6 @@ impl App {
         }
     }
 
-    /// Whether the import screen's telemetry settings sub-page is currently
-    /// showing. Used so Esc means "go back" there rather than "leave
-    /// onboarding", and so the import countdown pauses while it is open.
-    pub(super) fn onboarding_telemetry_page_open(&self) -> bool {
-        matches!(
-            self.onboarding_phase(),
-            Some(OnboardingPhase::Login {
-                import: Some(review)
-            }) if review.telemetry.is_some()
-        )
-    }
-
     /// Refresh the status notice to reflect the current import-list selection.
     fn update_onboarding_import_review_status(&mut self) {
         if let Some(review) = self.onboarding_import_review_mut() {
@@ -881,14 +802,10 @@ impl App {
             let total = review.total();
             let secs = review.seconds_remaining();
             let notice = if !review.choosing {
-                if review.telemetry.is_some() {
-                    "Telemetry settings - arrows move, Space toggles, Enter on Continue saves, Esc goes back".to_string()
-                } else {
-                    format!(
-                        "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
-                        if total == 1 { "" } else { "s" },
-                    )
-                }
+                format!(
+                    "Found {total} login{} - Enter imports all (auto in {secs}s), or pick \"Import less\"",
+                    if total == 1 { "" } else { "s" },
+                )
             } else {
                 format!(
                     "Import {checked} of {total} login{} - Enter/Space toggles, arrows move, Continue imports",
@@ -1829,9 +1746,7 @@ impl App {
             changed = true;
         }
 
-        // Drive the longer (60s) yes/no decision phases: the login-import
-        // walkthrough and the telemetry consent prompt. On timeout we pick the
-        // highlighted default; otherwise we keep the countdown notice fresh.
+        // Drive the import summary and legacy continue prompt countdowns.
         let decision_timed_out = self
             .onboarding_flow
             .as_ref()

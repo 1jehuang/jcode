@@ -179,149 +179,12 @@ fn continue_pill_line(focused: bool, align: Alignment) -> Line<'static> {
     Line::from(lozenge_pill_spans("Continue", focused)).alignment(align)
 }
 
-/// The summary-screen action row. A new user can import the logins we found,
-/// with secondary controls for a selective import and telemetry settings.
-fn import_summary_pills_line(
-    focused: crate::tui::ImportSummaryPill,
-    align: Alignment,
-) -> Line<'static> {
-    use crate::tui::ImportSummaryPill as Pill;
-    let mut spans = Vec::new();
-    spans.extend(lozenge_pill_spans("Continue", focused == Pill::Continue));
+/// Import all detected logins or open the per-login selection list.
+fn import_summary_pills_line(continue_focused: bool, align: Alignment) -> Line<'static> {
+    let mut spans = lozenge_pill_spans("Continue", continue_focused);
     spans.push(Span::raw("   "));
-    spans.extend(lozenge_pill_spans(
-        "Import less",
-        focused == Pill::ImportLess,
-    ));
-    spans.push(Span::raw("   "));
-    spans.extend(lozenge_pill_spans(
-        "Telemetry settings",
-        focused == Pill::Telemetry,
-    ));
+    spans.extend(lozenge_pill_spans("Import less", !continue_focused));
     Line::from(spans).alignment(align)
-}
-
-/// The telemetry settings sub-page: a preselected "Continue" pill on top, then
-/// one checkbox per telemetry category with a dim caption. Reached from the
-/// "Telemetry settings" pill on the import summary; Esc returns unchanged.
-fn telemetry_settings_lines(
-    page: crate::tui::TelemetryPage,
-    env_forced_off: bool,
-    align: Alignment,
-) -> Vec<Line<'static>> {
-    use crate::telemetry::TelemetryCategory;
-    let dim = Style::default().fg(dim_color());
-    let mut lines: Vec<Line<'static>> = vec![
-        Line::from(Span::styled(
-            "Telemetry settings",
-            Style::default()
-                .fg(welcome_accent())
-                .add_modifier(Modifier::BOLD),
-        ))
-        .alignment(align),
-        Line::from(""),
-        Line::from(lozenge_pill_spans("Continue", page.cursor == 0)).alignment(align),
-        Line::from(""),
-    ];
-
-    // Same Yes/No two-column layout as the "Import less" page: a header row,
-    // then one row per category with a filled dot under the chosen column and
-    // a dim caption beneath. Every row is padded to one block width so the
-    // centered block stays left-aligned internally.
-    use unicode_width::UnicodeWidthStr;
-    const COL_W: usize = 5;
-    const GAP: &str = "  ";
-    let center_cell = |s: &str| {
-        let total = COL_W.saturating_sub(s.width());
-        let left = total / 2;
-        format!("{}{}{}", " ".repeat(left), s, " ".repeat(total - left))
-    };
-    let left_width = TelemetryCategory::ALL
-        .iter()
-        .map(|c| c.label().width())
-        .max()
-        .unwrap_or(0);
-    // Layout: "> " gutter, Yes column, gap, No column, gap, label.
-    let row_width = 2 + COL_W * 2 + GAP.len() * 2 + left_width;
-    let block_width = row_width;
-    let pad = |used: usize| " ".repeat(block_width.saturating_sub(used));
-
-    let filled = Style::default()
-        .fg(rgb(126, 211, 159))
-        .add_modifier(Modifier::BOLD);
-    let empty = dim;
-    let header_style = dim.add_modifier(Modifier::BOLD);
-    lines.push(
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(center_cell("Yes"), header_style),
-            Span::raw(GAP),
-            Span::styled(center_cell("No"), header_style),
-            Span::raw(pad(2 + COL_W * 2 + GAP.len())),
-        ])
-        .alignment(align),
-    );
-    for (i, category) in TelemetryCategory::ALL.into_iter().enumerate() {
-        let focused = page.cursor == i + 1;
-        let checked = page.checked[i];
-        let label_style = if checked {
-            Style::default().fg(rgb(210, 210, 210))
-        } else {
-            dim
-        };
-        let (yes_glyph, yes_style, no_glyph, no_style) = if checked {
-            ("●", filled, "○", empty)
-        } else {
-            ("○", empty, "●", filled)
-        };
-        lines.push(
-            Line::from(vec![
-                Span::styled(
-                    if focused { "> " } else { "  " },
-                    Style::default().fg(welcome_accent()),
-                ),
-                Span::styled(center_cell(yes_glyph), yes_style),
-                Span::raw(GAP),
-                Span::styled(center_cell(no_glyph), no_style),
-                Span::raw(GAP),
-                Span::styled(category.label(), label_style),
-                Span::raw(pad(2
-                    + COL_W * 2
-                    + GAP.len() * 2
-                    + category.label().width())),
-            ])
-            .alignment(align),
-        );
-    }
-    // Describe only the focused category, in one dim line under the list, so
-    // the rows stay compact. Always reserve the line so nothing jumps.
-    lines.push(Line::from(""));
-    let description = page
-        .cursor
-        .checked_sub(1)
-        .and_then(|i| TelemetryCategory::ALL.get(i))
-        .map(|c| c.caption())
-        .unwrap_or("");
-    lines.push(Line::from(Span::styled(description, dim)).alignment(align));
-    lines.push(Line::from(""));
-
-    if env_forced_off {
-        lines.push(
-            Line::from(Span::styled(
-                "Your environment already disables telemetry (JCODE_NO_TELEMETRY).",
-                dim,
-            ))
-            .alignment(align),
-        );
-    }
-    lines.push(
-        Line::from(Span::styled(
-            "Left/Right pick Yes/No. Esc goes back. Change later with /telemetry.",
-            dim,
-        ))
-        .alignment(align),
-    );
-    lines
 }
 
 /// Render the read-only detected-login list for the import summary screen: one
@@ -585,21 +448,10 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     );
                 }
                 Some(prompt) if !prompt.choosing => {
-                    // Telemetry settings sub-page takes over the body while
-                    // it is open, then returns to the summary below.
-                    if let Some(page) = prompt.telemetry {
-                        lines.extend(telemetry_settings_lines(
-                            page,
-                            prompt.telemetry_env_forced_off,
-                            align,
-                        ));
-                        return lines;
-                    }
                     // Summary screen (default): show what we detected as a
                     // read-only checkmarked list, then land the user on a
                     // preselected "Continue" pill that imports everything.
-                    // "Import less" opens the per-login list; "Telemetry
-                    // settings" opens the telemetry sub-page.
+                    // "Import less" opens the per-login list.
                     let found = prompt.rows.len();
                     lines.push(
                         Line::from(Span::styled(
@@ -616,7 +468,7 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     lines.push(Line::from(""));
                     lines.extend(import_summary_lines(&prompt));
                     lines.push(Line::from(""));
-                    lines.push(import_summary_pills_line(prompt.summary_pill, align));
+                    lines.push(import_summary_pills_line(prompt.continue_focused, align));
                 }
                 Some(prompt) => {
                     // Choose mode: a short "Import:" label, the Continue pill,
@@ -751,9 +603,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
 ///
 /// Vertical structure (top to bottom):
 ///   title, keyboard hint, gap, phase body.
-///
-/// Telemetry is not explained up front: the "Telemetry settings" pill on the
-/// import summary owns that, which keeps the first page clean.
 pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, area: Rect) {
     if area.width < 4 || area.height < 6 {
         // Too small for the full treatment: fall back to a minimal welcome.

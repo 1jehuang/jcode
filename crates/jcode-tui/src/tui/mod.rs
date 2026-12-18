@@ -1635,40 +1635,12 @@ pub struct LoginImportPrompt {
     /// on the pill rather than a login row, so Enter commits the import.
     pub continue_focused: bool,
     /// `false` = the default summary screen (detected logins listed read-only,
-    /// with Continue / Choose pills). `true` = the per-login checkbox list.
+    /// with Continue / Import less pills). `true` = the per-login checkbox list.
     pub choosing: bool,
-    /// Which summary pill is focused (only meaningful when `choosing` is false).
-    pub summary_pill: ImportSummaryPill,
-    /// `Some` while the telemetry settings sub-page is open, holding the
-    /// highlighted choice.
-    pub telemetry: Option<TelemetryPage>,
-    /// Whether the environment (JCODE_NO_TELEMETRY / DO_NOT_TRACK) already
-    /// forces telemetry off, so the sub-page should say so.
-    pub telemetry_env_forced_off: bool,
     /// How many rows are currently checked for import.
     pub checked_count: usize,
     /// Seconds left before the screen auto-imports all checked logins.
     pub seconds_left: u64,
-}
-
-/// The actions on the import summary screen, left to right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImportSummaryPill {
-    /// Import everything we detected (default).
-    Continue,
-    /// Open the per-login checkbox list to import fewer logins.
-    ImportLess,
-    /// Open the telemetry settings sub-page.
-    Telemetry,
-}
-
-/// The telemetry settings sub-page: a Continue button (row 0) followed by one
-/// checkbox per [`crate::telemetry::TelemetryCategory`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TelemetryPage {
-    /// 0 = Continue, 1.. = category rows.
-    pub cursor: usize,
-    pub checked: [bool; 6],
 }
 
 /// One row in the login-import checkbox list.
