@@ -746,10 +746,7 @@ fn serverless_page_lines(
     }
     if matches!(view.step, Step::Choose) {
         lines.push(Line::from(""));
-        lines.push(text(
-            "Enter to choose".into(),
-            dim,
-        ));
+        lines.push(text("Enter to choose".into(), dim));
     }
     lines
 }

@@ -129,9 +129,9 @@ fn infer_selfdev_action_from_display_text(text: Option<&str>) -> Option<&'static
 #[path = "ui_tools/batch.rs"]
 mod batch;
 
-pub(super) use batch::ToolStatus;
 #[cfg(test)]
 pub(super) use batch::parse_batch_sub_outputs;
+pub(super) use batch::{ToolStatus, summarize_batch_running_tools_compact};
 pub(crate) use batch::{batch_subcall_intent, batch_subcall_params};
 
 #[path = "ui_tools/patch_summary.rs"]
@@ -589,17 +589,6 @@ fn truncate_url_display(url: &str, max_width: usize) -> String {
 
 fn truncate_identifier_display(value: &str, max_width: usize) -> String {
     truncate_middle_display(value, max_width)
-}
-
-pub(super) fn batch_subcall_index(id: &str) -> Option<usize> {
-    let index = id.strip_prefix("batch-")?.split('-').next()?;
-    match index.parse::<usize>() {
-        Ok(index) => Some(index),
-        Err(error) => {
-            crate::logging::debug(&format!("Invalid batch subcall index: {error}"));
-            None
-        }
-    }
 }
 
 pub(super) fn is_memory_store_tool(tc: &ToolCall) -> bool {
@@ -1470,30 +1459,4 @@ pub(super) fn render_batch_subcall_line(
     }
 
     Line::from(spans)
-}
-
-pub(super) fn summarize_batch_running_tools_compact(running: &[ToolCall]) -> Option<String> {
-    if running.is_empty() {
-        return None;
-    }
-
-    let mut running_sorted = running.to_vec();
-    running_sorted.sort_by(|a, b| {
-        batch_subcall_index(&a.id)
-            .unwrap_or(usize::MAX)
-            .cmp(&batch_subcall_index(&b.id).unwrap_or(usize::MAX))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    let first = &running_sorted[0];
-    let label = match batch_subcall_index(&first.id) {
-        Some(idx) => format!("#{} {}", idx, first.name),
-        None => first.name.clone(),
-    };
-
-    if running_sorted.len() == 1 {
-        Some(label)
-    } else {
-        Some(format!("{} +{}", label, running_sorted.len() - 1))
-    }
 }

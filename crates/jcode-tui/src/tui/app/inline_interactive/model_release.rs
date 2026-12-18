@@ -99,16 +99,18 @@ pub(super) fn model_releases<'a>(
 /// arbitrary build numbers or invalid calendar dates.
 fn snapshot_timestamp(model: &str, now: u64) -> Option<u64> {
     let (_, tail) = model.rsplit_once('-')?;
-    let date = match tail.len() {
-        8 => chrono::NaiveDate::parse_from_str(tail, "%Y%m%d").ok()?,
+    let parsed = match tail.len() {
+        8 => chrono::NaiveDate::parse_from_str(tail, "%Y%m%d"),
         2 => model
             .get(model.len().checked_sub(11)?..)?
             .strip_prefix('-')?
-            .parse::<chrono::NaiveDate>()
-            .ok()?,
+            .parse::<chrono::NaiveDate>(),
         _ => return None,
     };
-    let ts = u64::try_from(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp()).ok()?;
+    let Ok(date) = parsed else { return None };
+    let Ok(ts) = u64::try_from(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp()) else {
+        return None;
+    };
     (1_577_836_800..=now.saturating_add(365 * 86400))
         .contains(&ts)
         .then_some(ts)
@@ -117,21 +119,20 @@ fn snapshot_timestamp(model: &str, now: u64) -> Option<u64> {
 /// Compare `gpt-7.10`, `claude-opus-5-5`, `gemini-3.1-pro`, etc. within
 /// their own family. Ignore parameter counts (`70b`) and dates as versions.
 fn family_version(model: &str) -> Option<(&str, (u16, u16))> {
+    fn version_component(part: &str) -> Option<u16> {
+        match part.parse::<u16>() {
+            Ok(n) if n < 1000 => Some(n),
+            _ => None,
+        }
+    }
+
     let id = model_id::slash_base(model);
     let (family, version) = id.split_at(id.find(|c: char| c.is_ascii_digit())?);
     let mut parts = version.split(['.', '-', ':', '[']);
     let major = parts.next()?;
-    let major = major
-        .strip_suffix('o')
-        .unwrap_or(major)
-        .parse::<u16>()
-        .ok()?;
-    let minor = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|&n| n < 1000)
-        .unwrap_or(0);
-    (!family.is_empty() && major < 1000).then_some((family, (major, minor)))
+    let major = version_component(major.strip_suffix('o').unwrap_or(major))?;
+    let minor = parts.next().and_then(version_component).unwrap_or(0);
+    (!family.is_empty()).then_some((family, (major, minor)))
 }
 
 #[cfg(test)]

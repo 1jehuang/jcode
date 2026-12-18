@@ -627,9 +627,12 @@ mod no_skip_tests {
     fn account_chooser_has_no_local_only_option() {
         for signed_in in [None, Some("a@b.c".to_string())] {
             let page = ServerlessPage::new(signed_in, vec![("x@y.z".into(), "git".into())]);
-            assert!(page.view().options.iter().all(|(label, _, skip)| {
-                !skip && !label.to_lowercase().contains("local")
-            }));
+            assert!(
+                page.view()
+                    .options
+                    .iter()
+                    .all(|(label, _, skip)| { !skip && !label.to_lowercase().contains("local") })
+            );
         }
     }
 }

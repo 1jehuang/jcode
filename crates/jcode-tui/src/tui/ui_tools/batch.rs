@@ -145,10 +145,10 @@ impl BatchCompletionCounts {
             .strip_prefix("Completed: ")?
             .strip_suffix(" failed")?
             .split_once(" succeeded, ")?;
-        Some(Self {
-            succeeded: ok.parse().ok()?,
-            failed: failed.parse().ok()?,
-        })
+        let (Ok(succeeded), Ok(failed)) = (ok.parse(), failed.parse()) else {
+            return None;
+        };
+        Some(Self { succeeded, failed })
     }
 }
 
@@ -168,7 +168,9 @@ fn section_header(line: &str) -> Option<(usize, &str)> {
         .strip_prefix("--- [")?
         .strip_suffix(" ---")?
         .split_once("] ")?;
-    let index = index.parse().ok()?;
+    let Ok(index) = index.parse() else {
+        return None;
+    };
     (index > 0 && !name.is_empty() && !name.contains(char::is_control)).then_some((index, name))
 }
 
@@ -262,6 +264,45 @@ pub(crate) fn batch_subcall_intent(
         .filter(|intent| !intent.is_empty())
         .map(ToString::to_string)
         .or_else(|| crate::message::ToolCall::intent_from_input(params))
+}
+
+fn batch_subcall_index(id: &str) -> Option<usize> {
+    let index = id.strip_prefix("batch-")?.split('-').next()?;
+    match index.parse::<usize>() {
+        Ok(index) => Some(index),
+        Err(error) => {
+            crate::logging::debug(&format!("Invalid batch subcall index: {error}"));
+            None
+        }
+    }
+}
+
+pub(in super::super) fn summarize_batch_running_tools_compact(
+    running: &[ToolCall],
+) -> Option<String> {
+    if running.is_empty() {
+        return None;
+    }
+
+    let mut running_sorted = running.to_vec();
+    running_sorted.sort_by(|a, b| {
+        batch_subcall_index(&a.id)
+            .unwrap_or(usize::MAX)
+            .cmp(&batch_subcall_index(&b.id).unwrap_or(usize::MAX))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let first = &running_sorted[0];
+    let label = match batch_subcall_index(&first.id) {
+        Some(idx) => format!("#{} {}", idx, first.name),
+        None => first.name.clone(),
+    };
+
+    if running_sorted.len() == 1 {
+        Some(label)
+    } else {
+        Some(format!("{} +{}", label, running_sorted.len() - 1))
+    }
 }
 
 #[cfg(test)]
