@@ -566,6 +566,39 @@ fn slash_and_dollar_skill_invocations_resolve_with_trailing_prompt() {
 }
 
 #[test]
+fn explicit_skill_selection_passes_prompt_as_arguments() {
+    let (_dir, skills) = project_skills(&["interrogate"]);
+    assert_eq!(
+        select_acp_skill(
+            &skills,
+            "42 jcode".to_string(),
+            Some("interrogate".to_string())
+        ),
+        (
+            "42 jcode".to_string(),
+            Some("interrogate".to_string()),
+            Some("42 jcode".to_string())
+        )
+    );
+    assert_eq!(
+        select_acp_skill(&skills, "  \n".to_string(), Some("interrogate".to_string())),
+        ("  \n".to_string(), Some("interrogate".to_string()), None)
+    );
+    assert_eq!(
+        select_acp_skill(&skills, "/interrogate why".to_string(), None),
+        (
+            "why".to_string(),
+            Some("interrogate".to_string()),
+            Some("why".to_string())
+        )
+    );
+    assert_eq!(
+        select_acp_skill(&skills, "plain".to_string(), None),
+        ("plain".to_string(), None, None)
+    );
+}
+
+#[test]
 fn unknown_escaped_and_path_like_slash_text_is_untouched() {
     let (_dir, skills) = project_skills(&["interrogate"]);
     for text in [

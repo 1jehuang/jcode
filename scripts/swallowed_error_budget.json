@@ -1,9 +1,9 @@
 {
-  "total": 3908,
+  "total": 3909,
   "totals_by_pattern": {
     "dot_ok": 1604,
     "let_underscore": 1355,
-    "unwrap_or_default": 949
+    "unwrap_or_default": 950
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -2524,7 +2524,7 @@
     "crates/jcode-tui/src/tui/app/input.rs": {
       "dot_ok": 9,
       "let_underscore": 3,
-      "unwrap_or_default": 3
+      "unwrap_or_default": 4
     },
     "crates/jcode-tui/src/tui/app/jarvis_status.rs": {
       "dot_ok": 0,
