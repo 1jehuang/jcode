@@ -585,7 +585,10 @@ name = "flash-2"
 
         let narrow = text(render_model_widget(&d, Rect::new(0, 0, 20, 8)).all_lines());
         assert!(!narrow.contains("openai"), "prefix should go: {narrow}");
-        assert!(narrow.contains("GPT-5 Codex"), "model must survive: {narrow}");
+        assert!(
+            narrow.contains("GPT-5 Codex"),
+            "model must survive: {narrow}"
+        );
     }
 
     #[test]
