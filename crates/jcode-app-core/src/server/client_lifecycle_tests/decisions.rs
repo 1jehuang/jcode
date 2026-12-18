@@ -174,6 +174,29 @@ struct AskUserLiveCounter {
     live: Arc<std::sync::atomic::AtomicIsize>,
 }
 
+impl AskUserLiveCounter {
+    /// A drop guard, not a post-await decrement: upstream aborts the tool
+    /// task when the turn is aborted (AbortOnDropHandle), and a task killed at
+    /// an await point never runs code after the await. Counting via Drop keeps
+    /// the leak check meaningful for both graceful returns and aborts.
+    fn guard(&self) -> LiveGuard {
+        self.live.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        LiveGuard {
+            live: Arc::clone(&self.live),
+        }
+    }
+}
+
+struct LiveGuard {
+    live: Arc<std::sync::atomic::AtomicIsize>,
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        self.live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 struct ObservableAskUser {
     inner: Arc<dyn crate::tool::Tool>,
     counter: AskUserLiveCounter,
@@ -198,14 +221,8 @@ impl crate::tool::Tool for ObservableAskUser {
         input: serde_json::Value,
         ctx: crate::tool::ToolContext,
     ) -> anyhow::Result<crate::tool::ToolOutput> {
-        self.counter
-            .live
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let result = self.inner.execute(input, ctx).await;
-        self.counter
-            .live
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        result
+        let _live = self.counter.guard();
+        self.inner.execute(input, ctx).await
     }
 }
 
