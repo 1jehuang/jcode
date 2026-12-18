@@ -199,9 +199,10 @@ class PatchTests(unittest.TestCase):
                            check=True, timeout=25, capture_output=True, text=True)
         self.driver.side_effect = release
         state = self.queue()
-        with self.assertRaises(subprocess.CalledProcessError) as failure:
+        with self.assertRaises(worker.ci.Rejected) as failure:
             worker.tick(self.root)
-        self.assertIn('non-success conclusion: failure', failure.exception.stderr)
+        self.assertIn('non-success conclusion: failure', str(failure.exception))
+        self.assertIn('rerun ALL jobs', json.loads(state.read_text())['detail'])
         self.assertFalse(git(self.origin, 'tag', '--list', 'v1.2.3'))
         git(self.local, 'pull', '--ff-only', '-q', 'origin', 'master')
         git(self.local, 'commit', '-q', '--allow-empty', '-m', 'Repair CI')

@@ -239,7 +239,7 @@ def process(root, repo, head, event, status, source):
             raise ci.Rejected(
                 f'{tag} at {sha} was not published. If its CI run shows success, rerun ALL jobs '
                 f'(not only failed ones) on that commit, or push a fix to master so the next '
-                f'tick advances to it. Then run patch_release.py run') from exc
+                f'tick advances to it. Then run patch_release.py run. Driver: {(exc.stderr or "").strip()[-500:]}') from exc
     update('verified', f'{tag} at {sha}: publication and downloads verified')
 
 
