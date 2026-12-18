@@ -381,7 +381,7 @@ impl App {
     /// Intercept keys for the guided onboarding welcome phases:
     /// - `ModelSelect`: we tell the user to run /model; Enter is also a
     ///   shortcut that opens the model picker from the welcome screen.
-    /// - `ContinuePrompt`: Y/Enter continues, N/Esc declines.
+    /// - `ContinuePrompt`: Y continues, N declines, Enter confirms the selection.
     /// - `LoginOpenAi`: arrows/hl/jk/Tab move between OpenAI, Claude, API key,
     ///   and Skip; 1/2/3/4 or o/c/a/s (plus y/n) commit directly; Enter/Space
     ///   commit the highlighted choice.
@@ -399,37 +399,20 @@ impl App {
         if self.pending_login.is_some() || self.pending_account_input.is_some() {
             return false;
         }
-        // Universal escape hatch. From any guided pre-ready phase, Esc always
-        // leaves onboarding to the normal new-session screen. This is the last
-        // line of the liveness guarantee: no matter what state the flow is in
-        // (including async-wait states), one key the user always has gets them
-        // out. We only handle it on the welcome card itself; when an inline
-        // overlay (picker / sign-in) is open we let Esc close that first.
-        if code == KeyCode::Esc
-            && self.inline_interactive_state.is_none()
-            && self.session_picker_overlay.is_none()
-            && self.login_picker_overlay.is_none()
-            && self.account_picker_overlay.is_none()
-            && matches!(
-                self.onboarding_phase(),
-                Some(
-                    OnboardingPhase::Login { .. }
-                        | OnboardingPhase::LoginOpenAi { .. }
-                        | OnboardingPhase::ModelSelect
-                        | OnboardingPhase::ContinuePrompt { .. }
-                )
-            )
-        {
-            self.onboarding_import_in_progress = None;
-            self.onboarding_import_error = None;
-            self.onboarding_finish();
-            let login = Self::onboarding_login_suggestion();
-            self.set_status_notice(format!(
-                "Onboarding skipped - run {login} when you're ready"
-            ));
-            return true;
-        }
         match self.onboarding_phase() {
+            // Esc never accepts or skips a welcome card. Let open pickers handle
+            // cancellation, and let account sign-in handle its own back steps.
+            Some(
+                OnboardingPhase::Login { .. }
+                | OnboardingPhase::LoginOpenAi { .. }
+                | OnboardingPhase::ModelSelect
+                | OnboardingPhase::ContinuePrompt { .. },
+            ) if code == KeyCode::Esc => {
+                self.inline_interactive_state.is_none()
+                    && self.session_picker_overlay.is_none()
+                    && self.login_picker_overlay.is_none()
+                    && self.account_picker_overlay.is_none()
+            }
             Some(OnboardingPhase::Login { import }) => {
                 // No detected imports remaining: this is the recovery fallback
                 // (an import failed or the user declined every detected login).
@@ -499,7 +482,7 @@ impl App {
     ///   - Left / h  -> highlight "Yes"
     ///   - Right / l -> highlight "No"
     ///   - Up / Down / k / j / Tab -> toggle
-    ///   - y / Y -> continue;  n / N / Esc -> decline (both commit)
+    ///   - y / Y -> continue;  n / N -> decline (both commit)
     ///   - Enter / Space -> commit the highlighted choice
     fn handle_onboarding_continue_choice_key(&mut self, code: KeyCode) -> bool {
         let cli = match self.onboarding_phase() {
@@ -539,7 +522,7 @@ impl App {
                 self.onboarding_answer_continue(true);
                 true
             }
-            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+            KeyCode::Char('n') | KeyCode::Char('N') => {
                 self.onboarding_answer_continue(false);
                 true
             }

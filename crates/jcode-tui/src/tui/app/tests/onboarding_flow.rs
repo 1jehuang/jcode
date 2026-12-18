@@ -477,9 +477,13 @@ fn login_phase_enter_opens_login_picker() {
         // Enter from the welcome screen opens the interactive login picker.
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         assert!(app.inline_interactive_state.is_some());
-        // With a picker already open, Enter is no longer consumed by onboarding
-        // so the picker can commit the selection.
+        // The picker owns Enter and Esc while open. Closing it leaves onboarding active.
+        let phase = app.onboarding_phase().cloned();
         assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
+        assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(app.inline_interactive_state.is_none());
+        assert_eq!(app.onboarding_phase(), phase.as_ref());
     });
 }
 
@@ -508,6 +512,7 @@ fn pending_login_entry_is_not_intercepted_by_onboarding_login_phase() {
         // Enter must fall through to the normal input/pending-login handler
         // instead of re-opening the provider picker.
         assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
+        assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
         assert!(app.inline_interactive_state.is_none());
         // Letters that double as Yes/No navigation must also fall through.
         assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Char('y')));
@@ -749,6 +754,11 @@ fn onboarding_start_choice_is_action_only_and_defaults_to_review() {
     assert_eq!(picker.visible_session_count(), 0);
     assert!(picker.onboarding_review_recent_project_highlighted());
     assert!(!picker.onboarding_start_new_highlighted());
+    drop(picker);
+    let phase = app.onboarding_phase().cloned();
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.onboarding_phase(), phase.as_ref());
+    assert!(app.session_picker_overlay.is_some());
 }
 
 #[test]
@@ -1238,85 +1248,78 @@ fn liveness_stuck_import_is_recovered_by_the_tick_watchdog() {
 }
 
 #[test]
-fn liveness_esc_always_exits_onboarding_from_every_guided_phase() {
-    use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::{ImportReview, OnboardingPhase};
+fn onboarding_esc_does_not_skip_guided_screens() {
+    use OnboardingPhase::{Done, StartChoice, Suggestions};
     with_temp_jcode_home(|| {
-        // The universal escape hatch: from ANY guided pre-ready phase, a single
-        // Esc must leave onboarding to the normal screen. This is the strongest
-        // liveness guarantee - it doesn't matter how the flow got wedged, Esc
-        // always works. We cover every interactive/transient phase, including the
-        // async "importing" wait (where Esc must abandon the in-flight import).
-        let make_import = || {
-            ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
-                "OpenAI/Codex",
-                "Codex auth.json",
-            )])
-            .unwrap()
+        for (label, phase) in all_onboarding_phases() {
+            // StartChoice has its own picker. Suggestions and Done are no longer guided.
+            if matches!(phase, StartChoice { .. } | Suggestions | Done) {
+                continue;
+            }
+            let mut app = app_in_phase(phase.clone());
+            for _ in 0..2 {
+                app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+                assert_eq!(app.onboarding_phase(), Some(&phase), "{label}");
+            }
+            assert!(app.session_picker_overlay.is_none(), "{label}");
+            assert!(app.inline_interactive_state.is_none(), "{label}");
+        }
+    });
+}
+
+#[test]
+fn onboarding_esc_preserves_import_selection_progress_and_errors() {
+    use crate::external_auth::ExternalAuthReviewCandidate;
+    use crate::tui::app::onboarding_flow::ImportReview;
+
+    with_temp_jcode_home(|| {
+        let mut review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
+            "OpenAI/Codex",
+            "Codex auth.json",
+        )])
+        .unwrap();
+        review.enter_choose_mode();
+        review.toggle_current();
+        let mut app = app_in_phase(OnboardingPhase::Login {
+            import: Some(review),
+        });
+        let selection = app.onboarding_phase().cloned();
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
+        assert_eq!(app.onboarding_phase(), selection.as_ref());
+
+        let phase = OnboardingPhase::Login { import: None };
+        let mut app = app_in_phase(phase.clone());
+        let started = std::time::Instant::now();
+        app.onboarding_import_in_progress = Some(started);
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
+        assert_eq!(app.onboarding_phase(), Some(&phase));
+        assert_eq!(app.onboarding_import_in_progress, Some(started));
+
+        app.onboarding_import_in_progress = None;
+        app.onboarding_import_error = Some("failed".into());
+        assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
+        assert_eq!(app.onboarding_phase(), Some(&phase));
+        assert_eq!(app.onboarding_import_error.as_deref(), Some("failed"));
+    });
+}
+
+#[test]
+fn onboarding_esc_backs_out_of_email_entry_but_not_the_account_chooser() {
+    use crate::tui::app::onboarding_serverless::{ServerlessPage, ServerlessStep};
+
+    with_temp_jcode_home(|| {
+        let chooser = OnboardingPhase::Serverless {
+            page: ServerlessPage::new(None, vec![]),
         };
-        let phases: Vec<(&str, OnboardingPhase, bool)> = vec![
-            (
-                "LoginOpenAi",
-                OnboardingPhase::LoginOpenAi {
-                    choice: crate::tui::OnboardingLoginChoice::OpenAi,
-                },
-                false,
-            ),
-            (
-                "Login{import:Some}",
-                OnboardingPhase::Login {
-                    import: Some(make_import()),
-                },
-                false,
-            ),
-            (
-                "Login{import:None} recovery",
-                OnboardingPhase::Login { import: None },
-                false,
-            ),
-            // The async "importing" wait: import committed, LoginCompleted not yet
-            // arrived. Esc must still bail out cleanly.
-            (
-                "Login importing wait",
-                OnboardingPhase::Login { import: None },
-                true,
-            ),
-            ("ModelSelect", OnboardingPhase::ModelSelect, false),
-            (
-                "ContinuePrompt",
-                OnboardingPhase::ContinuePrompt {
-                    cli: ExternalCli::Codex,
-                    yes_highlighted: true,
-                    shown_at: std::time::Instant::now(),
-                },
-                false,
-            ),
-        ];
-        for (label, phase, importing) in phases {
-            let mut app = create_test_app();
-            app.onboarding_flow = None;
-            app.begin_onboarding_flow_at_login();
-            if let Some(flow) = app.onboarding_flow.as_mut() {
-                flow.phase = phase;
-            }
-            if importing {
-                app.onboarding_import_in_progress = Some(std::time::Instant::now());
-            }
-            assert!(
-                !onboarding_state_is_escapable(&app),
-                "{label}: precondition - should start trapped in the flow"
-            );
-            let consumed = app.handle_onboarding_continue_prompt_key(KeyCode::Esc);
-            assert!(consumed, "{label}: Esc must be consumed");
-            assert!(
-                onboarding_state_is_escapable(&app),
-                "{label}: Esc must reach an escapable state"
-            );
-            // Esc must not leave a stale import-progress flag spinning.
-            assert!(
-                app.onboarding_import_in_progress.is_none(),
-                "{label}: Esc must clear any in-flight import progress"
-            );
+        let mut app = app_in_phase(chooser.clone());
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(matches!(
+            app.onboarding_phase(),
+            Some(OnboardingPhase::Serverless { page }) if page.step == ServerlessStep::EnterEmail
+        ));
+        for _ in 0..2 {
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.onboarding_phase(), Some(&chooser));
         }
     });
 }

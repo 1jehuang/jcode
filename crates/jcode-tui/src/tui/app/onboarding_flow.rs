@@ -248,7 +248,7 @@ pub(crate) enum OnboardingPhase {
         choice: crate::tui::OnboardingLoginChoice,
     },
     /// Offer the serverless Jcode runtime: create a Jcode account from a
-    /// detected email (or Google), with the free monthly hours. Skippable.
+    /// detected email (or Google), with the free monthly hours.
     Serverless {
         page: super::onboarding_serverless::ServerlessPage,
     },

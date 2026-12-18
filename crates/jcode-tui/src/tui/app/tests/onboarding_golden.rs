@@ -320,6 +320,7 @@ fn onboarding_golden_walks_every_phase() {
         });
         let text = render_onboarding_text(&app, width, height);
         dump("Login (import choose mode, 2 logins)", &text);
+        assert!(!text.contains("Esc to skip"), "{text}");
         // The section is labeled "Import:" (lean header; the list itself shows
         // how many and which logins were found).
         assert!(text.contains("Import:"), "import label: {text}");
@@ -403,16 +404,12 @@ fn onboarding_golden_walks_every_phase() {
 /// invariants on every guided screen:
 ///
 ///   * It always renders the welcome title + tagline (no blank/garbled card).
-///   * Every guided screen advertises the universal Esc escape hatch, so the
-///     user can always see a way out (the liveness guarantee, made visible).
+///   * No guided screen advertises Esc as a way to skip onboarding.
 ///   * The failure screen states what went wrong AND the concrete next step.
 ///
 /// Run with `--nocapture` to eyeball every screen, including the edge states.
 #[test]
 fn onboarding_golden_walks_failure_and_async_states() {
-    use crate::external_auth::ExternalAuthReviewCandidate;
-    use crate::tui::app::onboarding_flow::ImportReview;
-
     let width = 80u16;
     let height = 32u16;
 
@@ -423,8 +420,8 @@ fn onboarding_golden_walks_failure_and_async_states() {
             "{title}: must render the welcome title\n{text}"
         );
         assert!(
-            text.contains("Esc to skip onboarding"),
-            "{title}: every guided screen must advertise the Esc escape hatch\n{text}"
+            !text.to_ascii_lowercase().contains("esc to skip"),
+            "{title}: onboarding must not advertise an Esc skip shortcut\n{text}"
         );
     };
 
@@ -476,36 +473,12 @@ fn onboarding_golden_walks_failure_and_async_states() {
         assert_guided_polish("Login (import failed, recovery)", &text);
     }
 
-    // (c) The import list, recovery, OpenAI prompt, and continue prompt must all
-    // advertise the Esc escape hatch (polish invariant across guided screens).
-    {
-        let review = ImportReview::new(vec![ExternalAuthReviewCandidate::fixture(
-            "OpenAI/Codex",
-            "Codex auth.json",
-        )])
-        .unwrap();
-        let app = app_in_phase(OnboardingPhase::Login {
-            import: Some(review),
-        });
-        let text = render_onboarding_text(&app, width, height);
-        dump("Login (import list, Esc hint)", &text);
-        assert_guided_polish("Login (import list)", &text);
-    }
-    {
-        let app = app_in_phase(OnboardingPhase::LoginOpenAi {
-            choice: crate::tui::OnboardingLoginChoice::OpenAi,
-        });
-        let text = render_onboarding_text(&app, width, height);
-        assert_guided_polish("LoginOpenAi", &text);
-    }
-    {
-        let app = app_in_phase(OnboardingPhase::ContinuePrompt {
-            cli: ExternalCli::Codex,
-            yes_highlighted: true,
-            shown_at: std::time::Instant::now(),
-        });
-        let text = render_onboarding_text(&app, width, height);
-        assert_guided_polish("ContinuePrompt", &text);
+    // Check each welcome screen, including the account chooser.
+    for (label, phase) in all_onboarding_phases() {
+        if classify_phase_surface(&phase) == ScreenSurface::WelcomeBody {
+            let text = render_onboarding_text(&app_in_phase(phase), width, height);
+            assert_guided_polish(label, &text);
+        }
     }
 }
 

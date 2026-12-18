@@ -20,22 +20,6 @@ fn welcome_accent() -> Color {
     rgb(138, 180, 248)
 }
 
-/// Append the universal "Esc to skip" hint shown on every guided onboarding
-/// phase. This advertises the escape hatch that guarantees the user can always
-/// leave onboarding (see `handle_onboarding_continue_prompt_key`), so a first-
-/// run user is never visibly trapped. Kept dim and on its own line so it never
-/// competes with the primary action.
-fn push_esc_skip_hint(lines: &mut Vec<Line<'static>>, align: Alignment) {
-    lines.push(Line::from(""));
-    lines.push(
-        Line::from(Span::styled(
-            "Esc to skip onboarding (log in later with /login).",
-            Style::default().fg(dim_color()),
-        ))
-        .alignment(align),
-    );
-}
-
 /// Whether the terminal renders the U+25D6/U+25D7 half-circle pill caps as
 /// clean full-cell semicircles. Kitty does; ghostty, Apple Terminal, and the
 /// VS Code terminal draw them as small floating glyphs that break the capsule
@@ -496,7 +480,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                     lines.extend(import_two_column_lines(&prompt));
                 }
             }
-            push_esc_skip_hint(&mut lines, align);
             return lines;
         }
         OnboardingWelcomeKind::LoginOpenAi { choice } => {
@@ -514,7 +497,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
             // Rounded lozenge pills for the 4 primary choices; selection is
             // carried by fill + BOLD so monochrome terminals stay legible.
             lines.extend(login_choice_pill_lines(choice, width, align));
-            push_esc_skip_hint(&mut lines, align);
             return lines;
         }
         OnboardingWelcomeKind::ContinuePrompt {
@@ -545,7 +527,6 @@ fn welcome_body_lines(app: &dyn TuiState, width: u16) -> Vec<Line<'static>> {
                 ))
                 .alignment(align),
             );
-            push_esc_skip_hint(&mut lines, align);
             return lines;
         }
         OnboardingWelcomeKind::Serverless(view) => {
@@ -662,7 +643,7 @@ pub(super) fn draw_onboarding_welcome(frame: &mut Frame, app: &dyn TuiState, are
 }
 
 /// The serverless runtime page: what it is, the free hours, and how to create
-/// the Jcode account (detected email, another email, Google, or skip).
+/// the Jcode account (detected email, another email, or Google).
 fn serverless_page_lines(
     view: &crate::tui::ServerlessView,
     align: Alignment,

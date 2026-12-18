@@ -653,7 +653,7 @@ pub(super) fn handle_dev_command(app: &mut App, trimmed: &str) -> bool {
                     "off"
                 };
                 app.push_display_message(DisplayMessage::system(format!(
-                    "Onboarding rehearsal is {status}. Alt+5 starts it over; Cmd+5 toggles it; `/onboarding-sim on` / `off` also work. It runs the real first-run flow as if jcode were new on this machine. Esc skips onboarding, as it does for new users."
+                    "Onboarding rehearsal is {status}. Alt+5 starts it over. Cmd+5 toggles it. `/onboarding-sim on` and `/onboarding-sim off` also work. It runs the real first-run flow as if jcode were new on this machine."
                 )));
             }
             "" | "on" => {
