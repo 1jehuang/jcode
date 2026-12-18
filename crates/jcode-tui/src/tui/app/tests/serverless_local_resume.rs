@@ -74,13 +74,17 @@ fn failed_hosted_window() -> App {
 }
 
 fn failed_hosted_window_with_draft(draft: &str) -> App {
+    failed_hosted_window_on_route(draft, "openai-oauth@work")
+}
+
+fn failed_hosted_window_on_route(draft: &str, method: &str) -> App {
     use crate::protocol::{ServerEvent, TurnIdentity};
     let mut app = create_test_app();
     app.is_remote = true;
     app.remote_provider_name = Some("serverless".into());
     app.session.runtime = Some("serverless".into());
     app.session.provider_key = Some("serverless".into());
-    app.session.route_api_method = Some("openai-oauth@work".into());
+    app.session.route_api_method = Some(method.into());
     app.session.model = Some("gpt-6.3-astra".into());
     app.remote_provider_model = app.session.model.clone();
     save_hosted_prompt(&mut app.session, "finish the report");
@@ -567,6 +571,29 @@ fn local_resume_reconnect_before_send_rechecks_history_after_send_never_retries(
 }
 
 #[test]
+fn local_resume_matches_credential_aliases_but_not_different_billing_routes() {
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        for (selected, saved, allowed) in [
+            ("openai-api", "openai-api-key", true),
+            ("openai-oauth", "openai-oauth@work", true),
+            ("openai-oauth", "openai-api-key", false),
+            ("openai-api-key", "openai-oauth@work", false),
+            ("openai-oauth", "openai-oauth@", false),
+        ] {
+            let mut hosted = failed_hosted_window_on_route("a draft", selected);
+            let mut changed = Session::load(&hosted.session.id).unwrap();
+            changed.route_api_method = Some(saved.into());
+            changed.save().unwrap();
+            press_local_resume(&mut hosted, &rt);
+            assert_eq!(hosted.should_quit, allowed, "{selected} -> {saved}");
+            assert_eq!(hosted.restart_local_requested.is_some(), allowed);
+        }
+    });
+}
+
+#[test]
 fn local_resume_expires_for_new_generation_newer_turn_or_changed_account() {
     with_temp_jcode_home(|| {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -586,13 +613,19 @@ fn local_resume_expires_for_new_generation_newer_turn_or_changed_account() {
             press_local_resume(&mut hosted, &rt);
             assert!(!hosted.should_quit && hosted.local_resume.is_none());
         }
-        let mut hosted = failed_hosted_window();
-        let mut changed = Session::load(&hosted.session.id).unwrap();
-        changed.route_api_method = Some("openai-oauth@personal".into());
-        changed.save_prepared().unwrap();
-        press_local_resume(&mut hosted, &rt);
-        assert!(!hosted.should_quit && hosted.local_resume.is_none());
-        assert!(hosted.status_notice.unwrap().0.contains("account changed"));
+        for method in [
+            "openai-oauth@personal",
+            "claude-oauth@work",
+            "openai-api-key",
+        ] {
+            let mut hosted = failed_hosted_window();
+            let mut changed = Session::load(&hosted.session.id).unwrap();
+            changed.route_api_method = Some(method.into());
+            changed.save_prepared().unwrap();
+            press_local_resume(&mut hosted, &rt);
+            assert!(!hosted.should_quit && hosted.local_resume.is_none());
+            assert!(hosted.status_notice.unwrap().0.contains("account changed"));
+        }
         let mut app = local_resume_client(&rt);
         let mut remote = crate::tui::backend::RemoteConnection::dummy();
         app.handle_server_event(

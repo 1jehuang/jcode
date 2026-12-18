@@ -52,6 +52,29 @@ fn prompt_identity(text: &str) -> u64 {
 }
 
 impl Target {
+    fn matches_saved_method(&self, saved: Option<&str>) -> bool {
+        use jcode_provider_core::AuthRoute;
+        let Some(expected) = self.method.as_deref() else {
+            return true;
+        };
+        let Some(saved) = saved else {
+            return false;
+        };
+        if expected == saved {
+            return true;
+        }
+        // A named pin is provider-specific and case-sensitive. An unpinned
+        // OAuth route can become more specific when the daemon saves it.
+        let saved_base = match saved.split_once('@') {
+            Some((base, _)) if jcode_provider_core::oauth_account_label(saved).is_some() => base,
+            Some(_) => return false,
+            None => saved,
+        };
+        AuthRoute::parse_explicit_credential_prefix(expected).is_some_and(|route| {
+            AuthRoute::parse_explicit_credential_prefix(saved_base) == Some(route)
+        })
+    }
+
     fn matches_model(&self, model: &str) -> bool {
         self.model.as_deref().is_none_or(|saved| {
             saved == model || saved.strip_suffix(model).is_some_and(|p| p.ends_with(':'))
@@ -278,16 +301,7 @@ impl App {
                 .as_deref()
                 .is_some_and(|model| !target.matches_model(model))
             || self.session.route_api_method != target.method
-            || target
-                .method
-                .as_deref()
-                .and_then(jcode_provider_core::oauth_account_label)
-                .is_some_and(|expected| {
-                    saved_method
-                        .as_deref()
-                        .and_then(jcode_provider_core::oauth_account_label)
-                        != Some(expected)
-                })
+            || !target.matches_saved_method(saved_method.as_deref())
         {
             self.expire_local_resume_offer();
             self.local_resume_notice(
