@@ -207,6 +207,7 @@ impl App {
     }
 
     pub(super) fn open_usage_inline_loading(&mut self) {
+        self.usage_reset.display_source_key = None;
         self.push_usage_loading_card();
         self.inline_interactive_state = None;
         self.inline_view_state = None;

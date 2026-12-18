@@ -1512,6 +1512,9 @@ impl App {
     pub(super) fn handle_usage_report(&mut self, results: Vec<crate::usage::ProviderUsage>) {
         self.usage_report_refreshing = false;
         crate::tui::ui::prepare::invalidate_header_prep_cache();
+        if self.update_reset_usage_card(&results) {
+            return;
+        }
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&results);
         let cards = self.usage_cards(&shown, false, results.len(), results.len(), false);
@@ -1528,6 +1531,9 @@ impl App {
         progress: crate::usage::ProviderUsageProgress,
     ) {
         self.usage_report_refreshing = !progress.done;
+        if self.update_reset_usage_card(&progress.results) {
+            return;
+        }
         self.clear_usage_transient_ui();
         let shown = self.filter_usage_reports(&progress.results);
         let cards = self.usage_cards(
@@ -1560,11 +1566,47 @@ impl App {
 
     pub(super) fn push_usage_loading_card(&mut self) {
         self.clear_usage_transient_ui();
+        if self.usage_reset.display_source_key.is_some() {
+            self.push_display_message(DisplayMessage::usage(
+                "*busy\trefreshing\n- Checking this account's limits…",
+            ));
+            self.set_status_notice("Usage → refreshing");
+            return;
+        }
         for (title, content) in self.usage_cards(&[], true, 0, 0, false) {
             let mut message = DisplayMessage::usage(content);
             message.title = Some(title);
             self.push_display_message(message);
         }
+    }
+
+    /// A reset owns one card. Ignore other logins, including their progress
+    /// and errors, even if a previous `/usage` request is still in flight.
+    fn update_reset_usage_card(&mut self, reports: &[crate::usage::ProviderUsage]) -> bool {
+        let Some(key) = &self.usage_reset.display_source_key else {
+            return false;
+        };
+        let report = reports
+            .iter()
+            .find(|r| r.oauth_source_key.as_ref() == Some(key));
+        let card = match report {
+            Some(report) => (
+                report.provider_name.clone(),
+                Self::format_usage_provider_card(report),
+            ),
+            None if self.usage_report_refreshing => return true,
+            None => (
+                "Usage".into(),
+                "*none\tunavailable\n- Usage is unavailable for this account.".into(),
+            ),
+        };
+        self.replace_usage_cards(vec![card]);
+        self.set_status_notice(if report.is_some_and(|r| r.error.is_none()) {
+            "Usage → updated"
+        } else {
+            "Usage → unavailable"
+        });
+        true
     }
 
     fn clear_usage_transient_ui(&mut self) {
@@ -1594,6 +1636,10 @@ impl App {
                         .is_some_and(|title| title == "Usage" || title.starts_with("Usage · ")))
         };
         let Some(end) = self.display_messages.iter().rposition(is_report) else {
+            // A cleared transcript or a new session no longer owns this reset.
+            if self.usage_reset.display_source_key.is_some() {
+                return;
+            }
             for (title, content) in cards {
                 let mut message = DisplayMessage::usage(content);
                 message.title = Some(title);
