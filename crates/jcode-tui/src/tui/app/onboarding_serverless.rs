@@ -492,8 +492,7 @@ impl App {
             };
             if !App::open_auth_browser(flow.auth_url()) {
                 return ServerlessAsync::Failed(
-                    "Could not open the sign-in page. Choose email sign-in or keep sessions local."
-                        .into(),
+                    "Could not open the browser. Try again or sign in by email.".into(),
                 );
             }
             loop {
