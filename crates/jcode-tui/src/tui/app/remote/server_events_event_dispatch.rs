@@ -318,6 +318,10 @@ pub(super) fn hosted_route_rejection(message: &str) -> Option<&'static str> {
     let (_, failure) = message.split_once("turn failed (")?;
     let (_, detail) = failure.split_once("): turn execution or persistence failed: ")?;
     match detail.trim() {
+        "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model."
+        | "no BYOK pool account currently available" => Some(
+            "Jcode received your message, but no account in the automatic pool is available. Check /account for reset times or select another account with /model.",
+        ),
         "selected serverless account is cooling down" => Some(
             "Jcode received your message, but this account is temporarily unavailable. Changing models on the same account won't clear the cooldown. Check /account or choose another account with /model.",
         ),

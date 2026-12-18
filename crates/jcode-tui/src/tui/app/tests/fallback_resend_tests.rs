@@ -202,6 +202,101 @@ fn serverless_quota_failover_resends_once_only_on_exact_relay_confirmation() {
 }
 
 #[test]
+fn serverless_quota_never_cycles_back_to_the_first_login() {
+    use crate::protocol::ServerEvent;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _guard = rt.enter();
+    for third in [false, true] {
+        with_temp_jcode_home(|| {
+            let (mut app, mut connection) = submitted_serverless_turn(&rt, "OpenAI");
+            let _ = crate::auth::codex::upsert_account_from_tokens(
+                "openai-source",
+                "fake-source",
+                "fixture-source-refresh",
+                None,
+                None,
+            )
+            .unwrap();
+            crate::provider::populate_account_models_for_scope(
+                "openai-source",
+                vec![ASTRA.into(), "gpt-5.4".into()],
+            );
+            let labels = ["openai-source", "openai-2", "openai-1"];
+            let labels = &labels[..if third { 3 } else { 2 }];
+            crate::auth::account_pool::AccountPool {
+                members: labels
+                    .iter()
+                    .map(|label| format!("openai:{label}"))
+                    .collect(),
+                ..Default::default()
+            }
+            .save()
+            .unwrap();
+            let mut routes: Vec<_> = labels
+                .iter()
+                .map(|label| {
+                    let mut route = openai_oauth_route(ASTRA);
+                    route.api_method = format!("openai-oauth@{label}");
+                    route
+                })
+                .collect();
+            let mut sibling_model = routes[0].clone();
+            sibling_model.model = "gpt-5.4".into();
+            routes.push(sibling_model);
+            // A fast first failure can arrive before GetModelCatalog completes.
+            app.remote_model_options.clear();
+            app.handle_server_event(
+                ServerEvent::AvailableModelsUpdated {
+                    provider_name: Some("serverless".into()),
+                    provider_model: Some(ASTRA.into()),
+                    available_models: vec![ASTRA.into(), "gpt-5.4".into()],
+                    available_model_routes: routes,
+                },
+                &mut connection,
+            );
+            app.handle_server_event(
+                serverless_quota_error(app.current_message_id.unwrap(), None),
+                &mut connection,
+            );
+            rt.block_on(remote::handle_tick(&mut app, &mut connection));
+            let id = app.pending_automatic_failover_request_id.unwrap();
+            app.handle_server_event(
+                ServerEvent::ModelChanged {
+                    id,
+                    model: ASTRA.into(),
+                    provider_name: Some("serverless".into()),
+                    provider_oauth_account_label: Some("openai-2".into()),
+                    resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth),
+                    provider_oauth_email: None,
+                    reasoning_effort: None,
+                    context_window: None,
+                    error: None,
+                },
+                &mut connection,
+            );
+            rt.block_on(remote::process_remote_followups(&mut app, &mut connection));
+            app.handle_server_event(
+                serverless_quota_error(app.current_message_id.unwrap(), None),
+                &mut connection,
+            );
+            assert!(app.pending_automatic_failover_route.is_none());
+            assert!(app.pending_fallback_offer.is_none());
+            if third {
+                let next = app.pending_provider_failover.as_ref().unwrap();
+                assert_eq!(
+                    next.prompt.target_route.as_deref(),
+                    Some("openai-oauth@openai-1:gpt-6.3-astra")
+                );
+            } else {
+                assert!(app.pending_provider_failover.is_none());
+                assert!(app.rate_limit_pending_message.is_none());
+                assert_eq!(app.input, "check @file");
+            }
+        });
+    }
+}
+
+#[test]
 fn serverless_quota_route_error_keeps_the_cause_but_not_the_switch_promise() {
     use crate::protocol::ServerEvent;
 

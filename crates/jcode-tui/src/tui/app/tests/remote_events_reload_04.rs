@@ -259,6 +259,11 @@ fn hosted_route_rejection_explains_receipt_and_never_replays_the_same_route() {
     for (status, detail, hint) in [
         (
             "409 Conflict",
+            "None of the accounts enabled for automatic switching are available. Check /account for usage and reset times, or select an account with /model.",
+            "automatic pool",
+        ),
+        (
+            "409 Conflict",
             "selected serverless account is cooling down",
             "temporarily unavailable",
         ),

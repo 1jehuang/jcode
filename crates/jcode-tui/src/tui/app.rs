@@ -428,6 +428,14 @@ struct PendingProviderFailover {
     remote_resend: Option<FallbackResendPayload>,
 }
 
+#[derive(Debug, Clone)]
+struct AutomaticFailoverAttempt {
+    /// A quota failure exhausts a login, not just one of its models. The
+    /// first failed account is not itself a target and must be remembered too.
+    exhausted_account: Option<String>,
+    target: String,
+}
+
 /// An interactive "switch to the next best model/method and resend" offer shown
 /// after a provider turn error (auth failure, broken API key, rate limit, etc.).
 ///
@@ -1164,7 +1172,7 @@ pub struct App {
     pending_provider_failover: Option<PendingProviderFailover>,
     /// Automatic targets attempted for the logical user turn, including held
     /// resends. Never reset this merely because a retry starts a new API call.
-    automatic_failover_targets: Vec<String>,
+    automatic_failover_targets: Vec<AutomaticFailoverAttempt>,
     automatic_failover_stopped: bool,
     // Interactive "switch to next best model/method and resend" offer surfaced
     // after a provider turn error; accepted with a keypress.

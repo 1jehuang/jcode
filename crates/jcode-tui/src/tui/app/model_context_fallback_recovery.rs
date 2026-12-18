@@ -18,6 +18,14 @@ fn hosted_result_unconfirmed(reason: &str) -> bool {
 }
 
 impl App {
+    fn exhausted_during_turn(&self, method: &str) -> bool {
+        jcode_provider_core::route_pool_key(method).is_some_and(|key| {
+            self.automatic_failover_targets
+                .iter()
+                .any(|attempt| attempt.exhausted_account.as_ref() == Some(&key))
+        })
+    }
+
     /// History names the transport (`serverless`), not the provider family.
     /// A new TUI session stub may not have any route yet. Without the live
     /// label the first pooled login can be offered as its own replacement.
@@ -135,7 +143,12 @@ impl App {
         {
             return false;
         }
-        let routes = self.fallback_candidate_routes();
+        let mut routes = self.fallback_candidate_routes();
+        if self.is_serverless_session() && !self.automatic_failover_targets.is_empty() {
+            // Filter before ranking, so a spent first choice cannot hide a
+            // healthy third account, even under a different model name.
+            routes.retain(|route| !self.exhausted_during_turn(&route.api_method));
+        }
         let current_model = self.current_model_for_fallback();
         let current_provider = self.current_provider_label_for_fallback();
         let current_api_method = self.fallback_source_method(&current_model);
@@ -391,7 +404,14 @@ impl App {
                 let Some(target) = prompt.target_route.as_ref() else {
                     return;
                 };
-                if self.automatic_failover_targets.contains(target)
+                if self
+                    .automatic_failover_targets
+                    .iter()
+                    .any(|attempt| &attempt.target == target)
+                    || (self.is_serverless_session()
+                        && target
+                            .split_once(':')
+                            .is_some_and(|(method, _)| self.exhausted_during_turn(method)))
                     || self.automatic_failover_targets.len()
                         >= usize::from(Self::AUTO_RETRY_MAX_ATTEMPTS)
                 {
@@ -410,7 +430,19 @@ impl App {
                 // fallback must not create an instantaneous account loop.
                 let immediate = config.exhausted_usage_immediate_failover
                     && self.automatic_failover_targets.is_empty();
-                self.automatic_failover_targets.push(target.clone());
+                let exhausted_account = if self.is_serverless_session()
+                    && jcode_provider_core::is_definitive_usage_exhaustion(&prompt.reason)
+                {
+                    let method = self.fallback_source_method(&self.current_model_for_fallback());
+                    jcode_provider_core::route_pool_key(&method)
+                } else {
+                    None
+                };
+                self.automatic_failover_targets
+                    .push(AutomaticFailoverAttempt {
+                        exhausted_account,
+                        target: target.clone(),
+                    });
                 self.pending_provider_failover = Some(super::super::PendingProviderFailover {
                     prompt: prompt.clone(),
                     deadline: Instant::now() + Duration::from_secs(if immediate { 0 } else { 3 }),

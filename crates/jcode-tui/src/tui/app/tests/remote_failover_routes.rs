@@ -212,7 +212,11 @@ fn test_new_user_submission_resets_automatic_failover_budget() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();
     let mut app = create_test_app();
-    app.automatic_failover_targets.push("spent-route".into());
+    app.automatic_failover_targets
+        .push(AutomaticFailoverAttempt {
+            exhausted_account: Some("openai:spent".into()),
+            target: "spent-route".into(),
+        });
     app.automatic_failover_stopped = true;
     app.input = "a new request".into();
     app.cursor_pos = app.input.len();

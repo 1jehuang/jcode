@@ -2607,8 +2607,10 @@ fn handle_server_event_inner(
                     // automatic switches record their target for this turn.
                     if same_model
                         && app.is_serverless_session()
-                        && app.automatic_failover_targets.last()
-                            == Some(&selection.routed_model_spec())
+                        && app
+                            .automatic_failover_targets
+                            .last()
+                            .is_some_and(|attempt| attempt.target == selection.routed_model_spec())
                         && let Some(account) = selection.account_label()
                     {
                         app.confirm_serverless_account_failover(account);
