@@ -91,3 +91,103 @@ fn gateway_api_source_requires_exact_route_and_explicit_pool_membership() {
     );
     assert!(!automatic_failover_source_is_pool_member(&unqualified));
 }
+
+#[tokio::test]
+async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::Result<()> {
+    use super::super::turn_failover::{pick_failover_target, relay_target_allowed};
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV,
+        SERVERLESS_VAULT_KEYS_ENV, ServerlessGatewayProvider,
+    };
+    use jcode_env::EnvVarGuard;
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let label = crate::auth::codex::upsert_account_from_tokens(
+        "openai-backup",
+        "fixture-oauth",
+        "fixture-refresh",
+        None,
+        Some(9_999_999_999_999),
+    )?;
+    let key = format!("openai:{label}");
+    let method = format!("openai-oauth@{label}");
+    let model = "gpt-6.3-astra";
+    crate::provider::populate_account_models_for_scope(&label, vec![model.into()]);
+    let _env = [
+        EnvVarGuard::set(SERVERLESS_URL_ENV, "http://127.0.0.1:1"),
+        EnvVarGuard::set(SERVERLESS_TENANT_ENV, "test-relay"),
+        EnvVarGuard::set(SERVERLESS_GRANT_ENV, "test-grant"),
+        EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "openai"),
+        EnvVarGuard::set(SERVERLESS_VAULT_KEYS_ENV, &key),
+        EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "true"),
+    ];
+    let mut pool = crate::auth::account_pool::AccountPool::default();
+    pool.members.push(key.clone());
+    pool.save()?;
+    let relay = Arc::new(ServerlessGatewayProvider::from_env()?);
+    let mut agent = Agent::new(relay.clone(), crate::tool::Registry::empty());
+    agent.set_model(&format!("openai-oauth:{model}"))?;
+    // The daemon has already persisted the user message by the time a
+    // quota failure returns. Empty, unprepared sessions skip normal saves.
+    agent.add_message(
+        crate::message::Role::User,
+        crate::message::Message::user("hello").content,
+    );
+    agent.persist_session_now()?;
+    let before = crate::session::Session::load(agent.session_id())?;
+    assert!(!relay.automatic_account_failover());
+    assert!(automatic_failover_source_is_pool_member(&agent));
+    assert!(!relay_target_allowed(&agent, "openai-api:gpt-6.3-astra"));
+    let error = "turn failed (429 Too Many Requests): turn execution or persistence failed: selected serverless account has exhausted its usage quota";
+    let target = pick_failover_target(&agent, error).expect("healthy OAuth sibling");
+    assert_eq!(target.spec, format!("{method}:{model}"));
+    let selection = target.selection.unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    {
+        let _off = EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "false");
+        apply_set_route(1, selection.clone(), true, &mut agent, &tx);
+        assert!(matches!(
+            rx.try_recv()?,
+            ServerEvent::ModelChanged {
+                id: 1,
+                error: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(relay.oauth_account_label(), None);
+    }
+    apply_set_route(2, selection.clone(), true, &mut agent, &tx);
+    assert!(matches!(rx.try_recv()?, ServerEvent::ModelChanged {
+        id: 2, error: None, provider_name: Some(provider), provider_oauth_account_label: Some(account),
+        resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth), model: selected, ..
+    } if provider == "serverless" && account == label && selected == model));
+    assert!(relay.automatic_account_failover());
+    let saved = crate::session::Session::load(agent.session_id())?;
+    assert!(saved.allow_account_failover);
+    assert_eq!(saved.route_api_method.as_deref(), Some(method.as_str()));
+    assert!(
+        saved
+            .messages
+            .iter()
+            .map(|m| &m.id)
+            .eq(before.messages.iter().map(|m| &m.id))
+    );
+    // Choosing the same route manually is still a pin, even when pooled.
+    apply_set_route(3, selection, false, &mut agent, &tx);
+    assert!(!relay.automatic_account_failover());
+    assert!(!relay_target_allowed(
+        &agent,
+        "openai-oauth@another:gpt-6.3-astra"
+    ));
+
+    // A named vault-only source is not the unnamed default. Its exact
+    // exclusion must win even when a sibling is explicitly pooled.
+    agent.set_model(&format!("openai-oauth@vault-only:{model}"))?;
+    assert!(automatic_failover_source_is_pool_member(&agent));
+    pool.excluded.push("openai:vault-only".into());
+    pool.save()?;
+    assert!(!automatic_failover_source_is_pool_member(&agent));
+    agent.set_model(&format!("openai-oauth:{model}"))?;
+    assert!(!automatic_failover_source_is_pool_member(&agent));
+    Ok(())
+}

@@ -229,78 +229,72 @@ fn apply_set_model(
     send_model_changed_result(id, result, current, agent, client_event_tx);
 }
 
+/// A vault login need not exist on this machine. Check the selected route,
+/// not the relay's display name or the local active account.
+fn relay_source_is_pool_member(provider: &dyn Provider, method: &str) -> bool {
+    use crate::auth::account_pool::{AccountPool, account_key};
+    use jcode_provider_core::{AuthRoute, oauth_account_label};
+
+    let label = oauth_account_label(method);
+    let base = match method.split_once('@') {
+        Some((base, _)) if label.is_some() => base,
+        Some(_) => return false,
+        None => method,
+    };
+    let Some(route) = AuthRoute::parse_explicit_credential_prefix(base) else {
+        return false;
+    };
+    if provider.active_resolved_credential() != Some(route.resolved_credential()) {
+        return false;
+    }
+    let pool = AccountPool::load();
+    if !route.mode.is_subscription() {
+        return jcode_provider_core::route_pool_key(route.route_api_method())
+            .is_some_and(|key| pool.is_member(&key, false));
+    }
+    let family = route.provider.bare_model_prefix();
+    let bound = provider.oauth_account_label();
+    if label.zip(bound.as_deref()).is_some_and(|(a, b)| a != b) {
+        return false;
+    }
+    if let Some(label) = label.or(bound.as_deref()) {
+        return pool.is_member(&account_key(family, Some(label)), true);
+    }
+    // Older relays persisted just the subscription method. If a login is
+    // excluded and the source is ambiguous, don't infer consent to leave it.
+    let prefix = format!("{family}:");
+    !pool
+        .excluded
+        .iter()
+        .any(|key| key == family || key.starts_with(&prefix))
+}
+
 pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
     let provider = agent.provider_handle();
     let name = provider.name().to_ascii_lowercase();
-    let is_gateway = name == "serverless";
-    // A relay's display name is not an account identity. Only an explicit
-    // session route can authorize leaving an account through this path.
-    let gateway_method = is_gateway
-        .then(|| agent.session_route_api_method())
-        .flatten();
-    if is_gateway {
-        use jcode_provider_core::{ModelRouteApiMethod, ResolvedCredential};
-        let expected = match gateway_method.as_deref().map(ModelRouteApiMethod::parse) {
-            Some(ModelRouteApiMethod::ClaudeOAuth | ModelRouteApiMethod::OpenAIOAuth) => {
-                Some(ResolvedCredential::Oauth)
-            }
-            Some(ModelRouteApiMethod::AnthropicApiKey | ModelRouteApiMethod::OpenAIApiKey) => {
-                Some(ResolvedCredential::ApiKey)
-            }
-            _ => return false,
-        };
-        if provider.active_resolved_credential() != expected {
-            return false;
-        }
-    }
     let name = match name.as_str() {
         "anthropic" | "claude" => "claude",
         "openai" => "openai",
         "copilot" | "gemini" | "cursor" | "antigravity" | "bedrock" | "openrouter" => name.as_str(),
-        "serverless" => match gateway_method
-            .as_deref()
-            .map(jcode_provider_core::ModelRouteApiMethod::parse)
-        {
-            Some(jcode_provider_core::ModelRouteApiMethod::ClaudeOAuth)
-            | Some(jcode_provider_core::ModelRouteApiMethod::AnthropicApiKey) => "claude",
-            Some(jcode_provider_core::ModelRouteApiMethod::OpenAIOAuth)
-            | Some(jcode_provider_core::ModelRouteApiMethod::OpenAIApiKey) => "openai",
-            _ => return false,
-        },
-        _ => return false,
-    };
-    let gateway_default_pooled = || {
-        if !is_gateway {
-            return false;
+        "serverless" => {
+            return agent
+                .session_route_api_method()
+                .is_some_and(|method| relay_source_is_pool_member(provider.as_ref(), &method));
         }
-        let pool = crate::auth::account_pool::AccountPool::load();
-        let prefix = format!("{name}:");
-        let excluded_all = pool.excluded.iter().any(|key| key.starts_with(&prefix))
-            && !pool.members.iter().any(|key| key.starts_with(&prefix));
-        !excluded_all
+        _ => return false,
     };
     let key = match (name, provider.active_resolved_credential()) {
         ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
             // Unpinned sessions run on the global active login, which is
             // exactly the account the router just proposed leaving.
             let Some(label) = provider.oauth_account_label().or_else(|| {
-                if is_gateway {
-                    // Never substitute this machine's global login for an
-                    // unidentified account selected by a remote default.
-                    gateway_method
-                        .as_deref()
-                        .and_then(jcode_provider_core::oauth_account_label)
-                        .map(str::to_string)
-                } else if name == "openai" {
+                if name == "openai" {
                     crate::auth::codex::active_account_label()
                 } else {
                     crate::auth::claude::active_account_label()
                 }
             }) else {
-                // An unlabeled relay source is the vault's default account for
-                // this subscription. Like the TUI gate, treat it as pooled
-                // unless the user excluded every account of the family.
-                return gateway_default_pooled();
+                return false;
             };
             let exists = if name == "openai" {
                 crate::auth::codex::list_accounts()
@@ -324,9 +318,7 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
                     .any(|account| account.label == label)
             };
             if !exists {
-                // A relay label may name a vault-only account with no local
-                // login. That is still the default subscription source.
-                return gateway_default_pooled();
+                return false;
             }
             crate::auth::account_pool::account_key(name, Some(&label))
         }
@@ -377,11 +369,12 @@ fn apply_set_route(
 
     let current = agent.provider_model();
     let result = {
-        let result = if automatic_failover
-            && let Some(why) =
-                super::turn_failover::automatic_switch_denial(agent, &selection.routed_model_spec())
-        {
-            Err(anyhow::anyhow!("Auto-switch canceled: {why}."))
+        let result = if automatic_failover {
+            super::turn_failover::apply_automatic_switch(
+                agent,
+                &selection.routed_model_spec(),
+                Some(&selection),
+            )
         } else {
             agent.set_route_selection(&selection)
         };

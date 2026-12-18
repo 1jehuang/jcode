@@ -117,7 +117,29 @@ fn configured_default_selection(
             return None;
         }
         return match super::exact_route::Selection::new(String::new()).select_spec(configured) {
-            Ok(selection) => Some(selection),
+            Ok(mut selection) => {
+                // `default_provider = "openai-oauth"` chooses the billing
+                // method, not a specific account. Bind the uploaded primary
+                // just like a bare model so health ranking and gateway rotation
+                // can run. Never skip an unidentified primary to guess a login.
+                if let Some(route) = selection.route.as_mut()
+                    && let Some(auth) = route
+                        .api_method
+                        .as_deref()
+                        .and_then(jcode_provider_core::AuthRoute::parse_explicit_credential_prefix)
+                    && auth.mode.is_subscription()
+                    && let Some(key) = keys.iter().find(|key| {
+                        key.split(':').next() == Some(auth.provider.bare_model_prefix())
+                    })
+                {
+                    let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
+                    if jcode_provider_core::oauth_account_label(&method).is_some() {
+                        route.api_method = Some(method);
+                        selection.allow_account_failover = true;
+                    }
+                }
+                Some(selection)
+            }
             Err(_) => {
                 crate::logging::debug("Ignoring an invalid qualified default model");
                 None
@@ -581,6 +603,61 @@ mod tests {
             ]))
             .is_none()
         );
+    }
+
+    #[test]
+    fn configured_oauth_method_pins_the_model_not_the_default_account() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        for (family, model) in [("openai", "gpt-6.3-astra"), ("claude", "claude-opus-5-5")] {
+            let keys = [
+                "other:unrelated".to_owned(),
+                format!("{family}:spent"),
+                format!("{family}:healthy"),
+                "openai-api".to_owned(),
+                "anthropic-api".to_owned(),
+            ];
+            let models = |_: &str| vec![model.to_owned()];
+            let select = |spec: &str| {
+                configured_default_selection(Some(spec), &keys, |keys| build(keys, models)).unwrap()
+            };
+            let catalog =
+                |keys: &[String]| build_with_health(keys, models, |k| !k.ends_with(":spent"));
+            // default_provider = "openai-oauth" plus a bare default_model
+            // takes the same path as a credential-qualified default_model.
+            let mut selected = select(&format!("{family}-oauth:{model}"));
+            assert_eq!(selected.account_label().as_deref(), Some("spent"));
+            assert!(selected.allow_account_failover && !selected.allow_model_fallback);
+            prefer_ready_sibling(&mut selected, &keys, catalog);
+            assert_eq!(selected.account_label().as_deref(), Some("healthy"));
+            assert_eq!(selected.route.unwrap().model, model);
+
+            let mut pinned = select(&format!("{family}-oauth@spent:{model}"));
+            prefer_ready_sibling(&mut pinned, &keys, catalog);
+            assert_eq!(pinned.account_label().as_deref(), Some("spent"));
+            assert!(!pinned.allow_account_failover && !pinned.allow_model_fallback);
+        }
+    }
+
+    #[test]
+    fn configured_oauth_default_never_guesses_a_login_or_substitutes_an_api_key() {
+        for keys in [
+            vec!["openai-api", "claude:other"],
+            vec!["openai", "openai:other"],
+            vec!["openai:bad@label", "openai:other"],
+        ] {
+            let keys: Vec<_> = keys.into_iter().map(str::to_owned).collect();
+            let selected = configured_default_selection(
+                Some("openai-oauth:gpt-6.3-astra"),
+                &keys,
+                |_| unreachable!(),
+            )
+            .unwrap();
+            assert!(!selected.allow_account_failover);
+            assert_eq!(
+                selected.route.unwrap().api_method.as_deref(),
+                Some("openai-oauth")
+            );
+        }
     }
 
     #[test]

@@ -59,14 +59,27 @@ pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
         let prefix = method.split(['@', ':']).next()?;
         jcode_provider_core::AuthRoute::parse(prefix).map(|route| route.provider)
     };
-    let Some(source) = agent.session_route_api_method().as_deref().and_then(family) else {
+    let Some(method) = agent.session_route_api_method() else {
         return false;
     };
-    family(spec).is_some_and(|target| target != source)
-        || (provider.automatic_account_failover()
-            && crate::config::Config::load()
-                .provider
-                .same_provider_account_failover)
+    let (Some(source), Some(target)) = (family(&method), family(spec)) else {
+        return false;
+    };
+    if target != source {
+        return true;
+    }
+    // Legacy configured defaults specified OAuth but not a particular login.
+    // Allow an approved sibling, not a change to metered credentials. An
+    // explicitly named account still requires its own automatic policy.
+    let unnamed_subscription = matches!(method.as_str(), "openai-oauth" | "claude-oauth")
+        && provider.oauth_account_label().is_none()
+        && spec
+            .split_once(':')
+            .is_some_and(|(target, _)| jcode_provider_core::oauth_account_label(target).is_some());
+    (provider.automatic_account_failover() || unnamed_subscription)
+        && crate::config::Config::load()
+            .provider
+            .same_provider_account_failover
 }
 
 fn automatic_target_allowed(agent: &Agent, spec: &str) -> bool {
@@ -165,21 +178,35 @@ pub(super) fn pick_failover_target(agent: &Agent, error: &str) -> Option<Failove
         })
 }
 
+/// Both the client countdown and the daemon must recheck consent at dispatch.
+/// An automatically chosen login is not a manual `/model` account pin.
+pub(super) fn apply_automatic_switch(
+    agent: &mut Agent,
+    spec: &str,
+    selection: Option<&RouteSelection>,
+) -> anyhow::Result<()> {
+    if let Some(reason) = automatic_switch_denial(agent, spec) {
+        anyhow::bail!("Auto-switch canceled: {reason}.");
+    }
+    if agent.provider_handle().name() == "serverless"
+        && let Some((method, _)) = spec.split_once(':')
+        && jcode_provider_core::oauth_account_label(method).is_some()
+    {
+        return agent.set_inherited_model(spec, Some(method));
+    }
+    match selection {
+        Some(selection) => agent.set_route_selection(selection),
+        None => agent.set_model(spec),
+    }
+}
+
 /// Apply `target` to the agent and tell every attached client.
 pub(super) fn apply_failover_target(
     agent: &mut Agent,
     target: &FailoverTarget,
     event_tx: &mpsc::UnboundedSender<ServerEvent>,
 ) -> anyhow::Result<()> {
-    // Selection and application can be separated by other work. A user may
-    // withdraw consent, exclude an account or remove its login in between.
-    if let Some(reason) = automatic_switch_denial(agent, &target.spec) {
-        anyhow::bail!("Auto-switch canceled: {reason}.");
-    }
-    match target.selection.as_ref() {
-        Some(selection) => agent.set_route_selection(selection)?,
-        None => agent.set_model(&target.spec)?,
-    }
+    apply_automatic_switch(agent, &target.spec, target.selection.as_ref())?;
     agent.reset_provider_session();
     crate::telemetry::record_model_switch();
     crate::logging::event_info(
