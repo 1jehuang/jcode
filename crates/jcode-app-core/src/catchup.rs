@@ -504,26 +504,60 @@ fn collect_validation_notes(rendered: &[crate::session::RenderedMessage]) -> Vec
             continue;
         }
         let lower = command.to_lowercase();
-        let label = if lower.contains("test") {
-            "tests"
-        } else if lower.contains("build") {
-            "build"
-        } else {
+        let Some(label) = validation_label(&lower, &msg.content) else {
             continue;
         };
-        let ok = !looks_like_error(&msg.content);
-        notes.push(format!(
-            "{} {}: `{}`",
-            if ok { "✓" } else { "✗" },
-            label,
-            truncate(command, 64)
-        ));
+        notes.push(format!("{label}: `{}`", truncate(command, 64)));
         if notes.len() >= 3 {
             break;
         }
     }
     notes.reverse();
     notes
+}
+
+fn runner_counts(command: &str, output: &str) -> Option<throng_engine::rust::TestCounts> {
+    use throng_engine::{detect, rust};
+
+    // Avoid interpreting a log viewer or compound command as a test run.
+    if command.contains(['|', '&', ';', '\n']) {
+        return None;
+    }
+    let mut words = command.split_whitespace();
+    let parse = match (words.next()?, words.next(), words.next()) {
+        ("cargo", Some("test"), _) => rust::parse_test_counts,
+        ("pytest" | "py.test", _, _) | ("python" | "python3", Some("-m"), Some("pytest")) => {
+            detect::parse_pytest_counts
+        }
+        ("jest" | "vitest", _, _)
+        | ("npx", Some("jest" | "vitest"), _)
+        | ("npm" | "pnpm" | "yarn", Some("test"), _)
+        | ("npm" | "pnpm" | "yarn", Some("run"), Some("test")) => detect::parse_jest_counts,
+        _ => return None,
+    };
+    parse(&detect::strip_ansi(output))
+}
+
+fn validation_label(command: &str, output: &str) -> Option<String> {
+    let counts = runner_counts(command, output);
+    let label = if counts.is_some() || command.contains("test") {
+        "tests"
+    } else if command.contains("build") {
+        "build"
+    } else {
+        return None;
+    };
+    let failed = jcode_tool_types::failure::final_exit(output)
+        .map_or_else(|| looks_like_error(output), |code| code != 0);
+    if let Some(c) = counts {
+        let mark = if failed || c.failed > 0 { "✗" } else { "✓" };
+        return Some(format!(
+            "{mark} tests ({} passed, {} failed)",
+            c.passed, c.failed
+        ));
+    }
+    let mark = if failed { "✗" } else { "✓" };
+    Some(format!("{mark} {label}"))
 }
 
 fn looks_like_error(text: &str) -> bool {
@@ -594,6 +628,53 @@ mod tests {
     use super::{build_brief, needs_catchup_with_seen, render_markdown};
     use crate::message::{ContentBlock, Role};
     use crate::session::{Session, SessionStatus};
+
+    #[test]
+    fn catchup_includes_test_counts_even_without_an_exit_footer() {
+        for (command, output) in [
+            ("python -m pytest", "== 1 failed, 3 passed in 0.13s =="),
+            ("npm test", "Tests: 1 failed, 3 passed, 4 total"),
+            (
+                "vitest run",
+                "Tests  \x1b[31m1 failed\x1b[39m | 3 passed (4)",
+            ),
+            (
+                "cargo test",
+                "test result: FAILED. 3 passed; 1 failed; 0 ignored",
+            ),
+        ] {
+            let msg = serde_json::from_value(serde_json::json!({
+                "role": "tool", "content": output, "tool_calls": [],
+                "tool_data": {"name": "bash", "input": {"command": command}}
+            }))
+            .unwrap();
+            assert_eq!(
+                super::collect_validation_notes(&[msg]),
+                [format!("✗ tests (3 passed, 1 failed): `{command}`")]
+            );
+        }
+    }
+
+    #[test]
+    fn catchup_keeps_process_failure_and_ignores_unrelated_test_logs() {
+        let output = "2 passed in 0.12s";
+        assert_eq!(
+            super::validation_label("pytest", output).as_deref(),
+            Some("✓ tests (2 passed, 0 failed)")
+        );
+        assert_eq!(
+            super::validation_label("pytest", &format!("{output}\nExit code: 2")).as_deref(),
+            Some("✗ tests (2 passed, 0 failed)")
+        );
+        assert_eq!(
+            super::validation_label("cat test.log", "1 failed in 0.2s").as_deref(),
+            Some("✓ tests")
+        );
+        assert_eq!(
+            super::validation_label("cargo build", "Exit code: 101").as_deref(),
+            Some("✗ build")
+        );
+    }
 
     #[test]
     fn needs_catchup_requires_attention_status_and_newer_than_seen() {
