@@ -123,6 +123,12 @@ fn contains_independent_status_code(haystack: &str, code: &str) -> bool {
     let code_len = code.len();
 
     haystack.match_indices(code).any(|(start, _)| {
+        // Validation errors can name e.g. messages.402.content or
+        // messages[429]. Keep scanning for an actual status elsewhere.
+        let prefix = &haystack[..start];
+        if prefix.ends_with("messages.") || prefix.ends_with("messages[") {
+            return false;
+        }
         let before_ok = start == 0 || !haystack_bytes[start - 1].is_ascii_digit();
         let end = start + code_len;
         let after_ok = end == haystack_bytes.len() || !haystack_bytes[end].is_ascii_digit();
@@ -265,6 +271,26 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_indices_are_not_http_status_codes() {
+        for index in [401, 402, 403, 413, 429] {
+            for path in [format!("messages.{index}"), format!("messages[{index}]")] {
+                let error = format!(
+                    "ValidationException: The value at {path}.content.0.toolUse.input is empty."
+                );
+                assert_eq!(
+                    classify_failover_error_message(&error),
+                    FailoverDecision::None,
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(
+            classify_failover_error_message("error at messages.402.content (HTTP 402)"),
+            FailoverDecision::RetryAndMarkUnavailable
+        );
+    }
 
     #[test]
     fn disabled_accounts_trigger_rotation_without_http_status() {
