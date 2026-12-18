@@ -1632,7 +1632,12 @@ fn handle_server_event_inner(
             let history_mcp_count = mcp_servers.len();
             let history_model = provider_model.clone();
 
-            if !crate::tui::is_ssh_remote()
+            // An owned daemon may wait for background work before it can
+            // upgrade. Once dispatch will only show a notice, accept History
+            // so a prompt held during attach can actually be sent.
+            if app.auto_server_reload
+                && app.server_auto_reload_attempts < MAX_AUTO_SERVER_RELOADS
+                && !crate::tui::is_ssh_remote()
                 && should_defer_history_for_runtime_identity(
                     server_has_update,
                     server_version.as_deref(),

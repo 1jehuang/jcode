@@ -82,6 +82,7 @@ pub(super) use latency::handle_server_event;
 
 const CONNECTION_MESSAGE_TITLE: &str = "Connection";
 const RELOAD_MARKER_MAX_AGE: Duration = Duration::from_secs(30);
+const MAX_AUTO_SERVER_RELOADS: u32 = 3;
 
 fn handle_ctrl_kill_to_end(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
     // Match the local draft semantics before remote navigation can claim Ctrl+K.
@@ -1462,7 +1463,6 @@ async fn dispatch_pending_server_reload(app: &mut App, remote: &mut RemoteConnec
         // happen once. If we keep being told a newer binary is available
         // after several auto-reloads, treat it as a false-positive loop and
         // stop hammering the server (which would otherwise flicker the UI).
-        const MAX_AUTO_SERVER_RELOADS: u32 = 3;
         if app.server_auto_reload_attempts >= MAX_AUTO_SERVER_RELOADS {
             crate::logging::warn(&format!(
                 "Suppressing server auto-reload after {} attempts; server keeps reporting an update (possible reload loop, issue #277)",
