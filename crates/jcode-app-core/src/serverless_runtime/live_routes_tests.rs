@@ -299,6 +299,114 @@ async fn byok_gateway_onboarding_model_intent() -> Result<()> {
 }
 
 #[tokio::test]
+async fn byok_gateway_v1_10_implicit_sol_fallback() -> Result<()> {
+    use jcode_serverless::{
+        auth_proxy::GRANT_HEADER,
+        gateway::{CAPABILITIES_HEADER, SERVING_MODEL_HEADER, STREAM_TURN_HEADER, TURN_ID_HEADER},
+    };
+    use serde_json::{Value, json};
+
+    if !isolated_gateway_test("byok_gateway_v1_10_implicit_sol_fallback")? {
+        return Ok(());
+    }
+    let denial = json!({"error": {
+        "type": "invalid_request_error", "code": "model_not_found",
+        "subreason": "model_not_in_accessible_catalog"
+    }});
+    let quota = json!({"error": {
+        "type": "usage_limit_reached", "message": "The usage limit has been reached",
+        "resets_in_seconds": 3600
+    }});
+    for (status, reply) in [(200, responses_sse("hello")), (429, quota.to_string())] {
+        let storage = tempfile::tempdir()?;
+        let (provider, server) = openai_mock(vec![
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+            (
+                "x-jcode-provider: openai\r\n",
+                200,
+                credential(PRIMARY_SECRET),
+            ),
+            (
+                "sk-primary-regression-secret|model|gpt-6.1-sol",
+                400,
+                denial.to_string(),
+            ),
+            (
+                "sk-primary-regression-secret|model|gpt-6-luna",
+                status,
+                reply,
+            ),
+            // Keep the mock listening until our post-turn probe. Any extra
+            // model retry or credential lookup must fail the ordered script.
+            ("get /v1/vault/routing ", 200, openai_routing_response()),
+        ])
+        .await;
+        let signer = TenantGrantSigner::new(SecretString::new("implicit-test-key"));
+        let grant = signer.issue(&TenantId::remote("implicit-test")?, "openai", 60);
+        let serving = provider.fork();
+        let gateway = start_agent_gateway(
+            "127.0.0.1:0".parse()?,
+            storage.path().to_owned(),
+            provider.proxy_endpoint.clone(),
+            signer,
+            Arc::new(move |_, _| Ok(serving.fork())),
+        )
+        .await?;
+        // v1.10.0 sent neither route nor allow_model_fallback for an implicit
+        // selection, but did enable retries for recoverable OpenAI rate limits.
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?
+            .post(format!(
+                "http://{}/v1/sessions/implicit-{status}/turn",
+                gateway.addr()
+            ))
+            .header(GRANT_HEADER, grant.expose())
+            .header("x-jcode-client-version", "1.10.0+release.abcdef0.au")
+            .header(CAPABILITIES_HEADER, "turns.v1,turns.recovery.v1")
+            .header(TURN_ID_HEADER, "first")
+            .header(STREAM_TURN_HEADER, "1")
+            .header(SERVING_MODEL_HEADER, "1")
+            .json(&json!({"provider":"openai", "prompt":"hi", "context": {
+                "allow_account_failover": false, "retry_recoverable_rate_limits": true,
+                "history": [], "system": null,
+                "current_message": {"role":"user", "content":[{"type":"text", "text":"hi"}]}
+            }}))
+            .send()
+            .await?
+            .error_for_status()?;
+        let stream = response.text().await?;
+        provider.fetch_routing().await?;
+        server.await?;
+        let end: Value = serde_json::from_str(
+            stream
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("data: "))
+                .expect("missing turn result"),
+        )?;
+        assert_eq!(end["type"], "end");
+        let body = end["body"].as_str().unwrap();
+        if status == 200 {
+            assert_eq!(end["status"], "200 OK", "{body}");
+            let result: Value = serde_json::from_str(body)?;
+            assert_eq!(result["response"], "hello");
+            assert_eq!(result["served_account"], "openai:a");
+            assert_eq!(result["served_model"], "gpt-6-luna");
+        } else {
+            assert_eq!(end["status"], "429 Too Many Requests", "{body}");
+            assert!(
+                body.contains("usage limit") && body.contains("Resets in 1h"),
+                "{body}"
+            );
+            assert!(!body.contains("model_not_in_accessible_catalog"), "{body}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn byok_gateway_streams_api_fallback_before_turn_completion() -> Result<()> {
     use futures::{AsyncBufReadExt, TryStreamExt, io::BufReader};
     use jcode_serverless::{
