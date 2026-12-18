@@ -1,4 +1,4 @@
-use super::{create_test_app, handle_server_event, startup_history};
+use super::{create_test_app, handle_server_event, process_remote_followups, startup_history};
 use crate::protocol::{Request, ServerEvent};
 use crate::tui::app::remote::handle_tick;
 use crate::tui::backend::RemoteConnection;
@@ -104,4 +104,62 @@ fn transcript_wake_accepts_full_replay_for_an_already_loaded_session() {
                 .any(|m| m.content == "restored")
         );
     });
+}
+
+#[test]
+fn repeated_update_hints_cannot_strand_a_prompt_before_history() {
+    let _env = crate::storage::lock_test_env();
+    let _mismatch = jcode_env::EnvVarGuard::remove("JCODE_ALLOW_SERVER_VERSION_MISMATCH");
+    for automatic in [true, false] {
+        let mut app = create_test_app();
+        app.is_remote = true;
+        app.runtime_mode = crate::tui::app::AppRuntimeMode::RemoteClient;
+        app.auto_server_reload = automatic;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = RemoteConnection::dummy();
+        let mut history = startup_history("session_held_prompt");
+        if let ServerEvent::History {
+            server_has_update,
+            provider_name,
+            ..
+        } = &mut history
+        {
+            *server_has_update = Some(true);
+            *provider_name = Some("serverless".into());
+        }
+        rt.block_on(super::super::submit_prepared_remote_input(
+            &mut app,
+            &mut remote,
+            crate::tui::app::input::PreparedInput {
+                raw_input: "continue safely".into(),
+                expanded: "continue safely".into(),
+                images: vec![],
+            },
+        ))
+        .unwrap();
+        let expected = if automatic { 3 } else { 0 };
+        for _ in 0..expected {
+            handle_server_event(&mut app, history.clone(), &mut remote);
+            rt.block_on(process_remote_followups(&mut app, &mut remote));
+            assert!(!remote.has_loaded_history());
+            assert!(app.pending_prompt_before_history.is_some());
+        }
+        handle_server_event(&mut app, history, &mut remote);
+        assert!(remote.has_loaded_history());
+        assert_eq!(remote.session_id(), Some("session_held_prompt"));
+        for _ in 0..3 {
+            rt.block_on(process_remote_followups(&mut app, &mut remote));
+        }
+        assert_eq!(app.server_auto_reload_attempts, expected);
+        assert!(app.pending_prompt_before_history.is_none());
+        assert!(app.is_processing);
+        assert_eq!(
+            app.display_messages()
+                .iter()
+                .filter(|m| m.role == "user" && m.content == "continue safely")
+                .count(),
+            1
+        );
+    }
 }
