@@ -164,6 +164,8 @@ jobs:
           python3 scripts/test_safety_budgets.py
           python3 tests/test_bash_platform_guards.py
           python3 scripts/test_quick_release.py
+          python3 -m unittest scripts/test_patch_release.py
+          python3 tests/test_collect_gateway_patches.py
           python3 scripts/test_preview_release.py
           python3 tests/test_selfdev_linux_workflow.py
           python3 scripts/test_generate_release_notes.py

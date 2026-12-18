@@ -1116,7 +1116,15 @@ jobs:
             python3 "$RUNNER_TEMP/recovery.py" --check-public-state "$RELEASE_TAG"
           fi
           if [ "$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft)" = "true" ]; then
-            gh release edit "${RELEASE_TAG}" --draft=false --latest
+            # Never demote a newer public release that finished while this one built.
+            CURRENT_LATEST="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null || true)"
+            if [ -n "$CURRENT_LATEST" ] && [ "$CURRENT_LATEST" != "$RELEASE_TAG" ] \
+              && [ "$(printf '%s\n%s\n' "${CURRENT_LATEST#v}" "${RELEASE_TAG#v}" | sort -V | tail -n1)" = "${CURRENT_LATEST#v}" ]; then
+              echo "::warning::$CURRENT_LATEST is newer than $RELEASE_TAG; publishing without --latest."
+              gh release edit "${RELEASE_TAG}" --draft=false --latest=false
+            else
+              gh release edit "${RELEASE_TAG}" --draft=false --latest
+            fi
           else
             echo "Release ${RELEASE_TAG} is already public; leaving it public."
           fi

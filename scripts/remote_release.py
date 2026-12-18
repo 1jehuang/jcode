@@ -148,7 +148,22 @@ def verify_publication(run_id, tag, sha):
     return signing
 
 
-def publish(tag, sha):
+def require_open_patch(tag):
+    """An automatic patch must never take over a draft or supersede a newer release."""
+    major, minor, patch = map(int, tag[1:].split('.'))
+    expected = f'v{major}.{minor}.{patch - 1}'
+    latest = ci.gh_api(f'repos/{REPO}/releases/latest')
+    if patch < 1 or latest['draft'] or latest['prerelease'] or latest['tag_name'] != expected:
+        raise ci.Rejected(f'{tag} is not the next patch after the latest public release')
+    # A draft need not have a tag ref and can be absent from releases/tags/<tag>.
+    pages = ci.gh_api(f'repos/{REPO}/releases?per_page=100', paginated=True)
+    if not pages or not all(isinstance(page, list) for page in pages):
+        raise ci.Rejected('Incomplete release inventory')
+    if any(item['tag_name'] == tag for page in pages for item in page):
+        raise ci.Rejected(f'{tag} is already reserved on GitHub')
+
+
+def publish(tag, sha, *, auto_patch=False):
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag) or not re.fullmatch(r'[a-f0-9]{40}', sha):
         raise ValueError('Expected vMAJOR.MINOR.PATCH and the full pinned release commit SHA')
 
@@ -172,6 +187,20 @@ def publish(tag, sha):
                                  f'?branch={tag}&event=push&per_page=100', 'workflow_runs')
             if history:
                 raise ci.Rejected('Missing remote tag with existing release history. Do not retag.')
+            if auto_patch:
+                # Runs after exact-SHA CI. The earlier allocation can be hours old.
+                require_open_patch(tag)
+                # Master may have moved to a new version since allocation.
+                subprocess.run(['git', 'fetch', '--quiet', 'origin', 'master'], check=True, timeout=1200)
+                subprocess.run(['git', 'merge-base', '--is-ancestor', sha, 'FETCH_HEAD'], check=True, timeout=60)
+                live = re.search(r'(?m)^version = "([^"]+)"', output('git', 'show', 'FETCH_HEAD:Cargo.toml'))
+                if not live or f'v{live[1]}' != tag:
+                    raise ci.Rejected(f'Public master no longer prepares {tag}')
+                for line in output('git', 'ls-remote', '--tags', '--refs', 'origin', 'v*').splitlines():
+                    other = line.split('refs/tags/', 1)[1]
+                    if (re.fullmatch(r'v\d+\.\d+\.\d+', other)
+                            and tuple(map(int, other[1:].split('.'))) >= tuple(map(int, tag[1:].split('.')))):
+                        raise ci.Rejected(f'Another release already owns {other}')
             return
         refs = {name: oid for oid, name in (line.split('\t') for line in lines)}
         if ref not in refs or refs.get(ref + '^{}', refs[ref]) != sha:
@@ -208,6 +237,7 @@ def main():
     release = subs.add_parser('publish', help='Wait for CI, tag and verify publication, or resume the same release')
     release.add_argument('tag')
     release.add_argument('--sha', required=True)
+    release.add_argument('--auto-patch', action='store_true', help='Recheck patch and draft reservations before tagging')
     args = parser.parse_args()
     try:
         if args.action == 'preflight':
@@ -215,8 +245,8 @@ def main():
         elif args.action == 'request-ci':
             request_ci(args.sha)
         else:
-            publish(args.tag, args.sha)
-    except (ci.Rejected, ci.WaitExpired, ValueError, OSError, subprocess.SubprocessError) as exc:
+            publish(args.tag, args.sha, auto_patch=args.auto_patch)
+    except (ci.Rejected, ci.WaitExpired, ValueError, KeyError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f'Release not verified: {exc}')
 
 

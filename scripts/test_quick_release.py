@@ -61,6 +61,12 @@ if args[0] != "api":
 if scenario == "api_error":
     sys.exit(1)
 endpoint = args[1]
+if endpoint.endswith('/releases/latest'):
+    print(json.dumps({'tag_name': 'v1.2.2', 'draft': False, 'prerelease': False}))
+    sys.exit(0)
+if endpoint.endswith('/releases?per_page=100'):
+    print(json.dumps([[{'tag_name': 'v1.2.3'}]] if scenario == 'reserved_draft' else [[]]))
+    sys.exit(0)
 if endpoint.endswith('/git/ref/heads/master'):
     moved = scenario == 'old_head' or (scenario == 'moving_head' and dispatched.exists())
     print(json.dumps({'object': {'sha': 'b' * 40 if moved else config['sha']}}))
