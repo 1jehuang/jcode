@@ -263,13 +263,15 @@ It does not count as successful completion. If another lane explicitly depends
 on that item, redirect its prerequisite to a replacement or explicitly clear
 that dependency before cancelling (or in the same edit).
 
-The cancellation history for a session lives at `todos/cancellations/<session-id>.json` under `JCODE_HOME`. It contains the item as it was before cancellation, the reason, and the timestamp.
+Cancellation history records the original item, reason, and timestamp under `JCODE_HOME/todos/cancellations/`. Local sessions use `<session-id>.json`. Hosted sessions use `tenants/<tenant>/<session-id>.json`, and gateway swarm workers use `workers/<worker-id>.json`. Sessions with the same name in different tenants have separate histories.
 
 When space is tight, the collapsed pinned todo view prioritizes rows with live workers before showing `+N more`. This is a display choice only. Expanding the list restores plan order, and scheduling and dependencies are unchanged.
 
 ## Pausing a todo
 
-A todo has no "blocked" state. An unfinished todo keeps receiving automatic continuation unless one of these applies:
+A todo has no "blocked" state. If the agent replies to two consecutive automatic reminders without calling a tool, Jcode stops sending reminders for that request. The original reply does not count. A tool call resets the count, even if it fails. The todo stays open, and a new message or `/poke` resumes work. Reminders do not grant permission to take actions that require approval.
+
+These conditions pause individual todos or goals independently of that [auto-poke limit](TODO_FOLLOWUP_CONFIGURATION.md#daemon-ownership):
 
 | Field | Level | Pauses until | Use for |
 | --- | --- | --- | --- |
