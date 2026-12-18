@@ -207,6 +207,10 @@ impl SelfDevTool {
                     request.state = BuildRequestState::Completed;
                     request.completed_at = Some(Utc::now().to_rfc3339());
                     request.error = None;
+                    request.last_progress = original.last_progress.filter(|_| original.validated);
+                    if let Some(progress) = &request.last_progress {
+                        Self::append_output_line(&mut file, progress).await;
+                    }
                     request.save()?;
                     Self::append_output_line(
                         &mut file,
@@ -298,7 +302,8 @@ impl SelfDevTool {
         let result = if Self::is_test_session() {
             Self::run_test_build(output_path.clone(), &reason).await?
         } else {
-            let prerelease = build::linux_prerelease_candidate(&repo_dir, &actual_source);
+            let release =
+                build::selfdev_release_candidate(&repo_dir, &actual_source, &request.session_id);
             let result =
                 Self::stream_build_command(repo_dir.clone(), command.clone(), output_path.clone())
                     .await?;
@@ -320,21 +325,30 @@ impl SelfDevTool {
                         })?;
                         request.published_version = Some(published.version.clone());
                         request.validated = true;
-                        request.last_progress = Some("published and smoke-tested".to_string());
+                        let receipt = release
+                            .filter(|_| {
+                                result.status == Some(BackgroundTaskStatus::Completed)
+                                    && request.state != BuildRequestState::Cancelled
+                            })
+                            .map(|release| {
+                                release.dispatch_success(
+                                    &request_id,
+                                    request.public_build_notes().as_deref(),
+                                )
+                            });
+                        request.last_progress = Some(
+                            receipt
+                                .clone()
+                                .unwrap_or_else(|| "published and smoke-tested".to_string()),
+                        );
                         request.save()?;
-                        if prerelease && result.status == Some(BackgroundTaskStatus::Completed) {
-                            build::dispatch_linux_prerelease(
-                                &repo_dir,
-                                &source_after_build,
-                                request.public_build_notes().as_deref(),
-                            );
-                            if let Ok(mut file) = tokio::fs::OpenOptions::new()
+                        if let Some(receipt) = receipt
+                            && let Ok(mut file) = tokio::fs::OpenOptions::new()
                                 .append(true)
                                 .open(&output_path)
                                 .await
-                            {
-                                Self::append_output_line(&mut file, format!("Checking pushed master {} for a Linux + macOS snapshot (local edits excluded). See selfdev status for publication progress.", source_after_build.full_hash)).await;
-                            }
+                        {
+                            Self::append_output_line(&mut file, receipt).await;
                         }
                         result
                     }
@@ -799,6 +813,14 @@ impl SelfDevTool {
             combined.push_str(&format!(" (version `{version}`)"));
         }
         combined.push_str(", now reloading.\n\n");
+        if let Some(progress) = build_request
+            .as_ref()
+            .filter(|r| r.validated || r.attached_to_request_id.is_some())
+            .and_then(|r| r.last_progress.as_deref())
+        {
+            combined.push_str(progress);
+            combined.push_str("\n\n");
+        }
         combined.push_str(&reload_output.output);
 
         let mut reload_metadata = reload_output.metadata.unwrap_or_else(|| json!({}));
