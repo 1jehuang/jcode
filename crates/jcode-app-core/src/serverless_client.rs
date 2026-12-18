@@ -1106,9 +1106,8 @@ fn collect_local_byok_upload() -> (
     // API keys are collected separately and appended after OAuth account
     // slots: an API key must not shadow the user's subscription accounts.
     let api_keys = local_byok_api_keys();
-    // Saved multi-account logins: import a non-exhausted account as the
-    // primary slot and the rest as `<provider>#N` alternates the runtime
-    // rotates through on rate limits. Known-exhausted accounts go last.
+    // Keep the active login as the failover source even when it is exhausted.
+    // Only routing can check consent before choosing a healthier sibling.
     if let Ok(accounts) = crate::auth::claude::list_accounts() {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let usable: Vec<(String, String)> = accounts
@@ -1123,12 +1122,6 @@ fn collect_local_byok_upload() -> (
             "claude",
             crate::auth::claude::active_account_label(),
             usable,
-            |label| {
-                crate::usage::account_known_exhausted(
-                    crate::usage::MultiAccountProviderKind::Anthropic,
-                    label,
-                )
-            },
         );
     }
     if let Ok(accounts) = crate::auth::codex::list_accounts() {
@@ -1147,12 +1140,6 @@ fn collect_local_byok_upload() -> (
             "openai",
             crate::auth::codex::active_account_label(),
             usable,
-            |label| {
-                crate::usage::account_known_exhausted(
-                    crate::usage::MultiAccountProviderKind::OpenAI,
-                    label,
-                )
-            },
         );
     }
     if !creds.contains_key("anthropic")
@@ -1266,27 +1253,17 @@ fn provider_hidden(slot: &str, hidden: &[String]) -> bool {
     })
 }
 
-/// Order saved accounts (active first unless known exhausted, exhausted
-/// last) and insert them as `provider`, `provider#2`, `provider#3`, ...
+/// Put the active login first if present, preserving saved order for all others.
 fn insert_account_slots(
     creds: &mut HashMap<String, String>,
     keys: &mut HashMap<String, String>,
     provider: &str,
     pool_provider: &str,
     active: Option<String>,
-    accounts: Vec<(String, String)>,
-    exhausted: impl Fn(&str) -> bool,
+    mut accounts: Vec<(String, String)>,
 ) {
-    let mut ordered: Vec<(bool, bool, String, String)> = accounts
-        .into_iter()
-        .map(|(label, secret)| {
-            let is_active = active.as_deref() == Some(label.as_str());
-            (exhausted(&label), !is_active, label, secret)
-        })
-        .collect();
-    // Stable: non-exhausted before exhausted, then active before others.
-    ordered.sort_by_key(|(ex, not_active, _, _)| (*ex, *not_active));
-    for (_, _, label, secret) in ordered {
+    accounts.sort_by_key(|(label, _)| active.as_ref() != Some(label));
+    for (label, secret) in accounts {
         let pool_key = crate::auth::account_pool::account_key(pool_provider, Some(&label));
         append_slot(creds, keys, provider, secret, pool_key);
     }
