@@ -366,6 +366,10 @@ pub(super) fn draw_help_overlay(frame: &mut Frame, area: Rect, scroll: usize, ap
         "Summarize old messages to free context",
     ));
     lines.push(help_entry(
+        "/incidents",
+        "Timeline of errors, retries, compactions; /incidents N for recent",
+    ));
+    lines.push(help_entry(
         "/rewind",
         "Show numbered history, /rewind N to rewind",
     ));

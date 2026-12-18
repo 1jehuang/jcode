@@ -271,6 +271,10 @@ impl App {
                             Ok(Some(event)) => event,
                             Ok(None) => break Ok(()),
                             Err(error) => {
+                                self.record_incident(
+                                    crate::tui::app::incident_log::IncidentKind::Error,
+                                    format!("stream error: {error}"),
+                                );
                                 let recovery = match inference.recovery(error) {
                                     Ok(recovery) => recovery,
                                     Err(error) => break Err(error),
@@ -596,6 +600,10 @@ impl App {
                                 }
                             }
                             StreamEvent::RetryRollback { attempt, max } => {
+                                self.record_incident(
+                                    crate::tui::app::incident_log::IncidentKind::Retry,
+                                    format!("transport fault, replaying attempt {attempt}/{max}"),
+                                );
                                 self.settle_local_call(&call_usage);
                                 serving_auth = None;
                                 self.serving_route = None;

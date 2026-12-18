@@ -89,6 +89,7 @@ mod hotkey_feedback;
 pub(crate) mod idle_animation_repaint;
 mod idle_heap_release;
 mod idle_hibernation;
+mod incident_log;
 mod inline_interactive;
 mod input;
 mod input_help;
@@ -1085,6 +1086,8 @@ pub struct App {
     deferred_stream_done_id: Option<u64>,
     deferred_stream_done_identity: Option<crate::protocol::TurnIdentity>,
     remote_turn_fence: remote::turn_identity::TurnFence,
+    // Bounded in-memory timeline of errors, retries, failovers, compactions and stalls.
+    incident_log: incident_log::IncidentLog,
     remote_queue_retry_not_before: Option<Instant>,
     // Server-reported processing snapshot captured from resume/history before live events arrive.
     remote_resume_activity: Option<RemoteResumeActivity>,

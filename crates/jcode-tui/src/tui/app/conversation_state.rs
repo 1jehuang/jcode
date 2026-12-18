@@ -333,6 +333,14 @@ impl App {
             Self::format_compaction_complete_message(&event, self.context_limit)
         };
         self.push_display_message(DisplayMessage::system(message));
+        self.record_incident(
+            crate::tui::app::incident_log::IncidentKind::Compaction,
+            format!(
+                "{}: {} message(s) summarized",
+                event.trigger,
+                event.messages_compacted.unwrap_or_default()
+            ),
+        );
     }
 
     fn invalidate_kv_cache_after_compaction(&mut self) {

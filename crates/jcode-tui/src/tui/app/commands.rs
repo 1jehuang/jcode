@@ -1560,6 +1560,24 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         return true;
     }
 
+    if trimmed == "/incidents" || trimmed.starts_with("/incidents ") {
+        let count = trimmed
+            .strip_prefix("/incidents")
+            .map(str::trim)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| arg.parse::<usize>());
+        match count {
+            Some(Err(_)) => app.push_display_message(DisplayMessage::error(
+                "Usage: /incidents [count] where count is a positive number".to_string(),
+            )),
+            count => {
+                let count = count.and_then(Result::ok);
+                app.push_display_message(DisplayMessage::system(app.incident_log().render(count)));
+            }
+        }
+        return true;
+    }
+
     if let Some(command) = parse_plan_command(trimmed) {
         handle_plan_command_local(app, command);
         return true;
