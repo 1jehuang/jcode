@@ -510,6 +510,7 @@ async fn turn_identity_busy_history_bootstraps_active_turn_and_idle_watermark() 
             None,
             false,
             true,
+            false,
             None,
         )
     };
@@ -612,6 +613,7 @@ async fn handle_get_history_busy_fresh_session_returns_empty_without_waiting() {
             "test-server",
             "test",
             None,
+            false,
             false,
             false,
             None,
@@ -827,6 +829,7 @@ async fn assert_history_service_tier_and_pdf_capability(
             true,
             supports_pdf_panels,
             false,
+            false,
             None,
         );
         tokio::pin!(history);
@@ -858,6 +861,7 @@ async fn assert_history_service_tier_and_pdf_capability(
                 "🔥",
                 None,
                 supports_pdf_panels,
+                false,
                 false,
                 None,
             ),

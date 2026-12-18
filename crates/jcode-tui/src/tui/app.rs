@@ -1085,6 +1085,9 @@ pub struct App {
     deferred_stream_done_id: Option<u64>,
     deferred_stream_done_identity: Option<crate::protocol::TurnIdentity>,
     remote_turn_fence: remote::turn_identity::TurnFence,
+    // Last announced server identity for this attachment, used to warn on a
+    // real host/checkout/model change and stay quiet on identical reconnects.
+    remote_identity_guard: remote::session_identity::IdentityGuard,
     remote_queue_retry_not_before: Option<Instant>,
     // Server-reported processing snapshot captured from resume/history before live events arrive.
     remote_resume_activity: Option<RemoteResumeActivity>,

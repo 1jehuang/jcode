@@ -136,6 +136,7 @@ async fn handle_resume_session_allows_same_client_instance_takeover_without_loca
         &swarm_event_tx,
         false,
         false,
+        false,
     )
     .await?;
 

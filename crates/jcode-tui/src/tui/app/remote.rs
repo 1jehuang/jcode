@@ -41,6 +41,7 @@ mod ssh_host;
 pub(super) mod ssh_sessions;
 mod swarm_plan_core;
 mod swarm_status_core;
+pub(super) mod session_identity;
 pub(super) mod turn_identity;
 mod workspace;
 

@@ -104,6 +104,24 @@ pub struct TurnIdentity {
     pub turn_id: u64,
 }
 
+/// Host and checkout facts for the session a client is attaching to. This is a
+/// separate event from History so catalog-only History responses and older
+/// persisted history constructors keep their existing wire shape.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub session_id: String,
+    /// Stable identifier for the machine running the server, not the client.
+    pub server_host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// Server event sent to client
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -112,6 +130,9 @@ pub struct TurnIdentity {
     reason = "wire protocol prioritizes straightforward serde payloads over boxing every larger event variant"
 )]
 pub enum ServerEvent {
+    /// Authoritative session identity for this history attachment.
+    #[serde(rename = "session_identity")]
+    SessionIdentity { identity: SessionIdentity },
     /// Authoritative attachment boundary, sent before the corresponding History.
     #[serde(rename = "turn_state")]
     TurnState {
@@ -1050,6 +1071,9 @@ pub enum ServerEvent {
         id: u64,
         session_id: String,
         new_session_id: String,
+        /// Nonblocking file-ownership conflicts with other active workers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<String>,
     },
 
     /// Response to comm_list_models request

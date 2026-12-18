@@ -253,6 +253,13 @@ pub(super) async fn handle_client(
             ..
         }
     );
+    let mut supports_session_identity = matches!(
+        &initial_request,
+        Request::Subscribe {
+            supports_session_identity: true,
+            ..
+        }
+    );
     let mut initialization_activity = Some(crate::runtime_activity::global().try_enter()?);
     let initial_working_dir =
         match resolve_target_subscribe_working_dir(&mut initial_request, &sessions, &swarm_members)
@@ -1400,6 +1407,7 @@ pub(super) async fn handle_client(
                             None,
                             supports_pdf_panels,
                             supports_turn_identity,
+                            supports_session_identity,
                             None,
                     )
                         .await
@@ -1463,6 +1471,7 @@ pub(super) async fn handle_client(
                             None,
                             supports_pdf_panels,
                             supports_turn_identity,
+                            supports_session_identity,
                             None,
                     )
                         .await
@@ -1539,6 +1548,7 @@ pub(super) async fn handle_client(
                 supports_user_response: requested_user_response,
                 supports_server_failover: requested_server_failover,
                 supports_turn_identity: _,
+                supports_session_identity: requested_session_identity,
                 working_dir: subscribe_working_dir,
                 selfdev,
                 target_session_id,
@@ -1574,6 +1584,7 @@ pub(super) async fn handle_client(
                 // rather than retaining a prior pane's values.
                 continue_on_disconnect = requested_continuation;
                 supports_pdf_panels = requested_pdf_panels;
+                supports_session_identity = requested_session_identity;
                 recent_history_messages = history_base.and_then(|base| base.recent_messages);
                 supports_user_response = requested_user_response;
                 supports_server_failover = requested_server_failover;
@@ -1637,6 +1648,7 @@ pub(super) async fn handle_client(
                                 &swarm_event_tx,
                                 supports_pdf_panels,
                                 supports_turn_identity,
+                                supports_session_identity,
                             ),
                         )
                         .await?;
@@ -1796,6 +1808,7 @@ pub(super) async fn handle_client(
                     None,
                     supports_pdf_panels,
                     supports_turn_identity,
+                    supports_session_identity,
                     recent_history_messages.map(crate::protocol::HistoryBase::recent),
             )
                 .await
@@ -1930,6 +1943,7 @@ pub(super) async fn handle_client(
                         &swarm_event_tx,
                         supports_pdf_panels,
                         supports_turn_identity,
+                        supports_session_identity,
                     ),
                 )
                 .await?;
@@ -2840,6 +2854,7 @@ pub(super) async fn handle_client(
                 working_dir,
                 initial_message,
                 request_nonce,
+                file_claims,
                 spawn_mode,
                 model,
                 effort,
@@ -2856,6 +2871,7 @@ pub(super) async fn handle_client(
                     working_dir,
                     initial_message,
                     request_nonce,
+                    file_claims,
                     spawn_mode,
                     model,
                     effort,

@@ -134,6 +134,7 @@ async fn handle_resume_session_allows_attach_from_different_client_instance() ->
         &swarm_event_tx,
         false,
         false,
+        false,
     )
     .await?;
 

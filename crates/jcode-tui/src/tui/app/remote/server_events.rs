@@ -589,6 +589,29 @@ fn handle_server_event_inner(
             app.update_terminal_title();
             false
         }
+        ServerEvent::SessionIdentity { identity } => {
+            // Announce a new attachment once; warn only when host, checkout, or
+            // model actually changed. A plain reconnect stays silent.
+            match app.remote_identity_guard.observe(identity) {
+                super::session_identity::IdentityUpdate::Quiet => false,
+                update => {
+                    if let Some(message) = update.message() {
+                        let warning = matches!(
+                            update,
+                            super::session_identity::IdentityUpdate::Changed(_)
+                        );
+                        if warning {
+                            crate::logging::warn(&message);
+                        } else {
+                            crate::logging::info(&message);
+                        }
+                        app.push_display_message(DisplayMessage::system(message.to_string()));
+                        app.set_status_notice(message.to_string());
+                    }
+                    true
+                }
+            }
+        }
         ServerEvent::Pong { .. } => false,
         ServerEvent::ConnectionPhase { phase } => {
             if let Some(listener) =
