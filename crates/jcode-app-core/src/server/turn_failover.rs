@@ -21,7 +21,7 @@ use tokio::sync::{Mutex, mpsc};
 const MAX_SERVER_FAILOVERS: usize = 3;
 
 /// Whether `error` is the kind of failure the account router should handle.
-fn error_wants_failover(error: &str) -> bool {
+pub(super) fn error_wants_failover(error: &str) -> bool {
     if crate::network_retry::hosted_turn_stop(error).is_some()
         || crate::network_retry::is_cyber_policy_error(error)
     {
@@ -254,6 +254,7 @@ pub(super) async fn process_message_with_server_failover(
         system_reminder,
         event_tx,
         enabled,
+        false,
         None,
     )
     .await
@@ -268,10 +269,20 @@ pub(super) async fn process_reserved_message_with_server_failover(
     system_reminder: Option<String>,
     event_tx: mpsc::UnboundedSender<ServerEvent>,
     enabled: bool,
+    reuse_input: bool,
     display_role: Option<crate::session::StoredDisplayRole>,
 ) -> anyhow::Result<()> {
-    let reminder = system_reminder.clone();
     let mut guard = agent.lock().await;
+    if reuse_input {
+        let result = guard
+            .continue_turn_after_failover(lease, system_reminder, event_tx.clone())
+            .await;
+        return super::runtime_ssh_loops::run_reserved_followups(
+            &mut guard, lease, result, event_tx,
+        )
+        .await;
+    }
+    let reminder = system_reminder.clone();
     if display_role.is_none()
         && !crate::todo::is_auto_poke_message(content)
         && let Err(error) = super::runtime_ssh_loops::rearm_on_user_turn(guard.session_id())

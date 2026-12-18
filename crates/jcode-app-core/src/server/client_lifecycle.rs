@@ -86,6 +86,9 @@ use subscribe_context::*;
 mod transport_events;
 use transport_events::event_for_transport;
 
+#[path = "client_account_retry.rs"]
+mod account_retry;
+
 struct ProcessingMessage {
     inline_html: bool,
     jarvis_voice: bool,
@@ -289,6 +292,7 @@ pub(super) async fn handle_client(
     let mut recent_history_messages = None;
     let mut supports_user_response = false;
     let mut supports_server_failover = false;
+    let mut account_retry = account_retry::AccountRetry::default();
     // Client selfdev status is determined by Subscribe request, not server's env
     let mut client_selfdev = false;
 
@@ -1083,6 +1087,7 @@ pub(super) async fn handle_client(
                 no_reply,
             } => {
                 if no_reply {
+                    account_retry = Default::default();
                     append_context_message(
                         id,
                         &content,
@@ -1109,7 +1114,8 @@ pub(super) async fn handle_client(
                     }
                 }
                 let peer_content = content.clone();
-                start_processing_message(
+                let reused_input = start_processing_message(
+                    Some(&mut account_retry),
                     ProcessingMessage {
                         inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                         jarvis_voice,
@@ -1143,7 +1149,7 @@ pub(super) async fn handle_client(
                 // Other windows attached to this session only see the turn's
                 // stream events, never the message that started it. Tell them
                 // so the prompt (or auto-poke notice) shows up everywhere.
-                if processing_message_id == Some(id) && !peer_content.trim().is_empty() {
+                if !reused_input && processing_message_id == Some(id) && !peer_content.trim().is_empty() {
                     super::state::fanout_peer_client_event(
                         &swarm_members,
                         &client_session_id,
@@ -1228,6 +1234,7 @@ pub(super) async fn handle_client(
                 if start_idle_turn {
                     let accepted_content = content.clone();
                     start_processing_message(
+                        None,
                         ProcessingMessage {
                             inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                             jarvis_voice,
@@ -1981,10 +1988,12 @@ pub(super) async fn handle_client(
             }
 
             Request::SetModel { id, model } => {
+                account_retry = Default::default();
                 handle_set_model(id, model, &agent, &client_event_tx).await;
             }
 
             Request::SetRoute { id, selection, automatic_failover } => {
+                account_retry.select(&selection, automatic_failover);
                 handle_set_route(id, selection, automatic_failover, &agent, &client_event_tx).await;
             }
 
@@ -2434,6 +2443,7 @@ pub(super) async fn handle_client(
                                 }
                             }
                             start_processing_message(
+                                None,
                                 ProcessingMessage {
                                     inline_html: crate::tool::inline_html::advertised(connection_client_name.as_deref()),
                                     jarvis_voice: false,
