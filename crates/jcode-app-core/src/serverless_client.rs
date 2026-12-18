@@ -562,7 +562,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     routing_catalog::reconcile_openai_default(&mut selection, first_turn).await;
                     if context.allow_account_failover
                         && !mobile_relay::read_only()
-                        && routing_catalog::restrict_model_denials(&mut selection, &Self::vault_provider_keys())
+                        && routing_catalog::restrict_model_denials(
+                            &mut selection,
+                            &Self::vault_provider_keys(),
+                        )
                     {
                         context.allow_account_failover = false;
                     }
