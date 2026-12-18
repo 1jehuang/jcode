@@ -523,8 +523,9 @@ pub(super) async fn start_processing_message(
             )
             .await
             && let Some(event) = catalog.live_event()
+            && tx.send(event.clone()).is_err()
         {
-            let _ = tx.send(event.clone());
+            crate::logging::debug("Client disconnected before account retry catalog delivery");
         }
         // Keep the terminal event on the same ordered fanout channel as the
         // stream. Sending it later from the owning client's event loop could

@@ -48,7 +48,13 @@ impl Guard {
         let mut bytes = [0; 36];
         let previous = if self.0.metadata()?.len() == bytes.len() as u64 {
             self.0.read_exact(&mut bytes)?;
-            Uuid::try_parse_ascii(&bytes).ok()
+            match Uuid::try_parse_ascii(&bytes) {
+                Ok(id) => Some(id),
+                Err(_) => {
+                    crate::logging::debug("Ignoring invalid hosted turn marker, takeover disabled");
+                    None
+                }
+            }
         } else {
             None
         };
@@ -99,6 +105,8 @@ mod tests {
         drop(Guard::acquire(&path).unwrap()); // interrupted preflight
         assert_eq!(record().1, Some(id));
         std::fs::write(&path, b"1").unwrap();
+        assert_eq!(record().1, None);
+        std::fs::write(&path, [b'x'; 36]).unwrap();
         assert_eq!(record().1, None);
     }
 }
