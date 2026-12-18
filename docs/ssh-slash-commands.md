@@ -84,6 +84,7 @@ A blocked command must not silently execute against the laptop.
 | `/commit`, `/merge`, `/commit-push`, `/commit-and-push` | Prompt | Agent executes git operations on the VM. These are not client-side git invocations. |
 | `/fast-release`, `/fast-macos-release`, `/merge-remote-release`, `/remote-release`, `/cut-release`, `/commit-push-release` | Prompt | Release instructions run through the VM agent. Host tools, credentials and platform builds must exist there. |
 | `/triage` | Prompt | Remote agent triage instruction. Requires the VM's GitHub access. |
+| `/init` | Prompt | Remote agent inspects the VM working directory and writes AGENTS.md there. |
 | `/transcript` | Runtime | Render the attached host session transcript as bounded text, without opening a VM path locally. |
 | `/autoreview`, `/autojudge`, `/review`, `/judge` | Runtime | Daemon session policy and daemon-side review/judge swarm spawn, not laptop child-window orchestration. |
 | `/effort` | Wire | Server reasoning-effort setting, with server/model capability constraints. |

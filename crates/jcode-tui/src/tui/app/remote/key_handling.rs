@@ -1415,8 +1415,11 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             || trimmed == "/commit-push-release"
             || trimmed == "/triage"
             || trimmed.starts_with("/triage ")
+            || trimmed == "/init"
+            || trimmed.starts_with("/init ")
         {
             let is_triage = trimmed == "/triage" || trimmed.starts_with("/triage ");
+            let is_init = trimmed == "/init" || trimmed.starts_with("/init ");
             let is_fast_release = matches!(
                 trimmed,
                 "/fast-release" | "/cut-release" | "/commit-push-release"
@@ -1430,6 +1433,10 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 app_mod::commands::build_merge_remote_release_prompt()
             } else if is_merge {
                 app_mod::commands::build_merge_prompt()
+            } else if is_init {
+                app_mod::commands::build_init_prompt(
+                    trimmed.strip_prefix("/init").unwrap_or_default(),
+                )
             } else if is_triage {
                 app_mod::commands::build_triage_prompt(
                     trimmed.strip_prefix("/triage").unwrap_or_default(),
@@ -1450,6 +1457,8 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                     app_mod::commands::merge_remote_release_launch_notice(interrupted)
                 } else if is_merge {
                     app_mod::commands::merge_launch_notice(interrupted)
+                } else if is_init {
+                    app_mod::commands::init_launch_notice(interrupted)
                 } else if is_triage {
                     app_mod::commands::triage_launch_notice(interrupted)
                 } else if is_fast_macos_release {
@@ -1468,6 +1477,8 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 "/merge-remote-release"
             } else if is_merge {
                 "/merge"
+            } else if is_init {
+                "/init"
             } else if is_triage {
                 "/triage"
             } else if is_fast_macos_release {

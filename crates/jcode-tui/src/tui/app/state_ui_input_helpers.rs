@@ -143,6 +143,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/improve", "Autonomously improve the repository"),
     RegisteredCommand::public("/refactor", "Run a safe refactor loop"),
     RegisteredCommand::public("/compact", "Compact context"),
+    RegisteredCommand::public("/init", "Create or update AGENTS.md for this repository"),
     RegisteredCommand::public("/fix", "Recover when the model cannot continue"),
     RegisteredCommand::public(
         "/jarvis",
@@ -1682,6 +1683,7 @@ impl App {
                 | "/rewind"
                 | "/compact"
                 | "/compact mode"
+                | "/init"
                 | "/alignment"
                 | "/latex"
                 | "/compact-notifications"
