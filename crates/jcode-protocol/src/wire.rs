@@ -198,6 +198,10 @@ pub enum Request {
         /// Accept runtime-generation and turn-scoped events. Legacy readers get flat events.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_turn_identity: bool,
+        /// Accept the server-authoritative session identity event after History.
+        /// Older clients omit this and never see the otherwise-unknown variant.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_session_identity: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
