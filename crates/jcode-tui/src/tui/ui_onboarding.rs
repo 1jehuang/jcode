@@ -917,7 +917,7 @@ fn serverless_page_lines(
     if matches!(view.step, Step::Choose) {
         lines.push(Line::from(""));
         lines.push(text(
-            "Enter to choose · Esc to skip (not recommended)".into(),
+            "Enter to choose".into(),
             dim,
         ));
     }
