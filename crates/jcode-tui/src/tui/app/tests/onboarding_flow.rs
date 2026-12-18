@@ -478,11 +478,13 @@ fn login_phase_enter_opens_login_picker() {
         assert!(app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         assert!(app.inline_interactive_state.is_some());
         // The picker owns Enter and Esc while open. Closing it leaves onboarding active.
+        assert!(!app.onboarding_welcome_active());
         let phase = app.onboarding_phase().cloned();
         assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Enter));
         assert!(!app.handle_onboarding_continue_prompt_key(KeyCode::Esc));
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(app.inline_interactive_state.is_none());
+        assert!(app.onboarding_welcome_active());
         assert_eq!(app.onboarding_phase(), phase.as_ref());
     });
 }

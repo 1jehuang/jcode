@@ -1,22 +1,15 @@
 use super::*;
 
 impl App {
-    /// Whether to show the dedicated first-run onboarding welcome screen
-    /// (gray telemetry header, prominent donut, welcome text, login prompt).
-    ///
-    /// This is true exactly when the empty screen is showing onboarding
-    /// suggestion prompts (brand-new install / unauthenticated / new user) so
-    /// the welcome layout and the suggestions stay in sync.
+    /// Whether to show the first-run welcome screen or starter suggestions.
     pub fn onboarding_welcome_active(&self) -> bool {
         if crate::tui::is_ssh_remote() {
             return false;
         }
-        // While the guided onboarding flow is driving the pre-suggestion phases
-        // (model select / continue prompt), keep the welcome screen up even
-        // though the server may have pushed scaffolding messages. The flow
-        // renders its own body via `onboarding_welcome_kind()`.
         if self.onboarding_flow_drives_welcome() {
-            return true;
+            // The full-screen card hides inline pickers. After an empty or failed
+            // import, Enter opens the provider picker and Esc returns to the card.
+            return self.inline_interactive_state.is_none();
         }
         // Once the guided phases are done, onboarding lands on the regular
         // new-session screen. The only remaining welcome body is the

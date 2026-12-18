@@ -482,6 +482,15 @@ fn onboarding_golden_walks_failure_and_async_states() {
     }
 }
 
+#[test]
+fn onboarding_recovery_renders_the_provider_picker_instead_of_covering_it() {
+    with_temp_jcode_home(|| {
+        let text = render_login_picker_overlay_text();
+        assert!(text.contains("Paste an API key"), "{text}");
+        assert!(!text.contains("Press Enter to pick who to log in with"), "{text}");
+    });
+}
+
 /// Generate a reviewable image for every state in the onboarding graph
 /// (`onboarding_graph.rs`), rendered through the exact widget tree the live
 /// flow uses. Welcome-card states render via the onboarding welcome layout;
