@@ -118,7 +118,7 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
         EnvVarGuard::set(SERVERLESS_TENANT_ENV, "test-relay"),
         EnvVarGuard::set(SERVERLESS_GRANT_ENV, "test-grant"),
         EnvVarGuard::set(SERVERLESS_PROVIDER_ENV, "openai"),
-        EnvVarGuard::set(SERVERLESS_VAULT_KEYS_ENV, &key),
+        EnvVarGuard::set(SERVERLESS_VAULT_KEYS_ENV, format!("openai,{key}")),
         EnvVarGuard::set("JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER", "true"),
     ];
     let mut pool = crate::auth::account_pool::AccountPool::default();
@@ -162,6 +162,7 @@ async fn gateway_unnamed_oauth_rotates_without_pinning_the_sibling() -> anyhow::
         resolved_credential: Some(jcode_provider_core::ResolvedCredential::Oauth), model: selected, ..
     } if provider == "serverless" && account == label && selected == model));
     assert!(relay.automatic_account_failover());
+    assert!(!relay_target_allowed(&agent, &target.spec));
     let saved = crate::session::Session::load(agent.session_id())?;
     assert!(saved.allow_account_failover);
     assert_eq!(saved.route_api_method.as_deref(), Some(method.as_str()));

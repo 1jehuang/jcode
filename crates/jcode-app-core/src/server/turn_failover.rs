@@ -68,6 +68,14 @@ pub(super) fn relay_target_allowed(agent: &Agent, spec: &str) -> bool {
     if target != source {
         return true;
     }
+    // Never rotate back to the same billing identity, even if a stale
+    // catalog or an older client presents it under another display label.
+    if let Some(current) = jcode_provider_core::route_pool_key(&method)
+        && let Some((next, _)) = spec.split_once(':')
+        && jcode_provider_core::route_pool_key(next).as_ref() == Some(&current)
+    {
+        return false;
+    }
     // Legacy configured defaults specified OAuth but not a particular login.
     // Allow an approved sibling, not a change to metered credentials. An
     // explicitly named account still requires its own automatic policy.

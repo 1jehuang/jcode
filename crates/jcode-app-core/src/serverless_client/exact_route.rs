@@ -79,11 +79,40 @@ impl Selection {
             .unwrap_or(gateway_url);
         // Old serverless sessions saved the relay's display name as a model.
         // It is a provider default, not an upstream model identifier.
-        self.select_spec(
+        let mut selected = self.select_spec(
             request
                 .strip_suffix(&format!(" ({host})"))
                 .unwrap_or(request),
-        )
+        )?;
+        // Old sessions persisted the credential but not its implicit account.
+        // Restore them against this upload, not an unrelated machine login.
+        selected
+            .bind_implicit_subscription(&super::ServerlessGatewayProvider::vault_provider_keys());
+        Ok(selected)
+    }
+
+    /// Choosing OAuth specifies the billing method, not a particular login.
+    /// The uploaded primary comes first. Never skip an unidentified primary to
+    /// guess another login, or turn a named pin into a pooled selection.
+    pub(super) fn bind_implicit_subscription(&mut self, keys: &[String]) {
+        let Some(route) = self.route.as_mut() else {
+            return;
+        };
+        let family = match route.api_method.as_deref() {
+            Some("openai-oauth") => "openai",
+            Some("claude-oauth") => "claude",
+            _ => return,
+        };
+        if let Some(key) = keys
+            .iter()
+            .find(|key| key.split(':').next() == Some(family))
+        {
+            let method = super::ServerlessGatewayProvider::pool_key_to_api_method(key);
+            if jcode_provider_core::oauth_account_label(&method).is_some() {
+                route.api_method = Some(method);
+                self.allow_account_failover = true;
+            }
+        }
     }
 
     pub(super) fn select_spec(&self, request: &str) -> Result<Self> {

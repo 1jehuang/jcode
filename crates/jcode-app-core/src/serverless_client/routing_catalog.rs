@@ -4,11 +4,50 @@ use super::ServerlessGatewayProvider;
 use crate::provider::{self, ModelRoute};
 
 pub(super) fn routes(keys: &[String]) -> Vec<ModelRoute> {
-    build_with_health(keys, models_for_key, |key| {
+    let mut routes = build_with_health(keys, models_for_key, |key| {
         let (exhausted, _, cooldown) = super::routing_manifest::account_status(key);
         !exhausted
             && cooldown.is_none_or(|until| until <= chrono::Utc::now().timestamp_millis() as u64)
-    })
+    });
+    for route in &mut routes {
+        if let Some(scope) = route.api_method.strip_prefix("openai-oauth@") {
+            route.available &= !model_denied(scope, &route.model);
+        }
+    }
+    routes
+}
+
+fn model_denied(scope: &str, model: &str) -> bool {
+    provider::model_availability_for_scope(scope, model).state
+        == provider::AccountModelAvailabilityState::Unavailable
+}
+
+/// Vault health is per login, not per model. If a local catalog rules out a
+/// login for this model, resolve the permitted sibling here and send an exact
+/// request. Otherwise the gateway could immediately rank that login first
+/// again. Never persist this turn-local restriction as a manual account pin.
+pub(super) fn restrict_model_denials(
+    selection: &mut super::exact_route::Selection,
+    keys: &[String],
+) -> bool {
+    if selection.provider != "openai"
+        || !selection.allow_account_failover
+        || selection.account_label().is_none()
+    {
+        return false;
+    }
+    let Some(route) = &selection.route else {
+        return false;
+    };
+    if !keys
+        .iter()
+        .filter_map(|k| k.strip_prefix("openai:"))
+        .any(|scope| model_denied(scope, &route.model))
+    {
+        return false;
+    }
+    prefer_ready_sibling(selection, keys, routes);
+    true
 }
 
 /// Bootstrap from the uploaded slot ordering, never from the current global
@@ -46,7 +85,7 @@ pub(super) fn initial_selection(provider: &str, keys: &[String]) -> super::exact
     selected
 }
 
-/// Bootstrap only. Preserve the gateway's normal failover source if there
+/// Preserve the gateway's normal failover source if there
 /// isn't a healthy, pool-approved sibling offering exactly the same model.
 fn prefer_ready_sibling(
     selected: &mut super::exact_route::Selection,
@@ -118,26 +157,7 @@ fn configured_default_selection(
         }
         return match super::exact_route::Selection::new(String::new()).select_spec(configured) {
             Ok(mut selection) => {
-                // `default_provider = "openai-oauth"` chooses the billing
-                // method, not a specific account. Bind the uploaded primary
-                // just like a bare model so health ranking and gateway rotation
-                // can run. Never skip an unidentified primary to guess a login.
-                if let Some(route) = selection.route.as_mut()
-                    && let Some(auth) = route
-                        .api_method
-                        .as_deref()
-                        .and_then(jcode_provider_core::AuthRoute::parse_explicit_credential_prefix)
-                    && auth.mode.is_subscription()
-                    && let Some(key) = keys.iter().find(|key| {
-                        key.split(':').next() == Some(auth.provider.bare_model_prefix())
-                    })
-                {
-                    let method = ServerlessGatewayProvider::pool_key_to_api_method(key);
-                    if jcode_provider_core::oauth_account_label(&method).is_some() {
-                        route.api_method = Some(method);
-                        selection.allow_account_failover = true;
-                    }
-                }
+                selection.bind_implicit_subscription(keys);
                 Some(selection)
             }
             Err(_) => {
@@ -636,6 +656,49 @@ mod tests {
             assert_eq!(pinned.account_label().as_deref(), Some("spent"));
             assert!(!pinned.allow_account_failover && !pinned.allow_model_fallback);
         }
+    }
+
+    #[test]
+    fn restored_implicit_login_uses_the_uploaded_primary_and_honors_late_model_denials() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let model = "gpt-future-routing-2099";
+        let labels = ["router-a", "router-b", "router-c"];
+        let keys = labels.map(|label| format!("openai:{label}"));
+        let _keys =
+            jcode_env::EnvVarGuard::set(super::super::SERVERLESS_VAULT_KEYS_ENV, keys.join(","));
+        for label in labels {
+            provider::populate_account_models_for_scope(label, vec![model.to_owned()]);
+        }
+        let relay = super::super::exact_route::Selection::new("openai".into());
+        let mut selected = relay
+            .select(&format!("openai-oauth:{model}"), "http://127.0.0.1:1")
+            .unwrap();
+        assert_eq!(selected.account_label().as_deref(), Some("router-a"));
+        assert!(selected.allow_account_failover && !selected.allow_model_fallback);
+        assert!(!restrict_model_denials(&mut selected, &keys));
+        let mut pinned = relay
+            .select(
+                &format!("openai-oauth@router-a:{model}"),
+                "http://127.0.0.1:1",
+            )
+            .unwrap();
+        for label in &labels[..2] {
+            provider::models::record_model_unavailable_for_scope(
+                label,
+                model,
+                "not available for your account",
+            );
+        }
+        assert!(restrict_model_denials(&mut selected, &keys));
+        assert_eq!(selected.account_label().as_deref(), Some("router-c"));
+        assert_eq!(selected.route.as_ref().unwrap().model, model);
+        assert!(selected.allow_account_failover);
+        assert!(!restrict_model_denials(&mut pinned, &keys));
+        assert_eq!(pinned.account_label().as_deref(), Some("router-a"));
+        for label in &labels[..2] {
+            provider::models::clear_model_unavailable_for_scope(label, model);
+        }
+        assert!(!restrict_model_denials(&mut selected, &keys));
     }
 
     #[test]
