@@ -269,6 +269,16 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
         },
         _ => return false,
     };
+    let gateway_default_pooled = || {
+        if !is_gateway {
+            return false;
+        }
+        let pool = crate::auth::account_pool::AccountPool::load();
+        let prefix = format!("{name}:");
+        let excluded_all = pool.excluded.iter().any(|key| key.starts_with(&prefix))
+            && !pool.members.iter().any(|key| key.starts_with(&prefix));
+        !excluded_all
+    };
     let key = match (name, provider.active_resolved_credential()) {
         ("claude" | "openai", Some(jcode_provider_core::ResolvedCredential::Oauth)) => {
             // Unpinned sessions run on the global active login, which is
@@ -287,7 +297,10 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
                     crate::auth::claude::active_account_label()
                 }
             }) else {
-                return false;
+                // An unlabeled relay source is the vault's default account for
+                // this subscription. Like the TUI gate, treat it as pooled
+                // unless the user excluded every account of the family.
+                return gateway_default_pooled();
             };
             let exists = if name == "openai" {
                 crate::auth::codex::list_accounts()
@@ -311,7 +324,9 @@ pub(super) fn automatic_failover_source_is_pool_member(agent: &Agent) -> bool {
                     .any(|account| account.label == label)
             };
             if !exists {
-                return false;
+                // A relay label may name a vault-only account with no local
+                // login. That is still the default subscription source.
+                return gateway_default_pooled();
             }
             crate::auth::account_pool::account_key(name, Some(&label))
         }
