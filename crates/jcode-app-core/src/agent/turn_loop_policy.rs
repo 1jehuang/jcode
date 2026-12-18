@@ -55,4 +55,53 @@ impl Agent {
             "<system-reminder>Jcode plan limit: {notice} An upgrade card with a button is already shown to the user in the chat. Mention the limit in one short sentence, including the upgrade link if one is given. Do not open checkout or purchase anything. Continue the task without that feature.</system-reminder>"
         )
     }
+
+    /// When the model is about to answer fresh user input, tell it which background
+    /// tasks this session still runs: interrupting a turn never stops them, so a
+    /// "stop" or "cancel that" must reach them through the bg tool.
+    pub(in crate::agent) async fn running_tasks_reminder(&self, messages: &[Message]) -> Option<Message> {
+        let last_is_user_input = messages.last().is_some_and(|message| {
+            message.role == Role::User
+                && message.content.iter().any(|block| matches!(block, ContentBlock::Text { .. }))
+                && !message.content.iter().any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+        });
+        if !last_is_user_input {
+            return None;
+        }
+        let tasks = crate::background::global().list().await;
+        Self::running_tasks_note(&self.session.id, &tasks, chrono::Utc::now())
+            .map(|note| Message::user(&note))
+    }
+
+    pub(in crate::agent) fn running_tasks_note(
+        session_id: &str,
+        tasks: &[crate::background::TaskStatusFile],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<String> {
+        let lines: Vec<String> = tasks
+            .iter()
+            .filter(|task| {
+                task.session_id == session_id
+                    && matches!(task.status, crate::bus::BackgroundTaskStatus::Running)
+            })
+            .map(|task| {
+                let label = crate::message::background_task_display_label(
+                    &task.tool_name,
+                    task.display_name.as_deref(),
+                );
+                let age = chrono::DateTime::parse_from_rfc3339(&task.started_at)
+                    .ok()
+                    .and_then(|started| (now - started.with_timezone(&chrono::Utc)).to_std().ok())
+                    .map(|elapsed| format!(", running {}m {}s", elapsed.as_secs() / 60, elapsed.as_secs() % 60))
+                    .unwrap_or_default();
+                format!("- task_id {}: {} ({}{})", task.task_id, label, task.tool_name, age)
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "<system-reminder>Background tasks started by this session are still running:\n{}\nInterrupting a turn does not stop them. If the user's message is about one of them (stop, cancel, kill, status...), act on it with the bg tool (action cancel or status, task_id as listed).</system-reminder>",
+                lines.join("\n")
+            )
+        })
+    }
 }

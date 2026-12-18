@@ -110,6 +110,7 @@ pub(super) fn ssh_runtime_command(input: &str) -> Option<(&'static str, Vec<Stri
     let token = words.next()?;
     let command = match token {
         "/poke" => "poke",
+        "/bg" => "bg",
         "/improve" => "improve",
         "/refactor" => "refactor",
         "/fix" => "fix",

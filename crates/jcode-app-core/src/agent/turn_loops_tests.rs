@@ -115,3 +115,21 @@ fn plan_limit_reminder_relays_upgrade_link_without_purchasing() {
     assert!(reminder.contains("https://jcode.sh/pricing"));
     assert!(reminder.contains("Do not open checkout"));
 }
+
+#[test]
+fn running_tasks_note_lists_only_this_sessions_running_tasks() {
+    let task = |id: &str, session: &str, status: &str| -> crate::background::TaskStatusFile {
+        serde_json::from_value(serde_json::json!({
+            "task_id": id, "tool_name": "bash", "display_name": format!("job {id}"),
+            "session_id": session, "status": status, "started_at": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap()
+    };
+    let now = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:03:05Z").unwrap().to_utc();
+    let tasks = [task("a", "s1", "running"), task("b", "s2", "running"), task("c", "s1", "completed")];
+    let note = Agent::running_tasks_note("s1", &tasks, now).unwrap();
+    assert!(note.contains("task_id a") && note.contains("running 3m 5s"), "{note}");
+    assert!(!note.contains("task_id b") && !note.contains("task_id c"), "{note}");
+    assert!(note.contains("bg tool"), "{note}");
+    assert!(Agent::running_tasks_note("s3", &tasks, now).is_none());
+}

@@ -162,6 +162,7 @@ const REGISTERED_COMMANDS: &[RegisteredCommand] = &[
     RegisteredCommand::public("/loop", "Repeat current task for <hours> | status | stop"),
     RegisteredCommand::public("/overnight", "Run a supervised overnight coordinator"),
     RegisteredCommand::public("/context", "Show the full session context snapshot"),
+    RegisteredCommand::public("/bg", "List or stop this session's background tasks: /bg stop <n|all>"),
     RegisteredCommand::public(
         "/skills",
         "Show loaded skills and jcode-endorsed recommendations",
