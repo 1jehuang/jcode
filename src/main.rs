@@ -44,6 +44,8 @@ fn configure_system_allocator() {
     const M_MMAP_THRESHOLD: i32 = -3;
 
     let arena_max = parse_alloc_tuning_env("JCODE_GLIBC_ARENA_MAX", 4);
+    // SAFETY: On glibc, mallopt takes two C ints. This positive arena limit
+    // is set during startup before Jcode launches worker threads.
     let _ = unsafe { mallopt(M_ARENA_MAX, arena_max) };
 
     // Pin the mmap threshold so large transient allocations (history JSON,
@@ -59,6 +61,7 @@ fn configure_system_allocator() {
     // predictable, immediate memory return. For a long-running interactive
     // agent, lower steady-state RSS wins.
     let mmap_threshold = parse_alloc_tuning_env("JCODE_GLIBC_MMAP_THRESHOLD", 256 * 1024);
+    // SAFETY: Same single-threaded startup, glibc option and positive C int.
     let _ = unsafe { mallopt(M_MMAP_THRESHOLD, mmap_threshold) };
 }
 
