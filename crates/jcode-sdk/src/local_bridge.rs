@@ -62,12 +62,13 @@ impl Transport for LocalBridge {
 impl JcodeClient {
     /// Connect only to `socket`, an already-running **native** daemon. Unlike
     /// `connect`, this never ensures a runtime or uses a shared API socket.
+    /// Attachments require a live target on this daemon, not saved history.
     /// Each client owns its own translation state and no filesystem listener.
     pub fn connect_to_daemon(socket: &Path, mut options: ConnectOptions) -> Result<Self> {
         let runtime = bridge_runtime()?;
         let (stream, bridge) = tokio::io::duplex(64 * 1024);
         let (read, write) = tokio::io::split(bridge);
-        let task = runtime.spawn(jcode_harness_api_server::run_bridge_stream(
+        let task = runtime.spawn(jcode_harness_api_server::run_live_bridge_stream(
             read,
             write,
             socket.to_owned(),

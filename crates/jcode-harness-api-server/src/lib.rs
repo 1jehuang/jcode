@@ -342,7 +342,19 @@ pub async fn run_bridge_stdio_with_cleanup(
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut writer);
             let _ = writer.shutdown(std::net::Shutdown::Write);
         })?;
-    run_bridge_stream_inner(input, tokio::io::stdout(), legacy_socket, cleanup_on_eof).await
+    let mode = if cleanup_on_eof {
+        BridgeMode::CleanupOnEof
+    } else {
+        BridgeMode::Standard
+    };
+    run_bridge_stream_inner(input, tokio::io::stdout(), legacy_socket, mode).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BridgeMode {
+    Standard,
+    CleanupOnEof,
+    LiveHandoff,
 }
 
 /// Serve one stable API connection over a duplex byte stream, including SSH
@@ -356,14 +368,34 @@ where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    run_bridge_stream_inner(read_half, write_half, legacy_socket, false).await
+    run_bridge_stream_inner(read_half, write_half, legacy_socket, BridgeMode::Standard).await
+}
+
+/// An embedded observer joining a live terminal session. Unlike a regular
+/// attach, reusing the socket path must not revive a saved chat on disk.
+pub async fn run_live_bridge_stream<R, W>(
+    read_half: R,
+    write_half: W,
+    legacy_socket: PathBuf,
+) -> Result<()>
+where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    run_bridge_stream_inner(
+        read_half,
+        write_half,
+        legacy_socket,
+        BridgeMode::LiveHandoff,
+    )
+    .await
 }
 
 async fn run_bridge_stream_inner<R, W>(
     read_half: R,
     mut write_half: W,
     legacy_socket: PathBuf,
-    cleanup_on_eof: bool,
+    mode: BridgeMode,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -426,6 +458,7 @@ where
         timing::ms(hello_at.elapsed() - daemon_connected),
     ));
     let user_connections_supported = daemon_caps.iter().any(|cap| cap == "session_connections");
+    let live_attach_supported = daemon_caps.iter().any(|cap| cap == "live_attach");
     let runtime_commands_supported = daemon_caps.iter().any(|cap| cap == "runtime_commands");
     let session_tools_supported = daemon_caps.iter().any(|cap| cap == "session_tools");
     let soft_interrupt_ids_supported = daemon_caps.iter().any(|cap| cap == "soft_interrupt_ids");
@@ -498,6 +531,7 @@ where
     state.client_name = daemon_client_name(&hello);
     state.runtime_commands_supported = runtime_commands_supported;
     state.soft_interrupt_ids_supported = soft_interrupt_ids_supported;
+    state.require_live = mode == BridgeMode::LiveHandoff;
 
     // 3. Pump both directions in one select loop so translation state stays
     //    single-threaded.
@@ -524,7 +558,7 @@ where
                     }
                 };
                 if n == 0 {
-                    if cleanup_on_eof && let Some((session, cancel)) = state.eof_cleanup() {
+                    if mode == BridgeMode::CleanupOnEof && let Some((session, cancel)) = state.eof_cleanup() {
                         if let Some(cancel) = cancel {
                             tokio::time::timeout(std::time::Duration::from_secs(2), write_json_line(&mut legacy_write, &cancel)).await.context("EOF cancellation timed out")??;
                         }
@@ -573,6 +607,22 @@ where
                             )).await?;
                             continue;
                         }
+                    }
+                }
+                // An already-running older TUI daemon ignores require_live.
+                // Check its connected users, not a list assembled from disk.
+                // A failed or unsupported probe must also fail closed.
+                if state.require_live && !live_attach_supported && request["req"] == "attach_session" {
+                    let target = request["session_id"].as_str().unwrap_or_default();
+                    if !daemon_user_connections(&legacy_socket).await.session_ids.contains(target) {
+                        write_json_line(&mut write_half, &ServerFrame::reply(
+                            request["id"].as_u64().unwrap_or(0),
+                            ApiEvent::Error {
+                                code: ErrorCode::UnknownSession,
+                                message: format!("Could not confirm a live connection for session '{target}' on this daemon"),
+                            },
+                        )).await?;
+                        continue;
                     }
                 }
                 if request["req"] == "list_sessions" {

@@ -125,6 +125,8 @@ pub struct BridgeState {
     pending_soft_interrupts_at_done: Option<u32>,
     /// Whether an unannounced transport loss should crash the attached session.
     pub crash_on_disconnect: bool,
+    /// The embedded handoff must not restore a disconnected target from disk.
+    pub(super) require_live: bool,
     /// Client-side inline response renderer, negotiated in Hello.
     pub supports_user_response: bool,
     pub supports_tool_output_delta: bool,
@@ -647,6 +649,9 @@ impl BridgeState {
                     // be older than the live Agent. Never override either with
                     // the bridge's process cwd just to bootstrap attachment.
                     subscribe["target_session_id"] = json!(target);
+                    if self.require_live {
+                        subscribe["require_live"] = json!(true);
+                    }
                 }
                 // The daemon assigns the session during subscribe but reports
                 // the id via `state`, so chase the subscribe with get_state.
