@@ -118,6 +118,16 @@ struct ProviderUsageCache {
 static PROVIDER_USAGE_CACHE: std::sync::Mutex<Option<ProviderUsageCache>> =
     std::sync::Mutex::new(None);
 
+fn provider_cache_home() -> Option<std::path::PathBuf> {
+    match crate::storage::jcode_dir() {
+        Ok(home) => Some(home),
+        Err(error) => {
+            crate::logging::warn(&format!("Skipping provider usage cache: {error}"));
+            None
+        }
+    }
+}
+
 fn cached_provider_reports(home: Option<&std::path::Path>) -> (Vec<ProviderUsage>, bool) {
     let Ok(cache) = PROVIDER_USAGE_CACHE.lock() else {
         return Default::default();
@@ -320,7 +330,7 @@ pub async fn fetch_all_provider_usage_progressive<F>(mut on_update: F) -> Vec<Pr
 where
     F: FnMut(ProviderUsageProgress) + Send,
 {
-    let home = crate::storage::jcode_dir().ok();
+    let home = provider_cache_home();
     let openai_generation = openai_usage_generation();
     let (mut results, all_fresh) = cached_provider_reports(home.as_deref());
     let activity = local_activity::Snapshot::read();
@@ -377,11 +387,12 @@ where
     sync_cached_usage_from_reports(&reports, openai_generation).await;
     let mut results = reports.clone();
 
-    if home == crate::storage::jcode_dir().ok()
+    if let Some(home) = home
+        && provider_cache_home().as_ref() == Some(&home)
         && let Ok(mut cache) = PROVIDER_USAGE_CACHE.lock()
         && openai_generation == openai_usage_generation()
     {
-        *cache = home.map(|home| ProviderUsageCache {
+        *cache = Some(ProviderUsageCache {
             home,
             fetched_at: Instant::now(),
             reports,
