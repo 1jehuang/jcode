@@ -1742,6 +1742,15 @@ impl Provider for MultiProvider {
         }
     }
 
+    fn ensure_inference_ready(&self) -> Result<()> {
+        // A deferred-auth slot still displays a default model. Reconcile the
+        // selected runtime just as dispatch does, without choosing a fallback.
+        if !self.provider_is_configured(self.active_provider()) {
+            return Err(Self::missing_provider_error());
+        }
+        Ok(())
+    }
+
     async fn complete(
         &self,
         messages: &[Message],

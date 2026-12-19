@@ -123,6 +123,13 @@ pub trait Provider: Send + Sync {
     /// input through this hook or wait for a network warmup to finish.
     async fn prewarm(&self, _tools: &[ToolDefinition], _system_static: &str) {}
 
+    /// Reject a known missing inference runtime before a relay submits a turn.
+    /// Do not probe the model or change routes. A concrete runtime can be
+    /// usable without a key or a populated model catalog.
+    fn ensure_inference_ready(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// Send messages and get a streaming response.
     /// resume_session_id: Optional session ID to resume a previous conversation (provider-specific).
     async fn complete(

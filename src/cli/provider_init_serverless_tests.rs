@@ -11,6 +11,12 @@ impl ServerlessTestEnv {
             crate::serverless_client::SERVERLESS_PROVIDER_ENV,
             crate::serverless_client::SERVERLESS_TENANT_ENV,
             crate::serverless_client::SERVERLESS_VAULT_KEYS_ENV,
+            "JCODE_DEFERRED_AUTH_BOOTSTRAP",
+            "JCODE_NON_INTERACTIVE",
+            "COPILOT_GITHUB_TOKEN",
+            "JCODE_COPILOT_ALLOW_GH_AUTH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_TOKEN",
         ];
         let saved = keys
             .into_iter()
@@ -36,6 +42,7 @@ impl Drop for ServerlessTestEnv {
                 crate::env::remove_var(key);
             }
         }
+        crate::config::invalidate_config_cache();
     }
 }
 
@@ -95,6 +102,66 @@ async fn serverless_explicit_default_is_a_model_pin_even_on_the_same_route() {
             assert_eq!(provider.automatic_model_fallback(), model.is_none());
         }
     }
+}
+
+#[tokio::test]
+async fn serverless_worker_defers_login_but_not_missing_runtime_turns() -> Result<()> {
+    use crate::serverless_client::*;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::time::{Duration, timeout};
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let _env = ServerlessTestEnv::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    crate::env::set_var(
+        SERVERLESS_URL_ENV,
+        format!("http://{}", listener.local_addr()?),
+    );
+    crate::env::set_var(
+        SERVERLESS_GRANT_ENV,
+        "test-tenant:worker:9999999999.synthetic",
+    );
+    crate::env::set_var(SERVERLESS_PROVIDER_ENV, "worker");
+    crate::env::set_var("JCODE_NON_INTERACTIVE", "1");
+    crate::env::set_var("JCODE_DEFERRED_AUTH_BOOTSTRAP", "1");
+
+    // A saved vault pin must not displace the worker transport, even after /model.
+    let mut config = crate::config::Config::default();
+    config.provider.default_model = Some("openai-oauth@work:gpt-future".into());
+    config.save()?;
+    assert!(ServerlessGatewayProvider::from_env().is_err());
+    let daemon = init_provider_for_serve(&ProviderChoice::Auto, None).await?;
+    let session = daemon.fork();
+    session.set_session_id("worker-onboarding");
+    let messages = [crate::message::Message::user("first turn")];
+    let Err(error) = session.complete(&messages, &[], "", None).await else {
+        panic!("a missing provider must fail locally, before starting a turn stream");
+    };
+    let detail = error.to_string();
+    assert!(
+        detail.contains("/login") && detail.contains("/model"),
+        "{detail}"
+    );
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    // Enable a keyless local profile and retry on this same daemon session.
+    crate::env::set_var("JCODE_OPENAI_COMPAT_LOCAL_ENABLED", "1");
+    session.on_auth_changed();
+    session.set_model("ollama:llama3.2")?;
+    assert_eq!(session.model(), "llama3.2");
+    let _stream = session.complete(&messages, &[], "", None).await?;
+    let mut request = String::new();
+    timeout(Duration::from_secs(5), async {
+        let (connection, _) = listener.accept().await?;
+        BufReader::new(connection).read_line(&mut request).await
+    })
+    .await??;
+    assert!(request.contains("/worker HTTP"), "{request}");
+    Ok(())
 }
 
 #[tokio::test]

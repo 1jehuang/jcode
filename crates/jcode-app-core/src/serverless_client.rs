@@ -325,36 +325,6 @@ pub async fn claim_feedback_invitation(session: &str) -> Result<bool> {
 }
 
 impl ServerlessGatewayProvider {
-    pub fn from_env() -> Result<Self> {
-        let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
-            .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
-        let grant =
-            jcode_env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
-        let provider_name =
-            jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
-        Ok(Self {
-            inference: None,
-            grant_lifecycle: Some(credential_lifecycle::GrantLifecycle::new(
-                gateway_url.clone(),
-                grant.clone(),
-                provider_name.clone(),
-                jcode_env::var(SERVERLESS_TENANT_ENV)
-                    .context("JCODE_SERVERLESS_TENANT is not set")?,
-            )),
-            gateway_url,
-            grant,
-            selection: std::sync::Mutex::new(routing_catalog::initial_selection(
-                &provider_name,
-                &Self::vault_provider_keys(),
-            )),
-            serving: Default::default(),
-            interrupts: Default::default(),
-            execution: exec_worker::ExecutionWorker::new(
-                std::env::current_dir().context("cannot determine execution workspace")?,
-            ),
-        })
-    }
-
     /// Return the uploaded provider keys for this session from the environment.
     /// Each entry is a pool key like `claude`, `claude:label`, `openai`,
     /// `openai:label`, `anthropic-api`, `openai-api`, `openrouter`, `gemini`.
@@ -464,6 +434,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     ) -> Result<crate::provider::EventStream> {
         use crate::message::StreamEvent;
         let (prompt, mut context) = conversation::prepare_turn(messages, _system)?;
+        if let Some(local) = &self.inference {
+            context.route = Some(inference::worker_turn_route(local.as_ref())?);
+        }
         // Bind the stream to the selected route before any await. A later call
         // or route switch can invalidate it even during grant/worker setup.
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(128);
@@ -487,12 +460,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let first_turn = !messages
             .iter()
             .any(|m| m.role == crate::message::Role::Assistant);
-        if let Some(local) = &self.inference {
-            context.route = Some(jcode_serverless::gateway::TurnRoute {
-                model: local.model(),
-                api_method: local.active_route_api_method(),
-            });
-        }
         context.allow_account_failover = selection.allow_account_failover
             && crate::config::Config::load()
                 .provider
@@ -1304,6 +1271,11 @@ pub async fn send_turn_with_context(
     prompt: &str,
     context: Option<jcode_serverless::gateway::TurnContext>,
 ) -> Result<String> {
+    // Only the native provider owns a live, session-bound inference worker.
+    anyhow::ensure!(
+        !provider.trim().eq_ignore_ascii_case("worker"),
+        jcode_provider_core::failover::MISSING_PROVIDER
+    );
     send_turn_detailed(
         gateway_url,
         session_id,

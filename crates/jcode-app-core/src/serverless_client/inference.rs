@@ -115,15 +115,77 @@ pub(crate) fn bound_inference_provider(
 }
 
 impl ServerlessGatewayProvider {
+    pub fn from_env() -> Result<Self> {
+        Self::from_env_inner(None)
+    }
+
     pub fn from_env_with_inference(local: Arc<dyn Provider>) -> Result<Self> {
         anyhow::ensure!(
             local.name() != "serverless",
             "Cannot delegate serverless inference to itself"
         );
-        let mut gateway = Self::from_env()?;
-        gateway.inference = Some(local);
-        Ok(gateway)
+        Self::from_env_inner(Some(local))
     }
+
+    fn from_env_inner(inference: Option<Arc<dyn Provider>>) -> Result<Self> {
+        let gateway_url = jcode_env::var(SERVERLESS_URL_ENV)
+            .unwrap_or_else(|_| DEFAULT_SERVERLESS_URL.to_string());
+        let grant =
+            jcode_env::var(SERVERLESS_GRANT_ENV).context("JCODE_SERVERLESS_GRANT is not set")?;
+        let mut provider_name =
+            jcode_env::var(SERVERLESS_PROVIDER_ENV).unwrap_or_else(|_| "anthropic".to_string());
+        // The local runtime owns model and account selection on a worker. A saved
+        // qualified vault default must not turn a worker request into hosted inference.
+        let selection = if provider_name.trim().eq_ignore_ascii_case("worker") {
+            anyhow::ensure!(
+                inference.is_some(),
+                jcode_provider_core::failover::MISSING_PROVIDER
+            );
+            provider_name = "worker".into();
+            exact_route::Selection::new(provider_name.clone())
+        } else {
+            anyhow::ensure!(
+                inference.is_none(),
+                "Local inference requires a serverless worker grant"
+            );
+            routing_catalog::initial_selection(&provider_name, &Self::vault_provider_keys())
+        };
+        Ok(Self {
+            inference,
+            grant_lifecycle: Some(credential_lifecycle::GrantLifecycle::new(
+                gateway_url.clone(),
+                grant.clone(),
+                provider_name,
+                jcode_env::var(SERVERLESS_TENANT_ENV)
+                    .context("JCODE_SERVERLESS_TENANT is not set")?,
+            )),
+            gateway_url,
+            grant,
+            selection: Mutex::new(selection),
+            serving: Default::default(),
+            interrupts: Default::default(),
+            execution: exec_worker::ExecutionWorker::new(
+                std::env::current_dir().context("cannot determine execution workspace")?,
+            ),
+        })
+    }
+}
+
+/// The daemon may start before login. Recheck the actual local runtime on
+/// every turn, before creating a binding or sending the prompt to the gateway.
+pub(super) fn worker_turn_route(
+    local: &dyn Provider,
+) -> Result<jcode_serverless::gateway::TurnRoute> {
+    local.ensure_inference_ready()?;
+    let model = local.model();
+    anyhow::ensure!(
+        jcode_provider_core::is_listable_model_name(&model) && !model.chars().any(char::is_control),
+        "No valid worker model selected. Use `/model` to choose a model or `/login` to connect a provider."
+    );
+    Ok(jcode_serverless::gateway::TurnRoute {
+        model,
+        api_method: local.active_route_api_method(),
+    })
 }
 
 pub(super) fn bootstrap_provider(
@@ -153,6 +215,55 @@ mod callback_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unbound_worker_prompt_cannot_be_sent() {
+        let error = send_turn(
+            "http://127.0.0.1:1",
+            "test",
+            "grant",
+            "worker",
+            "stay local",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            jcode_provider_core::failover::MISSING_PROVIDER
+        );
+    }
+
+    #[test]
+    fn worker_route_rejects_placeholders_but_allows_uncatalogued_local_models() {
+        struct Local(&'static str);
+        #[async_trait::async_trait]
+        impl Provider for Local {
+            fn name(&self) -> &str {
+                "local"
+            }
+            fn model(&self) -> String {
+                self.0.into()
+            }
+            fn fork(&self) -> Arc<dyn Provider> {
+                Arc::new(Self(self.0))
+            }
+            async fn complete(
+                &self,
+                _: &[crate::message::Message],
+                _: &[crate::message::ToolDefinition],
+                _: &str,
+                _: Option<&str>,
+            ) -> Result<crate::provider::EventStream> {
+                panic!("readiness must not probe inference")
+            }
+        }
+        for invalid in [" ", "Loading models…", "copilot models", "bad\nmodel"] {
+            let error = worker_turn_route(&Local(invalid)).unwrap_err();
+            assert!(error.to_string().contains("/model"));
+        }
+        let custom = "local/org-model:latest";
+        assert_eq!(worker_turn_route(&Local(custom)).unwrap().model, custom);
+    }
 
     #[test]
     fn unsupported_vault_slots_do_not_select_anthropic() {
