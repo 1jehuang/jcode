@@ -549,7 +549,7 @@ async fn stream_one(
                     return Ok(());
                 }
                 if let Some(recorder) = &mut usage_recorder {
-                    recorder.observe(&event).await;
+                    recorder.observe_and_send(&event, &tx).await;
                 }
                 if let Some(exchange) = round.video.as_deref_mut() {
                     exchange.observe(&mut event);

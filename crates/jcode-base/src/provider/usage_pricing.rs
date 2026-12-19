@@ -59,7 +59,11 @@ impl UsagePricing {
         if !self.anthropic {
             return self.cost_for_usage(input, output, read, write);
         }
-        let ttls = ttls.unwrap_or_default();
+        let ttls = match ttls {
+            Some(value) => value,
+            None if write > 0 => return None,
+            None => crate::message::CacheWriteTtls::default(),
+        };
         let (usd, complete) =
             self.anthropic_cost(input, output, read, write, ttls.five_minutes, ttls.one_hour)?;
         complete.then_some(usd)

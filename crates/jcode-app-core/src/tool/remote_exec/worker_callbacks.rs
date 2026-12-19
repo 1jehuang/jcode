@@ -59,7 +59,9 @@ impl ReturnPaths {
             // of the negotiated worker protocol. Keep the rest of the stream.
             if matches!(
                 event,
-                StreamEvent::CacheObservation(_) | StreamEvent::ServingRoute { .. }
+                StreamEvent::CacheObservation(_)
+                    | StreamEvent::ServingRoute { .. }
+                    | StreamEvent::MeteredCost(_)
             ) {
                 continue;
             }

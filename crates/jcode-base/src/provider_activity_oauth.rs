@@ -83,6 +83,14 @@ impl Totals {
         } else {
             ""
         };
+        if self.incomplete_requests == self.requests
+            && self.input == 0
+            && self.output == 0
+            && self.cached == 0
+            && self.cache_creation == 0
+        {
+            return format!("tokens unknown · {cost}{partial}");
+        }
         let cached = if self.cached > 0 {
             format!(" · {} cached", format_usage_tokens(self.cached))
         } else {
@@ -236,7 +244,7 @@ pub fn record_openai_oauth_usage_with_writes(
     cached: Option<u64>,
     created: Option<u64>,
 ) {
-    if label.trim().is_empty() || [input, output, cached, created].iter().all(Option::is_none) {
+    if label.trim().is_empty() {
         return;
     }
     let totals = openai_priced_usage(model, tier, input, output, cached, created);
@@ -325,11 +333,7 @@ pub fn record_anthropic_oauth_usage(
     cache_creation_5m: Option<u64>,
     cache_creation_1h: Option<u64>,
 ) {
-    if label.trim().is_empty()
-        || [input, output, cache_read, cache_creation]
-            .iter()
-            .all(Option::is_none)
-    {
+    if label.trim().is_empty() {
         return;
     }
     let totals = anthropic_priced_usage(

@@ -77,14 +77,35 @@ pub struct ResponseUsage {
     pub ttls: Option<CacheWriteTtls>,
 }
 
+impl ResponseUsage {
+    pub fn has_counts(self) -> bool {
+        [self.input, self.output, self.read, self.write]
+            .iter()
+            .any(Option::is_some)
+    }
+}
+
+// Receipts use an integer to keep session/history arithmetic exact. Do not
+// saturate out-of-range amounts or round a positive price down to a free call.
+fn usd_nanos(usd: f64) -> Option<u64> {
+    let nanos = (usd * 1_000_000_000.0).round();
+    (usd == 0.0 || (1.0..u64::MAX as f64).contains(&nanos)).then_some(nanos as u64)
+}
+
 impl UsageDestination {
     pub fn openai(creds: &CodexCredentials) -> Option<Self> {
         if creds.refresh_token.is_empty() && creds.id_token.is_none() {
             return Some(Self::ApiKey("openai:api-key".into()));
         }
-        let label = auth::codex::list_accounts()
-            .ok()
-            .and_then(|accounts| credential_label(creds, &accounts));
+        let label = match auth::codex::list_accounts() {
+            Ok(accounts) => credential_label(creds, &accounts),
+            Err(error) => {
+                crate::logging::warn(&format!(
+                    "Cannot load ChatGPT accounts for usage attribution: {error}"
+                ));
+                return None;
+            }
+        };
         if label.is_none() {
             crate::logging::warn("ChatGPT usage not recorded: ambiguous request credential");
         }
@@ -99,64 +120,71 @@ impl UsageDestination {
         }
     }
 
-    /// Consume the destination once. Wait for durability before delivering
-    /// terminal usage, with blocking disk IO off the async executor.
-    pub async fn record(self, model: &str, tier: Option<&str>, usage: ResponseUsage) {
-        let ResponseUsage {
-            input,
-            output,
-            read,
-            write,
-            ttls,
-        } = usage;
-        if !matches!(&self, Self::ApiKey(_))
-            && [input, output, read, write].iter().all(Option::is_none)
-        {
-            return;
-        }
+    /// Consume once for an accepted completion or an actual usage report.
+    /// Wait for the ledger write before publishing the same price to the
+    /// local session. OAuth equivalents never become API-key receipts.
+    pub async fn record(
+        self,
+        model: &str,
+        tier: Option<&str>,
+        usage: ResponseUsage,
+    ) -> Option<StreamEvent> {
         let model = model.to_owned();
         let tier = tier.map(str::to_owned);
-        if let Err(error) = tokio::task::spawn_blocking(move || match self {
-            Self::ChatGpt(label) => super::record_openai_oauth_usage_with_writes(
-                &label,
-                &model,
-                tier.as_deref(),
+        let metered = matches!(self, Self::ApiKey(_));
+        let task = tokio::task::spawn_blocking(move || {
+            let ResponseUsage {
                 input,
                 output,
                 read,
                 write,
-            ),
-            Self::Claude(label) => super::record_anthropic_oauth_usage(
-                &label,
-                &model,
-                input,
-                output,
-                read,
-                write,
-                tier.as_deref(),
-                ttls.map(|t| t.five_minutes),
-                ttls.map(|t| t.one_hour),
-            ),
-            Self::ApiKey(key) => {
-                let amount = input.zip(output).and_then(|(i, o)| {
-                    UsagePricing::resolve(&key, &model, tier.as_deref())?.cost_for_report(
-                        i,
-                        o,
-                        read.unwrap_or(0),
-                        write.unwrap_or(0),
-                        ttls,
-                    )
-                });
-                match amount {
-                    Some(usd) => super::record_spend(&key, usd),
-                    None => super::record_unpriced_spend(&key),
+                ttls,
+            } = usage;
+            match self {
+                Self::ChatGpt(label) => super::record_openai_oauth_usage_with_writes(
+                    &label,
+                    &model,
+                    tier.as_deref(),
+                    input,
+                    output,
+                    read,
+                    write,
+                ),
+                Self::Claude(label) => super::record_anthropic_oauth_usage(
+                    &label,
+                    &model,
+                    input,
+                    output,
+                    read,
+                    write,
+                    tier.as_deref(),
+                    ttls.map(|t| t.five_minutes),
+                    ttls.map(|t| t.one_hour),
+                ),
+                Self::ApiKey(key) => {
+                    let amount = input.zip(output).and_then(|(i, o)| {
+                        UsagePricing::resolve(&key, &model, tier.as_deref())?.cost_for_report(
+                            i,
+                            o,
+                            read.unwrap_or(0),
+                            write.unwrap_or(0),
+                            ttls,
+                        )
+                    });
+                    super::record_api_request(&key, amount);
+                    return amount.and_then(usd_nanos);
                 }
             }
-        })
-        .await
-        {
-            crate::logging::warn(&format!("Provider usage recorder task failed: {error}"));
-        }
+            None
+        });
+        let amount = match task.await {
+            Ok(amount) => amount,
+            Err(error) => {
+                crate::logging::warn(&format!("Provider usage recorder task failed: {error}"));
+                None
+            }
+        };
+        metered.then_some(StreamEvent::MeteredCost(amount))
     }
 }
 
@@ -216,14 +244,12 @@ impl AttemptUsage {
         }
     }
 
-    pub async fn finish(&mut self) {
-        let Some(destination) = self.destination.take() else {
-            return;
-        };
+    pub async fn finish(&mut self) -> Option<StreamEvent> {
+        let destination = self.destination.take()?;
         // A rejected POST did not report a billable request. A completed
         // answer missing one or both counters has unknown cost, not $0.
         if !self.completed && self.usage.is_empty() {
-            return;
+            return None;
         }
         if matches!(&destination, UsageDestination::ApiKey(key) if key == "openrouter")
             && let Some(upstream) = self.upstream.take()
@@ -242,13 +268,78 @@ impl AttemptUsage {
                     ttls: None,
                 },
             )
-            .await;
+            .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metered_cost_does_not_convert_bad_or_subnano_amounts_to_free_calls() {
+        assert_eq!(usd_nanos(0.0), Some(0));
+        assert_eq!(usd_nanos(0.000_000_000_5), Some(1));
+        assert_eq!(usd_nanos(0.302), Some(302_000_000));
+        for amount in [f64::NAN, f64::INFINITY, -0.1, 1e-11, 1e100] {
+            assert_eq!(usd_nanos(amount), None);
+        }
+    }
+
+    #[test]
+    fn terminal_absence_is_not_free_and_subscription_value_is_not_metered() {
+        let _lock = crate::storage::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let key = "openai:api-key";
+            let model = "gpt-5.4";
+            let empty = ResponseUsage::default();
+            assert!(!empty.has_counts());
+            let zero = ResponseUsage {
+                input: Some(0),
+                output: Some(0),
+                ..empty
+            };
+            assert!(zero.has_counts());
+            let mut request =
+                AttemptUsage::new(Some(UsageDestination::ApiKey(key.into())), model, None);
+            assert!(request.finish().await.is_none()); // disconnected before acceptance
+            assert!(super::super::spend_snapshot(key).is_none());
+            let api = UsageDestination::ApiKey(key.into());
+            assert!(matches!(
+                api.clone().record(model, None, zero).await,
+                Some(StreamEvent::MeteredCost(Some(0)))
+            ));
+            assert!(matches!(
+                api.record(model, None, empty).await,
+                Some(StreamEvent::MeteredCost(None))
+            ));
+            for account in [
+                UsageDestination::ChatGpt("work".into()),
+                UsageDestination::Claude("work".into()),
+            ] {
+                assert!(account.record(model, None, empty).await.is_none());
+            }
+            for rows in [
+                super::super::openai_oauth_usage_summary("work"),
+                super::super::anthropic_oauth_usage_summary("work"),
+            ] {
+                assert!(
+                    rows[0]
+                        .1
+                        .contains("tokens unknown · cost unknown (1 unpriced)"),
+                    "{rows:?}"
+                );
+            }
+            let spend = super::super::spend_snapshot(key).unwrap();
+            assert_eq!(spend.all_time_usd, 0.0);
+            assert_eq!(spend.all_time_unpriced_requests, 1);
+        });
+    }
 
     fn creds(access: &str, refresh: &str) -> CodexCredentials {
         CodexCredentials {

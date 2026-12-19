@@ -43,15 +43,15 @@ async fn stream_interaction(
             phase: ConnectionPhase::Streaming,
         }))
         .await;
-    let status = response.status.clone().unwrap_or_default();
+    let status = response.status.as_deref().unwrap_or("");
     let served = response
         .model
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if response.usage.is_some() || !matches!(status.as_str(), "failed" | "cancelled") {
+    if response.usage.is_some() || !matches!(status, "failed" | "cancelled") {
         let usage = response.usage.as_ref();
-        UsageDestination::ApiKey("gemini".into())
+        if let Some(receipt) = UsageDestination::ApiKey("gemini".into())
             .record(
                 served.unwrap_or(model),
                 None,
@@ -62,14 +62,21 @@ async fn stream_interaction(
                     ..Default::default()
                 },
             )
-            .await;
+            .await
+            && tx.send(Ok(receipt)).await.is_err()
+        {
+            return;
+        }
     }
-    if let Some(model) = served {
-        let _ = tx
+    if let Some(model) = served
+        && tx
             .send(Ok(StreamEvent::ResolvedModel {
                 model: model.to_owned(),
             }))
-            .await;
+            .await
+            .is_err()
+    {
+        return;
     }
     if let Some(usage) = response.usage.as_ref() {
         let _ = tx
@@ -81,7 +88,7 @@ async fn stream_interaction(
             }))
             .await;
     }
-    if matches!(status.as_str(), "failed" | "cancelled") {
+    if matches!(status, "failed" | "cancelled") {
         let detail = response
             .errors
             .as_ref()
@@ -167,7 +174,7 @@ async fn stream_interaction(
     }
     let _ = tx
         .send(Ok(StreamEvent::MessageEnd {
-            stop_reason: Some(status),
+            stop_reason: Some(status.to_owned()),
         }))
         .await;
 }
@@ -410,7 +417,11 @@ impl Provider for GeminiProvider {
                     spend.observe(event);
                 }
             }
-            spend.finish().await;
+            if let Some(receipt) = spend.finish().await
+                && tx.send(Ok(receipt)).await.is_err()
+            {
+                return;
+            }
             let finish = match result {
                 Ok(finish) => finish,
                 Err(err) => {

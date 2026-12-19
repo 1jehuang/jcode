@@ -57,12 +57,16 @@ pub(super) async fn send_final_usage(
     state: &SseStreamState,
 ) {
     if let Some(speed) = &state.speed {
-        let _ = tx
+        if tx
             .send(Ok(StreamEvent::ServiceTier {
                 tier: speed.clone(),
                 requested: None,
             }))
-            .await;
+            .await
+            .is_err()
+        {
+            return;
+        }
     }
     if [
         state.input_tokens,
@@ -79,8 +83,13 @@ pub(super) async fn send_final_usage(
                 state.cache_read_input_tokens, state.cache_creation_input_tokens
             ));
         }
-        if let Some(ttls) = write_ttls(state) {
-            let _ = tx.send(Ok(StreamEvent::CacheWriteTtls(ttls))).await;
+        if let Some(ttls) = write_ttls(state)
+            && tx
+                .send(Ok(StreamEvent::CacheWriteTtls(ttls)))
+                .await
+                .is_err()
+        {
+            return;
         }
         if tx
             .send(Ok(StreamEvent::TokenUsage {
@@ -106,11 +115,9 @@ pub(super) async fn record(
     label: Option<&str>,
     requested_model: &str,
     state: &SseStreamState,
-) {
+) -> Option<StreamEvent> {
     use jcode_base::provider_activity::{ResponseUsage, UsageDestination};
-    let Some(destination) = UsageDestination::anthropic(is_oauth, label) else {
-        return;
-    };
+    let destination = UsageDestination::anthropic(is_oauth, label)?;
     let model = state.served_model.as_deref().unwrap_or(requested_model);
     // Priority queue access is not the same as paid fast inference.
     destination
@@ -125,7 +132,7 @@ pub(super) async fn record(
                 ttls: write_ttls(state),
             },
         )
-        .await;
+        .await
 }
 
 #[cfg(test)]
@@ -152,11 +159,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        for (label, terminal, limited) in [
-            (Some("captured"), true, false),
-            (None, true, false),
-            (Some("incomplete"), false, false),
-            (Some("quota-limited"), false, true),
+        for (label, terminal, limited, auth_mode) in [
+            (Some("captured"), true, false, "none"),
+            (None, true, false, "bearer"),
+            (None, true, false, "none"),
+            (Some("incomplete"), false, false, "none"),
+            (Some("quota-limited"), false, true, "none"),
         ] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let endpoint = format!("http://{}/messages", listener.local_addr().unwrap());
@@ -216,7 +224,7 @@ mod tests {
                 let (tx, mut rx) = mpsc::channel(100);
                 let mut transport = DirectTransportConfig::from_env();
                 transport.api_url = endpoint.clone();
-                transport.auth_mode = "none".into();
+                transport.auth_mode = auth_mode.into();
                 transport.oauth_api_url = Some(endpoint);
                 let request = ApiRequest {
                     model: "unpriced-requested-alias".into(),
@@ -254,10 +262,12 @@ mod tests {
                 } else {
                     result.unwrap();
                 }
+                let mut prices = Vec::new();
                 let mut usage_events = 0;
                 let mut ttls = None;
                 while let Some(event) = rx.recv().await {
                     match event.unwrap() {
+                        StreamEvent::MeteredCost(nanos) => prices.push(nanos),
                         StreamEvent::CacheWriteTtls(value) => ttls = Some(value),
                         StreamEvent::TokenUsage { .. } => {
                             assert_eq!(ttls.map(|t| (t.five_minutes, t.one_hour)), Some((10, 20)));
@@ -267,6 +277,11 @@ mod tests {
                     }
                 }
                 assert_eq!(usage_events, if limited { 0 } else { 1 });
+                if auth_mode == "bearer" {
+                    assert_eq!(prices, vec![Some(769_500)]);
+                } else {
+                    assert!(prices.is_empty());
+                }
                 if let Some(label) = label {
                     // Exercise the real response-header hook, not just the
                     // parser. Blocking persistence must not stall SSE delivery.

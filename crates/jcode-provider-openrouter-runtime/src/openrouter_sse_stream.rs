@@ -257,7 +257,7 @@ pub(super) async fn run_stream_with_retries(
             &mut request,
             can_adjust_limit && attempt == 0,
             azure_responses,
-            attempt_tx,
+            attempt_tx.clone(),
             Arc::clone(&provider_pin),
             model.clone(),
             responses_api,
@@ -266,7 +266,14 @@ pub(super) async fn run_stream_with_retries(
         .await;
         // A stream can end at EOF, on cancellation, or with a retryable
         // transport error after reporting real usage. Never carry it over.
-        spend.finish().await;
+        if let Some(receipt) = spend.finish().await {
+            // Order an EOF/error receipt after this attempt's counters and
+            // before the tracker can publish a rollback to its consumer.
+            if attempt_tx.send(Ok(receipt)).await.is_err() {
+                jcode_base::logging::debug("Compatible receipt consumer disconnected");
+            }
+        }
+        drop(attempt_tx);
         match result {
             Ok(()) => {
                 let _ = attempt_guard.finish().await;
@@ -546,8 +553,10 @@ async fn stream_response(
         if matches!(
             event,
             StreamEvent::MessageEnd { .. } | StreamEvent::Error { .. }
-        ) {
-            spend.finish().await;
+        ) && let Some(receipt) = spend.finish().await
+            && tx.send(Ok(receipt)).await.is_err()
+        {
+            return Ok(());
         }
         if azure_responses {
             if let StreamEvent::Error {

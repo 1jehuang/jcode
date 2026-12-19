@@ -1244,7 +1244,7 @@ async fn continue_persistent_ws_locked(
                         let _ = tx.send(Ok(event)).await;
                         return PersistentWsResult::TerminalError;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1268,7 +1268,7 @@ async fn continue_persistent_ws_locked(
                     if matches!(event, StreamEvent::MessageEnd { .. }) {
                         saw_response_completed = true;
                     }
-                    usage_recorder.observe(&event).await;
+                    usage_recorder.observe_and_send(&event, tx).await;
                     if tx.send(Ok(event)).await.is_err() {
                         consumer_dropped = true;
                         break;
@@ -1756,7 +1756,7 @@ async fn stream_response_websocket_authenticated(
                             let _ = tx.send(Ok(event)).await;
                             return Ok(());
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,
@@ -1798,7 +1798,7 @@ async fn stream_response_websocket_authenticated(
                         if matches!(event, StreamEvent::MessageEnd { .. }) {
                             saw_response_completed = true;
                         }
-                        usage_recorder.observe(&event).await;
+                        usage_recorder.observe_and_send(&event, &tx).await;
                         if tx.send(Ok(event)).await.is_err() {
                             log_openai_stream_lifecycle(
                                 jcode_base::logging::LogLevel::Warn,

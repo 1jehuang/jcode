@@ -41,13 +41,26 @@ impl UsageRecorder {
         }
         if let Some(usage) = jcode_provider_openai::stream::extract_usage_from_response(body) {
             self.observe(&usage).await;
+        } else if body["output"].is_array() && body["error"].is_null() {
+            self.observe(&StreamEvent::MessageEnd { stop_reason: None })
+                .await;
         }
     }
 
-    pub(crate) async fn observe(&mut self, event: &StreamEvent) {
-        if self.destination.is_none() {
-            return;
+    pub(crate) async fn observe_and_send(
+        &mut self,
+        event: &StreamEvent,
+        tx: &mpsc::Sender<Result<StreamEvent>>,
+    ) {
+        if let Some(receipt) = self.observe(event).await
+            && tx.send(Ok(receipt)).await.is_err()
+        {
+            jcode_base::logging::debug("OpenAI receipt consumer disconnected after accounting");
         }
+    }
+
+    async fn observe(&mut self, event: &StreamEvent) -> Option<StreamEvent> {
+        self.destination.as_ref()?;
         // Both WebSocket and HTTP parsers queue actual metadata before usage.
         // A downgraded speed or a substituted model overrides the request.
         match event {
@@ -59,33 +72,28 @@ impl UsageRecorder {
             }
             _ => {}
         }
-        // The Responses parser emits TokenUsage only from terminal
-        // response.completed / response.incomplete, not incremental deltas.
-        let StreamEvent::TokenUsage {
-            input_tokens,
-            output_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        } = event
-        else {
-            return;
+        // Responses only emits TokenUsage from completed/incomplete. A
+        // subsequent MessageEnd is a no-op unless the counters were absent.
+        let usage = match event {
+            StreamEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens,
+                cache_creation_input_tokens,
+            } => ResponseUsage {
+                input: *input_tokens,
+                output: *output_tokens,
+                read: *cache_read_input_tokens,
+                write: *cache_creation_input_tokens,
+                ttls: None,
+            },
+            StreamEvent::MessageEnd { .. } => ResponseUsage::default(),
+            _ => return None,
         };
-        let Some(destination) = self.destination.take() else {
-            return;
-        };
-        destination
-            .record(
-                &self.model,
-                self.tier.as_deref(),
-                ResponseUsage {
-                    input: *input_tokens,
-                    output: *output_tokens,
-                    read: *cache_read_input_tokens,
-                    write: *cache_creation_input_tokens,
-                    ttls: None,
-                },
-            )
-            .await;
+        self.destination
+            .take()?
+            .record(&self.model, self.tier.as_deref(), usage)
+            .await
     }
 }
 
@@ -112,7 +120,7 @@ mod tests {
             &creds("api-key", ""),
             &serde_json::json!({"model":"alias","service_tier":"priority"}),
         );
-        observe_frame(&mut recorder).await;
+        assert_eq!(observe_frame(&mut recorder).await, vec![Some(302_000_000)]);
         let spend = jcode_base::provider_activity::spend_snapshot("openai:api-key").unwrap();
         assert!((spend.all_time_usd - 0.302).abs() < 1e-10);
         assert!(!temp.path().join("openai_oauth_usage.json").exists());
@@ -122,7 +130,7 @@ mod tests {
         }
     }
 
-    async fn observe_frame(recorder: &mut UsageRecorder) {
+    async fn observe_frame(recorder: &mut UsageRecorder) -> Vec<Option<u64>> {
         let frame = r#"{"type":"response.incomplete","response":{"model":"gpt-6.3-astra-2026-12-01","service_tier":"default","usage":{"input_tokens":100000,"output_tokens":2000,"input_tokens_details":{"cached_tokens":80000,"cache_write_tokens":15000},"output_tokens_details":{"reasoning_tokens":1000}}}}"#;
         let mut pending = VecDeque::new();
         let first = parse_openai_response_event(
@@ -134,10 +142,20 @@ mod tests {
             &mut pending,
         )
         .unwrap();
+        let (tx, mut rx) = mpsc::channel(10);
         for event in std::iter::once(first).chain(pending) {
-            recorder.observe(&event).await;
-            recorder.observe(&event).await;
+            recorder.observe_and_send(&event, &tx).await;
+            recorder.observe_and_send(&event, &tx).await;
         }
+        drop(tx);
+        let mut receipts = vec![];
+        while let Some(event) = rx.recv().await {
+            let StreamEvent::MeteredCost(amount) = event.unwrap() else {
+                panic!("unexpected observation")
+            };
+            receipts.push(amount);
+        }
+        receipts
     }
 
     #[tokio::test]
@@ -151,7 +169,7 @@ mod tests {
             model: "alias".into(),
             tier: Some("priority".into()),
         };
-        observe_frame(&mut recorder).await;
+        assert!(observe_frame(&mut recorder).await.is_empty());
         let rows = jcode_base::provider_activity::openai_oauth_usage_summary("captured");
         assert!(
             rows[1].1.contains(

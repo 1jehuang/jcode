@@ -264,6 +264,7 @@ async fn bedrock_terminal_usage_precedes_end_even_without_a_listener() {
             assert_eq!(report.input_tokens, Some(10));
             assert_eq!(report.cache_read_input_tokens, Some(80));
             RECORDED.fetch_add(1, Ordering::SeqCst);
+            Some(StreamEvent::MeteredCost(Some(1000)))
         })
     };
     let usage = || {
@@ -284,6 +285,10 @@ async fn bedrock_terminal_usage_precedes_end_even_without_a_listener() {
     )
     .await;
     assert_eq!(RECORDED.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        rx.try_recv().unwrap(),
+        Ok(StreamEvent::MeteredCost(Some(1000)))
+    ));
     assert!(matches!(
         rx.try_recv().unwrap(),
         Ok(StreamEvent::TokenUsage { .. })

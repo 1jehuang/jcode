@@ -659,6 +659,7 @@ mod tests {
         ) -> Result<EventStream> {
             use jcode_message_types::cache::{CacheObservation, WireInput};
             Ok(Box::pin(futures::stream::iter([
+                Ok(StreamEvent::MeteredCost(Some(50))),
                 Ok(StreamEvent::CacheObservation(CacheObservation::Input(
                     WireInput {
                         system: Some(1),

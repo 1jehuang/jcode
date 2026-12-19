@@ -399,6 +399,7 @@ fn developer_api_streams_thoughts_live_over_sse() {
             let mut saw_route = false;
             let mut thoughts = Vec::new();
             let mut texts = Vec::new();
+            let mut prices = vec![];
             let mut saw_thinking_start = false;
             let mut saw_thinking_end = false;
             let mut saw_thinking_done = false;
@@ -411,6 +412,7 @@ fn developer_api_streams_thoughts_live_over_sse() {
                         assert_eq!(auth_method, jcode_provider_core::ServingAuth::ApiKey);
                         saw_route = true;
                     }
+                    StreamEvent::MeteredCost(nanos) => prices.push(nanos),
                     StreamEvent::ThinkingStart => saw_thinking_start = true,
                     StreamEvent::ThinkingDelta(delta) => {
                         thoughts.push(delta);
@@ -425,6 +427,7 @@ fn developer_api_streams_thoughts_live_over_sse() {
                     StreamEvent::MessageEnd { stop_reason } => {
                         assert_eq!(stop_reason.as_deref(), Some("stop"));
                         let spend = jcode_base::provider_activity::spend_snapshot("gemini").unwrap();
+                        assert_eq!(prices, vec![Some(252_000)]);
                         // 4 fresh, 8 cached, 4 answer and 20 thought tokens.
                         assert!((spend.all_time_usd - 0.000252).abs() < 1e-12, "{spend:?}");
                         assert_eq!(spend.all_time_unpriced_requests, 0);

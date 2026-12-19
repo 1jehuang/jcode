@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(unsafe_code))]
 pub mod cache;
+pub use cache::{CacheControl, CacheWriteTtls};
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;
@@ -117,24 +118,6 @@ pub struct Message {
     pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_duration_ms: Option<u64>,
-}
-
-/// Cache control metadata for prompt caching
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CacheControl {
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ttl: Option<String>,
-}
-
-impl CacheControl {
-    pub fn ephemeral(ttl: Option<String>) -> Self {
-        Self {
-            kind: "ephemeral".to_string(),
-            ttl,
-        }
-    }
 }
 
 /// Content block within a message
@@ -839,13 +822,6 @@ pub enum ServingAuth {
     Unknown,
 }
 
-/// Provider-reported parts of cache creation, not additional prompt tokens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CacheWriteTtls {
-    pub five_minutes: u64,
-    pub one_hour: u64,
-}
-
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
@@ -922,6 +898,10 @@ pub enum StreamEvent {
     RetryRollback { attempt: u32, max: u32 },
     /// Messages emits this immediately before its final TokenUsage, when known.
     CacheWriteTtls(CacheWriteTtls),
+    /// Local API-key estimate in billionths of USD. None means explicitly
+    /// unpriced. Never trust or relay a worker's claim about a local charge.
+    #[serde(skip)]
+    MeteredCost(Option<u64>),
     /// Token usage update
     TokenUsage {
         input_tokens: Option<u64>,

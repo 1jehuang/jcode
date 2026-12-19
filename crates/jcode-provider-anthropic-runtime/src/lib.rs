@@ -2228,9 +2228,14 @@ async fn stream_response(
         while let Some(event) = parse_sse_event(&mut buffer) {
             let events = process_sse_event(&event, &mut sse_state, is_oauth);
             if event.event_type == "message_stop" {
-                if !direct_transport.tenant {
-                    usage_recording::record(is_oauth, usage_label, &request.model, &sse_state)
-                        .await;
+                if !direct_transport.tenant
+                    && (is_oauth || direct_transport.auth_mode != "none")
+                    && let Some(receipt) =
+                        usage_recording::record(is_oauth, usage_label, &request.model, &sse_state)
+                            .await
+                    && tx.send(Ok(receipt)).await.is_err()
+                {
+                    return Ok(());
                 }
                 usage_recording::send_final_usage(&tx, &sse_state).await;
                 return Ok(());

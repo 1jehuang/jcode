@@ -150,9 +150,15 @@ fn compatible_usage_is_durable_before_message_end_without_a_tui() {
             };
             provider.set_model("alias").unwrap();
             let mut stream = provider.complete(&[], &[], "", None).await.unwrap();
+            let mut prices = vec![];
             loop {
-                if matches!(stream.next().await.unwrap().unwrap(), StreamEvent::MessageEnd { .. }) { break; }
+                match stream.next().await.unwrap().unwrap() {
+                    StreamEvent::MessageEnd { .. } => break,
+                    StreamEvent::MeteredCost(nanos) => prices.push(nanos),
+                    _ => {}
+                }
             }
+            assert_eq!(prices, vec![(unknown == 0).then_some(508_500_000)]);
             let spend = spend_snapshot("openai-compatible:deepseek").unwrap();
             assert!((spend.all_time_usd - 0.5085).abs() < 1e-12, "{spend:?}");
             assert_eq!(spend.all_time_unpriced_requests, unknown);

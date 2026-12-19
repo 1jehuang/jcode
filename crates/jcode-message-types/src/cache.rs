@@ -2,6 +2,31 @@
 //! was retired cross the daemon boundary, never prompt hashes or socket IDs.
 use serde::{Deserialize, Serialize};
 
+/// Cache control metadata for prompt caching.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheControl {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<String>,
+}
+
+impl CacheControl {
+    pub fn ephemeral(ttl: Option<String>) -> Self {
+        Self {
+            kind: "ephemeral".to_string(),
+            ttl,
+        }
+    }
+}
+
+/// Provider-reported parts of cache creation, not additional prompt tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheWriteTtls {
+    pub five_minutes: u64,
+    pub one_hour: u64,
+}
+
 /// Whether native input already includes both cache categories. Only pass
 /// transport names or source keys, not the underlying model or vendor.
 /// Unknown providers retain the caller's legacy fallback convention.
@@ -76,4 +101,13 @@ fn kv_cache_raw_observations_are_not_wire_events() {
         items: vec![13],
     }));
     assert!(serde_json::to_vec(&event).is_err());
+}
+
+#[test]
+fn local_metered_cost_cannot_be_serialized_or_injected() {
+    for nanos in [None, Some(0), Some(123)] {
+        assert!(serde_json::to_vec(&crate::StreamEvent::MeteredCost(nanos)).is_err());
+        let value = serde_json::json!({"MeteredCost":nanos});
+        assert!(serde_json::from_value::<crate::StreamEvent>(value).is_err());
+    }
 }
