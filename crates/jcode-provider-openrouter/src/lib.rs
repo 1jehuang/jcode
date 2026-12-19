@@ -670,8 +670,11 @@ pub struct ProviderRouting {
     pub sort: Option<String>,
     pub preferred_min_throughput: Option<u32>,
     pub preferred_max_latency: Option<u32>,
+    /// Convenience cap in USD per million tokens, applied equally to prompt
+    /// and completion pricing. Invalid/nonfinite/negative values are omitted.
     pub max_price: Option<f64>,
     pub require_parameters: Option<bool>,
+    pub quantizations: Option<Vec<String>>,
 }
 
 impl Default for ProviderRouting {
@@ -684,11 +687,20 @@ impl Default for ProviderRouting {
             preferred_max_latency: None,
             max_price: None,
             require_parameters: None,
+            quantizations: None,
         }
     }
 }
 
 impl ProviderRouting {
+    /// Accept only wire-supported sort strategies, trimming surrounding space.
+    pub fn validated_sort(sort: &str) -> Option<&str> {
+        match sort.trim() {
+            value @ ("price" | "throughput" | "latency") => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.order.is_none()
             && self.sort.is_none()
@@ -696,6 +708,7 @@ impl ProviderRouting {
             && self.preferred_max_latency.is_none()
             && self.max_price.is_none()
             && self.require_parameters.is_none()
+            && self.quantizations.is_none()
             && self.allow_fallbacks
     }
 }
@@ -716,6 +729,28 @@ pub fn parse_provider_routing_from_env() -> ProviderRouting {
 
     if jcode_env::var("JCODE_OPENROUTER_NO_FALLBACK").is_ok() {
         routing.allow_fallbacks = false;
+    }
+
+    if let Ok(sort) = jcode_env::var("JCODE_OPENROUTER_SORT") {
+        routing.sort = ProviderRouting::validated_sort(&sort).map(str::to_string);
+    }
+    if let Ok(value) = jcode_env::var("JCODE_OPENROUTER_MAX_PRICE")
+        && let Ok(price) = value.trim().parse::<f64>()
+        && price.is_finite()
+        && price >= 0.0
+    {
+        routing.max_price = Some(price);
+    }
+    if let Ok(value) = jcode_env::var("JCODE_OPENROUTER_QUANTIZATIONS") {
+        let values: Vec<String> = value
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !values.is_empty() {
+            routing.quantizations = Some(values);
+        }
     }
 
     routing
