@@ -250,9 +250,10 @@ pub fn openai_api_pricing_with_tier(
         ))
     };
 
-    let tier = service_tier.unwrap_or_default().trim().to_ascii_lowercase();
+    let tier = service_tier.map(|tier| tier.trim().to_ascii_lowercase());
+    let tier = tier.as_deref().unwrap_or("standard");
     if let Some((input, output, cached)) = openai_cache_write_models(base) {
-        let (factor, note) = match tier.as_str() {
+        let (factor, note) = match tier {
             "priority" | "fast" => (2.0, "OpenAI API fast pricing"),
             // Promotional through Feb 28 2027 Pacific time.
             "ultrafast" if matches!(base, "gpt-6.2-astra" | "gpt-6.2-sol") => {
@@ -276,7 +277,7 @@ pub fn openai_api_pricing_with_tier(
         };
         return exact(input * factor, output * factor, Some(cached * factor), note);
     }
-    match tier.as_str() {
+    match tier {
         "priority" | "fast" => match base {
             "gpt-5.2" => return exact(3.5, 28.0, Some(0.35), "OpenAI API fast pricing"),
             "gpt-5.1" => return exact(2.5, 20.0, Some(0.25), "OpenAI API fast pricing"),
