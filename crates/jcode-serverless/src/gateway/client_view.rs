@@ -160,19 +160,24 @@ pub(super) async fn receive(
         )
         .await;
     }
-    let Some(report) = serde_json::from_slice::<Report>(body).ok().filter(|r| {
-        super::valid_session_id(session)
-            && r.actions.len() <= MAX_ACTIONS
-            && r.frame.cols != 0
-            && r.frame.rows != 0
-    }) else {
-        return respond(
-            stream,
-            "400 Bad Request",
-            "text/plain",
-            b"invalid client view",
-        )
-        .await;
+    let report = match serde_json::from_slice::<Report>(body) {
+        Ok(r)
+            if super::valid_session_id(session)
+                && r.actions.len() <= MAX_ACTIONS
+                && r.frame.cols != 0
+                && r.frame.rows != 0 =>
+        {
+            r
+        }
+        _ => {
+            return respond(
+                stream,
+                "400 Bad Request",
+                "text/plain",
+                b"invalid client view",
+            )
+            .await;
+        }
     };
     let store = store.clone();
     let session = session.to_string();

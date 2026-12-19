@@ -40,13 +40,16 @@ fn entries(store: &TenantStore) -> Result<Vec<Entry>> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-pub(in crate::gateway) fn load(root: &Path, tenant: &str, session: &str) -> Option<ClientView> {
-    let store = TenantStore::for_tenant(root, TenantId::remote(tenant).ok()?).ok()?;
-    entries(&store)
-        .ok()?
+pub(in crate::gateway) fn load(
+    root: &Path,
+    tenant: &str,
+    session: &str,
+) -> Result<Option<ClientView>> {
+    let store = TenantStore::for_tenant(root, TenantId::remote(tenant)?)?;
+    Ok(entries(&store)?
         .into_iter()
         .find(|entry| entry.session == session)
-        .map(|e| e.view)
+        .map(|e| e.view))
 }
 
 /// Return true once, when the viewer can first open this session. The same
@@ -145,17 +148,17 @@ mod tests {
         for next in [report(2, 1, 1), report(1, 3, 2), first, report(1, 3, 2)] {
             assert!(!record(&store, "chat", next).unwrap());
         }
-        let v = load(root.path(), "alpha", "chat").unwrap();
+        let v = load(root.path(), "alpha", "chat").unwrap().unwrap();
         assert_eq!(v.actions.len(), 3);
         assert!(v.header_seen && !v.truncated);
         assert_eq!(v.frame.header, Header::Hidden);
-        assert!(load(root.path(), "beta", "chat").is_none());
-        assert!(load(root.path(), "alpha", "another").is_none());
+        assert!(load(root.path(), "beta", "chat").unwrap().is_none());
+        assert!(load(root.path(), "alpha", "another").unwrap().is_none());
         assert!(!store.sessions_dir().exists());
         let mut overflow = report(1, 4, MAX_ACTIONS);
         overflow.skipped = 8;
         record(&store, "chat", overflow).unwrap();
-        let v = load(root.path(), "alpha", "chat").unwrap();
+        let v = load(root.path(), "alpha", "chat").unwrap().unwrap();
         assert!(v.truncated);
         assert_eq!(v.actions.len(), MAX_ACTIONS);
     }

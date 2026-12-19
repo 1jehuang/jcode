@@ -949,6 +949,33 @@ fn upstream_failure_status(error: &anyhow::Error) -> &'static str {
 /// Older workers forward raw OAuth errors. A terminal rejection is a login
 /// conflict, not a retryable gateway outage or an expired Jcode account.
 fn login_conflict(lower: &str) -> Option<&'static str> {
+    let committed = lower.starts_with(HOSTED_NO_REPLAY);
+    let lower = lower
+        .strip_prefix(HOSTED_NO_REPLAY)
+        .unwrap_or(lower)
+        .trim_start();
+    // Older workers return the complete upstream envelope. Match the code,
+    // not a prose quotation, and never change provider on the user's behalf.
+    if let Some(raw) = lower.strip_prefix("copilot api error (http 400 bad request): ")
+        && let Ok(envelope) = serde_json::from_str::<serde_json::Value>(raw)
+        && envelope["error"]["code"] == "model_deprecated"
+    {
+        return Some(
+            "GitHub Copilot retired this model. Run /refresh-model-list and choose an available Copilot model with /model. Update Jcode if it keeps selecting the retired default.",
+        );
+    }
+    if lower
+        .starts_with("this client is no longer supported for gemini code assist for individuals")
+    {
+        return Some(
+            "Gemini Code Assist no longer accepts this individual login. Use /login to connect Antigravity or /model to choose another provider.",
+        );
+    }
+    if !committed && lower == "selected serverless account is cooling down" {
+        return Some(
+            "The selected serverless account is cooling down. Check /account for limits and reset times, or choose another login with /model.",
+        );
+    }
     if lower.starts_with("auth proxy routing unavailable (403") {
         return Some(
             "Jcode could not access this session's logins. Reconnect to refresh the session, or use /login to sign in to Jcode again.",

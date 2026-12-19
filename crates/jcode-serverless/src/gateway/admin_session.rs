@@ -55,3 +55,49 @@ pub(super) fn admin_awaiting_admission(
             && uuid::Uuid::parse_str(cp.pending_dispatch).is_ok()
     })
 }
+
+async fn read_optional(path: PathBuf) -> std::io::Result<Option<Vec<u8>>> {
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) async fn serve(
+    stream: &mut super::TcpStream,
+    root: PathBuf,
+    file: PathBuf,
+    tenant: &str,
+    session: &str,
+    progress: Option<super::LiveTurnProgress>,
+) -> anyhow::Result<()> {
+    use super::respond;
+    let checkpoint = read_optional(file.with_extension("checkpoint.json")).await?;
+    let transcript = read_optional(file).await?;
+    let scope = (tenant.to_owned(), session.to_owned());
+    let view = match tokio::task::spawn_blocking(move || {
+        super::client_view::load(&root, &scope.0, &scope.1)
+    })
+    .await
+    {
+        Ok(Ok(view)) => view,
+        _ => {
+            // An unreadable optional display log must never hide a chat.
+            super::oplog::log(String::from("gateway client view read failed"));
+            None
+        }
+    };
+    match super::admin_transcript_view((tenant, session), transcript, checkpoint, progress, view) {
+        Some(body) => respond(stream, "200 OK", "application/json", &body).await,
+        None => {
+            respond(
+                stream,
+                "404 Not Found",
+                "text/plain",
+                b"no saved transcript",
+            )
+            .await
+        }
+    }
+}

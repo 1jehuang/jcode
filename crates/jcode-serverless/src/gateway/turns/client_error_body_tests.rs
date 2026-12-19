@@ -36,6 +36,41 @@ fn rejected_worker_logins_are_conflicts_without_raw_errors_or_turn_replays() {
 }
 
 #[test]
+fn legacy_setup_rejections_are_actionable_without_changing_accounts_or_retrying() {
+    for (error, action) in [
+        (
+            r#"Copilot API error (HTTP 400 Bad Request): {"error":{"message":"private","code":"model_deprecated"}}"#,
+            "/refresh-model-list",
+        ),
+        (
+            "This client is no longer supported for Gemini Code Assist for individuals. private",
+            "Antigravity",
+        ),
+        ("selected serverless account is cooling down", "/account"),
+    ] {
+        assert_eq!(
+            upstream_failure_status(&anyhow::anyhow!("{error}")),
+            "409 Conflict"
+        );
+        let body = client_error_body(error);
+        assert!(
+            body.contains(action) && body.contains("/model") && !body.contains("private"),
+            "{body}"
+        );
+        let stop = client_error_body(&format!("hosted turn not replayable: {error}"));
+        assert!(
+            stop.contains("hosted turn not replayable:") && !stop.contains("private"),
+            "{stop}"
+        );
+    }
+    let other = r#"Copilot API error (HTTP 400 Bad Request): {"error":{"message":"model_deprecated","code":"unrelated"}}"#;
+    assert_eq!(
+        upstream_failure_status(&anyhow::anyhow!(other)),
+        "502 Bad Gateway"
+    );
+}
+
+#[test]
 fn first_login_errors_explain_the_required_action_without_upstream_payloads() {
     for (error, hint) in [
         ("no BYOK pool account currently available", "/account"),

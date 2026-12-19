@@ -752,34 +752,8 @@ async fn handle_request(
                 .cancellations,
         );
         let progress = registry.admin_progress(tenant, session);
-        let checkpoint = tokio::fs::read(file.with_extension("checkpoint.json"))
-            .await
-            .ok();
-        let transcript = tokio::fs::read(&file).await.ok();
-        let scope = (tenant.to_owned(), session.to_owned());
-        let view = tokio::task::spawn_blocking(move || {
-            client_view::load(&storage_root, &scope.0, &scope.1)
-        })
-        .await
-        .unwrap_or_default();
-        return match admin_transcript_view(
-            (tenant, session),
-            transcript,
-            checkpoint,
-            progress,
-            view,
-        ) {
-            Some(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
-            None => {
-                respond(
-                    &mut stream,
-                    "404 Not Found",
-                    "text/plain",
-                    b"no saved transcript",
-                )
-                .await
-            }
-        };
+        return admin_session::serve(&mut stream, storage_root, file, tenant, session, progress)
+            .await;
     }
 
     // Per-session turn ledger: requested vs served model, account, outcome.
