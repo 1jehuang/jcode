@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 mod attempts;
 mod history;
+pub(crate) use history::is_auxiliary_preview;
 
 /// Only the selected session needs a ledger. Refresh it when a live checkpoint
 /// changes turns or becomes terminal, not on each streaming delta.
@@ -140,7 +141,7 @@ impl ReplaySource {
         let history::History {
             mut messages,
             completed,
-        } = history::for_replay(saved);
+        } = history::for_replay(saved, &self.session);
         let events = attempts::merge(&mut messages, &completed, &self.turns, info, live);
         anyhow::ensure!(
             !messages.is_empty() || !events.is_empty(),

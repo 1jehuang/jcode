@@ -130,7 +130,9 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
                     .detail
                     .split_once(" · ")
                     .map_or(event.detail.as_str(), |(_, text)| text);
-                prompt = (!text.is_empty()).then(|| text.to_owned());
+                let session = event.session_id.as_deref().unwrap_or_default();
+                prompt = (!text.is_empty() && !is_auxiliary_preview(session, text))
+                    .then(|| text.to_owned());
             }
             "completed" => break,
             "failed" | "rejected" | "no_reply" if event.kind != "no_reply" || !live => {
@@ -187,7 +189,11 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
                 .last()
                 .is_some_and(|t| !success(t) && t.at_unix_s == failure.at))
     {
-        failure.prompt = usage.last_prompt.clone();
+        failure.prompt = usage
+            .last_prompt
+            .as_ref()
+            .filter(|text| !is_auxiliary_preview(&usage.session_id, text))
+            .cloned();
     }
 }
 

@@ -1,6 +1,37 @@
 use super::*;
 use jcode_serverless::gateway::SessionErrorSnapshot;
 
+const WORKER: &str = "sess_36d9194d-afa5-418a-be7d-37527c27aa59";
+
+#[test]
+fn clipped_extraction_previews_are_not_replayed_as_user_commands() {
+    let prefix = "**User:** <system-reminder> # Session Context Date: 2026-12-19 Time: 00:59…";
+    assert!(is_auxiliary_preview(WORKER, prefix));
+    assert!(is_auxiliary_preview(
+        WORKER,
+        &prefix.replace("Date:", "Self-development mode: desktop Date:")
+    ));
+    assert!(!is_auxiliary_preview("session_real", prefix));
+    assert!(!is_auxiliary_preview("sess_not-an-id", prefix));
+    assert!(!is_auxiliary_preview(WORKER, "**User:** ordinary markdown"));
+    let source = ReplaySource::new("t".into(), WORKER.into());
+    let mut snap = snapshot();
+    snap.session_usage[0].session_id = WORKER.into();
+    snap.session_usage[0].last_prompt = Some(prefix.into());
+    for item in &mut snap.onboarding[0].events {
+        item.session_id = Some(WORKER.into());
+        if item.kind == "submitted" {
+            item.detail = format!("openai · {prefix}");
+        }
+    }
+    let file = source
+        .to_session(&json!({}), "test", &source.info(Some(&snap)))
+        .unwrap();
+    assert_eq!(file["messages"], json!([]));
+    assert_eq!(file["replay_events"].as_array().unwrap().len(), 2);
+    assert!(!file.to_string().contains("Session Context"));
+}
+
 fn turn(at: u64, status: &str, reason: &str) -> TurnLogEntry {
     TurnLogEntry {
         at_unix_s: at,

@@ -3,6 +3,34 @@
 use super::*;
 use std::ops::Range;
 
+// ExecutionWorker::fork starts a fresh, unbound sess_<uuid-v4>. A session
+// name alone is not evidence of an internal request.
+fn worker_session(session: &str) -> bool {
+    session.strip_prefix("sess_").is_some_and(|id| {
+        id.len() == 36
+            && id.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                14 => b == b'4',
+                19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+                _ => b.is_ascii_hexdigit(),
+            })
+    })
+}
+
+/// Both admin previews collapse whitespace and clip inside the initial
+/// context. Recognize the prefix, but never reconstruct input from it.
+pub(crate) fn is_auxiliary_preview(session: &str, prompt: &str) -> bool {
+    worker_session(session)
+        && prompt
+            .strip_prefix("**User:** <system-reminder> # Session Context ")
+            .is_some_and(|fields| {
+                fields
+                    .strip_prefix("Self-development mode: desktop ")
+                    .unwrap_or(fields)
+                    .starts_with("Date: ")
+            })
+}
+
 pub(super) struct History {
     pub messages: Vec<Value>,
     /// Verified prompt through final reply, excluding any subsequent retries.
@@ -95,7 +123,7 @@ fn pairs(turns: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn for_replay(saved: &Value) -> History {
+pub(super) fn for_replay(saved: &Value, _session: &str) -> History {
     let native = array(&saved["context"]["history"]);
     let relay = array(&saved["relay_history"]);
     let turns = array(&saved["turns"]);
