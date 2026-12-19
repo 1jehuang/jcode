@@ -150,6 +150,7 @@ mod todos_view;
 mod wake_stats;
 pub(crate) use todos_view::pinned_todos_payload_for_session;
 mod experience;
+mod client_observation;
 mod tui_lifecycle;
 mod tui_lifecycle_runtime;
 mod tui_state;
@@ -1406,6 +1407,7 @@ pub struct App {
     /// to an already-running shared server.
     pending_initial_model_spec: Option<String>,
     experience: experience::Survey,
+    observation: client_observation::Observation,
     pending_startup_transcript: Option<std::sync::mpsc::Receiver<StartupTranscript>>,
     /// Fingerprint of the locally rendered startup transcript, delivered by
     /// the startup transcript thread before display conversion so the
