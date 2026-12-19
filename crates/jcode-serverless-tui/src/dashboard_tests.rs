@@ -1,6 +1,84 @@
 use super::*;
 use crate::session_columns::closed_status_color;
 
+/// Time the same snapshot handoff and draw as the interactive loop. Include
+/// sessions with no version baseline, duplicate tenants and long event lists.
+#[test]
+#[ignore = "manual dashboard latency benchmark"]
+fn large_dashboard_frames() {
+    let mut snap = demo_snapshot();
+    for i in 0..500 {
+        let tenant = format!("tenant-{i:04}");
+        let mut person = snap.onboarding[0].clone();
+        person.tenant_id = tenant.clone();
+        person.events = person.events.iter().cycle().take(20).cloned().collect();
+        snap.onboarding.push(person);
+        let mut account = snap.tenant_entitlements[0].clone();
+        account.tenant_id = tenant.clone();
+        account.email = Some(format!("{tenant}@example.com"));
+        snap.tenant_entitlements.push(account);
+        let mut worker = snap.active_workers[0].clone();
+        worker.tenant_id = tenant.clone();
+        snap.active_workers.push(worker);
+        let mut client = snap.connected_clients[0].clone();
+        client.tenant_id = tenant.clone();
+        snap.connected_clients.push(client);
+        for n in 0..10 {
+            let mut usage = snap.session_usage[0].clone();
+            usage.tenant_id = tenant.clone();
+            usage.session_id = format!("session-{n}");
+            usage.last_prompt = Some("A long prompt preview ".repeat(12));
+            usage.last_error = None;
+            if n % 2 == 0 {
+                usage.stable_version_at_use = None;
+            }
+            let mut closed = snap.closed_sessions[0].clone();
+            closed.tenant_id = tenant.clone();
+            closed.session_id = usage.session_id.clone();
+            snap.closed_sessions.push(closed);
+            snap.session_usage.push(usage);
+        }
+    }
+    let state = DashboardState {
+        snapshot: Some(snap),
+        notice: None,
+        gateway_url: "demo".into(),
+        demo: true,
+        billing: Default::default(),
+        aws_host: None,
+        last_error: None,
+        last_fetch_unix_s: 0,
+        poll_count: 1,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(220, 60)).unwrap();
+    for (label, tabs) in [
+        ("sessions", [0, 0]),
+        ("accounts", [4, 0]),
+        ("environments", [5, 0]),
+        ("clients", [1, 0]),
+        ("workers", [2, 0]),
+        ("onboarding", [3, 5]),
+    ] {
+        let mut view = View {
+            tabs,
+            ..View::default()
+        };
+        let mut samples = Vec::new();
+        for n in 0..21 {
+            view.cursor[0] = 400 + n;
+            let start = Instant::now();
+            let frame = state.clone();
+            terminal.draw(|f| draw(f, &view, &frame)).unwrap();
+            drop(frame);
+            if n > 0 {
+                samples.push(start.elapsed());
+            }
+        }
+        samples.sort_unstable();
+        eprintln!("{label}: p50 {:?} p95 {:?}", samples[9], samples[18]);
+    }
+}
+
 #[test]
 fn tenant_labels_use_email_and_never_fall_back_to_ids() {
     let mut snapshot = demo_snapshot();
