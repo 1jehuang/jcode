@@ -864,6 +864,57 @@ impl<'de> Deserialize<'de> for HookCommands {
     }
 }
 
+/// Language Server Protocol integration for `lsp` diagnostics and navigation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LspConfig {
+    /// Enable the built-in `lsp` tool and post-edit diagnostics.
+    pub enabled: bool,
+    /// Append language-server diagnostics for edited files to edit tool
+    /// results so the model sees errors without running a build.
+    pub post_edit_diagnostics: bool,
+    /// Shut a language server down after this many seconds without a request.
+    pub idle_timeout_secs: u64,
+    /// Timeout for a single LSP JSON-RPC request.
+    pub request_timeout_ms: u64,
+    /// How long a post-edit diagnostics check waits for a fresh publish
+    /// before moving on. The server keeps running and warms up for next time.
+    pub post_edit_wait_ms: u64,
+    /// Custom or overriding language servers keyed by language id
+    /// (`rust`, `typescript`, `python`, `go`, `c`). A custom key with
+    /// `extensions` registers a new language.
+    pub servers: std::collections::BTreeMap<String, LspServerConfig>,
+}
+
+impl Default for LspConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            post_edit_diagnostics: true,
+            idle_timeout_secs: 600,
+            request_timeout_ms: 15_000,
+            post_edit_wait_ms: 2_500,
+            servers: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+/// Command that serves one language over LSP stdio.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LspServerConfig {
+    /// Executable looked up on PATH (or an absolute path).
+    pub command: String,
+    /// Arguments passed to the executable (for example `["--stdio"]`).
+    pub args: Vec<String>,
+    /// File extensions with leading dot, for example `[".rs"]`.
+    pub extensions: Vec<String>,
+    /// LSP `languageId` sent in `textDocument/didOpen`.
+    pub language_id: String,
+    /// Markers used to locate the workspace root, walking up from the file.
+    pub root_markers: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HooksConfig {
