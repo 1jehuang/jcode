@@ -359,12 +359,7 @@ async fn record_sidecar_usage(
         requested_model,
         resolved_model,
         crate::telemetry::UsageSource::Sidecar,
-        crate::telemetry::ProviderUsage {
-            input_tokens: usage.input.unwrap_or(0),
-            output_tokens: usage.output.unwrap_or(0),
-            cache_read_input_tokens: usage.read,
-            cache_creation_input_tokens: usage.write,
-        },
+        [usage.input, usage.output, usage.read, usage.write],
     );
 }
 

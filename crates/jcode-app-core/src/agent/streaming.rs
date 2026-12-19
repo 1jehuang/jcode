@@ -359,15 +359,18 @@ fn record_partial_stream_usage(
     usage: ObservedStreamUsage,
     resolved_model: Option<&str>,
 ) {
-    let counts = crate::telemetry::ProviderUsage::from(usage.counters);
-    counts.record_session(&usage.provider, usage.input_includes_cache);
+    crate::telemetry::ProviderUsage::record_observation(
+        &usage.provider,
+        usage.counters,
+        usage.input_includes_cache,
+    );
     crate::telemetry::record_response_usage(
         Some(session_id),
         &usage.provider,
         &usage.model,
         resolved_model,
         crate::telemetry::UsageSource::Agent,
-        counts,
+        usage.counters,
         usage.input_includes_cache,
     );
 }
