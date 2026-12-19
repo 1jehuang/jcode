@@ -249,6 +249,9 @@ pub type WorkerAttachHandler = Arc<
 pub type AccountVerifier =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<TenantId>> + Send>> + Send + Sync>;
 
+/// Discover provider-default models only for the slots a tenant's vault holds.
+pub type MobileModelDiscoverer = fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>;
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct AuthExchangeRequest {
     pub account_token: String,
@@ -308,7 +311,7 @@ impl AuthExchangeRequest {
 #[derive(Clone, Default)]
 pub struct GatewayHandlers {
     /// Discover provider-default models only for slots reported by this tenant's vault.
-    pub mobile_models: Option<fn(&[String]) -> Vec<jcode_harness_api::ModelRouteInfo>>,
+    pub mobile_models: Option<MobileModelDiscoverer>,
     pub turn_admission: Option<TurnAdmission>,
     pub turn_executor: Option<TurnExecutor>,
     pub worker_attach: Option<WorkerAttachHandler>,
