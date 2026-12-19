@@ -9,7 +9,7 @@
 //! exercises the exact code path a real subscription session uses rather than a
 //! re-implementation of the Messages API.
 
-use crate::doctor_spend::{Call, Probe};
+use crate::doctor_spend::{Call, NativeCall, Probe};
 use anyhow::{Context, anyhow, ensure};
 mod direct_usage;
 mod standalone;
@@ -590,10 +590,7 @@ async fn drain_native_events(
 ) -> anyhow::Result<NativeClaudeStreamOutcome> {
     use futures::StreamExt;
 
-    // Messages and Bedrock report cache buckets outside input. Other native
-    // transports include them in the prompt even when serving Claude models.
-    let split_cache = matches!(transport, "anthropic" | "claude" | "bedrock");
-    let mut call = Call::default();
+    let mut call = NativeCall::default();
     let result = tokio::time::timeout(timeout, async {
         let mut outcome = NativeClaudeStreamOutcome::default();
         let mut current_tool: Option<String> = None;
@@ -707,8 +704,7 @@ async fn drain_native_events(
                         .context("send native provider tool result")?;
                 }
                 StreamEvent::RetryRollback { .. } => {
-                    probe.record(&call, split_cache);
-                    call = Call::default();
+                    std::mem::take(&mut call).record(probe, transport);
                     outcome = NativeClaudeStreamOutcome::default();
                     current_tool = None;
                     pending_tools.clear();
@@ -731,7 +727,7 @@ async fn drain_native_events(
     .await;
     // Runtime complete() already wrote the provider ledger. Only aggregate
     // its observations here, including partial usage on errors/timeouts.
-    probe.record(&call, split_cache);
+    call.record(probe, transport);
     result.context("native provider stream timed out")?
 }
 

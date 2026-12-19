@@ -2,6 +2,8 @@
 //! can make several requests, and a paid response can fail a smoke assertion.
 use jcode_base::live_tests::LiveVerificationStage;
 use jcode_base::message::StreamEvent;
+use jcode_base::protocol::UsagePricingStatus;
+use jcode_base::provider::SimpleCompletionUsage;
 use jcode_base::provider_activity::ResponseUsage;
 use serde_json::{Value, json};
 
@@ -12,27 +14,16 @@ pub(crate) struct Call {
     pub total: Option<u64>,
     pub reported_usd: Option<f64>,
     pub accepted: bool,
-    // Outer None means no API-key receipt (e.g. subscription), inner None
-    // means the runtime explicitly could not price this metered response.
-    pub metered: Option<Option<u64>>,
+    // No receipt (e.g. subscription) differs from an unpriced or ambiguous one.
+    pub metered: Option<UsagePricingStatus>,
 }
 
 impl Call {
     pub fn observe(&mut self, event: &StreamEvent) {
         match event {
-            StreamEvent::TokenUsage {
-                input_tokens,
-                output_tokens,
-                cache_read_input_tokens,
-                cache_creation_input_tokens,
-            } => {
-                let c = &mut self.counts;
-                c.input = input_tokens.or(c.input);
-                c.output = output_tokens.or(c.output);
-                c.read = cache_read_input_tokens.or(c.read);
-                c.write = cache_creation_input_tokens.or(c.write);
+            StreamEvent::MeteredCost(nanos) => {
+                self.metered = Some(UsagePricingStatus::observe_receipt(self.metered, *nanos));
             }
-            StreamEvent::MeteredCost(nanos) => self.metered = Some(*nanos),
             StreamEvent::MessageEnd { .. } => self.accepted = true,
             _ => {}
         }
@@ -40,6 +31,60 @@ impl Call {
 
     pub fn observed(&self) -> bool {
         self.accepted || self.counts.has_counts() || self.total.is_some() || self.metered.is_some()
+    }
+}
+
+/// Native providers own the ledger. Fold their cumulative snapshots into a
+/// single diagnostic call at the attempt boundary, including on failure.
+#[derive(Default)]
+pub(crate) struct NativeCall {
+    usage: SimpleCompletionUsage,
+    next_layout: Option<bool>,
+    call: Call,
+}
+
+impl NativeCall {
+    pub fn observe(&mut self, event: &StreamEvent) {
+        match event {
+            StreamEvent::InputIncludesCache(inclusive) => {
+                self.next_layout = Some(*inclusive);
+            }
+            StreamEvent::TokenUsage {
+                input_tokens,
+                output_tokens,
+                cache_read_input_tokens,
+                cache_creation_input_tokens,
+            } => {
+                // A layout belongs to the next snapshot. A stale snapshot must
+                // not reclassify an earlier prompt, even via its layout marker.
+                let layout = self.next_layout.take();
+                if self.usage.observe_cumulative(
+                    *input_tokens,
+                    *output_tokens,
+                    *cache_read_input_tokens,
+                    *cache_creation_input_tokens,
+                ) && let Some(inclusive) = layout
+                {
+                    self.usage.input_includes_cache.get_or_insert(inclusive);
+                }
+            }
+            _ => self.call.observe(event),
+        }
+    }
+
+    pub fn record(mut self, probe: &mut Probe<'_>, transport: &str) {
+        let split_cache = self
+            .usage
+            .prompt(transport)
+            .is_some_and(|p| p.inclusive == Some(false));
+        self.call.counts = ResponseUsage {
+            input: self.usage.input_tokens,
+            output: self.usage.output_tokens,
+            read: self.usage.cache_read_input_tokens,
+            write: self.usage.cache_creation_input_tokens,
+            ttls: None,
+        };
+        probe.record(&self.call, split_cache);
     }
 }
 
@@ -112,10 +157,10 @@ impl DoctorSpend {
                 self.reported_cost_calls += 1;
             }
         }
-        if let Some(nanos) = call.metered {
+        if let Some(receipt) = call.metered {
             self.metered_calls += 1;
-            if let Some(amount) =
-                nanos.and_then(|n| self.metered_cost_nanos.unwrap_or(0).checked_add(n))
+            if let UsagePricingStatus::Metered { nanos } = receipt
+                && let Some(amount) = self.metered_cost_nanos.unwrap_or(0).checked_add(nanos)
             {
                 self.metered_cost_nanos = Some(amount);
             } else {
@@ -200,6 +245,9 @@ pub(crate) struct Probe<'a> {
     run: Option<&'a mut DoctorSpend>,
     stage: DoctorSpend,
     raw_input: Option<u64>,
+    saw_output: bool,
+    saw_read: bool,
+    saw_write: bool,
 }
 
 impl Probe<'_> {
@@ -208,6 +256,9 @@ impl Probe<'_> {
             if let Some(input) = call.counts.input {
                 self.raw_input = Some(self.raw_input.unwrap_or(0).saturating_add(input));
             }
+            self.saw_output |= call.counts.output.is_some();
+            self.saw_read |= call.counts.read.is_some();
+            self.saw_write |= call.counts.write.is_some();
             self.stage.add(call, split_cache);
             if let Some(run) = &mut self.run {
                 run.add(call, split_cache);
@@ -218,16 +269,18 @@ impl Probe<'_> {
     pub fn attach(&self, mut stage: LiveVerificationStage) -> LiveVerificationStage {
         let spend = &self.stage;
         if spend.has_token_data && !stage.evidence.contains_key("usage") {
+            let output = self.saw_output.then_some(spend.completion_tokens);
+            let saw_prompt = self.raw_input.is_some() || self.saw_read || self.saw_write;
             stage = stage.with_evidence(
                 "usage",
                 json!({
                     "input_tokens": self.raw_input,
-                    "output_tokens": spend.completion_tokens,
-                    "prompt_tokens": spend.prompt_tokens,
-                    "completion_tokens": spend.completion_tokens,
+                    "output_tokens": output,
+                    "prompt_tokens": saw_prompt.then_some(spend.prompt_tokens),
+                    "completion_tokens": output,
                     "total_tokens": spend.total_tokens,
-                    "cache_read_input_tokens": spend.cache_read_input_tokens,
-                    "cache_creation_input_tokens": spend.cache_creation_input_tokens,
+                    "cache_read_input_tokens": self.saw_read.then_some(spend.cache_read_input_tokens),
+                    "cache_creation_input_tokens": self.saw_write.then_some(spend.cache_creation_input_tokens),
                 }),
             );
         }

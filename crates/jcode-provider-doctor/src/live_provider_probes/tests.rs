@@ -1,4 +1,5 @@
 use super::*;
+use jcode_base::live_tests::LiveVerificationStage;
 use jcode_base::provider_catalog::resolve_openai_compatible_profile;
 use jcode_provider_metadata::{GEMINI_OPENAI_COMPAT_PROFILE, OPENAI_NATIVE_OPENAI_COMPAT_PROFILE};
 
@@ -162,25 +163,128 @@ async fn synthetic_stream(
     .await
 }
 
+fn native_usage(
+    input: Option<u64>,
+    output: Option<u64>,
+    read: Option<u64>,
+    write: Option<u64>,
+) -> StreamEvent {
+    StreamEvent::TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_input_tokens: read,
+        cache_creation_input_tokens: write,
+    }
+}
+
+#[tokio::test]
+async fn synthetic_native_stale_snapshots_cannot_rewind_or_reclassify_usage() {
+    use StreamEvent::*;
+    let mut run = crate::DoctorSpend::default();
+    let mut probe = run.probe();
+    synthetic_stream(
+        &mut probe,
+        "bedrock:api-key",
+        vec![
+            native_usage(Some(20), Some(6), Some(7), Some(4)),
+            // Output advanced. The input zero is a placeholder, the cache correction is real.
+            native_usage(Some(0), Some(8), Some(3), Some(0)),
+            MessageEnd { stop_reason: None },
+            InputIncludesCache(true),
+            native_usage(Some(19), Some(8), Some(19), Some(1)),
+            native_usage(None, Some(5), Some(0), None),
+            native_usage(Some(0), Some(0), None, None),
+        ],
+    )
+    .await
+    .unwrap();
+    let stage = probe.attach(LiveVerificationStage::passed("fixture"));
+    let usage = &stage.evidence["usage"];
+    assert_eq!(usage["input_tokens"], 20);
+    assert_eq!(usage["output_tokens"], 8);
+    assert_eq!(usage["cache_read_input_tokens"], 3);
+    assert_eq!(usage["cache_creation_input_tokens"], 0);
+    assert_eq!(usage["prompt_tokens"], 23);
+    assert_eq!(usage["total_tokens"], 31);
+    assert_eq!(stage.evidence["spend"], run.to_json());
+    assert_eq!(run.complete_token_calls, 1);
+}
+
+#[tokio::test]
+async fn synthetic_native_explicit_cache_layout_is_scoped_to_each_attempt() {
+    use StreamEvent::*;
+    for (transport, inclusive, prompt) in [("anthropic", true, 17), ("openai", false, 19)] {
+        let mut run = crate::DoctorSpend::default();
+        synthetic_stream(
+            &mut run.probe(),
+            transport,
+            vec![
+                InputIncludesCache(inclusive),
+                native_usage(Some(10), Some(2), Some(4), Some(1)),
+                InputIncludesCache(!inclusive),
+                native_usage(Some(10), Some(1), None, None),
+                RetryRollback { attempt: 1, max: 2 },
+                // Without a new declaration this attempt uses the transport's layout.
+                native_usage(Some(4), Some(1), Some(2), Some(1)),
+                MessageEnd { stop_reason: None },
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(run.billable_calls, 2);
+        assert_eq!(run.complete_token_calls, 2);
+        assert_eq!(run.prompt_tokens, prompt, "{transport}");
+        assert_eq!(run.total_tokens, prompt + 3);
+    }
+}
+
+#[tokio::test]
+async fn synthetic_native_ambiguous_receipts_preserve_other_attempts_partial_evidence() {
+    use StreamEvent::*;
+    let mut run = crate::DoctorSpend::default();
+    let mut probe = run.probe();
+    synthetic_stream(
+        &mut probe,
+        "openai",
+        vec![
+            native_usage(Some(4), None, None, Some(0)),
+            MeteredCost(Some(7)),
+            RetryRollback { attempt: 1, max: 3 },
+            MeteredCost(None),
+            MeteredCost(Some(9)),
+            RetryRollback { attempt: 2, max: 3 },
+            MeteredCost(Some(10)),
+            MessageEnd { stop_reason: None },
+            MeteredCost(Some(10)),
+        ],
+    )
+    .await
+    .unwrap();
+    let stage = probe.attach(LiveVerificationStage::passed("fixture"));
+    let usage = &stage.evidence["usage"];
+    assert_eq!(usage["input_tokens"], 4);
+    assert!(usage["output_tokens"].is_null());
+    assert!(usage["completion_tokens"].is_null());
+    assert!(usage["cache_read_input_tokens"].is_null());
+    assert_eq!(usage["cache_creation_input_tokens"], 0);
+    assert_eq!(stage.evidence["spend"], run.to_json());
+    assert_eq!(run.billable_calls, 3);
+    assert_eq!(run.complete_token_calls, 0);
+    assert_eq!(run.metered_calls, 3);
+    assert_eq!(run.unpriced_calls, 2);
+    assert_eq!(run.metered_cost_nanos, Some(7));
+    assert_eq!(run.reported_cost_calls, 0);
+    assert_eq!(run.reported_cost_usd, None);
+}
+
 #[tokio::test]
 async fn synthetic_native_retries_and_tool_turns_accumulate_without_rebilling() {
     use StreamEvent::*;
-    use jcode_base::live_tests::LiveVerificationStage;
     let _sandbox = jcode_base::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     let mut run = crate::DoctorSpend::default();
     let mut probe = run.probe();
-    let counts = TokenUsage {
-        input_tokens: Some(10),
-        output_tokens: None,
-        cache_read_input_tokens: Some(3),
-        cache_creation_input_tokens: Some(2),
-    };
-    let final_counts = TokenUsage {
-        input_tokens: None,
-        output_tokens: Some(4),
-        cache_read_input_tokens: None,
-        cache_creation_input_tokens: None,
-    };
+    let counts = native_usage(Some(10), None, Some(3), Some(2));
+    let final_counts = native_usage(None, Some(4), None, None);
     let outcome = synthetic_stream(
         &mut probe,
         "anthropic",
@@ -266,15 +370,7 @@ async fn synthetic_native_errors_preserve_cache_only_and_zero_reports() {
         synthetic_stream(
             &mut run.probe(),
             "anthropic",
-            vec![
-                TokenUsage {
-                    input_tokens: None,
-                    output_tokens: None,
-                    cache_read_input_tokens: Some(12),
-                    cache_creation_input_tokens: Some(3)
-                },
-                error,
-            ]
+            vec![native_usage(None, None, Some(12), Some(3)), error]
         )
         .await
         .is_err()
@@ -286,12 +382,7 @@ async fn synthetic_native_errors_preserve_cache_only_and_zero_reports() {
         &mut run.probe(),
         "openai",
         vec![
-            TokenUsage {
-                input_tokens: Some(0),
-                output_tokens: Some(0),
-                cache_read_input_tokens: None,
-                cache_creation_input_tokens: None,
-            },
+            native_usage(Some(0), Some(0), None, None),
             MeteredCost(Some(0)),
             MessageEnd { stop_reason: None },
         ],
