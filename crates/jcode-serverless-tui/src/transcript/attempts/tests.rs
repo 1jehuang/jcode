@@ -467,6 +467,7 @@ fn legacy_worker_checkpoint_recovers_each_input_without_replaying_the_machine_pr
     let file = source
         .to_session(&saved, "test", &source.info(Some(&snap)))
         .unwrap();
+    assert_eq!(file["replay_facts"]["background"], true);
     let messages = file["messages"].as_array().unwrap();
     assert_eq!(
         messages.iter().filter_map(input).collect::<Vec<_>>(),
@@ -565,11 +566,15 @@ fn worker_tool_summaries_remain_text_and_real_system_wakes_keep_their_role() {
     for saved in [
         json!({"context":{"history":[user(&raw)]}}),
         json!({"turns":[{"prompt":raw, "response":"internal extraction output"}]}),
+        json!({"relay_history":[user(&raw)], "live_progress":{"seq":1,
+            "events":[{"kind":"text", "text":"internal extraction output"}]}}),
     ] {
         let file = ReplaySource::new("t".into(), WORKER.into())
             .to_session(&saved, "test", &SessionInfo::default())
             .unwrap();
         let messages = file["messages"].as_array().unwrap();
+        assert_eq!(file["replay_facts"]["background"], true);
+        assert!(file["replay_facts"]["live_progress"].is_null());
         assert_eq!(
             messages.iter().filter_map(input).collect::<Vec<_>>(),
             ["  first\n  continuation", "next"]

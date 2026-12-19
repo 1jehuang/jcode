@@ -232,7 +232,7 @@ fn diagnostic(f: &Failure, width: usize) -> String {
     out
 }
 
-fn instant(at: u64) -> Option<DateTime<Utc>> {
+pub(super) fn instant(at: u64) -> Option<DateTime<Utc>> {
     let Ok(seconds) = i64::try_from(at) else {
         return None;
     };
@@ -289,6 +289,7 @@ pub(super) fn merge(
     turns: &[TurnLogEntry],
     info: &SessionInfo,
     live: bool,
+    opened_at: DateTime<Utc>,
 ) -> Vec<Value> {
     let mut gaps = match completed {
         history::Completed::Conversation(ranges) => gaps(history, ranges, live),
@@ -335,7 +336,7 @@ pub(super) fn merge(
         .iter()
         .find_map(stamp)
         .or_else(|| insertions.last().and_then(|(_, first)| instant(first.at)))
-        .unwrap_or_else(Utc::now);
+        .unwrap_or(opened_at);
     let width = crossterm::terminal::size()
         .map_or(90, |(w, _)| usize::from(w).saturating_sub(8).clamp(20, 90));
     let mut events = vec![];

@@ -2,12 +2,14 @@
 //! `jcode replay`, the full read-only jcode TUI.
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use jcode_serverless::gateway::{
     GatewayStatusSnapshot, OnboardingEvent, SessionUsageSnapshot, TurnLogEntry,
 };
 use serde_json::{Value, json};
 
 mod attempts;
+mod display;
 mod history;
 pub(crate) use history::is_auxiliary_preview;
 
@@ -16,6 +18,7 @@ pub(crate) use history::is_auxiliary_preview;
 pub(super) struct ReplaySource {
     tenant: String,
     session: String,
+    opened_at: DateTime<Utc>,
     live_start: Option<u64>,
     turns: Vec<TurnLogEntry>,
 }
@@ -25,6 +28,7 @@ pub(super) struct SessionInfo {
     usage: Option<SessionUsageSnapshot>,
     onboarding: Vec<OnboardingEvent>,
     workdir: Option<String>,
+    attached: bool,
     working: bool,
 }
 
@@ -33,6 +37,7 @@ impl ReplaySource {
         Self {
             tenant,
             session,
+            opened_at: Utc::now(),
             live_start: None,
             turns: vec![],
         }
@@ -63,6 +68,8 @@ impl ReplaySource {
                 .iter()
                 .find(|w| selected(&w.tenant_id, &w.session_id))
                 .and_then(|w| w.workdir.clone()),
+            attached: super::live_sessions(snap)
+                .contains(&(self.tenant.as_str(), self.session.as_str())),
             working: snap
                 .working_sessions
                 .iter()
@@ -120,6 +127,12 @@ impl ReplaySource {
         title: &str,
         info: &SessionInfo,
     ) -> Result<Value> {
+        let view = display::reported(saved);
+        let history::History {
+            mut messages,
+            completed,
+        } = history::for_replay(saved, &self.session);
+        let background = matches!(completed, history::Completed::Auxiliary);
         let mut out = json!({
             "id": self.session,
             "parent_id": null,
@@ -128,6 +141,8 @@ impl ReplaySource {
         });
         out["replay_facts"] = json!({
             "snapshot": true,
+            "client_view": view,
+            "background": background,
             "live_progress": saved["live_progress"],
             "turn_started_at": saved["turn_started_at"],
         });
@@ -137,16 +152,36 @@ impl ReplaySource {
             out["replay_facts"]["pending"] = json!(true);
         }
         apply_live_metadata(&mut out, info);
+        if background {
+            // A sidecar's own stream is not a reply in the recovered chat.
+            out["replay_facts"]["live_progress"] = Value::Null;
+        }
         let live = out["replay_facts"]["live_progress"].is_object();
-        let history::History {
-            mut messages,
-            completed,
-        } = history::for_replay(saved, &self.session);
-        let events = attempts::merge(&mut messages, &completed, &self.turns, info, live);
-        anyhow::ensure!(
-            !messages.is_empty() || !events.is_empty(),
-            "transcript has no messages or recorded errors"
+        let mut events = attempts::merge(
+            &mut messages,
+            &completed,
+            &self.turns,
+            info,
+            live,
+            self.opened_at,
         );
+        let reported_at = view
+            .as_ref()
+            .and_then(|v| attempts::instant(v.updated_at_unix_s));
+        if let Some(view) = &view {
+            display::append_actions(&mut events, view, reported_at.unwrap_or(self.opened_at));
+        }
+        if messages.is_empty() && events.is_empty() {
+            anyhow::ensure!(
+                view.is_some() || live || info.attached || background || saved["turns"].is_array(),
+                "transcript has no messages or recorded errors"
+            );
+            // `jcode replay` exits on a completely empty timeline. This is a
+            // display-only notice, never an invented user or assistant turn.
+            events.push(json!({"event":"display_message", "role":"system",
+                "timestamp":reported_at.unwrap_or(self.opened_at),
+                "content":"No chat messages recorded"}));
+        }
         for (i, m) in messages.iter_mut().enumerate() {
             m["id"] = json!(format!("msg_{i:05}"));
         }
@@ -157,10 +192,11 @@ impl ReplaySource {
             .into_iter()
             .chain(events.first().and_then(attempts::stamp))
             .min()
-            .unwrap_or_else(chrono::Utc::now);
+            .unwrap_or(self.opened_at);
         let end = last
             .into_iter()
             .chain(events.last().and_then(attempts::stamp))
+            .chain(reported_at)
             .max()
             .unwrap_or(start);
         out["created_at"] = json!(start);
