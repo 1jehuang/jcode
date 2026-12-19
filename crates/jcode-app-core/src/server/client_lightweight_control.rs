@@ -796,7 +796,7 @@ pub(super) async fn handle_lightweight_control_request(
                 follow_up.as_deref(),
             );
             let detail = Some(truncate_detail(&message, 160));
-            update_member_status_with_report_tldr(
+            let report_changed = update_member_status_with_report_tldr(
                 &req_session_id,
                 &status,
                 detail,
@@ -818,6 +818,16 @@ pub(super) async fn handle_lightweight_control_request(
                 swarm_coordinators,
             )
             .await;
+            if !report_changed {
+                super::swarm::persist_reported_member_swarm(
+                    &req_session_id,
+                    swarm_members,
+                    swarms_by_id,
+                    swarm_plans,
+                    swarm_coordinators,
+                )
+                .await;
+            }
             let _ = client_event_tx.send(ServerEvent::CommReportResponse {
                 id,
                 status,
@@ -1052,6 +1062,10 @@ pub(super) async fn handle_lightweight_control_request(
     let _ = event_handle.await;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "comm_report_durability_tests.rs"]
+mod comm_report_durability_tests;
 
 #[cfg(test)]
 mod lightweight_swarm_member_tests {
