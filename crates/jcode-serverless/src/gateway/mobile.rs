@@ -303,6 +303,7 @@ fn turn_context() -> TurnContext {
     TurnContext {
         jarvis: None,
         feedback_enabled: false,
+        supports_inline_html: false,
         inference_binding: None,
         worker_owns_loop: false,
         worker_handles_tools: false,

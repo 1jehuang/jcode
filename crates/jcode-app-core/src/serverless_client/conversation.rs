@@ -113,6 +113,7 @@ pub fn prepare_turn(messages: &[Message], system: &str) -> Result<(String, TurnC
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
@@ -225,16 +226,25 @@ mod tests {
     #[tokio::test]
     async fn provider_complete_forwards_native_context() {
         let _lock = crate::storage::lock_test_env();
-        for (automatic, enabled) in [(false, true), (true, true), (true, false)] {
+        for (automatic, enabled, renderer, permitted) in [
+            (false, true, false, true),
+            (true, true, true, true),
+            (true, false, true, false),
+        ] {
             let _setting = jcode_env::EnvVarGuard::set(
                 "JCODE_SAME_PROVIDER_ACCOUNT_FAILOVER",
                 enabled.to_string(),
             );
-            check_native_context(automatic, enabled).await;
+            crate::tool::inline_html::ISSUER
+                .scope(
+                    renderer.then(|| "native-session".to_owned()),
+                    check_native_context(automatic, enabled, renderer, permitted),
+                )
+                .await;
         }
     }
 
-    async fn check_native_context(automatic: bool, enabled: bool) {
+    async fn check_native_context(automatic: bool, enabled: bool, renderer: bool, permitted: bool) {
         use crate::provider::Provider;
         use futures::StreamExt;
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -262,6 +272,7 @@ mod tests {
         let mut expected_context = prepare_turn(&messages, "native system").unwrap().1;
         expected_context.allow_account_failover = automatic && enabled;
         expected_context.feedback_enabled = crate::telemetry::is_enabled();
+        expected_context.supports_inline_html = renderer && permitted;
         expected_context.retry_recoverable_rate_limits = crate::config::config()
             .provider
             .anthropic_retry_recoverable_rate_limits;
@@ -341,8 +352,13 @@ mod tests {
         assert_eq!(provider.automatic_account_failover(), automatic);
         provider.set_session_id("native-session");
         provider.set_reasoning_effort("high").unwrap();
+        use crate::tool::Tool;
+        let tools: Vec<_> = permitted
+            .then(|| crate::tool::inline_html::InlineHtml.to_definition())
+            .into_iter()
+            .collect();
         let mut stream = provider
-            .complete(&messages, &[], "native system", None)
+            .complete(&messages, &tools, "native system", None)
             .await
             .unwrap();
         assert!(matches!(stream.next().await.unwrap().unwrap(),
@@ -421,6 +437,7 @@ mod tests {
             worker_handles_tools: sdk,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             allow_account_failover: false,
             allow_model_fallback: None,

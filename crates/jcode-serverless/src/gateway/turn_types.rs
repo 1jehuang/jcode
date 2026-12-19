@@ -24,6 +24,10 @@ pub struct TurnContext {
     /// Client permits the user-confirmed feedback tool. Old clients default off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub feedback_enabled: bool,
+    /// This turn's submitting client can isolate and render inline_html.
+    /// Do not persist this UI capability into the next turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_inline_html: bool,
     /// Ephemeral handle on the submitting worker, never a vault credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference_binding: Option<String>,

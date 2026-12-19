@@ -170,6 +170,7 @@ mod tests {
                     worker_handles_tools: false,
                     inference_binding: None,
                     feedback_enabled: false,
+                    supports_inline_html: false,
                     submitting_client_env: None,
                     route: None,
                     allow_account_failover: false,
