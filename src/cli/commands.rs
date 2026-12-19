@@ -1810,6 +1810,7 @@ struct RunCommandReport {
     model: String,
     text: String,
     usage: crate::agent::TokenUsage,
+    run_usage: Option<RunUsage>,
 }
 
 #[derive(Debug, Default)]
@@ -2413,6 +2414,7 @@ async fn run_single_message_with_agent(
     let result: Result<()> = async {
         let _runtime_activity = crate::runtime_activity::global().try_enter()?;
         if emit_json {
+            let run_start = agent.message_count();
             let text = run_single_message_command_capture_with_auto_poke(agent, prompt).await?;
             let report = RunCommandReport {
                 session_id: agent.session_id().to_string(),
@@ -2423,6 +2425,7 @@ async fn run_single_message_with_agent(
                 model: provider.model(),
                 text,
                 usage: agent.last_usage().clone(),
+                run_usage: RunUsage::collect(agent, provider.as_ref(), run_start),
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
         } else if emit_ndjson {
@@ -2835,6 +2838,7 @@ async fn run_single_message_command_ndjson(
     mut prompt: RunPrompt,
 ) -> Result<()> {
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let run_start = agent.message_count();
     let session_id = agent.session_id().to_string();
     let provider_name =
         run_report_provider_name(provider.as_ref(), agent.session_provider_key().as_deref());
@@ -3088,6 +3092,7 @@ async fn run_single_message_command_ndjson(
                     "model": provider.model(),
                     "text": state.text,
                     "usage": state.usage,
+                    "run_usage": RunUsage::collect(agent, provider.as_ref(), run_start),
                     "upstream_provider": state.upstream_provider,
                     "connection_type": state.connection_type,
                     "connection_phase": state.connection_phase,
