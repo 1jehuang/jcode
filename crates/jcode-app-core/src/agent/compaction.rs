@@ -5,7 +5,7 @@ impl Agent {
     pub(crate) async fn gateway_continuation_history(&mut self) -> Vec<Message> {
         let compaction = self.registry.compaction();
         let mut manager = compaction.write().await;
-        manager.messages_for_api_with(self.session.provider_messages())
+        manager.messages_for_continuation_with(self.session.provider_messages())
     }
 
     /// Flush an idle session before optional process replacement. Never abandon

@@ -855,7 +855,8 @@ impl Agent {
         }
 
         let all_messages = self.session.provider_messages();
-        let messages = all_messages.to_vec();
+        let mut messages = all_messages.to_vec();
+        crate::compaction::compact_request_images(&mut messages);
         let user_count = messages
             .iter()
             .filter(|message| matches!(message.role, Role::User))
