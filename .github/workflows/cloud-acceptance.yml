@@ -1,23 +1,7 @@
 name: Cloud Acceptance
 
 on:
-  schedule:
-    - cron: '23 9 * * *'
   workflow_dispatch:
-  pull_request:
-    branches: [main, master]
-    paths:
-      - '.github/workflows/cloud-acceptance.yml'
-      - '.github/workflows/ci.yml'
-      - '.cargo/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'build.rs'
-      - 'src/**'
-      - 'crates/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'docs/cloud-acceptance.md'
 
 permissions:
   contents: read

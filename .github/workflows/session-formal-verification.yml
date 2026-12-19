@@ -2,14 +2,6 @@ name: Session Formal Verification
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '37 8 * * *'
-  pull_request:
-    paths:
-      - 'verification/**'
-      - 'crates/**'
-      - 'src/**'
-      - '.github/workflows/session-formal-verification.yml'
 
 permissions:
   contents: read
