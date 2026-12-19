@@ -240,70 +240,6 @@ fn json_rpc_parse_errors_use_standard_codes() {
 mod prompt_content_tests;
 
 #[test]
-fn prompt_usage_deduplicates_live_snapshots_and_resets_per_call() {
-    let mut usage = TurnUsage::default();
-    usage.observe_snapshot(10, 2, Some(4), None);
-    usage.observe_snapshot(10, 3, Some(4), Some(5));
-    usage.observe_snapshot(10, 3, Some(4), Some(5));
-    // Stale or partial snapshots must not lower the per-call watermark.
-    usage.observe_snapshot(8, 1, Some(2), None);
-    usage.observe_snapshot(10, 3, Some(4), Some(5));
-    assert_eq!(usage.input_tokens, 10);
-    assert_eq!(usage.output_tokens, 3);
-    assert_eq!(usage.cached_read_tokens, Some(4));
-    assert_eq!(usage.cached_write_tokens, Some(5));
-    usage.begin_call();
-    usage.observe_snapshot(20, 3, Some(6), Some(7));
-    assert_eq!(usage.input_tokens, 30);
-    assert_eq!(usage.output_tokens, 6);
-    assert_eq!(usage.cached_read_tokens, Some(10));
-    assert_eq!(usage.cached_write_tokens, Some(12));
-}
-
-#[test]
-fn prompt_response_reports_usage_accumulated_across_the_turn() {
-    let mut usage = TurnUsage::default();
-    usage.add(10, 2, Some(4), Some(5));
-    usage.add(20, 3, Some(6), Some(7));
-
-    assert_eq!(
-        prompt_response("end_turn", &usage),
-        json!({
-            "stopReason": "end_turn",
-            "usage": {
-                "totalTokens": 57,
-                "inputTokens": 30,
-                "outputTokens": 5,
-                "cachedReadTokens": 10,
-                "cachedWriteTokens": 12,
-            }
-        })
-    );
-}
-
-#[test]
-fn prompt_response_omits_unreported_usage_and_cache_fields() {
-    assert_eq!(
-        prompt_response("end_turn", &TurnUsage::default()),
-        json!({ "stopReason": "end_turn" })
-    );
-
-    let mut usage = TurnUsage::default();
-    usage.add(10, 2, None, None);
-    assert_eq!(
-        prompt_response("cancelled", &usage),
-        json!({
-            "stopReason": "cancelled",
-            "usage": {
-                "totalTokens": 12,
-                "inputTokens": 10,
-                "outputTokens": 2,
-            }
-        })
-    );
-}
-
-#[test]
 fn initialize_standard_omits_jcode_meta() {
     let result = initialize_result(&json!({"protocolVersion": 1}), AcpProfile::Standard);
     assert_eq!(result["protocolVersion"], 1);
@@ -947,6 +883,46 @@ mod reconnect {
         tokio::time::timeout(std::time::Duration::from_secs(10), future)
             .await
             .expect("reconnect test timed out")
+    }
+
+    #[tokio::test]
+    async fn prompt_usage_socket_scopes_acks_retries_and_late_receipts() {
+        let mut harness = Harness::new();
+        let (session, mut conn) = harness.session().await;
+        session.ui_state.lock().await.provider_name = Some("Claude".into());
+        let daemon = async {
+            let Request::Message { id, .. } = conn.read().await else {
+                panic!("expected prompt")
+            };
+            for event in [
+                json!({"type":"tokens","input":900,"output":900}),
+                json!({"type":"ack","id":id}),
+                json!({"type":"tokens","input":0,"output":2,"pricing":{"status":"partial"}}),
+                json!({"type":"tokens","input":10,"output":2,"cache_read_input":8,"prompt_tokens":10,"effective_budget":123}),
+                json!({"type":"retry_rollback","attempt":1,"max":2}),
+                json!({"type":"message_end"}),
+                json!({"type":"tokens","input":1,"output":2,"cache_read_input":3,"prompt_tokens":4,"pricing":{"status":"metered","nanos":0}}),
+                json!({"type":"done","id":id}),
+            ] {
+                conn.write(event).await;
+            }
+        };
+        let (result, ()) = timed(async { tokio::join!(harness.prompt(&session), daemon) }).await;
+        result.unwrap();
+        let first = timed(harness.next_output()).await;
+        assert_eq!(
+            first["params"]["update"],
+            json!({"sessionUpdate":"usage_update","used":10,"size":123})
+        );
+        assert_eq!(
+            timed(harness.next_output()).await["params"]["update"]["used"],
+            4
+        );
+        let result = timed(harness.next_output()).await;
+        assert_eq!(
+            result["result"]["usage"],
+            json!({"inputTokens":14,"outputTokens":4,"totalTokens":18,"cachedReadTokens":11})
+        );
     }
 
     #[tokio::test]
