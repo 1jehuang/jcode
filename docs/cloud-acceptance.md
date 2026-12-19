@@ -138,20 +138,16 @@ report or successful cleanup.
 
 ## CI and evidence
 
-`.github/workflows/cloud-acceptance.yml` runs daily at 09:23 UTC, on manual dispatch,
-and on relevant PRs targeting `main` or `master`, not on direct branch pushes.
-Its intentionally broad PR
-`src/**`, `crates/**`, `scripts/**` and `tests/**` filters include TUI input/remote
-handling, cloud CLI, transport, credential code and harness changes. Cargo/build
-configuration and this documentation also trigger it.
+`.github/workflows/cloud-acceptance.yml` runs only on manual dispatch. Select
+**Cloud Acceptance** in GitHub Actions and choose **Run workflow**, or run
+`gh workflow run cloud-acceptance.yml --ref <branch>`.
 
 The workflow follows existing CI conventions: recursive checkout, stable Rust
 with `rust-src`, Rust cache, wrapper disabled and clang/mold linking. It installs
 the repository-pinned justrust client and uses its local CI build path without a
 hosted account, building the locked release `jcode` binary for Linux x86_64. It
-checks module declarations before building. Existing quality CI remains responsible
-for the code-size/test-size and other ratchet budgets, this gate does not replace
-them. Build, acceptance and whole-job limits are 75, 40 and 120 minutes respectively.
+checks the acceptance harness contracts and module declarations before building.
+Build, acceptance and whole-job limits are 75, 40 and 120 minutes respectively.
 
 The artifact upload runs with `always()`, retaining available evidence for seven
 days, including hidden files. A failure before the runner starts may leave no
