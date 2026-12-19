@@ -124,10 +124,13 @@ pub fn saved_sessions(root: &Path) -> Vec<SavedSessionSummary> {
         if !super::valid_session_id(&tenant_id) {
             continue;
         }
-        let mut views: HashMap<_, _> = super::client_view::index(root, &tenant_id)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        let mut views: HashMap<_, _> = match super::client_view::index(root, &tenant_id) {
+            Ok(views) => views.into_iter().collect(),
+            Err(_) => {
+                super::oplog::log(String::from("gateway client view index unavailable"));
+                HashMap::new()
+            }
+        };
         let files = std::fs::read_dir(tenant.path().join("sessions"));
         for file in files.into_iter().flatten().filter_map(Result::ok) {
             let name = file.file_name();
