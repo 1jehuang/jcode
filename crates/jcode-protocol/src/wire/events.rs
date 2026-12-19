@@ -100,6 +100,24 @@ mod account_usage_tests {
         let legacy: AccountUsageSnapshot = serde_json::from_value(legacy).unwrap();
         assert!(legacy.additional_windows.is_empty());
     }
+
+    #[test]
+    fn account_usage_snapshot_extra_usage_enabled_roundtrip() {
+        // Older daemons omit the flag: it defaults to off and stays omitted.
+        let legacy = serde_json::json!({"label": "test", "exhausted": false});
+        let mut snapshot: AccountUsageSnapshot = serde_json::from_value(legacy).unwrap();
+        assert!(!snapshot.extra_usage_enabled);
+        let encoded = serde_json::to_value(&snapshot).unwrap();
+        assert!(encoded.get("extra_usage_enabled").is_none());
+
+        // A true value must reach the client, or a full window reads as
+        // exhausted there even though the daemon would serve the turn.
+        snapshot.extra_usage_enabled = true;
+        let encoded = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(encoded["extra_usage_enabled"], true);
+        let decoded: AccountUsageSnapshot = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, snapshot);
+    }
 }
 
 /// Identity of a turn within one runtime incarnation. Request IDs are not turn IDs.

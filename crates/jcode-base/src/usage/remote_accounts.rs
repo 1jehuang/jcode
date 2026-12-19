@@ -233,6 +233,7 @@ mod tests {
 
     #[test]
     fn connection_reset_is_not_an_empty_authoritative_response() {
+        let _guard = crate::storage::lock_test_env();
         clear_remote_account_usage();
         assert!(!remote_account_usage_received());
         assert!(matches!(

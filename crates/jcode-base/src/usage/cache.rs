@@ -351,6 +351,58 @@ mod account_snapshot_tests {
     }
 
     #[test]
+    fn remote_full_window_is_exhausted_only_without_extra_usage() {
+        // The remote mirror is process-global; serialize with the other
+        // tests that publish into it and always clear it afterwards.
+        let _guard = crate::storage::lock_test_env();
+        struct ClearRemote;
+        impl Drop for ClearRemote {
+            fn drop(&mut self) {
+                super::super::remote_accounts::clear_remote_account_usage();
+            }
+        }
+        let _clear = ClearRemote;
+        let label = "remote-extra-usage-test";
+        let resets_at = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        let snapshot = jcode_protocol::AccountUsageSnapshot {
+            additional_windows: Vec::new(),
+            label: label.into(),
+            email: None,
+            exhausted: false,
+            extra_usage_enabled: true,
+            primary_label: Some("5h".into()),
+            five_hour_ratio: Some(1.0),
+            secondary_label: Some("7d".into()),
+            five_hour_resets_at: Some(resets_at.clone()),
+            seven_day_resets_at: Some(resets_at.clone()),
+            seven_day_ratio: Some(1.0),
+            resets_at: Some(resets_at),
+            error: None,
+            banked_resets: None,
+            banked_expires_at: None,
+            banked_next_at: None,
+        };
+        super::super::remote_accounts::set_remote_account_usage(vec![snapshot.clone()], Vec::new());
+        assert!(!account_known_exhausted(
+            MultiAccountProviderKind::Anthropic,
+            label
+        ));
+
+        // Losing the flag between daemon and client must flip the same
+        // full-window snapshot back to exhausted.
+        let mut without_extra_usage = snapshot;
+        without_extra_usage.extra_usage_enabled = false;
+        super::super::remote_accounts::set_remote_account_usage(
+            vec![without_extra_usage],
+            Vec::new(),
+        );
+        assert!(account_known_exhausted(
+            MultiAccountProviderKind::Anthropic,
+            label
+        ));
+    }
+
+    #[test]
     fn anthropic_keys_share_saved_identity_without_exposing_token_prefixes() {
         let token = "shared-prefix-20chars-account-a";
         let accounts = [("saved-a", token)];
