@@ -33,6 +33,127 @@ fn screen(app: &App, width: u16) -> String {
 }
 
 #[tokio::test]
+async fn replay_receipts_dashboard_rebuilds_replacements_without_repricing_or_writing_usage() {
+    use crate::protocol::UsagePricingStatus;
+    let mut file = snapshot();
+    file["replay_events"] = json!([]);
+    file["model"] = json!("claude-sonnet-4-5");
+    file["replay_facts"]["cost_usd"] = json!(99.0);
+    file["replay_facts"]["input_tokens"] = json!(9000);
+    file["replay_facts"]["live_progress"] = json!({"text":"draft", "output_tokens":3});
+    file["messages"] = json!([{
+        "id":"a", "role":"assistant", "content":[{"type":"text","text":"first"}],
+        "token_usage":{"input_tokens":100, "output_tokens":10, "cache_read_input_tokens":70, "prompt_tokens":170,
+                       "metered_cost_nanos":500000000}
+    }]);
+    let session = serde_json::from_value(file.clone()).unwrap();
+    let events =
+        crate::replay::timeline_to_replay_events(&crate::replay::export_timeline(&session));
+    let mut app = App::new_for_replay_silent(session);
+    app.set_replay_facts(serde_json::from_value(file["replay_facts"].clone()).unwrap());
+    app.cost.total_cost = 4.0;
+    app.remote_total_tokens = Some((700, 100));
+    app.token_accounting.total_input_tokens = 500;
+    app.token_accounting.total_output_tokens = 300;
+    render(&mut app, events);
+    assert_eq!(app.cost.total_cost, 0.5);
+    assert_eq!(app.token_accounting.total_input_tokens, 100);
+    assert_eq!(app.token_accounting.total_output_tokens, 13);
+    assert_eq!(app.token_accounting.total_cache_read_tokens, 70);
+    assert_eq!(app.observed_session_tokens(), (170, 13));
+    assert_eq!(app.cost.remote_call.prompt_tokens, None);
+    assert!(app.cost.tokens_partial());
+    assert_eq!(
+        app.cost.remote_call.pricing,
+        Some(UsagePricingStatus::Partial)
+    );
+    assert_eq!(app.replay_facts().unwrap().cost_usd, Some(99.0));
+
+    let path = tempfile::NamedTempFile::new().unwrap();
+    let replace = |app: &mut App, file: &Value| {
+        let bytes = serde_json::to_vec(file).unwrap();
+        std::fs::write(path.path(), &bytes).unwrap();
+        assert!(refresh(app, path.path()));
+        assert_eq!(std::fs::read(path.path()).unwrap(), bytes);
+        assert!(app.session.messages.is_empty());
+    };
+    file["replay_facts"]["live_progress"]["input_tokens"] = json!(32);
+    replace(&mut app, &file);
+    assert_eq!(app.cost.remote_call.prompt_tokens, Some(32));
+    assert_eq!(app.observed_session_tokens(), (202, 13));
+    assert!(!app.cost.tokens_partial());
+    assert_eq!(app.cost.total_cost, 0.5);
+
+    file["replay_facts"]["live_progress"] = json!({"text":"pending"});
+    replace(&mut app, &file);
+    assert_eq!(app.streaming_tokens(), (0, 0));
+    assert!(app.cost.remote_call.usage.is_empty());
+    assert_eq!(app.observed_session_tokens(), (170, 10));
+    assert_eq!(app.cost.total_cost, 0.5);
+
+    file["replay_facts"]["live_progress"] = Value::Null;
+    file["messages"].as_array_mut().unwrap().push(json!({
+        "id":"b", "role":"assistant", "content":[{"type":"text","text":"finished"}],
+        "token_usage":{"input_tokens":7, "output_tokens":4, "metered_cost_nanos":125000000}
+    }));
+    for _ in 0..2 {
+        replace(&mut app, &file);
+        assert_eq!(app.cost.total_cost, 0.625);
+        assert_eq!(app.token_accounting.total_input_tokens, 107);
+        assert_eq!(app.token_accounting.total_output_tokens, 14);
+        assert!(app.cost.priced && app.cost.price_available());
+        assert_eq!(app.observed_session_tokens(), (177, 14));
+        assert!(!app.cost.tokens_partial());
+    }
+
+    file["messages"][0]["token_usage"]["prompt_tokens"] = Value::Null;
+    replace(&mut app, &file);
+    assert_eq!(app.observed_session_tokens(), (107, 14));
+    assert!(app.cost.tokens_partial());
+    assert!(
+        app.cost.price_available(),
+        "known price is independent of prompt coverage"
+    );
+
+    file["messages"][0]["token_usage"] =
+        json!({"input_tokens":0, "output_tokens":2, "partial":true});
+    replace(&mut app, &file);
+    assert_eq!(app.observed_session_tokens(), (7, 6));
+    assert_eq!(app.cost.total_cost, 0.125);
+    assert!(app.cost.tokens_partial() && !app.cost.price_available());
+
+    file["messages"][0]["token_usage"] = Value::Null;
+    replace(&mut app, &file);
+    assert_eq!(app.cost.total_cost, 0.125);
+    assert_eq!(app.token_accounting.total_input_tokens, 7);
+    assert_eq!(app.token_accounting.total_output_tokens, 4);
+    assert_eq!(app.token_accounting.total_cache_read_tokens, 0);
+    assert!(
+        app.cost.incomplete,
+        "missing counters are not a free request"
+    );
+    assert!(app.cost.tokens_partial());
+
+    file["messages"].as_array_mut().unwrap().truncate(1);
+    replace(&mut app, &file);
+    assert_eq!(app.streaming_tokens(), (0, 0));
+    assert!(app.cost.remote_call.usage.is_empty());
+    assert!(!app.cost.priced && app.cost.tokens_partial());
+
+    file["messages"][0]["token_usage"] =
+        json!({"input_tokens":0, "output_tokens":0, "metered_cost_nanos":0});
+    replace(&mut app, &file);
+    assert_eq!(app.cost.total_cost, 0.0);
+    assert_eq!(
+        app.cost.remote_call.pricing,
+        Some(UsagePricingStatus::Metered { nanos: 0 })
+    );
+    assert!(app.cost.priced && app.cost.price_available());
+    assert_eq!(app.token_accounting.total_input_tokens, 0);
+    assert_eq!(app.token_accounting.total_output_tokens, 0);
+}
+
+#[tokio::test]
 async fn dashboard_polling_tracks_idle_live_completion_and_later_activity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("latest.json");

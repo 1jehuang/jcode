@@ -1,5 +1,5 @@
 use crate::message::{ContentBlock, Role};
-use crate::protocol::ServerEvent;
+use crate::protocol::{ServerEvent, UsagePricingStatus};
 use crate::session::{Session, StoredReplayEventKind};
 use anyhow::Result;
 use chrono::Duration;
@@ -32,6 +32,10 @@ pub enum TimelineEventKind {
         /// How long to show the thinking spinner (ms)
         #[serde(default = "default_thinking_duration")]
         duration: u64,
+        /// This recorded assistant round had no counters. Do not manufacture
+        /// a zero-valued TokenUsage event to report the gap.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        usage_unavailable: bool,
     },
 
     /// Stream a chunk of assistant text
@@ -65,10 +69,19 @@ pub enum TimelineEventKind {
     TokenUsage {
         input: u64,
         output: u64,
+        /// Full prompt resolved by the original provider before model switches.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
         #[serde(default)]
         cache_read: Option<u64>,
         #[serde(default)]
         cache_creation: Option<u64>,
+        /// Incomplete accounting. A zero counter may be a placeholder.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+        /// Recorded for this request, never inferred from the replay model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metered_cost_nanos: Option<u64>,
     },
 
     /// Turn complete (commits streaming text, resets to idle)
@@ -243,14 +256,21 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                     })
                     .collect();
 
-                // Thinking phase
-                if !text.is_empty() || !tool_uses.is_empty() {
-                    events.push(TimelineEvent {
-                        t,
-                        kind: TimelineEventKind::Thinking { duration: 800 },
-                    });
-                    t += 800;
-                }
+                // Even a hidden/reasoning-only response is a request boundary.
+                // Preserve its accounting without adding a pause to the replay.
+                let duration = if text.is_empty() && tool_uses.is_empty() {
+                    0
+                } else {
+                    800
+                };
+                events.push(TimelineEvent {
+                    t,
+                    kind: TimelineEventKind::Thinking {
+                        duration,
+                        usage_unavailable: msg.token_usage.is_none(),
+                    },
+                });
+                t += duration;
 
                 // Stream text
                 if !text.is_empty() {
@@ -273,8 +293,11 @@ pub fn export_timeline(session: &Session) -> Vec<TimelineEvent> {
                         kind: TimelineEventKind::TokenUsage {
                             input: usage.input_tokens,
                             output: usage.output_tokens,
+                            prompt_tokens: usage.prompt_tokens,
                             cache_read: usage.cache_read_input_tokens,
                             cache_creation: usage.cache_creation_input_tokens,
+                            partial: usage.partial,
+                            metered_cost_nanos: usage.metered_cost_nanos,
                         },
                     });
                 }
@@ -372,7 +395,7 @@ pub enum ReplayEvent {
     /// User message (displayed directly, not via server event)
     UserMessage { text: String },
     /// Start processing state (shows thinking spinner)
-    StartProcessing,
+    StartProcessing { usage_unavailable: bool },
     /// Memory injection from auto-recall
     MemoryInjection {
         summary: String,
@@ -418,8 +441,15 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
             TimelineEventKind::UserMessage { text } => {
                 out.push((delay, ReplayEvent::UserMessage { text: text.clone() }));
             }
-            TimelineEventKind::Thinking { .. } => {
-                out.push((delay, ReplayEvent::StartProcessing));
+            TimelineEventKind::Thinking {
+                usage_unavailable, ..
+            } => {
+                out.push((
+                    delay,
+                    ReplayEvent::StartProcessing {
+                        usage_unavailable: *usage_unavailable,
+                    },
+                ));
             }
             TimelineEventKind::StreamText { text, speed } => {
                 let chars_per_chunk = 4; // ~1 token
@@ -499,16 +529,26 @@ pub fn timeline_to_replay_events(timeline: &[TimelineEvent]) -> Vec<(u64, Replay
             TimelineEventKind::TokenUsage {
                 input,
                 output,
+                prompt_tokens,
                 cache_read,
                 cache_creation,
+                partial,
+                metered_cost_nanos,
             } => {
+                let pricing = if *partial {
+                    Some(UsagePricingStatus::Partial)
+                } else {
+                    metered_cost_nanos.map(|nanos| UsagePricingStatus::Metered { nanos })
+                };
                 out.push((
                     delay,
                     ReplayEvent::Server(ServerEvent::TokenUsage {
                         input: *input,
                         output: *output,
+                        prompt_tokens: *prompt_tokens,
                         cache_read_input: *cache_read,
                         cache_creation_input: *cache_creation,
+                        pricing,
                         cache_write_ttls: None,
                         effective_budget: None,
                     }),
@@ -769,7 +809,10 @@ pub fn auto_edit_timeline(timeline: &[TimelineEvent], opts: &AutoEditOpts) -> Ve
         }
 
         match &event.kind {
-            TimelineEventKind::Thinking { duration } => {
+            TimelineEventKind::Thinking {
+                duration,
+                usage_unavailable,
+            } => {
                 // Clamp gap from done→thinking
                 if let Some(done_t) = last_done_t.take() {
                     let gap = orig_t.saturating_sub(done_t);
@@ -790,7 +833,10 @@ pub fn auto_edit_timeline(timeline: &[TimelineEvent], opts: &AutoEditOpts) -> Ve
                 let clamped = (*duration).min(opts.think_max_ms);
                 out.push(TimelineEvent {
                     t: new_t,
-                    kind: TimelineEventKind::Thinking { duration: clamped },
+                    kind: TimelineEventKind::Thinking {
+                        duration: clamped,
+                        usage_unavailable: *usage_unavailable,
+                    },
                 });
                 continue;
             }

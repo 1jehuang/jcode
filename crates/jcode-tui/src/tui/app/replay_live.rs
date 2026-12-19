@@ -52,6 +52,9 @@ impl Updates {
 }
 
 pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
+    // A snapshot is an authoritative replacement, never a delta on top of
+    // previously displayed or restored session totals.
+    app.reset_session_usage();
     let mut remote = ReplayRemoteState::default();
     let mut turn = 0;
     let mut apply = |app: &mut App, event: ReplayEvent| {
@@ -69,7 +72,12 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
         app.status = ProcessingStatus::Idle;
         return;
     };
-    apply(app, ReplayEvent::StartProcessing);
+    apply(
+        app,
+        ReplayEvent::StartProcessing {
+            usage_unavailable: false,
+        },
+    );
     if let Some(start) = app.replay_facts().and_then(|f| f.turn_started_at) {
         let age = (chrono::Utc::now().timestamp() as u64).saturating_sub(start);
         if let Some(at) = Instant::now().checked_sub(Duration::from_secs(age)) {
@@ -136,16 +144,22 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
         apply(app, ReplayEvent::Server(event));
     }
     if progress.input_tokens.is_some() || progress.output_tokens.is_some() {
-        apply(
-            app,
-            ReplayEvent::Server(E::TokenUsage {
+        // Progress is cumulative for the current request, not a new historical
+        // receipt. The wire requires both counters, so flag any placeholder.
+        let partial = progress.input_tokens.is_none() || progress.output_tokens.is_none();
+        app.handle_server_event(
+            E::TokenUsage {
                 input: progress.input_tokens.unwrap_or(0),
                 output: progress.output_tokens.unwrap_or(0),
+                // The gateway's live input already includes cache reads/writes.
+                prompt_tokens: progress.input_tokens,
                 cache_read_input: None,
                 cache_creation_input: None,
+                pricing: partial.then_some(crate::protocol::UsagePricingStatus::Partial),
                 cache_write_ttls: None,
                 effective_budget: None,
-            }),
+            },
+            &mut remote,
         );
     }
 }
