@@ -382,6 +382,9 @@ pub struct AccountUsageSnapshot {
     pub label: String,
     pub email: Option<String>,
     pub exhausted: bool,
+    /// Anthropic extra usage is enabled: a full subscription window must
+    /// not be treated as exhaustion; the provider decides per request.
+    pub extra_usage_enabled: bool,
     pub primary_label: Option<String>,
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,

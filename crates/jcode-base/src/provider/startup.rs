@@ -832,6 +832,7 @@ impl MultiProvider {
         }
 
         let usage = crate::usage::get_sync();
-        usage.five_hour >= 0.99 && usage.seven_day >= 0.99
+        // Extra usage can serve past full windows; not exhausted locally.
+        !usage.extra_usage_enabled && usage.five_hour >= 0.99 && usage.seven_day >= 0.99
     }
 }

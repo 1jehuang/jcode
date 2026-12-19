@@ -18,6 +18,10 @@ pub struct AccountUsageSnapshot {
     pub label: String,
     pub email: Option<String>,
     pub exhausted: bool,
+    /// Anthropic extra usage is enabled (see base snapshot). Absent on
+    /// older daemons, which never reported it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub extra_usage_enabled: bool,
     pub primary_label: Option<String>,
     pub five_hour_ratio: Option<f32>,
     pub secondary_label: Option<String>,
@@ -60,6 +64,7 @@ mod account_usage_tests {
             label: "remote-account".into(),
             email: None,
             exhausted: false,
+            extra_usage_enabled: false,
             primary_label: Some("5h".into()),
             five_hour_ratio: Some(0.35),
             secondary_label: Some("7d".into()),

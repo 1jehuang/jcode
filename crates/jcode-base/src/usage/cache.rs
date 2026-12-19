@@ -104,7 +104,8 @@ pub fn account_known_exhausted(provider: super::MultiAccountProviderKind, label:
     if let Some(remote) = super::remote_accounts::cached(provider, label) {
         return remote.is_some_and(|snapshot| {
             snapshot.exhausted
-                || (provider == super::MultiAccountProviderKind::Anthropic
+                || (!snapshot.extra_usage_enabled
+                    && provider == super::MultiAccountProviderKind::Anthropic
                     && [snapshot.five_hour_ratio, snapshot.seven_day_ratio]
                         .into_iter()
                         .flatten()
@@ -166,6 +167,12 @@ fn reset_in_future(reset: Option<&str>) -> bool {
 }
 
 fn anthropic_known_exhausted(data: &UsageData) -> bool {
+    // Extra usage serves turns past a full subscription window, so a 99%
+    // reading is not exhaustion: let the provider response decide. A real
+    // usage-limit response still marks the account unavailable downstream.
+    if data.extra_usage_enabled {
+        return false;
+    }
     // The snapshot already discards rolled-over windows and failed probes
     // without a real last-good sample.
     let snapshot = anthropic_snapshot_from_usage(String::new(), None, data);
@@ -313,6 +320,34 @@ mod account_snapshot_tests {
         };
         assert!(!anthropic_known_exhausted(&reset));
         assert!(!anthropic_known_exhausted(&UsageData::default()));
+
+        // Extra usage enabled: a full window is not local exhaustion, and
+        // the snapshot carried to remote clients says so.
+        let full = UsageData {
+            five_hour: 1.0,
+            five_hour_resets_at: Some(
+                (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+            ),
+            seven_day: 1.0,
+            seven_day_resets_at: Some(
+                (chrono::Utc::now() + chrono::Duration::days(6)).to_rfc3339(),
+            ),
+            fetched_at: Some(Instant::now()),
+            last_success_at: Some(Instant::now()),
+            ..Default::default()
+        };
+        assert!(anthropic_known_exhausted(&full));
+        let extra = UsageData {
+            extra_usage_enabled: true,
+            ..full.clone()
+        };
+        assert!(!anthropic_known_exhausted(&extra));
+        let snapshot = anthropic_snapshot_from_usage("extra".into(), None, &extra);
+        assert!(snapshot.extra_usage_enabled);
+        assert!(!snapshot.exhausted);
+        let plain = anthropic_snapshot_from_usage("plain".into(), None, &full);
+        assert!(!plain.extra_usage_enabled);
+        assert!(plain.exhausted);
     }
 
     #[test]
@@ -926,6 +961,7 @@ pub(super) fn openai_snapshot_from_usage(
         label,
         email,
         exhausted,
+        extra_usage_enabled: false,
         primary_label: usage
             .five_hour
             .as_ref()
@@ -1001,11 +1037,13 @@ pub(super) fn anthropic_snapshot_from_usage(
             .collect(),
         label,
         email,
-        exhausted: usage.last_error.is_none()
+        exhausted: !usage.extra_usage_enabled
+            && usage.last_error.is_none()
             && [five_hour_ratio, seven_day_ratio]
                 .into_iter()
                 .flatten()
                 .any(|ratio| ratio >= 0.99),
+        extra_usage_enabled: usage.extra_usage_enabled,
         primary_label: Some("5h".to_string()),
         five_hour_ratio,
         secondary_label: Some("7d".to_string()),

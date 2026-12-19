@@ -194,6 +194,7 @@ impl Snapshot {
             additional_windows,
             resets_at: None,
             exhausted: false,
+            extra_usage_enabled: false,
             error: None,
         })
     }

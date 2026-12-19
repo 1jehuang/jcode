@@ -187,6 +187,7 @@ fn release_screenshots() {
             label: label.into(),
             email: Some(email.into()),
             exhausted,
+            extra_usage_enabled: false,
             primary_label: Some("5-hour".into()),
             five_hour_ratio: Some(five),
             secondary_label: Some("7-day".into()),
