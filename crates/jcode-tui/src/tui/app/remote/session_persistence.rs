@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::app::{ImproveMode, commands::session_improve_mode_for};
 
 pub(super) fn persist_replay_display_message(
     app: &mut App,
@@ -60,6 +61,40 @@ where
     session.save()?;
     app.session = session;
     Ok(())
+}
+
+pub(super) fn set_remote_improve_mode(app: &mut App, mode: Option<ImproveMode>) {
+    let saved = mode.map(session_improve_mode_for);
+    app.improve_mode = mode;
+    app.session.improve_mode = saved;
+    app.pending_improve_mode_session = None;
+    let Err(error) = persist_remote_session_metadata(app, |session| session.improve_mode = saved)
+    else {
+        return;
+    };
+
+    // Untouched sessions have no file. The command itself will start the
+    // first turn, so don't block it or write the client's shadow transcript.
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        if mode.is_some() {
+            app.pending_improve_mode_session = app.reconnect_target_session_id();
+        }
+        return;
+    }
+    app.push_display_message(DisplayMessage::error(format!(
+        "Could not save the loop mode. Resume may not work after reopening this session: {error}"
+    )));
+}
+
+pub(super) fn flush_pending_improve_mode(app: &mut App) {
+    if let Some(id) = app.pending_improve_mode_session.take()
+        && app.remote_session_id.as_ref() == Some(&id)
+    {
+        set_remote_improve_mode(app, app.improve_mode);
+    }
 }
 
 pub(super) fn reload_marker_active() -> bool {

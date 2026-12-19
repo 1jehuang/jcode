@@ -50,6 +50,146 @@ fn test_improve_mode_persists_in_session_file() {
 }
 
 #[test]
+fn remote_refactor_and_improve_start_before_first_session_save() {
+    use crate::protocol::ServerEvent;
+    use crate::session::{Session, session_exists};
+    use tokio::io::AsyncBufReadExt;
+
+    with_temp_jcode_home(|| {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        for (command, mode, prompt) in [
+            (
+                "/refactor",
+                ImproveMode::RefactorRun,
+                "entering refactor mode",
+            ),
+            (
+                "/refactor plan parsing",
+                ImproveMode::RefactorPlan,
+                "entering refactor planning mode",
+            ),
+            (
+                "/improve",
+                ImproveMode::ImproveRun,
+                "entering improvement mode",
+            ),
+        ] {
+            let mut app = create_test_app();
+            app.is_remote = true;
+            let mut daemon = Session::create(None, None);
+            app.remote_session_id = Some(daemon.id.clone());
+            app.input = command.into();
+            app.cursor_pos = app.input.len();
+            assert!(!session_exists(&daemon.id));
+
+            let expected = Some(super::commands::session_improve_mode_for(mode));
+            rt.block_on(async {
+                let mut remote = crate::tui::backend::RemoteConnection::dummy();
+                remote.mark_history_loaded();
+                let mut peer = tokio::io::BufReader::new(remote.take_dummy_peer().unwrap());
+                app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote)
+                    .await
+                    .expect("an unsaved session must not terminate the TUI");
+                let mut line = String::new();
+                tokio::time::timeout(std::time::Duration::from_secs(2), peer.read_line(&mut line))
+                    .await
+                    .expect("expected a loop prompt")
+                    .unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["type"], "message");
+                let content = request["content"].as_str().unwrap();
+                assert!(content.contains(prompt));
+                assert!(!app.should_quit);
+                assert!(app.is_processing());
+                assert_eq!(app.improve_mode, Some(mode));
+                assert_eq!(app.session.improve_mode, expected);
+                assert!(
+                    !session_exists(&daemon.id),
+                    "only the daemon creates the transcript"
+                );
+
+                daemon.add_message(
+                    Role::User,
+                    vec![ContentBlock::Text {
+                        text: content.to_string(),
+                        cache_control: None,
+                    }],
+                );
+                daemon.save().unwrap();
+                let terminal = if mode == ImproveMode::RefactorPlan {
+                    ServerEvent::Interrupted
+                } else {
+                    ServerEvent::Done {
+                        id: request["id"].as_u64().unwrap(),
+                    }
+                };
+                app.handle_server_event(terminal, &mut remote);
+            });
+            let saved = Session::load(&daemon.id).unwrap();
+            assert_eq!(saved.improve_mode, expected);
+            assert_eq!(saved.messages.len(), 1);
+            assert!(app.pending_improve_mode_session.is_none());
+        }
+    });
+}
+
+#[test]
+fn remote_refactor_does_not_save_pending_mode_to_a_different_session() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.is_remote = true;
+        app.remote_session_id = Some("session_first".into());
+        app.input = "/refactor".into();
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .unwrap();
+        assert_eq!(
+            app.pending_improve_mode_session.as_deref(),
+            Some("session_first")
+        );
+
+        let mut other = crate::session::Session::create(None, None);
+        other.save_prepared().unwrap();
+        app.bind_remote_session(&other.id);
+        app.handle_server_event(crate::protocol::ServerEvent::Interrupted, &mut remote);
+        assert!(app.pending_improve_mode_session.is_none());
+        assert_eq!(
+            crate::session::Session::load(&other.id)
+                .unwrap()
+                .improve_mode,
+            None
+        );
+    });
+}
+
+#[test]
+fn remote_refactor_reports_unreadable_metadata_without_exiting() {
+    with_temp_jcode_home(|| {
+        let mut app = create_test_app();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.is_remote = true;
+        app.remote_session_id = Some("session_unreadable".into());
+        let path = crate::session::session_path("session_unreadable").unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        app.input = "/refactor".into();
+        rt.block_on(app.handle_remote_key(KeyCode::Enter, KeyModifiers::NONE, &mut remote))
+            .unwrap();
+        assert!(!app.should_quit);
+        assert!(app.is_processing());
+        assert!(app.pending_improve_mode_session.is_none());
+        assert!(
+            app.display_messages()
+                .iter()
+                .any(|m| m.content.contains("Could not save the loop mode"))
+        );
+    });
+}
+
+#[test]
 fn test_refactor_command_starts_refactor_loop() {
     let mut app = create_test_app();
     app.input = "/refactor".to_string();

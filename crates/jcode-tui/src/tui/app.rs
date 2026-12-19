@@ -1544,8 +1544,10 @@ pub struct App {
     autoreview_enabled: bool,
     // Automatic end-of-turn judge toggle for this session
     autojudge_enabled: bool,
-    // Last requested `/improve` mode for this session.
+    // Last requested `/improve` or `/refactor` mode for this session.
     improve_mode: Option<ImproveMode>,
+    // A first-turn loop can start before the daemon creates its session file.
+    pending_improve_mode_session: Option<String>,
     // Suppress duplicate memory injection messages for near-identical prompts.
     last_injected_memory_signature: Option<(String, Instant)>,
     // Swarm feature toggle for this session
