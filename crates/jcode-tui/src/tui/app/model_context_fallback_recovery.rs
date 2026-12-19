@@ -138,9 +138,10 @@ impl App {
             && !self.remote_session_facts_provisional
             && let Some(family @ ("openai" | "claude")) = self.hosted_family(Some(model))
         {
-            match self.remote_resolved_credential {
+            let (credential, label) = self.hosted_fallback_account();
+            match credential {
                 Some(ResolvedCredential::Oauth) => {
-                    if let Some(label) = &self.remote_provider_oauth_account_label {
+                    if let Some(label) = label {
                         let method = format!("{family}-oauth@{label}");
                         if jcode_provider_core::oauth_account_label(&method).is_some() {
                             return method;
@@ -447,6 +448,16 @@ impl App {
         {
             return;
         }
+        // Capture the source while the failed request still owns its
+        // selection. Clearing the retry slot below releases that evidence.
+        let exhausted_account = if self.is_serverless_session()
+            && jcode_provider_core::is_definitive_usage_exhaustion(&prompt.reason)
+        {
+            let method = self.fallback_source_method(&self.current_model_for_fallback());
+            jcode_provider_core::route_pool_key(&method)
+        } else {
+            None
+        };
         super::super::commands::disable_auto_poke(self);
         self.overnight_auto_poke = None;
         self.clear_pending_remote_retry();
@@ -532,14 +543,6 @@ impl App {
                 // fallback must not create an instantaneous account loop.
                 let immediate = config.exhausted_usage_immediate_failover
                     && self.automatic_failover_targets.is_empty();
-                let exhausted_account = if self.is_serverless_session()
-                    && jcode_provider_core::is_definitive_usage_exhaustion(&prompt.reason)
-                {
-                    let method = self.fallback_source_method(&self.current_model_for_fallback());
-                    jcode_provider_core::route_pool_key(&method)
-                } else {
-                    None
-                };
                 self.automatic_failover_targets
                     .push(AutomaticFailoverAttempt {
                         exhausted_account,

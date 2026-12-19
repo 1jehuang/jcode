@@ -1810,6 +1810,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         let current_count = app.session.rewind_target_count();
         let restored = snapshot.visible_message_count.saturating_sub(current_count);
         app.session.replace_messages(snapshot.messages);
+        crate::session_telemetry::clear_context(&app.session.id);
         app.restore_local_usage();
         app.provider_session_id = snapshot.provider_session_id;
         app.session.provider_session_id = snapshot.session_provider_session_id;
@@ -1890,6 +1891,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
                     visible_message_count: visible_count,
                 });
                 app.session.truncate_messages(targets[n - 1] + 1);
+                crate::session_telemetry::clear_context(&app.session.id);
                 app.restore_local_usage();
                 let provider_messages = app.session.messages_for_provider_uncached();
                 app.replace_provider_messages(provider_messages);

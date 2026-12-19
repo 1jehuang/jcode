@@ -1564,6 +1564,7 @@ fn handle_server_event_inner(
             let prev_session_id = app.remote_session_id.clone();
             let session_changed = prev_session_id.as_deref() != Some(session_id.as_str());
             if session_changed {
+                app.hosted_failover_source = None;
                 app.serving_route = None;
             }
             let carries_server_identity =
@@ -1575,8 +1576,22 @@ fn handle_server_event_inner(
             }
             let authoritative = session_changed || carries_server_identity;
             // Catalog replies may have been built before the latest hosted inference.
-            let apply_identity = authoritative
-                || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref());
+            let hosted = provider_name
+                .as_deref()
+                .map_or_else(|| app.is_serverless_session(), |p| p == "serverless");
+            // An attached busy session replays its live identity after History.
+            // The History itself can still carry the pre-turn route preference.
+            let busy_hosted = hosted
+                && (app.remote_turn_fence.active.is_some()
+                    || activity
+                        .as_ref()
+                        .is_some_and(|snapshot| snapshot.is_processing));
+            if busy_hosted && session_changed {
+                app.clear_hosted_account();
+            }
+            let apply_identity = !busy_hosted
+                && (authoritative
+                    || !app.same_hosted_route(provider_name.as_deref(), provider_model.as_deref()));
             if apply_identity {
                 app.remote_serverless_account_confirmed &= !session_changed
                     && app.remote_provider_oauth_account_label == provider_oauth_account_label
@@ -1815,11 +1830,12 @@ fn handle_server_event_inner(
                 autoreview_enabled.unwrap_or(crate::config::config().autoreview.enabled);
             app.autojudge_enabled =
                 autojudge_enabled.unwrap_or(crate::config::config().autojudge.enabled);
-            if upstream_provider.is_some() {
+            if upstream_provider.is_some() && !busy_hosted {
                 app.upstream_provider = upstream_provider;
             }
             if apply_identity
                 && (session_changed
+                    || hosted
                     || resolved_credential.is_some()
                     || app.awaiting_local_history())
             {

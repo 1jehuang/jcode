@@ -113,6 +113,7 @@ impl App {
     pub(super) fn mark_stream_usage_call_boundary(&mut self) {
         self.cost.settle_remote_call();
         self.cost.remote_call = RemoteCallCost::default();
+        self.expire_hosted_serving();
         self.kv_cache.current_api_usage_recorded = false;
         self.streaming.streaming_usage_call_reset_pending = true;
     }

@@ -232,7 +232,7 @@ pub(in crate::tui::app) fn handle_server_event(
             model,
             provider_name: Some(provider),
             error: None,
-            resolved_credential: Some(credential),
+            resolved_credential,
             provider_oauth_account_label,
             ..
         } = &event
@@ -240,10 +240,16 @@ pub(in crate::tui::app) fn handle_server_event(
         && app.is_serverless_session()
         && app.remote_provider_model.as_ref() == Some(model)
     {
-        return app.confirm_remote_serverless_account(
-            *credential,
-            provider_oauth_account_label.as_deref(),
-        );
+        return match resolved_credential {
+            Some(credential) => app.confirm_remote_serverless_account(
+                *credential,
+                provider_oauth_account_label.as_deref(),
+            ),
+            None => {
+                app.hosted_failover_source = None;
+                app.clear_hosted_account()
+            }
+        };
     }
     if identity.is_none()
         && app.remote_turn_fence.scoped()
