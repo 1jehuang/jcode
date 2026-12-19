@@ -864,6 +864,45 @@ impl<'de> Deserialize<'de> for HookCommands {
     }
 }
 
+/// Automatic formatting after edit tools and formatter command overrides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FormatConfig {
+    /// Enable the formatter integration.
+    pub enabled: bool,
+    /// Auto-format files changed by write/edit/apply_patch and report changes.
+    pub auto_format: bool,
+    /// Format even when the project has no formatter config file (normally
+    /// auto-formatting requires proof the project uses that formatter).
+    pub force_auto_format: bool,
+    /// Timeout for a single formatter invocation.
+    pub timeout_ms: u64,
+    /// Custom formatter overrides keyed by language: `rust`, `python`,
+    /// `typescript`, `javascript`, `prettier`, `go`, `c`, `shell`.
+    /// Use `{file}` in args to place the file path; otherwise it is appended.
+    pub formatters: std::collections::BTreeMap<String, FormatCommandConfig>,
+}
+
+impl Default for FormatConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_format: true,
+            force_auto_format: false,
+            timeout_ms: 10_000,
+            formatters: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+/// Command that formats files in place.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FormatCommandConfig {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HooksConfig {
