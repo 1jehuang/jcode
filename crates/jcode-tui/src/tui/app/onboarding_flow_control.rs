@@ -9,6 +9,7 @@ use super::onboarding_flow::{
 };
 use super::{App, DisplayMessage, SessionPickerMode};
 use crate::import::repo_ranking::{self, SessionLocation};
+use crate::serverless::gateway::client_view::Choice;
 use crate::tui::session_picker::{SessionPicker, load_sessions};
 use chrono::Utc;
 use crossterm::event::KeyCode;
@@ -421,6 +422,7 @@ impl App {
                 if import.is_none() {
                     return match code {
                         KeyCode::Enter if self.inline_interactive_state.is_none() => {
+                            self.note_setup_choice(Choice::RecoveryChooseProvider);
                             // Clear the failure notice now that the user is acting
                             // on it, so a later retry starts from a clean screen.
                             self.onboarding_import_error = None;
@@ -432,6 +434,7 @@ impl App {
                         KeyCode::Char('h') | KeyCode::Char('H')
                             if self.onboarding_import_error.is_some() =>
                         {
+                            self.note_setup_choice(Choice::RecoveryRepairBrief);
                             self.onboarding_prepare_agent_repair_brief();
                             true
                         }
@@ -566,12 +569,14 @@ impl App {
                     | KeyCode::Char('h' | 'j' | 'k' | 'l') => {
                         review.continue_focused = !review.continue_focused;
                     }
-                    KeyCode::Char('c' | 'C') => review.enter_choose_mode(),
                     KeyCode::Char('y' | 'Y') => finished = true,
                     KeyCode::Enter | KeyCode::Char(' ') if review.continue_focused => {
                         finished = true;
                     }
-                    KeyCode::Enter | KeyCode::Char(' ') => review.enter_choose_mode(),
+                    KeyCode::Enter | KeyCode::Char(' ' | 'c' | 'C') => {
+                        review.enter_choose_mode();
+                        self.note_setup_choice(Choice::ImportLess);
+                    }
                     _ => return false,
                 }
             } else {
@@ -600,7 +605,7 @@ impl App {
             }
         }
         if finished {
-            self.onboarding_finish_import_review();
+            self.onboarding_finish_import_review(true);
         } else {
             self.update_onboarding_import_review_status();
         }
@@ -699,6 +704,7 @@ impl App {
         }
         match choice {
             OnboardingLoginChoice::OpenAi => {
+                self.note_setup_choice(Choice::LoginOpenAi);
                 if Self::openai_already_connected() {
                     self.onboarding_after_login();
                     self.set_status_notice("OpenAI is already connected");
@@ -707,6 +713,7 @@ impl App {
                 }
             }
             OnboardingLoginChoice::Claude => {
+                self.note_setup_choice(Choice::LoginClaude);
                 if Self::claude_already_connected() {
                     self.onboarding_after_login();
                     self.set_status_notice("Claude is already connected");
@@ -719,10 +726,12 @@ impl App {
                 }
             }
             OnboardingLoginChoice::ApiKey => {
+                self.note_setup_choice(Choice::LoginApiKey);
                 crate::telemetry::record_setup_step_once("login_picker_opened");
                 self.start_auto_api_key_login();
             }
             OnboardingLoginChoice::Skip => {
+                self.note_setup_choice(Choice::SkipLogin);
                 self.onboarding_finish();
                 let login = Self::onboarding_login_suggestion();
                 let hint = if login == "/login" {
@@ -801,13 +810,24 @@ impl App {
 
     /// The walkthrough is complete: run the import for the approved candidates
     /// (if any), then either advance the flow or wait for the import result.
-    fn onboarding_finish_import_review(&mut self) {
+    fn onboarding_finish_import_review(&mut self, user_initiated: bool) {
         // Take the candidates and approved indices out of the phase, then clear
         // the import sub-state so the welcome card stops rendering the prompt.
         let (candidates, approved) = match self.onboarding_import_review_mut() {
             Some(review) => (review.candidates.clone(), review.approved_indices()),
             None => return,
         };
+        // A countdown expiring is not a user decision. Report only the final
+        // action, never which logins were available, checked, or toggled.
+        if user_initiated {
+            self.note_setup_choice(if approved.is_empty() {
+                Choice::SkipImport
+            } else if approved.len() == candidates.len() {
+                Choice::ImportAll
+            } else {
+                Choice::ImportSelected
+            });
+        }
         if let Some(flow) = self.onboarding_flow.as_mut()
             && let OnboardingPhase::Login { ref mut import } = flow.phase
         {
@@ -1741,7 +1761,7 @@ impl App {
             }) => {
                 if decision_timed_out {
                     // Timeout default: import every currently-checked login.
-                    self.onboarding_finish_import_review();
+                    self.onboarding_finish_import_review(false);
                     return true;
                 }
                 // Keep the countdown notice fresh.

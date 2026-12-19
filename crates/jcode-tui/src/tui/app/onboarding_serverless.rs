@@ -14,6 +14,7 @@
 
 use super::App;
 use super::onboarding_flow::OnboardingPhase;
+use crate::serverless::gateway::client_view::Choice;
 use crossterm::event::KeyCode;
 use std::sync::{Arc, Mutex};
 
@@ -278,6 +279,7 @@ impl App {
                 page.input.clear();
                 page.step = ServerlessStep::Choose;
                 page.error = None;
+                self.note_setup_choice(Choice::ServerlessBack);
             }
             return true;
         }
@@ -295,16 +297,22 @@ impl App {
                     page.error = None;
                     match page.current().clone() {
                         ServerlessOption::Email { email, .. } => {
+                            self.note_setup_choice(Choice::ServerlessDetectedEmail);
                             self.serverless_sign_in_detected(email, sim)
                         }
                         ServerlessOption::UseAccount { email } => {
+                            self.note_setup_choice(Choice::ServerlessUseAccount);
                             self.onboarding_finish_serverless(true, Some(email))
                         }
                         ServerlessOption::OtherEmail => {
                             page.step = ServerlessStep::EnterEmail;
                             page.input.clear();
+                            self.note_setup_choice(Choice::ServerlessOtherEmail);
                         }
-                        ServerlessOption::Google => self.serverless_start_browser(sim),
+                        ServerlessOption::Google => {
+                            self.note_setup_choice(Choice::ServerlessGoogle);
+                            self.serverless_start_browser(sim);
+                        }
                     }
                 }
                 _ => {}
@@ -313,6 +321,7 @@ impl App {
                 KeyCode::Esc => {
                     page.step = ServerlessStep::Choose;
                     page.error = None;
+                    self.note_setup_choice(Choice::ServerlessBack);
                 }
                 KeyCode::Backspace => {
                     page.input.pop();
@@ -335,6 +344,7 @@ impl App {
                     page.step = ServerlessStep::Choose;
                     page.error = None;
                     page.login = None;
+                    self.note_setup_choice(Choice::ServerlessBack);
                 }
                 KeyCode::Backspace => {
                     page.input.pop();
@@ -351,6 +361,7 @@ impl App {
             ServerlessStep::Browser => {
                 if code == KeyCode::Esc {
                     page.step = ServerlessStep::Choose;
+                    self.note_setup_choice(Choice::ServerlessBack);
                 }
             }
         }
