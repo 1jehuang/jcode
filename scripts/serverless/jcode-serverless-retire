@@ -18,10 +18,16 @@ SYSTEMD=/etc/systemd/system
 exec 9>>/run/jcode-serverless-roll.lock || exit 1
 flock -n 9 || exit 0
 
-current=$(iptables -w 10 -t nat -S OUTPUT | grep -- '--dport 8788' | grep -m1 -oE -- '--to-ports [0-9]+' | awk '{print $2}')
-if [ -z "$current" ]; then
-  echo "no current generation found, doing nothing"
-  exit 0
+# A missing or unfamiliar first rule is an incident, not permission to use
+# an older redirect. Read the whole listing so pipefail catches partial output.
+if ! current=$(iptables -w 10 -t nat -S OUTPUT | awk '
+  !seen && / --dport 8788([^0-9]|$)/ {
+    seen = 1
+    if (/^-A OUTPUT / && / --dport 8788 / && / -j REDIRECT --to-ports [1-9][0-9]*$/ && $NF <= 65535)
+      print $NF
+  }') || [ -z "$current" ]; then
+  echo 'cannot verify current gateway redirect, refusing retirement' >&2
+  exit 1
 fi
 echo "current generation port: $current"
 
@@ -36,12 +42,17 @@ for unit in $units; do
   port=$(grep -m1 -oE -- '--bind 127\.0\.0\.1:[0-9]+' <<<"$body" | cut -d: -f2)
   [ -n "$port" ] || continue
   [ "$port" = "$current" ] && continue
-  started=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$unit")" +%s 2>/dev/null) || continue
+  timestamp=$(systemctl show -p ActiveEnterTimestamp --value "$unit") || continue
+  [ -n "$timestamp" ] || continue
+  started=$(date -d "$timestamp" +%s 2>/dev/null) || continue
   if (( now - started < MIN_AGE )); then
     echo "kept $unit: younger than ${MIN_AGE}s"
     continue
   fi
-  conns=$(ss -tnH state established "( sport = :$port )" | wc -l)
+  conns=$(ss -tnH state established "( sport = :$port )" | wc -l) || {
+    echo "kept $unit: unable to check connections on port $port"
+    continue
+  }
   if [ "$conns" -ne 0 ]; then
     echo "kept $unit: $conns connection(s) on port $port"
     continue
@@ -77,7 +88,7 @@ PYTHON
   done
   for entry in "${switches[@]}"; do
     sw=${entry%%|*}; script=${entry#*|}
-    run systemctl disable --now "$sw" || true
+    run systemctl disable --now "$sw" || continue 2
     run systemctl reset-failed "$sw" 2>/dev/null || true
     run rm -f "$SYSTEMD/$sw" "$script"
   done
@@ -100,13 +111,17 @@ done
 # Clean up switch units left failed by a refused cutover whose gateway is gone.
 for sw in $(systemctl list-units 'jcode-serverless-*-switch.service' --no-legend --plain --state=failed | awk '{print $1}'); do
   gw=${sw%-switch.service}.service
-  if ! systemctl is-active -q "$gw"; then
-    script=$(systemctl cat "$sw" 2>/dev/null | grep -m1 -oE '^ExecStart=[^ ]+' | cut -d= -f2)
-    run systemctl disable "$sw" || true
-    run systemctl reset-failed "$sw" || true
-    run rm -f "$SYSTEMD/$sw" ${script:+"$script"}
-    changed=1
-  fi
+  # A failed dependency can stop every gateway at once. Keep the switch for
+  # recovery unless systemd AND the filesystem confirm its gateway is gone.
+  [[ -e "$SYSTEMD/$gw" || -L "$SYSTEMD/$gw" ]] && continue
+  state=$(systemctl show -p LoadState --value "$gw") || continue
+  [ "$state" = not-found ] || continue
+  script=/usr/local/libexec/${sw%.service}
+  systemctl cat "$sw" 2>/dev/null | grep -Fx -e "ExecStart=$script" -e "ExecStart=$script start" >/dev/null || continue
+  run systemctl disable "$sw" || continue
+  run systemctl reset-failed "$sw" || true
+  run rm -f "$SYSTEMD/$sw" "$script"
+  changed=1
 done
 # One snapshot for both freshly retired gateways and day-old orphans.
 # Finish all reference checks before deleting anything. Never treat an I/O
@@ -162,6 +177,7 @@ def scan(directory, units=False):
 
 
 scan(Path(systemd), units=True)
+scan(Path('/run/systemd/system'), units=True)
 for directory in ('/usr/local/bin', '/usr/local/sbin', '/usr/local/libexec'):
     scan(Path(directory))
 for directory in (base, root):
