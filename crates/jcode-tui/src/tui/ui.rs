@@ -2565,6 +2565,8 @@ pub(crate) fn debug_chat_image_regions_json() -> String {
 #[path = "ui/overflow.rs"]
 mod overflow;
 use overflow::transcript_definitely_overflows;
+#[path = "ui/replay.rs"]
+mod replay;
 fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let secondary = secondary_render_active();
     if !secondary {
@@ -2875,13 +2877,18 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
     let next_prompt = input_ui::next_input_prompt_number(app);
     let user_count = next_prompt.saturating_sub(1);
 
-    // Calculate input height based on the same wrapping logic used for rendering
-    // (max 10 lines visible, scrolls if more).
-    let base_input_height =
-        input_ui::wrapped_input_line_count(app, input_width, next_prompt + pending_count).min(10)
-            as u16;
-    // Add 1 line for command suggestions, shell mode hints, or the Ctrl+Enter hint.
-    let hint_line_height = input_ui::input_hint_line_height(app);
+    // Dashboard evidence belongs outside the scrollable transcript, in place
+    // of the editable prompt. Reserve exactly the rows we will paint.
+    let replay_banner = app
+        .replay_snapshot()
+        .map(|facts| replay::banner(facts, input_width));
+    let (base_input_height, hint_line_height) = if let Some(rows) = &replay_banner {
+        (rows.len() as u16, 0)
+    } else {
+        let lines =
+            input_ui::wrapped_input_line_count(app, input_width, next_prompt + pending_count);
+        (lines.min(10) as u16, input_ui::input_hint_line_height(app))
+    };
     let inline_block_height: u16 = inline_ui_height(app);
     let blocker_lines = messages::todo_blocker_footer(app.pinned_todos_payload(), chat_area.width);
     let blocker_height = blocker_lines
@@ -3389,13 +3396,17 @@ fn draw_inner(frame: &mut Frame, app: &dyn TuiState) {
         frame.render_widget(Paragraph::new(blocker_lines), chunks[6]);
     }
 
-    let _input_cursor = input_ui::draw_input(
-        frame,
-        app,
-        input_area,
-        user_count + pending_count + 1,
-        &mut debug_capture,
-    );
+    if let Some(rows) = replay_banner {
+        frame.render_widget(Paragraph::new(rows), input_area);
+    } else {
+        input_ui::draw_input(
+            frame,
+            app,
+            input_area,
+            user_count + pending_count + 1,
+            &mut debug_capture,
+        );
+    }
     if queue_area.height > 0 {
         if let Some(ref mut capture) = debug_capture {
             capture.render_order.push("draw_queued".to_string());

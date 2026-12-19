@@ -5,7 +5,44 @@ use super::{
 };
 use crate::protocol::ServerEvent as E;
 use crate::serverless::gateway::LiveTurnEvent as L;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+pub(super) struct Updates {
+    path: PathBuf,
+    last_update: Option<(SystemTime, u64)>,
+}
+
+/// Apply dashboard history before the first frame. Ordinary replay retains its
+/// timed events and ignores even an inherited update-file environment variable.
+pub(super) fn start(app: &mut App, events: &mut Vec<(u64, ReplayEvent)>) -> Option<Updates> {
+    let facts = app.replay_facts()?;
+    if !facts.snapshot && facts.live_progress.is_none() {
+        return None;
+    }
+    render(app, std::mem::take(events));
+    Some(Updates {
+        path: jcode_env::var_os("JCODE_REPLAY_UPDATE_FILE")?.into(),
+        last_update: None,
+    })
+}
+
+impl Updates {
+    /// Follow the selected session, not a single turn. A change may be a
+    /// client-only action before the first prompt or after the last reply.
+    pub(super) fn poll(&mut self, app: &mut App) {
+        let Ok(metadata) = std::fs::metadata(&self.path) else {
+            return;
+        };
+        let Ok(modified) = metadata.modified() else {
+            return;
+        };
+        let stamp = (modified, metadata.len());
+        if self.last_update != Some(stamp) && refresh(app, &self.path) {
+            self.last_update = Some(stamp);
+        }
+    }
+}
 
 pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
     let mut remote = ReplayRemoteState::default();
@@ -107,7 +144,7 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
 
 /// Consume only complete atomic replacements. Rebuild from the authoritative
 /// snapshot so a completed reply replaces, rather than duplicates, its deltas.
-pub(super) fn refresh(app: &mut App, path: &std::path::Path) -> bool {
+fn refresh(app: &mut App, path: &std::path::Path) -> bool {
     let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
@@ -115,7 +152,7 @@ pub(super) fn refresh(app: &mut App, path: &std::path::Path) -> bool {
     struct Metadata {
         replay_facts: ReplayFacts,
     }
-    let (Ok(session), Ok(meta)) = (
+    let (Ok(session), Ok(mut meta)) = (
         serde_json::from_slice::<crate::session::Session>(&bytes),
         serde_json::from_slice::<Metadata>(&bytes),
     ) else {
@@ -124,12 +161,15 @@ pub(super) fn refresh(app: &mut App, path: &std::path::Path) -> bool {
     if session.id != app.session.id {
         return false;
     }
-    let done = meta.replay_facts.live_progress.is_none();
     let timeline = crate::replay::export_timeline(&session);
     let mut next = App::new_for_replay_silent(session);
+    meta.replay_facts.centered_override = app.replay_facts().and_then(|f| f.centered_override);
+    next.centered = app.centered;
     next.set_replay_facts(meta.replay_facts);
-    next.set_centered(app.centered);
     next.app_started = app.app_started;
+    // Prepared transcript caches outlive the App. Replacing a placeholder or
+    // changing a command can keep the message count identical.
+    next.display_messages_version = app.display_messages_version.wrapping_add(1);
     render(
         &mut next,
         crate::replay::timeline_to_replay_events(&timeline),
@@ -137,8 +177,12 @@ pub(super) fn refresh(app: &mut App, path: &std::path::Path) -> bool {
     next.scroll_offset = app.scroll_offset;
     next.auto_scroll_paused = app.auto_scroll_paused;
     *app = next;
-    done
+    true
 }
+
+#[cfg(test)]
+#[path = "replay_snapshot_tests.rs"]
+mod snapshot_tests;
 
 #[cfg(test)]
 mod tests {

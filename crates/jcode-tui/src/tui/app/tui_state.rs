@@ -931,6 +931,10 @@ impl crate::tui::TuiState for App {
         self.is_replay
     }
 
+    fn replay_snapshot(&self) -> Option<&super::ReplayFacts> {
+        self.replay_facts().filter(|f| self.is_replay && f.snapshot)
+    }
+
     fn diff_mode(&self) -> crate::config::DiffDisplayMode {
         self.diff_mode
     }

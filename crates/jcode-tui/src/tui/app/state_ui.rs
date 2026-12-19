@@ -726,18 +726,20 @@ impl App {
     }
 
     pub(super) fn toggle_centered_mode(&mut self) {
-        self.centered = !self.centered;
+        self.set_centered(!self.centered);
         let mode = if self.centered {
             "Centered"
         } else {
             "Left-aligned"
         };
         self.set_status_notice(format!("Layout: {}", mode));
-        self.prewarm_focused_side_panel();
     }
 
     pub fn set_centered(&mut self, centered: bool) {
         self.centered = centered;
+        if let Some(facts) = &mut self.replay_facts {
+            facts.centered_override = Some(centered);
+        }
         self.prewarm_focused_side_panel();
     }
 
