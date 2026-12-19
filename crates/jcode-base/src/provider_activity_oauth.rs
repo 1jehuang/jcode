@@ -128,13 +128,30 @@ fn path() -> anyhow::Result<std::path::PathBuf> {
 }
 
 fn load(path: &Path) -> anyhow::Result<Store> {
-    match std::fs::metadata(path) {
-        Ok(_) => {}
+    load_store(path, false)
+}
+
+fn load_store(path: &Path, locked_for_update: bool) -> anyhow::Result<Store> {
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
         Err(error) => return Err(error.into()),
-    }
-    // Never replace an unreadable ledger with an empty one.
-    crate::storage::read_json(path)
+    };
+    // storage::read_json repairs the primary in place. A /usage reader doing
+    // that could overwrite a concurrent writer's freshly committed totals.
+    serde_json::from_slice(&data).or_else(|error| {
+        let backup = path.with_extension("bak");
+        if !backup.try_exists()? {
+            return Err(error.into());
+        }
+        let recovered = serde_json::from_slice(&std::fs::read(&backup)?)?;
+        if locked_for_update {
+            // write_json rotates the primary into .bak. Promote the good copy
+            // first, so even a failed write cannot leave only corrupt data.
+            std::fs::rename(backup, path)?;
+        }
+        Ok(recovered)
+    })
 }
 
 fn update(path: &Path, label: &str, totals: &Totals, now: DateTime<Local>) -> anyhow::Result<()> {
@@ -148,7 +165,7 @@ fn update(path: &Path, label: &str, totals: &Totals, now: DateTime<Local>) -> an
         .truncate(false)
         .open(path.with_extension("lock"))?;
     lock.lock()?;
-    let mut store = load(path)?;
+    let mut store = load_store(path, true)?;
     let account = store.accounts.entry(label.to_string()).or_default();
     account.first_recorded = Some(
         account
@@ -791,6 +808,31 @@ mod tests {
             assert!(child.wait().unwrap().success());
         }
         assert_eq!(load(&path).unwrap().accounts["one"].lifetime.requests, 40);
+    }
+
+    #[test]
+    fn usage_reads_backup_without_repair_and_next_write_preserves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Local::now();
+        let usage = priced_usage("gpt-5.5", None, Some(50), Some(20), Some(10));
+        for name in ["openai_oauth_usage.json", "anthropic_oauth_usage.json"] {
+            let path = dir.path().join(name);
+            let backup = path.with_extension("bak");
+            update(&path, "one", &usage, now).unwrap();
+            let good = std::fs::read(&path).unwrap();
+            std::fs::rename(&path, &backup).unwrap();
+            std::fs::write(&path, "broken").unwrap();
+
+            let rows = summary(&load(&path).unwrap(), "one", now);
+            assert!(rows[0].1.starts_with("50 in"));
+            assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+            assert_eq!(std::fs::read(&backup).unwrap(), good);
+
+            update(&path, "one", &usage, now).unwrap();
+            let updated: Store = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(updated.accounts["one"].lifetime.input, 100);
+            assert_eq!(std::fs::read(&backup).unwrap(), good);
+        }
     }
 
     #[test]
