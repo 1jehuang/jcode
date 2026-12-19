@@ -234,7 +234,7 @@ tag_and_push() {
     echo "▸ Requiring successful exact-SHA CI for $head_commit..."
     origin_url="$(git remote get-url origin)"
     repository="$(gh repo view "$origin_url" --json nameWithOwner --jq .nameWithOwner)"
-    if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0 --ignore-quality; then
+    if ! python3 scripts/check_release_ci.py "$head_commit" --repo "$repository" --timeout 0 --ignore-quality --advisory; then
         echo "Error: release blocked. For missing CI on master, run: python3 scripts/remote_release.py request-ci --sha $head_commit" >&2
         echo "Wait for all CI checks on the exact commit to succeed, then retry." >&2
         exit 1

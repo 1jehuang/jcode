@@ -358,6 +358,8 @@ def main(argv=None):
                         help="Allow explicitly named maintenance failures for previews only")
     parser.add_argument("--ignore-quality", action="store_true",
                         help="Stable releases: ignore lint and maintenance ratchet failures")
+    parser.add_argument("--advisory", action="store_true",
+                        help="Report CI problems but never block (stable release policy)")
     args = parser.parse_args(argv)
     if bool(args.sha) == bool(args.tag_sha):
         parser.error("provide exactly one positional SHA or --sha")
@@ -366,7 +368,13 @@ def main(argv=None):
         if args.ignore_quality:
             options["quality"] = True
         authorize(args.repository, args.sha or args.tag_sha, args.timeout, args.poll_interval, **options)
-    except (ValueError, WaitExpired) as exc:
+    except (ValueError, WaitExpired, Rejected) as exc:
+        if args.advisory and not isinstance(exc, ValueError):
+            print(f"WARNING (CI advisory, not blocking): {exc}", file=sys.stderr)
+            return 0
+        if isinstance(exc, Rejected):
+            print(f"REJECTED: {exc}", file=sys.stderr)
+            return 1
         print(str(exc), file=sys.stderr)
         return 2
     except Rejected as exc:

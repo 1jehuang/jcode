@@ -295,7 +295,8 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertEqual(self.log.read_text().count('["workflow", "run"'), 1)
 
     def test_rejected_dispatch_or_moving_source_never_tags(self):
-        for scenario in ('old_head', 'dispatch_error', 'moving_head', 'dispatched_red'):
+        # A red dispatched run is advisory now and is covered by the driver test below.
+        for scenario in ('old_head', 'dispatch_error', 'moving_head'):
             with self.subTest(scenario=scenario):
                 self.config.with_suffix('.requested').unlink(missing_ok=True)
                 self.log.unlink(missing_ok=True)
@@ -326,12 +327,15 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Windows UNSIGNED', result.stdout)
 
-    def test_release_driver_stops_before_tag_on_red_ci_or_dirty_checkout(self):
-        for scenario in ('failure', 'failed_job', 'dirty_during_ci'):
+    def test_release_driver_tags_despite_red_ci(self):
+        # Maintainer policy: red CI is advisory. The driver warns and continues to
+        # tagging. Dirty checkouts are still rejected by check_checkout().
+        for scenario in ('failure', 'failed_job', 'dispatched_red'):
             with self.subTest(scenario=scenario):
+                self.setUp()
                 result = self.follow_release(scenario)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assert_no_tag()
+                self.assertIn('CI advisory, not blocking', result.stdout + result.stderr)
+                self.assertIn(self.sha, self.git('ls-remote', '--tags', 'origin', f'refs/tags/{TAG}^{{}}').stdout)
 
     def test_release_driver_resumes_existing_tag_and_requires_publication_proofs(self):
         for scenario in ('release_failed', 'no_smoke', 'no_package', 'undisclosed',
@@ -344,19 +348,24 @@ class QuickReleaseTests(unittest.TestCase):
                 if scenario != 'release_failed':
                     self.assertIn('No new workflow was triggered', result.stdout)
 
-    def test_non_green_or_incorrect_ci_never_creates_or_pushes_tag(self):
+    def test_ci_outcome_never_blocks_but_repo_errors_do(self):
         for scenario in ("missing", "pending", "failure", "other_sha", "pull_request",
-                         "missing_job", "failed_job", "api_error", "repo_error", "rerun"):
+                         "missing_job", "failed_job", "api_error", "rerun"):
             with self.subTest(scenario=scenario):
+                self.setUp()
                 result = self.release(scenario)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assert_no_tag()
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.setUp()
+        result = self.release("repo_error")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assert_no_tag()
 
-    def test_failed_ci_does_not_push_existing_local_tag(self):
+    def test_failed_ci_still_pushes_existing_local_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         result = self.release("failure")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CI advisory, not blocking", result.stderr)
+        self.assertNotEqual(self.git("ls-remote", "--tags", "origin", f"refs/tags/{TAG}").stdout, "")
 
     def test_wrong_committed_package_version_never_tags(self):
         manifest = self.repo / "Cargo.toml"
@@ -377,12 +386,12 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.git("rev-parse", f"refs/tags/{TAG}^{{commit}}").stdout.strip(), self.sha)
 
-    def test_existing_remote_tag_still_requires_ci(self):
+    def test_red_ci_is_advisory_for_existing_remote_tag(self):
         self.git("tag", "-a", TAG, "-m", TAG)
         self.git("push", "origin", f"refs/tags/{TAG}")
         result = self.release("failure")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("release blocked", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("CI advisory, not blocking", result.stderr)
 
     def test_existing_green_tag_is_idempotent(self):
         self.git("tag", "-a", TAG, "-m", TAG)
@@ -433,12 +442,13 @@ class QuickReleaseTests(unittest.TestCase):
         self.assertNotEqual(self.git("rev-parse", "HEAD").stdout.strip(), self.sha)
         self.assertEqual(self.git("rev-parse", f"{TAG}^{{commit}}").stdout.strip(), self.sha)
 
-    def test_explicit_source_still_requires_exact_green_ci(self):
+    def test_explicit_source_ci_is_advisory(self):
+        # Every CI outcome is advisory by maintainer policy: never blocks the tag.
         for scenario in ("failure", "pending", "other_sha", "pull_request", "failed_job", "rerun"):
             with self.subTest(scenario=scenario):
+                self.setUp()
                 result = self.release(scenario, "--source-commit", self.sha)
-                self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assert_no_tag()
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_explicit_source_rejects_mutable_short_missing_and_non_commit_inputs(self):
         self.git("tag", "-a", "source-fixture", "-m", "Annotated object")

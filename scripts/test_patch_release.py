@@ -88,24 +88,26 @@ class PatchTests(unittest.TestCase):
         worker.atomic_json(self.events / (key + '.json'), event)
         return self.root / 'status' / (key + '.json')
 
-    def test_each_success_gets_one_patch_including_rebuild_and_gateway_at_same_sha(self):
+    def test_events_already_released_collapse_into_one_patch(self):
         (self.local / 'secret').write_text('private')
         first = self.queue(notes='An improvement @everyone')
         second = self.queue(2, 'gateway', self.rev[:9])
         third = self.queue(3)
         for _ in range(4):
             worker.tick(self.root)
-        self.assertEqual([json.loads(p.read_text())['tag'] for p in (first, second, third)],
-                         ['v1.2.3', 'v1.2.4', 'v1.2.5'])
+        self.assertEqual(json.loads(first.read_text())['tag'], 'v1.2.3')
+        # Same code again ships nothing new: recorded as included, no extra release.
+        for later in (second, third):
+            self.assertEqual(json.loads(later.read_text())['detail'], 'Included in v1.2.3')
         self.assertFalse(worker.pending(self.root))
-        self.assertEqual(git(self.origin, 'rev-list', '--count', f'{self.rev}..master'), '3')
+        self.assertEqual(git(self.origin, 'rev-list', '--count', f'{self.rev}..master'), '1')
         self.assertEqual(git(self.local, 'status', '--porcelain'), '?? secret')
         self.assertEqual(git(self.local, 'rev-parse', 'HEAD'), self.rev)
         self.assertIn('＠everyone', git(self.origin, 'show', 'v1.2.3:changelog/v1.2.3.json'))
         self.assertEqual(set(git(self.origin, 'diff', '--name-only', self.rev, 'v1.2.3').splitlines()),
                          {'Cargo.toml', 'Cargo.lock', 'changelog/index.json', 'changelog/v1.2.3.json'})
         lock = worker.tomllib.loads(git(self.origin, 'show', 'master:Cargo.lock'))
-        self.assertEqual([p['version'] for p in lock['package']], ['1.2.5', '1.2.2'])
+        self.assertEqual([p['version'] for p in lock['package']], ['1.2.3', '1.2.2'])
 
     def test_unpushed_source_waits_without_starving_eligible_events(self):
         git(self.local, 'commit', '-q', '--allow-empty', '-m', 'Not yet public')
@@ -142,7 +144,10 @@ class PatchTests(unittest.TestCase):
         with self.assertRaisesRegex(worker.ci.Rejected, 'reserved'):
             worker.tick(self.root)
         self.drafts.clear()
-        git(self.origin, 'tag', 'v1.2.10', 'master')
+        git(self.local, 'commit', '-q', '--allow-empty', '-m', 'After the manual tag')
+        git(self.local, 'push', '-q', 'origin', 'master')
+        git(self.origin, 'tag', 'v1.2.10', 'master^')
+        self.queue(2, revision=git(self.local, 'rev-parse', 'HEAD'))
         with self.assertRaisesRegex(ValueError, 'newer stable tag'):
             worker.tick(self.root)
         git(self.root / 'source.git', 'remote', 'set-url', '--push', 'origin', 'other')
@@ -173,9 +178,11 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(git(self.origin, 'rev-parse', 'master'), pinned)
         self.assertEqual(git(self.origin, 'rev-parse', 'v1.2.3^{}'), pinned)
         worker.tick(self.root)
-        self.assertEqual(self.latest, 'v1.2.4')
+        # The late older receipt is for code already in v1.2.3: no second release.
+        self.assertEqual(self.latest, 'v1.2.3')
+        self.assertFalse(worker.pending(self.root))
 
-    def test_real_driver_red_ci_then_fix_same_version_and_verify_tag(self):
+    def test_real_driver_publishes_despite_red_ci(self):
         # Stub GitHub, not the driver's exact-SHA checks, tag creation or watcher.
         gh = self.base / 'gh'
         gh.write_text(FAKE_GH)
@@ -195,19 +202,14 @@ class PatchTests(unittest.TestCase):
                            check=True, timeout=25, capture_output=True, text=True)
         self.driver.side_effect = release
         state = self.queue()
-        with self.assertRaises(worker.ci.Rejected) as failure:
+        # Red CI is advisory: the tag is pushed anyway. This fake also fails the
+        # release workflow, which still blocks until it is rerun green.
+        with self.assertRaises(worker.ci.Rejected):
             worker.tick(self.root)
-        self.assertRegex(str(failure.exception), 'non-success conclusion: failure|no failed-job evidence')
-        self.assertIn('rerun ALL jobs', json.loads(state.read_text())['detail'])
-        self.assertFalse(git(self.origin, 'tag', '--list', 'v1.2.3'))
-        git(self.local, 'pull', '--ff-only', '-q', 'origin', 'master')
-        git(self.local, 'commit', '-q', '--allow-empty', '-m', 'Repair CI')
-        git(self.local, 'push', '-q', 'origin', 'master')
+        self.assertTrue(git(self.origin, 'tag', '--list', 'v1.2.3'))
         scenario = 'success'
-        with patch.object(worker.ci, 'latest_source_run', return_value={'status': 'completed', 'conclusion': 'failure'}):
-            worker.tick(self.root)
+        worker.tick(self.root)
         self.assertTrue(downloaded.exists())
-        self.assertEqual(git(self.origin, 'rev-parse', 'v1.2.3^{}'), git(self.local, 'rev-parse', 'HEAD'))
         self.assertEqual(json.loads(state.read_text())['state'], 'verified')
 
 

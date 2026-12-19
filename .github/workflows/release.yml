@@ -167,7 +167,9 @@ jobs:
           TAG_SHA: ${{ needs.create-release.outputs.tag_sha }}
         run: |
           set -euo pipefail
-          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 10800 --ignore-quality
+          # Maintainer policy: CI never blocks a stable release. Builds and the
+          # public download/installer verification still must succeed.
+          python3 scripts/check_release_ci.py "$TAG_SHA" --repo "$GITHUB_REPOSITORY" --timeout 0 --ignore-quality --advisory
 
   recovery-preflight:
     name: Recovery companion preflight (${{ matrix.target }})
