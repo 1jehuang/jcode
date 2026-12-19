@@ -16,6 +16,28 @@ pub(super) fn reported(saved: &Value) -> Option<ClientView> {
     (view.frame.cols != 0 && view.frame.rows != 0).then_some(view)
 }
 
+/// `jcode replay` exits on an empty timeline. `export_timeline` also skips
+/// user inputs without text or tool results, e.g. a pending image alone.
+/// Use a display-only notice, never an invented user or assistant turn.
+pub(super) fn idle_notice(messages: &[Value]) -> Option<&'static str> {
+    if messages.is_empty() {
+        return Some("No chat messages recorded");
+    }
+    let visible = messages.iter().any(|message| {
+        message["role"] == "assistant"
+            || message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|b| {
+                    b["type"] == "tool_result"
+                        || (b["type"] == "text"
+                            && b["text"].as_str().is_some_and(|t| !t.is_empty()))
+                })
+    });
+    (!visible).then_some("No replayable chat text")
+}
+
 /// Use display rows, not chat inputs or shell events. The timestamp in the
 /// label is the client's clock, never a synthetic replay pacing timestamp.
 pub(super) fn append_actions(events: &mut Vec<Value>, view: &ClientView, fallback: DateTime<Utc>) {
@@ -77,6 +99,57 @@ mod tests {
             "No chat messages recorded"
         );
         assert_eq!(file["created_at"], "1970-01-01T00:00:30Z");
+    }
+
+    #[test]
+    fn untimed_chat_does_not_begin_after_the_last_observation() {
+        let saved = json!({"client_view": report(), "turns":[{"prompt":"hello", "response":"hi"}]});
+        let file = replay(&saved);
+        assert_eq!(file["created_at"], "1970-01-01T00:00:30Z");
+        assert_eq!(file["updated_at"], file["created_at"]);
+        assert_eq!(file["replay_events"], json!([]));
+        assert!(file["messages"][0].get("timestamp").is_none());
+    }
+
+    #[test]
+    fn stale_discovery_never_claims_display_facts_or_an_active_connection() {
+        let mut snap = crate::demo_snapshot();
+        snap.onboarding[0].events.push(OnboardingEvent {
+            kind: "client_view".into(),
+            at_unix_s: 30,
+            session_id: Some("old".into()),
+            detail: "Client display connected".into(),
+        });
+        let source = ReplaySource::new("jeremy".into(), "old".into());
+        let info = source.info(Some(&snap));
+        assert!(!info.attached);
+        let file = source.to_session(&json!({}), "test", &info).unwrap();
+        assert!(file["replay_facts"]["client_view"].is_null());
+        assert_eq!(file["messages"], json!([]));
+        assert_eq!(
+            file["replay_events"][0]["content"],
+            "No chat messages recorded"
+        );
+        let other = ReplaySource::new("other".into(), "old".into());
+        assert!(
+            other
+                .to_session(&json!({}), "test", &other.info(Some(&snap)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn first_media_only_input_keeps_replay_open_without_inventing_text() {
+        let image = json!({"type":"image", "media_type":"image/png", "data":"image-data"});
+        let file = replay(
+            &json!({"relay_history":[{"role":"user","content":[image]}], "live_progress":{"seq":1}}),
+        );
+        assert_eq!(file["messages"][0]["content"][0], image);
+        assert_eq!(file["replay_events"][0]["role"], "system");
+        assert_eq!(
+            file["replay_events"][0]["content"],
+            "No replayable chat text"
+        );
     }
 
     #[test]

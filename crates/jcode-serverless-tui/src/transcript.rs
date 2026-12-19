@@ -173,20 +173,27 @@ impl ReplaySource {
         );
         let reported_at = view
             .as_ref()
+            .filter(|v| v.updated_at_unix_s != 0)
             .and_then(|v| attempts::instant(v.updated_at_unix_s));
+        let fallback = reported_at.unwrap_or(self.opened_at);
         if let Some(view) = &view {
-            display::append_actions(&mut events, view, reported_at.unwrap_or(self.opened_at));
+            display::append_actions(&mut events, view, fallback);
         }
-        if messages.is_empty() && events.is_empty() {
+        if events.is_empty()
+            && let Some(content) = display::idle_notice(&messages)
+        {
             anyhow::ensure!(
-                view.is_some() || live || info.attached || background || saved["turns"].is_array(),
+                !messages.is_empty()
+                    || view.is_some()
+                    || live
+                    || info.attached
+                    || background
+                    || saved["turns"].is_array()
+                    || info.onboarding.iter().any(|e| e.kind == "client_view"),
                 "transcript has no messages or recorded errors"
             );
-            // `jcode replay` exits on a completely empty timeline. This is a
-            // display-only notice, never an invented user or assistant turn.
             events.push(json!({"event":"display_message", "role":"system",
-                "timestamp":reported_at.unwrap_or(self.opened_at),
-                "content":"No chat messages recorded"}));
+                "timestamp":fallback, "content":content}));
         }
         for (i, m) in messages.iter_mut().enumerate() {
             m["id"] = json!(format!("msg_{i:05}"));
@@ -198,13 +205,12 @@ impl ReplaySource {
             .into_iter()
             .chain(events.first().and_then(attempts::stamp))
             .min()
-            .unwrap_or(self.opened_at);
+            .unwrap_or(fallback);
         let end = last
             .into_iter()
             .chain(events.last().and_then(attempts::stamp))
             .chain(reported_at)
-            .max()
-            .unwrap_or(start);
+            .fold(start, std::cmp::max);
         out["created_at"] = json!(start);
         out["updated_at"] = json!(end);
         out["messages"] = Value::Array(messages);
