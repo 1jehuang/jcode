@@ -104,10 +104,14 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
             );
         }
         assert!(!body.contains('…'), "width {width}: {body}");
-        // The status pill stays visible: in the border when it fits, otherwise
-        // wrapped directly below the title rows.
-        let card = rows.join(" ");
-        assert!(card.contains('●'), "width {width}: {card}");
+        // The pill stays in the header: in the border when it fits, otherwise
+        // wrapped below the title rows but before the first gauge.
+        let first_gauge = rows
+            .iter()
+            .position(|row| row.contains('▰'))
+            .unwrap_or(rows.len());
+        let header = rows[..first_gauge].join(" ");
+        assert!(header.contains('●'), "width {width}: {header}");
     }
 }
 
