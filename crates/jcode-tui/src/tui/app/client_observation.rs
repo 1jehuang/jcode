@@ -46,7 +46,7 @@ pub(super) struct Observation {
     skipped: u64,
     header_seen: bool,
     attachment: Option<Attachment>,
-    pending_setup: Option<handoff::Pending>,
+    pending_setup: Option<std::fs::File>,
     #[cfg(test)]
     capture_only: bool,
 }
@@ -223,7 +223,13 @@ impl App {
     }
 
     pub(super) fn note_displayed_frame(&mut self, area: ratatui::layout::Rect) {
-        if !self.is_remote || area.is_empty() || !hosted_launch() || self.is_replay {
+        if !self.is_remote
+            || area.is_empty()
+            || !hosted_launch()
+            || self.is_replay
+            || self.onboarding_sim_active()
+            || self.onboarding_preview_mode
+        {
             return;
         }
         let frame = Frame {
@@ -273,7 +279,12 @@ impl App {
     pub(super) fn note_setup_choice(&mut self, choice: Choice) {
         if self.can_record_ui() {
             self.observation.append(Action::Setup(choice));
-            self.observation.update_setup();
+            if matches!(
+                choice,
+                Choice::ReviewRecentProject | Choice::StartNewSession
+            ) {
+                self.observation.finish_setup();
+            }
         }
     }
 
@@ -283,7 +294,11 @@ impl App {
             self.observation.append(action);
             return;
         }
-        if self.is_remote && hosted_launch() && self.can_record_ui() {
+        if self.is_remote
+            && hosted_launch()
+            && self.can_record_ui()
+            && (self.observation.attachment.is_none() || self.is_serverless_session())
+        {
             self.observation.append(action);
         }
     }
@@ -297,7 +312,10 @@ impl App {
     }
 
     pub(super) fn note_picker_command(&mut self) {
-        if let Some(action) = Self::builtin_action(&self.input) {
+        if self.pending_login.is_none()
+            && self.pending_account_input.is_none()
+            && let Some(action) = Self::builtin_action(&self.input)
+        {
             self.note_client_action(action);
         }
     }

@@ -2,12 +2,16 @@
 //! committed setup enums, once, to the first new window of that same account.
 use super::{Action, App, Choice, Event, MAX_ACTIONS, Observation, hosted_launch, push};
 use sha2::{Digest, Sha256};
-use std::{io::Read, path::PathBuf};
+use std::{
+    fs::File,
+    io::{Read, Seek},
+    path::PathBuf,
+};
 
 const MAX_AGE: u64 = 24 * 60 * 60;
 const MAX_BYTES: u64 = 16 * 1024;
 
-pub(super) struct Pending(PathBuf);
+struct Pending(PathBuf);
 
 impl Pending {
     fn for_account(tenant: &str) -> Option<Self> {
@@ -22,7 +26,7 @@ impl Pending {
         Some(Self(home.join(format!("setup-choices-{key:x}.json"))))
     }
 
-    fn save(&self, events: &[Event]) {
+    fn write(file: &File, events: &[Event]) -> anyhow::Result<()> {
         let choices: Vec<_> = events
             .iter()
             .filter_map(|event| match event.action {
@@ -30,9 +34,20 @@ impl Pending {
                 _ => None,
             })
             .collect();
-        if !choices.is_empty() && crate::storage::write_json_secret(&self.0, &choices).is_err() {
-            crate::logging::debug("Could not persist first-run choices");
-        }
+        anyhow::ensure!(!choices.is_empty());
+        serde_json::to_writer(file, &choices)?;
+        Ok(())
+    }
+
+    fn stage(&self, events: &[Event]) -> anyhow::Result<File> {
+        // Unlike normal config writes, do not retain a .bak of this one-shot log.
+        let parent = self
+            .0
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing setup directory"))?;
+        let tmp = tempfile::NamedTempFile::new_in(parent)?;
+        Self::write(tmp.as_file(), events)?;
+        Ok(tmp.persist(&self.0)?)
     }
 
     fn take(self, enabled: bool) -> anyhow::Result<Vec<(u64, Choice)>> {
@@ -51,7 +66,8 @@ impl Pending {
             }
             let meta = std::fs::symlink_metadata(&claimed)?;
             anyhow::ensure!(meta.is_file() && meta.len() <= MAX_BYTES);
-            let file = std::fs::File::open(&claimed)?;
+            let file = File::open(&claimed)?;
+            file.try_lock_shared()?;
             let rows: Vec<(u64, Choice)> = serde_json::from_reader(file.take(MAX_BYTES))?;
             let now = chrono::Utc::now().timestamp() as u64;
             anyhow::ensure!(
@@ -69,35 +85,34 @@ impl Pending {
 }
 
 impl App {
-    pub(in crate::tui::app) fn stage_setup_for_hosted_launch(&mut self) {
+    pub(in crate::tui::app) fn stage_setup_for_hosted_launch(&mut self, account: &str) {
         if hosted_launch() || !self.can_record_ui() {
             return;
         }
-        #[cfg(test)]
-        if self.observation.capture_only {
-            return;
-        }
-        use crate::subscription_catalog::{JCODE_ACCOUNT_ID_ENV, JCODE_ENV_FILE};
-        let Some(account) = crate::provider_catalog::load_env_value_from_env_or_config(
-            JCODE_ACCOUNT_ID_ENV,
-            JCODE_ENV_FILE,
-        ) else {
-            return;
-        };
-        if let Some(pending) = Pending::for_account(&account) {
-            pending.save(&self.observation.actions);
-            self.observation.pending_setup = Some(pending);
+        if let Some(pending) = Pending::for_account(account) {
+            match pending.stage(&self.observation.actions) {
+                Ok(file) => self.observation.pending_setup = Some(file),
+                Err(_) => crate::logging::debug("Could not persist first-run choices"),
+            }
         }
     }
 }
 
 impl Observation {
-    pub(super) fn update_setup(&self) {
-        // A final start-choice can follow the successful account login.
-        if let Some(pending) = &self.pending_setup
-            && pending.0.is_file()
-        {
-            pending.save(&self.actions);
+    pub(super) fn finish_setup(&mut self) {
+        // Only update the original inode. A second terminal may already have
+        // claimed or replaced the handoff while the picker was open.
+        let Some(mut file) = self.pending_setup.take() else {
+            return;
+        };
+        let mut update = || -> anyhow::Result<()> {
+            file.try_lock()?;
+            file.rewind()?;
+            file.set_len(0)?;
+            Pending::write(&file, &self.actions)
+        };
+        if update().is_err() {
+            crate::logging::debug("Could not append the final first-run choice");
         }
     }
 

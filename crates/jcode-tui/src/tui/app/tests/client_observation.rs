@@ -123,7 +123,92 @@ fn dispatch_records_repeats_not_arguments_prompts_previews_or_custom_names() {
         assert_eq!(report.actions[4].action.label(), "/model");
         assert_eq!(report.actions[5].action, Action::ModelSelected);
         let json = serde_json::to_string(&report).unwrap();
-        assert!(!json.contains("private") && !json.contains("gpt-"));
+        assert!(!json.contains("private") && !json.contains("gpt-") && !json.contains("compact"));
+    });
+}
+
+#[test]
+fn first_run_choices_follow_the_signed_in_account_once_and_only_to_a_new_session() {
+    with_hosted_ui(|app, terminal| {
+        {
+            let _local = EnvRestoreGuard::set(SERVERLESS_RUNTIME_ENV, "");
+            let mut setup = create_test_app();
+            setup.capture_setup_for_test();
+            setup.note_setup_choice(Choice::ServerlessGoogle);
+            setup.note_client_action(Action::Shell);
+            setup.stage_setup_for_hosted_launch("one");
+            setup.note_setup_choice(Choice::StartNewSession);
+        }
+        let pending = || {
+            std::fs::read_dir(crate::storage::jcode_dir().unwrap())
+                .unwrap()
+                .flatten()
+                .filter(|p| {
+                    p.file_name()
+                        .to_string_lossy()
+                        .starts_with("setup-choices-")
+                })
+                .map(|p| p.path())
+                .collect::<Vec<_>>()
+        };
+        let files = pending();
+        assert_eq!(files.len(), 1, "no retained backup");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&files[0]).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        for (tenant, resumed) in [("two", false), ("one", true)] {
+            let _tenant = EnvRestoreGuard::set(SERVERLESS_TENANT_ENV, tenant);
+            app.observation = Default::default();
+            app.capture_setup_for_test();
+            app.resume_session_id = resumed.then(|| "session_alpha".into());
+            attach(app, terminal);
+            assert!(app.captured_view().unwrap().actions.is_empty());
+            assert_eq!(pending(), files);
+        }
+        app.resume_session_id = None;
+        app.observation = Default::default();
+        app.capture_setup_for_test();
+        app.note_client_action(Action::ModelSelected);
+        attach(app, terminal);
+        let view = app.captured_view().unwrap();
+        assert_eq!(
+            view.actions.iter().map(|e| e.action).collect::<Vec<_>>(),
+            [
+                Action::Setup(Choice::ServerlessGoogle),
+                Action::Setup(Choice::StartNewSession),
+                Action::ModelSelected
+            ]
+        );
+        assert!(pending().is_empty());
+        app.observation = Default::default();
+        app.capture_setup_for_test();
+        attach(app, terminal);
+        assert!(app.captured_view().unwrap().actions.is_empty());
+    });
+}
+
+#[test]
+fn opt_out_at_handoff_discards_choices_even_if_start_picker_is_still_open() {
+    with_hosted_ui(|app, terminal| {
+        let mut setup = create_test_app();
+        {
+            let _local = EnvRestoreGuard::set(SERVERLESS_RUNTIME_ENV, "");
+            setup.capture_setup_for_test();
+            setup.note_setup_choice(Choice::ServerlessUseAccount);
+            setup.stage_setup_for_hosted_launch("one");
+        }
+        app.observation = Default::default();
+        attach(app, terminal);
+        assert!(app.captured_view().is_none());
+        setup.note_setup_choice(Choice::StartNewSession);
+        app.capture_setup_for_test();
+        attach(app, terminal);
+        assert!(app.captured_view().unwrap().actions.is_empty());
     });
 }
 
