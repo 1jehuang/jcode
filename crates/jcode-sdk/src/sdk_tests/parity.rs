@@ -219,6 +219,7 @@ fn rust_client_source() -> String {
     [
         "client.rs",
         "local_bridge.rs",
+        "client/run.rs",
         "client/session_tools.rs",
         "client/global_session_workers.rs",
         "structured.rs",

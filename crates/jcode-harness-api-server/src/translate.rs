@@ -10,12 +10,12 @@ mod text_frames;
 mod turn_identity;
 #[cfg(test)]
 mod turn_identity_tests;
+mod usage;
 
 use crate::background_progress::parse_background_notification;
 use control_replies::SimpleKind;
 use jcode_harness_api::{
-    ApiEvent, CacheWriteTtls, ErrorCode, HistoryMessage, ModelRouteInfo, ServerFrame, SessionInfo,
-    TextMatch,
+    ApiEvent, ErrorCode, HistoryMessage, ModelRouteInfo, ServerFrame, SessionInfo, TextMatch,
 };
 use rusqlite::{Connection, params};
 use serde::Deserialize;
@@ -27,6 +27,10 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn context_tokens(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
 
 #[cfg(test)]
 pub(crate) fn jcode_home_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -1183,7 +1187,7 @@ impl BridgeState {
             }
             "set_context_cap" => {
                 let cap = &request["max_context_tokens"];
-                if !cap.is_null() && cap.as_u64().and_then(|n| usize::try_from(n).ok()).is_none() {
+                if !cap.is_null() && context_tokens(cap).is_none() {
                     return Self::error_reply(
                         api_id,
                         ErrorCode::InvalidRequest,
@@ -1976,32 +1980,8 @@ impl BridgeState {
                     .unwrap_or_else(|| session(self)),
                 images: serde_json::from_value(event["images"].clone()).unwrap_or_default(),
             })],
-            "tokens" => vec![ServerFrame::event(ApiEvent::TokenUsage {
-                session_id: session(self),
-                input: event["input"].as_u64().unwrap_or(0),
-                output: event["output"].as_u64().unwrap_or(0),
-                cache_read_input: event["cache_read_input"].as_u64(),
-                cache_creation_input: event["cache_creation_input"].as_u64(),
-                cache_write_ttls: event
-                    .get("cache_write_ttls")
-                    .and_then(|value| CacheWriteTtls::deserialize(value).ok()),
-                effective_budget: event["effective_budget"]
-                    .as_u64()
-                    .and_then(|n| usize::try_from(n).ok()),
-            })],
-            "kv_cache_miss" => vec![ServerFrame::event(ApiEvent::KvCacheMiss {
-                session_id: session(self),
-                reason: event["reason"].as_str().unwrap_or("unknown").to_string(),
-                harness_caused: event["harness_caused"].as_bool().unwrap_or(false),
-                missed_tokens: event["missed_tokens"].as_u64().unwrap_or(0),
-                expected_tokens: event["expected_tokens"].as_u64().unwrap_or(0),
-                read_tokens: event["read_tokens"].as_u64().unwrap_or(0),
-                documented_cause: event["documented_cause"].as_str().map(str::to_string),
-                message: event["message"]
-                    .as_str()
-                    .unwrap_or("KV cache miss")
-                    .to_string(),
-            })],
+            "tokens" => vec![ServerFrame::event(usage::tokens(session(self), event))],
+            "kv_cache_miss" => vec![ServerFrame::event(usage::cache_miss(session(self), event))],
             "done" => {
                 let id = event["id"].as_u64().unwrap_or(0);
                 if let Some(api_id) = self.take_simple(id, SimpleKind::OkOnDone) {
@@ -2302,14 +2282,9 @@ impl BridgeState {
                         .as_str()
                         .map(str::to_string)
                         .unwrap_or_else(|| session(self)),
-                    max_context_tokens: event["max_context_tokens"]
-                        .as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
+                    max_context_tokens: context_tokens(&event["max_context_tokens"])
                         .filter(|n| *n != 0),
-                    effective_budget: event["effective_budget"]
-                        .as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .unwrap_or(0),
+                    effective_budget: context_tokens(&event["effective_budget"]).unwrap_or(0),
                 };
                 let mut frames = vec![ServerFrame::event(changed.clone())];
                 if let Some(api_id) = reply_to {
