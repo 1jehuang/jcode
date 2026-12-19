@@ -18,6 +18,7 @@ use jcode_harness_api::{
     PermissionDecision, ServerFrame, SessionInfo, SessionToolDefinition, TextMatch,
     ToolConfiguration, api_socket_path, read_frame, write_frame,
 };
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -148,23 +149,82 @@ impl Transport for UnixTransport {
 /// have one loop rendering the attached session while another waits for a
 /// single acknowledgement without either stealing frames from the other.
 pub struct EventStream {
-    rx: Receiver<ApiEvent>,
+    rx: Receiver<(u64, ApiEvent)>,
+    lookahead: Cell<Option<(u64, ApiEvent)>>,
     id: u64,
     inner: Arc<Inner>,
+}
+
+/// One history reply and the unread events this subscription received before it.
+/// These events may overlap the snapshot. Later events remain on the stream.
+pub struct HistorySnapshot {
+    pub messages: Vec<HistoryMessage>,
+    pub images: Vec<jcode_harness_api::RenderedImage>,
+    pub preceding: Vec<ApiEvent>,
 }
 
 impl EventStream {
     /// Block for the next event. `None` once the connection closes.
     pub fn next(&self) -> Option<ApiEvent> {
-        self.rx.recv().ok()
+        self.lookahead
+            .take()
+            .or_else(|| self.rx.recv().ok())
+            .map(|(_, event)| event)
     }
 
     /// Block for the next event, up to `timeout`.
     pub fn next_timeout(&self, timeout: Duration) -> Option<ApiEvent> {
-        match self.rx.recv_timeout(timeout) {
-            Ok(event) => Some(event),
-            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => None,
+        self.lookahead
+            .take()
+            .or_else(|| self.rx.recv_timeout(timeout).ok())
+            .map(|(_, event)| event)
+    }
+
+    /// Bootstrap a transcript without a subscribe-after-history gap. Unlike
+    /// draining until timeout, the reader's frame order gives a fixed boundary
+    /// even if the next (possibly identical) prompt arrives immediately.
+    /// A failed request leaves all unread events on the stream.
+    pub fn history_snapshot(
+        &self,
+        client: &JcodeClient,
+        session_id: &str,
+    ) -> Result<HistorySnapshot> {
+        if !Arc::ptr_eq(&self.inner, &client.inner) {
+            return Err(Error::new(
+                ErrorKind::InvalidOption,
+                "history and events must use the same connection",
+            ));
         }
+        let (reply, boundary) = client.request_ordered(
+            ApiRequest::GetHistory {
+                session_id: session_id.to_owned(),
+            },
+            self.inner.request_timeout,
+        )?;
+        let (messages, images) = match reply.event {
+            ApiEvent::History {
+                session_id: id,
+                messages,
+                images,
+            } if id == session_id => (messages, images),
+            ApiEvent::Error { code, message } => {
+                return Err(Error::new(ErrorKind::Harness(code), message));
+            }
+            other => return Err(unexpected("history for the requested session", &other)),
+        };
+        let mut preceding = Vec::new();
+        while let Some((order, event)) = self.lookahead.take().or_else(|| self.rx.try_recv().ok()) {
+            if order > boundary {
+                self.lookahead.set(Some((order, event)));
+                break;
+            }
+            preceding.push(event);
+        }
+        Ok(HistorySnapshot {
+            messages,
+            images,
+            preceding,
+        })
     }
 }
 
@@ -323,12 +383,12 @@ fn stop_global_stream(control: &GlobalEventControl, error: Option<Error>) {
 }
 
 /// A live subscription: (id, session filter, sink).
-type Subscriber = (u64, Option<String>, Sender<ApiEvent>);
+type Subscriber = (u64, Option<String>, Sender<(u64, ApiEvent)>);
 
 struct Inner {
     writer: Mutex<Box<dyn Write + Send>>,
     /// Requests waiting for their `reply_to` frame.
-    pending: Mutex<HashMap<u64, Sender<ServerFrame>>>,
+    pending: Mutex<HashMap<u64, Sender<(ServerFrame, u64)>>>,
     /// Live subscriptions: (id, session filter, sink).
     subscribers: Mutex<Vec<Subscriber>>,
     next_id: AtomicU64,
@@ -595,6 +655,15 @@ impl JcodeClient {
         request: ApiRequest,
         timeout: Option<Duration>,
     ) -> Result<ServerFrame> {
+        self.request_ordered(request, timeout)
+            .map(|(frame, _)| frame)
+    }
+
+    fn request_ordered(
+        &self,
+        request: ApiRequest,
+        timeout: Option<Duration>,
+    ) -> Result<(ServerFrame, u64)> {
         let (tx, rx) = channel();
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         self.inner.pending.lock().map_err(poisoned)?.insert(id, tx);
@@ -688,6 +757,7 @@ impl JcodeClient {
         }
         EventStream {
             rx,
+            lookahead: Cell::new(None),
             id,
             inner: Arc::clone(&self.inner),
         }

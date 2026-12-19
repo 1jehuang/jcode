@@ -114,6 +114,86 @@ fn push(event: ApiEvent, writer: &mut dyn Write) {
 #[path = "client_behavior/soft_interrupt_tests.rs"]
 mod soft_interrupt_tests;
 
+#[test]
+fn history_snapshot_has_an_exact_reader_boundary_for_repeated_prompts() {
+    let prompt = || ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "again".into(),
+    };
+    let client = fake_harness(move |frame, writer| {
+        assert!(matches!(frame.request, ApiRequest::GetHistory { .. }));
+        push(
+            ApiEvent::PeerUserMessage {
+                session_id: "other".into(),
+                content: "unrelated".into(),
+            },
+            writer,
+        );
+        push(prompt(), writer);
+        reply(
+            frame,
+            ApiEvent::History {
+                session_id: "s".into(),
+                messages: vec![jcode_sdk::HistoryMessage {
+                    role: "user".into(),
+                    content: "again".into(),
+                    tool: None,
+                    response_stats: None,
+                }],
+                images: vec![],
+            },
+            writer,
+        );
+        push(prompt(), writer);
+    });
+    let stream = client.events(Some("s"));
+    let observer = client.events(Some("s"));
+    for _ in 0..8 {
+        let snapshot = stream.history_snapshot(&client, "s").unwrap();
+        assert_eq!(snapshot.messages[0].content, "again");
+        assert_eq!(snapshot.preceding, vec![prompt()]);
+        assert_eq!(stream.next_timeout(Duration::from_secs(2)), Some(prompt()));
+        assert_eq!(
+            observer.next_timeout(Duration::from_secs(2)),
+            Some(prompt())
+        );
+        assert_eq!(
+            observer.next_timeout(Duration::from_secs(2)),
+            Some(prompt())
+        );
+    }
+}
+
+#[test]
+fn failed_snapshot_does_not_consume_live_events_or_cross_connections() {
+    let client = fake_harness(|frame, writer| {
+        push(
+            ApiEvent::PeerUserMessage {
+                session_id: "s".into(),
+                content: "keep".into(),
+            },
+            writer,
+        );
+        reply(
+            frame,
+            ApiEvent::Error {
+                code: jcode_sdk::api::ErrorCode::Internal,
+                message: "try again".into(),
+            },
+            writer,
+        );
+    });
+    let other = fake_harness(|_, _| panic!("wrong connection"));
+    let stream = client.events(None);
+    assert!(
+        matches!(stream.history_snapshot(&other, "s"), Err(e) if e.kind == jcode_sdk::ErrorKind::InvalidOption)
+    );
+    assert!(stream.history_snapshot(&client, "s").is_err());
+    assert!(
+        matches!(stream.next_timeout(Duration::ZERO), Some(ApiEvent::PeerUserMessage { content, .. }) if content == "keep")
+    );
+}
+
 #[path = "client_behavior/runtime_and_files.rs"]
 mod runtime_and_files;
 
