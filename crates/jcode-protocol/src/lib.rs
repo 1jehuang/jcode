@@ -36,6 +36,7 @@ impl std::fmt::Debug for ProviderOAuthEmail {
     }
 }
 
+pub mod builtin_commands;
 mod screen;
 pub use screen::*;
 mod comm_format;
