@@ -1,9 +1,9 @@
 {
-  "total": 3803,
+  "total": 3807,
   "totals_by_pattern": {
-    "dot_ok": 1592,
-    "let_underscore": 1279,
-    "unwrap_or_default": 932
+    "dot_ok": 1593,
+    "let_underscore": 1278,
+    "unwrap_or_default": 936
   },
   "tracked_files": {
     "crates/jcode-app-core/src/agent.rs": {
@@ -1266,10 +1266,15 @@
       "let_underscore": 0,
       "unwrap_or_default": 1
     },
-    "crates/jcode-base/src/session_metrics.rs": {
+    "crates/jcode-base/src/session/usage.rs": {
       "dot_ok": 1,
       "let_underscore": 0,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-base/src/session_metrics.rs": {
+      "dot_ok": 1,
+      "let_underscore": 0,
+      "unwrap_or_default": 3
     },
     "crates/jcode-base/src/side_panel.rs": {
       "dot_ok": 3,
@@ -2138,7 +2143,7 @@
     },
     "crates/jcode-telemetry-core/src/lib.rs": {
       "dot_ok": 5,
-      "let_underscore": 13,
+      "let_underscore": 12,
       "unwrap_or_default": 2
     },
     "crates/jcode-telemetry-core/src/lib_project_profile.rs": {
@@ -2640,6 +2645,11 @@
       "dot_ok": 0,
       "let_underscore": 1,
       "unwrap_or_default": 0
+    },
+    "crates/jcode-tui/src/tui/app/session_usage.rs": {
+      "dot_ok": 0,
+      "let_underscore": 0,
+      "unwrap_or_default": 1
     },
     "crates/jcode-tui/src/tui/app/shortcut_hints.rs": {
       "dot_ok": 1,
