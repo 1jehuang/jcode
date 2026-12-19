@@ -33,6 +33,8 @@ const OPENAI_API_KEY_SCOPE_PREFIX: &str = "api-key::";
 /// route offers failed with "Unsupported OpenAI model" until the other route
 /// refreshed again. API keys are fingerprinted so changing keys cannot reuse
 /// another key's availability; the key itself never becomes a cache key.
+/// Custom API endpoints add a fingerprint so the same key cannot import another
+/// endpoint's limits. The default OpenAI endpoint retains its persisted scope.
 pub fn openai_catalog_scope_for_credential(is_chatgpt_mode: bool, access_token: &str) -> String {
     if is_chatgpt_mode {
         current_openai_account_scope()
@@ -44,7 +46,51 @@ pub fn openai_catalog_scope_for_credential(is_chatgpt_mode: bool, access_token: 
 pub(super) fn openai_api_key_catalog_scope(api_key: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = format!("{:x}", Sha256::digest(api_key.trim().as_bytes()));
-    format!("{OPENAI_API_KEY_SCOPE_PREFIX}{}", &digest[..16])
+    let scope = format!("{OPENAI_API_KEY_SCOPE_PREFIX}{}", &digest[..16]);
+    let base = crate::provider::openai::resolve_api_base();
+    if base.trim_end_matches('/') == "https://api.openai.com/v1" {
+        scope
+    } else {
+        let endpoint = format!(
+            "{:x}",
+            Sha256::digest(base.trim_end_matches('/').as_bytes())
+        );
+        format!("{scope}::endpoint::{}", &endpoint[..16])
+    }
+}
+
+/// Resolve native OpenAI capacity without consulting the legacy mixed-account
+/// cache. Explicit model configuration applies only to the endpoint serving it.
+pub fn openai_context_limit_for_scope(
+    model: &str,
+    scope: Option<&str>,
+    base: &str,
+) -> Option<usize> {
+    let config = crate::config::Config::load();
+    let store = load_persisted_model_catalog_store(OPENAI_MODEL_CATALOG_CACHE_FILE);
+    context_limit_for_model_with_provider_and_cache(model, Some("openai"), |model| {
+        config
+            .providers
+            .iter()
+            .find_map(|(profile, provider)| {
+                if provider.base_url.trim_end_matches('/') != base.trim_end_matches('/') {
+                    return None;
+                }
+                provider.models.iter().find_map(|entry| {
+                    config_context_limit_cache_keys(profile, &entry.id)
+                        .iter()
+                        .any(|key| key == model)
+                        .then_some(entry.context_window)
+                        .flatten()
+                })
+            })
+            .or_else(|| {
+                scope
+                    .and_then(|scope| store.as_ref()?.scopes.get(scope))
+                    .and_then(|catalog| catalog.context_limits.get(model))
+                    .copied()
+            })
+    })
 }
 
 pub(super) fn is_openai_api_key_catalog_scope(scope: &str) -> bool {

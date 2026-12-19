@@ -9,6 +9,8 @@ use jcode_message_types::cache::{CacheObservation, WebSocketReset};
 
 #[path = "openai_catalog_prefetch.rs"]
 mod catalog_prefetch;
+#[path = "openai_context_window.rs"]
+mod context_window;
 
 #[cfg(test)]
 #[path = "openai_canonical_logging_tests.rs"]
@@ -1138,9 +1140,7 @@ impl Provider for OpenAIProvider {
     }
 
     fn context_window(&self) -> usize {
-        let model = self.model();
-        jcode_provider_core::context_limit_for_model_with_provider(&model, Some(self.name()))
-            .unwrap_or(jcode_provider_core::DEFAULT_CONTEXT_LIMIT)
+        self.scoped_context_window()
     }
 
     fn fork(&self) -> Arc<dyn Provider> {
