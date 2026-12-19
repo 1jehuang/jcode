@@ -1248,18 +1248,26 @@ pub(super) async fn handle_client(
                         &swarm_status,
                     )
                     .await;
-                    // Ack only confirms receipt, not injection. TUI callers
-                    // have no SDK client_id, but still retain a queued preview
-                    // until this pickup event. Publish only after acceptance:
+                    // Ack only confirms receipt, not injection. The caller
+                    // retains a queued preview until this pickup event.
+                    // An idle pickup bypasses the turn's normal broadcast, so
+                    // notify the other attachments too. Only after acceptance:
                     // a rejected prompt must remain recoverable by its caller.
                     if processing_message_id == Some(id) {
-                        let _ = client_event_tx.send(ServerEvent::SoftInterruptInjected {
+                        let pickup = ServerEvent::SoftInterruptInjected {
                             content: accepted_content,
                             display_role: jarvis_voice.then(|| "jarvis_user".to_owned()),
                             point: "turn_start".to_string(),
                             tools_skipped: None,
                             client_ids: client_id.into_iter().collect(),
-                        });
+                        };
+                        let _ = client_event_tx.send(pickup.clone());
+                        super::state::fanout_peer_client_event(
+                            &swarm_members,
+                            &client_session_id,
+                            &client_connection_id,
+                            pickup,
+                        ).await;
                     }
                     if !client_is_processing {
                         let mut connections = client_connections.write().await;
