@@ -151,7 +151,16 @@ else
 fi
 
 if [[ -z "$timing_html" ]]; then
-  timing_html=$(find target/cargo-timings -maxdepth 1 -type f -name 'cargo-timing*.html' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2- || true)
+  # BSD find on macOS does not support GNU -printf. Python is already used
+  # below to parse timings, so use it for portable latest-file selection too.
+  timing_html=$(python3 - <<'PY'
+from pathlib import Path
+
+matches = [path for path in Path("target/cargo-timings").glob("cargo-timing*.html") if path.is_file()]
+if matches:
+    print(max(matches, key=lambda path: path.stat().st_mtime))
+PY
+  )
 fi
 
 if [[ -z "$timing_html" || ! -f "$timing_html" ]]; then
