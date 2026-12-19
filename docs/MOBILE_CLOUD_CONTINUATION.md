@@ -52,6 +52,10 @@ or a fork of the last saved conversation in its current directory. A fork keeps
 the conversation settings and an independent copy of its plan. Each action
 returns a new session ID without sending a prompt, starting a model turn, or
 switching windows. Normal sync includes the new session even before you type.
+The source can keep working during creation. A fresh session uses the daemon's
+new-session provider defaults. A fork restores the saved model and account
+route. With a serverless daemon, each gets its own reverse tool connection to
+the selected directory on this computer when you send the first prompt.
 
 `jcode mobile messages off` refuses new phone messages and session actions while
 leaving transcript sync enabled. `jcode mobile messages on` allows them again,
@@ -66,6 +70,18 @@ daemon accepted the message, not that the model turn has finished.
 The API migration `2026-11-14-mobile-live-local.sql`, compatible desktop daemon,
 and compatible mobile app are all required. Until all three are installed,
 existing sessions remain available through the separate cloud continuation flow.
+
+### Test laptop session actions without a live account
+
+From the repository root run `justrust test --locked -p jcode-app-core --lib
+--no-run`, then run the reported test executable with
+`phone_actions_worker_daemon_sync --ignored --nocapture`. This requires Node
+with `node:sqlite` and `module.registerHooks`, and `../solosystems-backend`
+(or `SOLOSYSTEMS_API_DIR` pointing to its `workers/api` directory). The fixture
+uses temporary session storage, in-memory SQLite and loopback servers. It holds
+the source agent busy, creates each session, checks sync and presence, then
+uses scripted inference to read a different marker in each local directory
+through the serverless gateway and checks the synced replies.
 
 ### Desktop layout on niri
 

@@ -7,10 +7,75 @@ use std::path::Path;
 
 const HOME_ENV: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// Only inference is scripted. A relative read must cross the loopback
+/// gateway and run in the new session's own laptop working directory.
+struct ReadMarker;
+
+#[async_trait]
+impl Provider for ReadMarker {
+    fn name(&self) -> &str {
+        "marker-reader"
+    }
+
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(Self)
+    }
+
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _: &[ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        let receipt = messages
+            .iter()
+            .flat_map(|m| &m.content)
+            .find_map(|b| match b {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    ..
+                } if tool_use_id == "read-marker" => Some(content),
+                _ => None,
+            });
+        let events = if let Some(content) = receipt {
+            vec![
+                StreamEvent::TextDelta(content.clone()),
+                StreamEvent::MessageEnd {
+                    stop_reason: Some("end_turn".into()),
+                },
+            ]
+        } else {
+            vec![
+                StreamEvent::ToolUseStart {
+                    id: "read-marker".into(),
+                    name: "read".into(),
+                },
+                StreamEvent::ToolInputDelta(
+                    r#"{"file_path":"phone-marker.txt","intent":"Read the workspace marker"}"#
+                        .into(),
+                ),
+                StreamEvent::ToolUseEnd,
+                StreamEvent::MessageEnd {
+                    stop_reason: Some("tool_use".into()),
+                },
+            ]
+        };
+        Ok(Box::pin(tokio_stream::iter(events.into_iter().map(Ok))))
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires Node with node:sqlite and sibling solosystems-backend"]
 async fn phone_actions_worker_daemon_sync() -> Result<()> {
     use crate::mobile_runner::run_local_once;
+    use crate::serverless_client::{
+        SERVERLESS_GRANT_ENV, SERVERLESS_PROVIDER_ENV, SERVERLESS_RUNTIME_ENV,
+        SERVERLESS_TENANT_ENV, SERVERLESS_URL_ENV, SERVERLESS_VAULT_KEYS_ENV,
+        ServerlessGatewayProvider,
+    };
+    use jcode_serverless::{SecretString, TenantId, auth_proxy::TenantGrantSigner};
     use serde_json::{Value, json};
     use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -46,7 +111,40 @@ async fn phone_actions_worker_daemon_sync() -> Result<()> {
     let key = format!("jck_live_{}", "a".repeat(40));
     let _key = ScopedEnvVar::set("JCODE_API_KEY", &key);
     let _base = ScopedEnvVar::set("JCODE_API_BASE", &base);
-    let f = saved_source(root.path()).await?;
+    let signer = TenantGrantSigner::new(SecretString::new("isolated-phone-fixture"));
+    let tenant = TenantId::remote("phone-fixture")?;
+    let grant = signer.issue(&tenant, "anthropic", 600);
+    let gateway = crate::serverless_runtime::start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        root.path().join("gateway"),
+        "http://127.0.0.1:1".into(),
+        signer,
+        Arc::new(|_, _| Ok(Arc::new(ReadMarker))),
+    )
+    .await?;
+    let _gateway_env = [
+        ScopedEnvVar::set(SERVERLESS_RUNTIME_ENV, "serverless"),
+        ScopedEnvVar::set(SERVERLESS_URL_ENV, format!("http://{}", gateway.addr())),
+        ScopedEnvVar::set(SERVERLESS_GRANT_ENV, grant.expose()),
+        ScopedEnvVar::set(SERVERLESS_TENANT_ENV, tenant.as_key()),
+        ScopedEnvVar::set(SERVERLESS_PROVIDER_ENV, "anthropic"),
+        ScopedEnvVar::set(SERVERLESS_VAULT_KEYS_ENV, ""),
+    ];
+    let f = saved_source_with(
+        root.path(),
+        Arc::new(ServerlessGatewayProvider::from_env()?),
+        None,
+    )
+    .await?;
+    f.host
+        .swarm
+        .members
+        .write()
+        .await
+        .get_mut(&f.session_id)
+        .unwrap()
+        .status = "running".into();
+    let busy = f.agent.lock().await;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(10))
@@ -101,17 +199,73 @@ async fn phone_actions_worker_daemon_sync() -> Result<()> {
         assert_eq!(session["live"], true, "{body}");
         assert_eq!(session["busy"], false);
         assert_eq!(session["context"]["session_actions"], true);
+        assert_eq!(session["context"]["runtime"], "serverless");
+        assert_eq!(session["context"]["execution_machine"], "fixture-laptop");
         if kind == "local_fork" {
             assert_eq!(body["messages"][0]["text"], "saved context");
         } else {
             assert_eq!(body["messages"], json!([]));
         }
+        assert_eq!(mobile_sync::sync_once(&client).await?.sessions_uploaded, 0);
+        let marker = format!("marker-{kind}");
+        std::fs::write(dir.join("phone-marker.txt"), &marker)?;
+        client
+            .post(format!("{base}/mobile/commands"))
+            .bearer_auth(&key)
+            .json(&json!({"kind":"message", "session_id":id, "text":"read the marker"}))
+            .send()
+            .await?
+            .error_for_status()?;
+        assert!(poll().await?);
+        // Wait for the real turn to finish, but do not force a save. The
+        // ordinary persistence path must publish the first visible message.
+        let child = f.host.sessions.read().await[id].clone();
+        drop(timeout(Duration::from_secs(20), child.lock()).await?);
+        assert_eq!(
+            f.host.swarm.members.read().await[id].status,
+            "ready",
+            "{kind} first turn failed: {:?}",
+            Session::load(id)?.replay_events.last()
+        );
+        let sync = mobile_sync::sync_once(&client).await?;
+        assert_eq!(sync.sessions_uploaded, 1, "{sync:?}");
+        let after = get(format!("sessions/{id}"))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+        let messages = after["messages"].as_array().unwrap();
+        let first = body["messages"].as_array().unwrap().len();
+        assert_eq!(messages[first]["text"], "read the marker", "{after}");
+        assert!(
+            messages.iter().any(|m| m["role"] == "assistant"
+                && m["text"].as_str().is_some_and(|s| s.contains(&marker))),
+            "{after}"
+        );
+        crate::tool::remote_exec::unregister_session_worker(&tenant.session_key(id)).await;
     }
+    assert!(busy.soft_interrupt_queue().lock().unwrap().is_empty());
     worker.kill().await?;
     Ok(())
 }
 
 async fn saved_source(root: &Path) -> Result<Fixture> {
+    // Client tool restrictions are only supported by providers whose tool
+    // loop runs in this process. Exercise their inheritance on a local fork.
+    saved_source_with(
+        root,
+        Arc::new(StreamingMockProvider::default()),
+        Some(vec!["read".into()]),
+    )
+    .await
+}
+
+async fn saved_source_with<P: Provider + 'static>(
+    root: &Path,
+    provider: Arc<P>,
+    tool_allowlist: Option<Vec<String>>,
+) -> Result<Fixture<P>> {
     let repo = root.join("repo");
     let cwd = repo.join("crates/mobile");
     std::fs::create_dir_all(&cwd)?;
@@ -121,7 +275,7 @@ async fn saved_source(root: &Path) -> Result<Fixture> {
         enabled: true,
         ..Default::default()
     })?;
-    let f = fixture().await;
+    let f = fixture_with(provider).await;
     {
         let mut agent = f.agent.lock().await;
         agent.set_working_dir(cwd.to_str().unwrap());
@@ -139,7 +293,7 @@ async fn saved_source(root: &Path) -> Result<Fixture> {
     let mut source = Session::load(&f.session_id)?;
     source.system_prompt = Some("original prompt".into());
     source.context_cap = Some(48_000);
-    source.tool_allowlist = Some(vec!["read".into()]);
+    source.tool_allowlist = tool_allowlist;
     source.autoreview_enabled = Some(false);
     source.add_message(
         Role::User,

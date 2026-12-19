@@ -8,18 +8,20 @@ use crate::mobile_runner::{LiveSession, LocalSessionHost};
 #[path = "mobile_actions_tests.rs"]
 mod actions;
 
-struct Fixture {
+struct Fixture<P = StreamingMockProvider> {
     host: DaemonSessions,
     agent: Arc<Mutex<Agent>>,
     session_id: String,
     events: mpsc::UnboundedReceiver<ServerEvent>,
-    provider: Arc<StreamingMockProvider>,
+    provider: Arc<P>,
 }
 
 async fn fixture() -> Fixture {
-    let provider = Arc::new(StreamingMockProvider::default());
-    let provider_dyn: Arc<dyn Provider> = provider.clone();
-    let agent = test_agent(provider_dyn).await;
+    fixture_with(Arc::new(StreamingMockProvider::default())).await
+}
+
+async fn fixture_with<P: Provider + 'static>(provider: Arc<P>) -> Fixture<P> {
+    let agent = test_agent(provider.fork_for_new_session()).await;
     let session_id = agent.lock().await.session_id().to_string();
     let sessions = Arc::new(crate::server::session_manager::SessionManager::from_agents(
         HashMap::from([(session_id.clone(), agent.clone())]),
