@@ -699,6 +699,7 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
     let response = provider.complete(&messages, &[], system, None).await?;
     let mut result = String::new();
     let mut usage = SimpleCompletionUsage {
+        request_provider: Some(provider_name.clone()),
         requested_model: Some(model.clone()),
         ..Default::default()
     };
@@ -716,7 +717,7 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
                 cache_read_input_tokens,
                 cache_creation_input_tokens,
             }) => {
-                usage.observe(
+                usage.observe_cumulative(
                     input_tokens,
                     output_tokens,
                     cache_read_input_tokens,
@@ -730,10 +731,7 @@ pub async fn collect_simple_completion<P: Provider + ?Sized>(
             }
             Ok(StreamEvent::RetryRollback { .. }) => {
                 result.clear();
-                usage = SimpleCompletionUsage {
-                    requested_model: Some(model.clone()),
-                    ..Default::default()
-                };
+                usage.rollback_attempt();
             }
             Ok(StreamEvent::UpstreamProvider { .. }) => {}
             Ok(StreamEvent::MessageEnd { stop_reason })

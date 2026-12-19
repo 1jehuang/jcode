@@ -2286,22 +2286,33 @@ pub fn record_simple_completion_usage(
     source: UsageSource,
     usage: jcode_provider_core::SimpleCompletionUsage,
 ) {
-    if usage.is_empty() {
-        return;
+    record_simple_completion_attempts(session_id, provider, model, source, &usage);
+}
+
+// Each response needs its own attribution and cache normalization. A rollback
+// only discards the draft, not measured usage, even if the retry reports none.
+fn record_simple_completion_attempts(
+    session_id: Option<&str>,
+    provider: &str,
+    model: &str,
+    source: UsageSource,
+    usage: &jcode_provider_core::SimpleCompletionUsage,
+) {
+    for attempt in usage.measured_attempts() {
+        record_provider_usage_with_model_attribution(
+            session_id,
+            attempt.request_provider.as_deref().unwrap_or(provider),
+            attempt.requested_model.as_deref().unwrap_or(model),
+            attempt.resolved_model.as_deref(),
+            source,
+            ProviderUsage {
+                input_tokens: attempt.input_tokens.unwrap_or(0),
+                output_tokens: attempt.output_tokens.unwrap_or(0),
+                cache_read_input_tokens: attempt.cache_read_input_tokens,
+                cache_creation_input_tokens: attempt.cache_creation_input_tokens,
+            },
+        );
     }
-    record_provider_usage_with_model_attribution(
-        session_id,
-        provider,
-        usage.requested_model.as_deref().unwrap_or(model),
-        usage.resolved_model.as_deref(),
-        source,
-        ProviderUsage {
-            input_tokens: usage.input_tokens.unwrap_or(0),
-            output_tokens: usage.output_tokens.unwrap_or(0),
-            cache_read_input_tokens: usage.cache_read_input_tokens,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens,
-        },
-    );
 }
 
 /// Record only usage actually observed before a simple completion failed.
@@ -2312,12 +2323,12 @@ pub fn record_simple_completion_failure_usage(
     error: &anyhow::Error,
 ) {
     if let Some(failure) = error.downcast_ref::<jcode_provider_core::SimpleCompletionError>() {
-        record_simple_completion_usage(
+        record_simple_completion_attempts(
             session_id,
             &failure.provider,
             &failure.model,
             source,
-            failure.usage.clone(),
+            &failure.usage,
         );
     }
 }

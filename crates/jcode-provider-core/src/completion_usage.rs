@@ -1,11 +1,13 @@
-/// Provider-reported usage for a non-agent completion.
+/// Provider-reported usage for the current attempt of a non-agent completion.
 ///
 /// Streams may report usage more than once (for example a start event with
-/// input tokens and a final event with output tokens). Each field keeps the
-/// latest value reported, matching how the agent turn loop treats repeated
-/// `TokenUsage` events (they are cumulative snapshots, not deltas).
+/// input tokens and a final event with output tokens). These are cumulative
+/// snapshots, not deltas. A retry starts a fresh set of counters.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SimpleCompletionUsage {
+    /// Request API transport, not the upstream compute vendor. Determines
+    /// whether input already includes cache reads and writes.
+    pub request_provider: Option<String>,
     /// Model requested before the call, including private routing aliases.
     pub requested_model: Option<String>,
     /// Actual model explicitly reported by this response, never inferred.
@@ -14,6 +16,9 @@ pub struct SimpleCompletionUsage {
     pub output_tokens: Option<u64>,
     pub cache_read_input_tokens: Option<u64>,
     pub cache_creation_input_tokens: Option<u64>,
+    /// Earlier measured attempts, in stream order, for telemetry only. The
+    /// provider owns ledger settlement even when the draft is rolled back.
+    pub rolled_back_attempts: Vec<Self>,
 }
 
 /// Normalize optional response metadata without falling back to a configured ID.
@@ -30,6 +35,26 @@ pub fn display_response_model(model: &str) -> Option<&str> {
 }
 
 impl SimpleCompletionUsage {
+    /// Discard response metadata and counters, but not usage already incurred.
+    pub fn rollback_attempt(&mut self) {
+        let mut previous = std::mem::take(self);
+        self.request_provider = previous.request_provider.clone();
+        self.requested_model = previous.requested_model.clone();
+        // Keep a flat list, not a chain of snapshots with nested histories.
+        self.rolled_back_attempts = std::mem::take(&mut previous.rolled_back_attempts);
+        if !previous.is_empty() {
+            self.rolled_back_attempts.push(previous);
+        }
+    }
+
+    /// Each observed attempt once, even if the last attempt reported nothing.
+    pub fn measured_attempts(&self) -> impl Iterator<Item = &Self> {
+        self.rolled_back_attempts
+            .iter()
+            .chain(std::iter::once(self))
+            .filter(|attempt| !attempt.is_empty())
+    }
+
     /// Merge cumulative reports from one attempt. Old snapshots may not
     /// reclassify cache tokens. An absent counter or a placeholder zero
     /// must not rewind a newer input/output count.
@@ -79,6 +104,7 @@ impl SimpleCompletionUsage {
         }
     }
 
+    /// Whether the current attempt lacks counters, independent of earlier ones.
     pub fn is_empty(&self) -> bool {
         self.input_tokens.is_none()
             && self.output_tokens.is_none()

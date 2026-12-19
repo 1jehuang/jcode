@@ -22,6 +22,7 @@ fn compaction_usage(body: &Value) -> Option<jcode_provider_core::SimpleCompletio
         output_tokens,
         cache_read_input_tokens,
         cache_creation_input_tokens,
+        ..Default::default()
     })
 }
 

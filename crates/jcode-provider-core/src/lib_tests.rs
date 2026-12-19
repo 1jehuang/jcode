@@ -31,6 +31,14 @@ impl Provider for SimpleFailureProvider {
             }),
         ];
         if self.retry {
+            // A delayed older snapshot must not reclassify the cache or
+            // rewind the input count before this attempt is archived.
+            events.push(Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(40),
+                output_tokens: None,
+                cache_read_input_tokens: Some(1),
+                cache_creation_input_tokens: Some(3),
+            }));
             events.push(Ok(StreamEvent::ResolvedModel {
                 model: "discarded-model".into(),
             }));
@@ -41,6 +49,12 @@ impl Provider for SimpleFailureProvider {
                 output_tokens: None,
                 cache_read_input_tokens: None,
                 cache_creation_input_tokens: None,
+            }));
+            events.push(Ok(StreamEvent::TokenUsage {
+                input_tokens: Some(0),
+                output_tokens: None,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: Some(2),
             }));
         }
         // Actual identity can arrive after usage.
@@ -186,22 +200,52 @@ async fn simple_completion_preserves_alias_and_late_actual_model_on_success_and_
 }
 
 #[tokio::test]
-async fn simple_completion_retry_resets_actual_model_and_usage() {
-    for resolved in [None, Some("retry-model".to_owned())] {
+async fn simple_completion_retry_keeps_measured_attempts_separate_on_success_and_failure() {
+    for (fail, error_event, resolved) in [
+        (false, false, None),
+        (false, false, Some("retry-model")),
+        (true, false, Some("retry-model")),
+        (true, true, None),
+    ] {
         let provider = SimpleFailureProvider {
             retry: true,
-            resolved_model: resolved.clone(),
+            fail,
+            error_event,
+            resolved_model: resolved.map(str::to_owned),
             ..Default::default()
         };
-        let (text, usage) = provider
+        let result = provider
             .complete_simple_with_usage("prompt", "system")
-            .await
-            .unwrap();
-        assert_eq!(text, "retried");
+            .await;
+        let usage = if fail {
+            let error = result.unwrap_err().context("caller context");
+            let failure = error.downcast_ref::<SimpleCompletionError>().unwrap();
+            assert_eq!(failure.provider, "route");
+            failure.usage.clone()
+        } else {
+            let (text, usage) = result.unwrap();
+            assert_eq!(text, "retried");
+            usage
+        };
         assert_eq!(usage.input_tokens, Some(9));
+        assert_eq!(usage.output_tokens, (!fail).then_some(7));
         assert_eq!(usage.cache_read_input_tokens, None);
+        assert_eq!(usage.cache_creation_input_tokens, Some(2));
+        assert_eq!(usage.request_provider.as_deref(), Some("route"));
         assert_eq!(usage.requested_model.as_deref(), Some("requested-alias"));
-        assert_eq!(usage.resolved_model, resolved);
+        assert_eq!(usage.resolved_model.as_deref(), resolved);
+
+        let mut attempts = usage.measured_attempts();
+        let first = attempts.next().unwrap();
+        assert_eq!(first.input_tokens, Some(42));
+        assert_eq!(first.output_tokens, None);
+        assert_eq!(first.cache_read_input_tokens, Some(12));
+        assert_eq!(first.cache_creation_input_tokens, None);
+        assert_eq!(first.request_provider.as_deref(), Some("route"));
+        assert_eq!(first.requested_model.as_deref(), Some("requested-alias"));
+        assert_eq!(first.resolved_model.as_deref(), Some("discarded-model"));
+        assert_eq!(attempts.next(), Some(&usage));
+        assert_eq!(attempts.next(), None);
     }
 }
 
