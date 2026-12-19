@@ -3,6 +3,31 @@
 use super::*;
 
 impl RemoteConnection {
+    /// A runtime directory can contain many daemons. A reload marker only
+    /// applies to this connection when it belongs to the actual socket peer.
+    pub(crate) fn local_peer_pid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        {
+            let peer = match self.reader.get_ref().as_ref().peer_cred() {
+                Ok(peer) => peer,
+                Err(err) => {
+                    crate::logging::warn(&format!("Cannot identify local daemon peer: {err}"));
+                    return None;
+                }
+            };
+            let pid = peer.pid()?;
+            match u32::try_from(pid) {
+                Ok(pid) if pid != 0 => Some(pid),
+                _ => {
+                    crate::logging::warn(&format!("Invalid local daemon peer PID: {pid}"));
+                    None
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
     /// Split off the next complete newline-delimited line (without the trailing
     /// `\n`) from the persistent read buffer, leaving any partial remainder in
     /// place for the next read.

@@ -129,63 +129,7 @@ fn handle_server_event_inner(
 
     let had_remote_resume_activity = app.remote_resume_activity.is_some();
 
-    // A turn can start in this session without this client sending a message:
-    // swarm wake delivery, background-task wakes, scheduled tasks, resume-all,
-    // or another window attached to the same session. When live turn-stream
-    // events arrive while this client thinks the session is idle, adopt the
-    // turn so the status line/spinner reflect the in-progress work and the
-    // terminal Done/Error event can settle it like a resumed remote turn.
-    let externally_started_turn_event = app.current_message_id.is_none()
-        && !app.is_processing
-        && matches!(
-            &event,
-            ServerEvent::TextDelta { .. }
-                | ServerEvent::TextReplace { .. }
-                | ServerEvent::TextSuffixReplace { .. }
-                | ServerEvent::ReasoningDelta { .. }
-                | ServerEvent::ReasoningDone { .. }
-                | ServerEvent::ToolStart { .. }
-                | ServerEvent::ToolInput { .. }
-                | ServerEvent::ToolExec { .. }
-                | ServerEvent::ToolDone { .. }
-                | ServerEvent::BatchProgress { .. }
-                | ServerEvent::ConnectionPhase { .. }
-                | ServerEvent::StatusDetail { .. }
-        );
-    if app.restored_failed_input.is_some()
-        && matches!(
-            &event,
-            ServerEvent::TextDelta { .. }
-                | ServerEvent::TextReplace { .. }
-                | ServerEvent::TextSuffixReplace { .. }
-                | ServerEvent::ReasoningDelta { .. }
-                | ServerEvent::ToolStart { .. }
-                | ServerEvent::ToolInput { .. }
-                | ServerEvent::ToolExec { .. }
-                | ServerEvent::ToolDone { .. }
-                | ServerEvent::BatchProgress { .. }
-        )
-    {
-        app.withdraw_restored_failed_input_on_resume();
-    }
-    if externally_started_turn_event {
-        app.expire_local_resume_offer();
-        // Legacy servers may start the next turn without TurnStarted or
-        // KvCacheRequest. A reconnect to an open call is not a new request.
-        if app.cost.remote_call.closed {
-            app.mark_stream_usage_call_boundary();
-            remote.reset_call_output_tokens_seen();
-        }
-        app.streaming.response_output.reset();
-        crate::logging::info(
-            "Adopting externally started turn: stream event received while idle with no current_message_id",
-        );
-        app.is_processing = true;
-        if app.processing_started.is_none() {
-            app.processing_started = Some(Instant::now());
-        }
-        app.last_stream_activity = Some(Instant::now());
-    }
+    event_dispatch::observe_turn_stream(app, &event, remote);
 
     if matches!(
         &event,

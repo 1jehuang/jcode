@@ -1365,18 +1365,6 @@ impl RemoteConnection {
         self.has_loaded_history
     }
 
-    /// A runtime directory can contain many daemons. A reload marker only
-    /// applies to this connection when it belongs to the actual socket peer.
-    pub(crate) fn local_peer_pid(&self) -> Option<u32> {
-        #[cfg(unix)]
-        {
-            let peer = self.reader.get_ref().as_ref().peer_cred().ok()?;
-            u32::try_from(peer.pid()?).ok().filter(|pid| *pid != 0)
-        }
-        #[cfg(not(unix))]
-        None
-    }
-
     /// Whether the socket reader already holds part of an inbound protocol
     /// frame. A history recovery request must not be sent in this state: the
     /// original response is in flight, and another request only queues another

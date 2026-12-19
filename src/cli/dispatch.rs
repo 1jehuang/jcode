@@ -1346,21 +1346,7 @@ mod dispatch_tests;
 /// Whether a launch should opt into serverless because the user's default
 /// (`features.serverless` or `JCODE_SERVERLESS`) is on. An explicit
 /// `--no-serverless` always wins over the default.
-pub(crate) fn should_default_to_serverless(
-    explicit_serverless: bool,
-    no_serverless: bool,
-    has_command: bool,
-    has_socket: bool,
-    default_enabled: impl FnOnce() -> bool,
-) -> bool {
-    crate::session_policy::should_default_to_serverless(
-        explicit_serverless,
-        no_serverless,
-        has_command,
-        has_socket,
-        default_enabled,
-    )
-}
+pub(crate) use crate::session_policy::should_default_to_serverless;
 
 /// How long an interactive launch waits on the gateway before falling back to
 /// a local runtime. Kept well under the overall startup timeout.

@@ -1474,11 +1474,21 @@ fn hosted_reload_delay(app: &App, remote: &RemoteConnection) -> Option<Duration>
     {
         return None;
     }
-    let modified = std::fs::metadata(crate::server::reload_marker_path())
-        .ok()?
-        .modified()
-        .ok()?;
-    let age = modified.elapsed().unwrap_or_default();
+    let modified = match std::fs::metadata(crate::server::reload_marker_path())
+        .and_then(|metadata| metadata.modified())
+    {
+        Ok(modified) => modified,
+        // The daemon can finish reloading between loading and checking the marker.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            crate::logging::warn(&format!("Cannot check hosted reload marker age: {err}"));
+            return None;
+        }
+    };
+    let age = modified.elapsed().unwrap_or_else(|err| {
+        crate::logging::debug(&format!("Hosted reload marker is in the future: {err}"));
+        Duration::ZERO
+    });
     // The daemon rejects up to and including the age limit.
     Some(RELOAD_MARKER_MAX_AGE.checked_sub(age)? + Duration::from_millis(100))
 }

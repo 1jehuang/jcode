@@ -278,12 +278,17 @@ impl App {
         // Check the snapshot AND journal before dropping the hosted connection.
         // The old daemon can checkpoint its own copy on EOF, masking a newer
         // request or prior continuation by the time local History arrives.
-        let Some(saved) = Session::load_for_remote_startup(id)
-            .ok()
-            .filter(|saved| saved.id == *id)
-        else {
-            self.local_resume_notice("F2: No matching local session saved yet. Stayed on serverless. Try F2 again after the session saves.", true);
-            return true;
+        let saved = match Session::load_for_remote_startup(id) {
+            Ok(saved) if saved.id == *id => saved,
+            result => {
+                if let Err(err) = result {
+                    crate::logging::warn(&format!(
+                        "F2: Cannot load local session for resume: {err}"
+                    ));
+                }
+                self.local_resume_notice("F2: No matching local session saved yet. Stayed on serverless. Try F2 again after the session saves.", true);
+                return true;
+            }
         };
         let prompt = crate::agent::Agent::local_resume_prompt(&saved.messages).map(prompt_identity);
         if prompt.is_none() || prompt != target.prompt {
@@ -422,32 +427,39 @@ impl App {
             }
         };
         self.local_resume = Some(LocalResume::Settled(session.into()));
-        let (provider, model) = (
-            provider.unwrap_or_default().trim(),
-            model.unwrap_or_default().trim(),
-        );
-        let error = if target.session != session
-            || self.session.id != session
-            || self.remote_session_id.as_deref() != Some(session)
-        {
-            Some("a different session was restored")
-        } else if !target.matches_route(self, provider, model) {
-            Some("the saved local model or account was not confirmed. Check /model or /login")
-        } else if prompt.is_none() || target.prompt != prompt {
-            Some(
-                "the latest saved request is missing or changed. Check the transcript and your draft",
-            )
-        } else if busy || self.local_resume_blocker().is_some() {
-            Some("another turn or input is pending. Check the session before continuing")
-        } else {
-            None
-        };
-        if let Some(reason) = error {
-            self.local_resume_notice(
+        let stop = |app: &mut App, reason: &str| {
+            app.local_resume_notice(
                 format!("Local continuation stopped: {reason}. Nothing was sent."),
                 true,
             );
-            return;
+        };
+        if target.session != session
+            || self.session.id != session
+            || self.remote_session_id.as_deref() != Some(session)
+        {
+            return stop(self, "a different session was restored");
+        }
+        let Some((provider, model)) = provider
+            .map(str::trim)
+            .zip(model.map(str::trim))
+            .filter(|(provider, model)| target.matches_route(self, provider, model))
+        else {
+            return stop(
+                self,
+                "the saved local model or account was not confirmed. Check /model or /login",
+            );
+        };
+        if prompt.is_none() || target.prompt != prompt {
+            return stop(
+                self,
+                "the latest saved request is missing or changed. Check the transcript and your draft",
+            );
+        }
+        if busy || self.local_resume_blocker().is_some() {
+            return stop(
+                self,
+                "another turn or input is pending. Check the session before continuing",
+            );
         }
         if let Some(method) = target
             .method
@@ -553,11 +565,11 @@ impl App {
         let id = &target.session;
         let matched = self.remote_session_id.as_ref() == Some(id)
             && remote.session_id() == Some(id)
-            && target.matches_route(
-                self,
-                self.remote_provider_name.as_deref().unwrap_or_default(),
-                self.remote_provider_model.as_deref().unwrap_or_default(),
-            );
+            && self
+                .remote_provider_name
+                .as_deref()
+                .zip(self.remote_provider_model.as_deref())
+                .is_some_and(|(provider, model)| target.matches_route(self, provider, model));
         self.local_resume = Some(LocalResume::Settled(target.session.clone()));
         if !matched || self.local_resume_blocker().is_some() {
             self.local_resume_notice("Local continuation stopped: the active session or route changed. Nothing was sent.", true);

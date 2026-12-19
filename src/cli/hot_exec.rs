@@ -61,13 +61,22 @@ const LOCAL_RESUME_ENV: &str = "JCODE_LOCAL_RESUME";
 /// Only the replacement client can consume the draft. Do not pass an
 /// auto-continuation instruction to the daemon, its tools or a later launch.
 pub(super) fn take_local_resume(session: Option<&str>, local: bool) -> Option<u32> {
-    let marker = jcode_env::var(LOCAL_RESUME_ENV).ok()?;
+    let marker = jcode_env::var_os(LOCAL_RESUME_ENV)?;
     crate::env::remove_var(LOCAL_RESUME_ENV);
-    let (owner, target) = marker.split_once(':')?;
+    let Some((owner, target)) = marker.to_str().and_then(|s| s.split_once(':')) else {
+        crate::logging::warn("Invalid local resume marker. Skipping continuation.");
+        return None;
+    };
     if !local || target.is_empty() || Some(target) != session {
         return None;
     }
-    owner.parse().ok().filter(|pid| *pid != 0)
+    match owner.parse::<std::num::NonZeroU32>() {
+        Ok(pid) => Some(pid.get()),
+        Err(err) => {
+            crate::logging::warn(&format!("Invalid local resume owner PID: {err}"));
+            None
+        }
+    }
 }
 
 fn restart_command(
@@ -675,6 +684,8 @@ mod tests {
             ("42:session_test", false, None),
             ("42:other", true, None),
             ("0:session_test", true, None),
+            ("invalid:session_test", true, None),
+            ("4294967296:session_test", true, None),
             ("session_test", true, None),
         ] {
             let _marker = jcode_env::EnvVarGuard::set(LOCAL_RESUME_ENV, marker);
