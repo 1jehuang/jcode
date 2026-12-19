@@ -160,6 +160,12 @@ impl Job {
             todos: Some(&todos),
             messages: &[],
         };
+        // Blank sessions can have zero uploaded messages even after an ACK.
+        // Only initial progress identifies the first upload, not the count.
+        let first_local_phone_upload = session.created_from_phone
+            && target.source == "local"
+            && session.id == self.id
+            && self.progress == SessionProgress::default();
         // Neither raw messages nor large replay/context vectors survive HTTP.
         drop(session);
         // A cold read of a large checkpoint can strand hundreds of MiB in
@@ -205,6 +211,9 @@ impl Job {
                 }));
             }
             *sent += chunk.len();
+        }
+        if first_local_phone_upload && sync_still_enabled(target.generation) {
+            LOCAL_PHONE_SESSION_UPLOADED.notify_one();
         }
         Outcome::Uploaded {
             transcript: (!self.metadata_only).then_some(next),

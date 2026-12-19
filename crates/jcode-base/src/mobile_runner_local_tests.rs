@@ -516,6 +516,105 @@ async fn opted_in_actions_complete_with_the_new_session_and_never_deliver_a_prom
 }
 
 #[tokio::test]
+async fn blank_phone_child_rechecks_presence_after_initial_upload() -> Result<()> {
+    use jcode_env::EnvVarGuard;
+    use serde_json::json;
+
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("JCODE_HOME", home.path());
+    let (base, server) = api(vec![
+        (
+            200,
+            json!({"command":{"command_id":"create", "kind":"local_home",
+            "session_id":"source", "text":"", "images":[]}}),
+        ),
+        (200, json!({})),
+        (200, json!({"command":null})),
+        (200, json!({})),
+        (200, json!({"command":null})),
+    ])
+    .await;
+    let _base = EnvVarGuard::set("JCODE_API_BASE", &base);
+    let _key = EnvVarGuard::set("JCODE_API_KEY", "fixture-key");
+    assert_eq!(crate::subscription_api::configured_api_base(), base);
+    mobile_sync::save_state(&mobile_sync::MobileSyncState {
+        enabled: true,
+        ..Default::default()
+    })?;
+    let client = reqwest::Client::builder().no_proxy().build()?;
+    let (_commands, mut wakeups) = events::test_channel();
+    let mut host = FakeHost {
+        live: vec![live("source", false)],
+        result_id: Some("child"),
+        ..Default::default()
+    };
+    let mut child = crate::session::Session::create_with_id("child".into(), None, None);
+    child.created_from_phone = true;
+    child.is_debug = false;
+    child.save_prepared()?;
+    assert!(run_local_once(&client, &base, "fixture-key", "desk", &host).await?);
+    host.live.push(live("child", false));
+    // The immediate post-completion claim only updates existing rows. The
+    // child is already live here, but its row does not exist until sync.
+    assert!(!run_local_once(&client, &base, "fixture-key", "desk", &host).await?);
+    let start = tokio::time::Instant::now();
+    let upload = async {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let report = mobile_sync::sync_once(&client).await.unwrap();
+        assert_eq!(report.sessions_uploaded, 1);
+        assert_eq!(report.messages_uploaded, 0);
+        start.elapsed()
+    };
+    let reclaim = async {
+        wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+        assert!(
+            !run_local_once(&client, &base, "fixture-key", "desk", &host)
+                .await
+                .unwrap()
+        );
+        start.elapsed()
+    };
+    let (uploaded, elapsed) = tokio::join!(upload, reclaim);
+    let seen = server.await?;
+    assert_eq!(seen[1].body, json!({"status":"done", "session_id":"child"}));
+    assert_eq!(seen[3].line, "POST /mobile/sessions/child HTTP/1.1");
+    assert_eq!(seen[3].body["messages"], json!([]));
+    for claim in [&seen[2], &seen[4]] {
+        assert_eq!(claim.line, "POST /mobile/commands/claim-local HTTP/1.1");
+        assert_eq!(claim.body["sessions"][0]["session_id"], "child");
+    }
+    eprintln!("Loopback blank child: uploaded at {uploaded:?}, presence rechecked at {elapsed:?}");
+    assert!(elapsed < uploaded + Duration::from_secs(1));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn local_upload_hints_coalesce_without_bypassing_error_backoff() {
+    let _lock = crate::storage::lock_test_env();
+    let (commands, mut wakeups) = events::test_channel();
+    for _ in 0..32 {
+        mobile_sync::LOCAL_PHONE_SESSION_UPLOADED.notify_one();
+    }
+    let start = tokio::time::Instant::now();
+    let backoff = Duration::from_secs(20);
+    wait_for_claim(&mut wakeups, backoff).await;
+    assert_eq!(start.elapsed(), backoff);
+    // The backoff neither consumed the hint nor turned the burst into a loop.
+    wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+    assert_eq!(start.elapsed(), backoff);
+    wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+    assert_eq!(start.elapsed(), backoff + POLL_INTERVAL);
+    commands.send(1).unwrap();
+    wait_for_claim(&mut wakeups, POLL_INTERVAL).await;
+    assert_eq!(
+        start.elapsed(),
+        backoff + POLL_INTERVAL,
+        "command hint lost"
+    );
+}
+
+#[tokio::test]
 async fn session_actions_reject_payloads_unreported_sources_unknown_kinds_and_reused_ids() {
     use serde_json::json;
     let client = reqwest::Client::new();

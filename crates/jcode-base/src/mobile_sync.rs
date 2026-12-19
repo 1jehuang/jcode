@@ -83,6 +83,9 @@ const SYNC_DEBOUNCE: Duration = Duration::from_millis(150);
 const MAX_DIRTY_SESSIONS: usize = 1024;
 static PERSISTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static PRIORITY_WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+// One buffered hint covers all new rows, including uploads during a claim.
+pub(crate) static LOCAL_PHONE_SESSION_UPLOADED: tokio::sync::Notify =
+    tokio::sync::Notify::const_new();
 static DIRTY_SESSIONS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static SYNC_PASS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static SYNC_MEMORY: Mutex<Option<SyncMemory>> = Mutex::new(None);

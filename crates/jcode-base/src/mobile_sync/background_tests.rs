@@ -316,6 +316,57 @@ async fn sidecar_refresh_after_legacy_transcript_ack() {
 }
 
 #[tokio::test]
+async fn only_first_successful_local_phone_upload_hints_presence() {
+    use futures::FutureExt;
+
+    let _lock = storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _env = enable_fixture(home.path(), &listener);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let hinted = || {
+        LOCAL_PHONE_SESSION_UPLOADED
+            .notified()
+            .now_or_never()
+            .is_some()
+    };
+    let mut child = Session::create_with_id("phone-child".into(), None, None);
+    child.is_debug = false;
+    child.created_from_phone = true;
+    for (title, success, expected) in [
+        ("failed", false, false),
+        ("retry", true, true),
+        ("renamed", true, false),
+    ] {
+        child.custom_title = Some(title.into());
+        child.save_prepared().unwrap();
+        assert!(!hinted(), "save alone must not wake the runner");
+        metadata_upload(&client, &listener, &child.id, success).await;
+        assert_eq!(hinted(), expected, "{title}");
+    }
+    assert_eq!(load_state().sessions[&child.id].uploaded, 0);
+
+    let ordinary = fixture("ordinary", 1);
+    let pass = sync_pass(&client, false);
+    tokio::pin!(pass);
+    let (socket, _) = tokio::select! {
+        result = &mut pass => panic!("ordinary upload skipped: {result:?}"),
+        request = upload_fixture(&listener, &ordinary.id) => request,
+    };
+    respond(socket, "200 OK", "{}").await;
+    assert_eq!(pass.await.unwrap().sessions_uploaded, 1);
+    assert!(!hinted());
+
+    let _cloud = EnvVarGuard::set("JCODE_CLOUD_MACHINE", "1");
+    let mut cloud = Session::create_with_id("cloud".into(), None, None);
+    cloud.is_debug = false;
+    cloud.created_from_phone = true;
+    cloud.save_prepared().unwrap();
+    metadata_upload(&client, &listener, &cloud.id, true).await;
+    assert!(!hinted());
+}
+
+#[tokio::test]
 async fn hidden_history_waits_for_first_wire_message_then_syncs_metadata() {
     let _lock = storage::lock_test_env();
     let home = tempfile::tempdir().unwrap();

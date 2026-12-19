@@ -332,6 +332,15 @@ pub async fn run_local_once(
     Ok(true)
 }
 
+async fn wait_for_claim(wakeups: &mut events::Wakeups, delay: Duration) {
+    // claim-local only updates existing rows. A freshly created child's first
+    // heartbeat can beat its upload. Recheck on ACK, never during backoff.
+    tokio::select! {
+        _ = wakeups.wait(delay) => {}
+        _ = mobile_sync::LOCAL_PHONE_SESSION_UPLOADED.notified(), if delay == POLL_INTERVAL => {}
+    }
+}
+
 /// Background loop for the daemon on the user's own computer.
 pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
     if super::is_cloud_machine() {
@@ -362,7 +371,7 @@ pub fn spawn_local_runner(host: Arc<dyn LocalSessionHost>) {
                     Duration::from_secs(20)
                 }
             };
-            wakeups.get_or_insert_with(events::spawn).wait(delay).await;
+            wait_for_claim(wakeups.get_or_insert_with(events::spawn), delay).await;
         }
     });
 }
