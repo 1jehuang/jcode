@@ -59,7 +59,7 @@ impl ResumeTarget {
 /// Input is the raw provider-reported count, not normalized across providers.
 /// Cache reads may be included in input (OpenAI) or separate (Anthropic).
 /// Missing telemetry is unknown, not zero. Counts are absent if any assistant
-/// round lacks that metric. This is not a session total or a billing estimate.
+/// round lacks that metric. This is not a session total or a bill.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ResponseStats {
     /// Whole-turn wall-clock seconds, including tools. Currently not persisted,
@@ -70,6 +70,12 @@ pub struct ResponseStats {
     pub input_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
+    /// Sum of request-local full prompts, already including cache reads and writes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    /// Sum of recorded API-equivalent estimates in billionths of a US dollar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metered_cost_nanos: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

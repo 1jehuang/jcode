@@ -66,20 +66,29 @@ fn attach_turn(
             total.checked_add(field(messages[i].token_usage.as_ref()?)?)
         })
     };
+    // Partial records can have zero placeholders. Never reconstruct prompts
+    // or prices from the current model, or sum only the rounds that have them.
+    let input_tokens = sum(|usage| (!usage.partial).then_some(usage.input_tokens));
+    let output_tokens = sum(|usage| (!usage.partial).then_some(usage.output_tokens));
+    let (prompt_tokens, metered_cost_nanos) = if input_tokens.is_some() && output_tokens.is_some() {
+        (
+            sum(|usage| usage.prompt_tokens),
+            sum(|usage| usage.metered_cost_nanos),
+        )
+    } else {
+        (None, None)
+    };
     let stats = ResponseStats {
         duration_secs: None,
-        // A partial record has a zero placeholder on at least one side. The
-        // cache fields still carry their own independent presence information.
-        input_tokens: sum(|usage| (!usage.partial).then_some(usage.input_tokens)),
-        output_tokens: sum(|usage| (!usage.partial).then_some(usage.output_tokens)),
+        input_tokens,
+        output_tokens,
+        prompt_tokens,
+        metered_cost_nanos,
+        // Cache fields have their own independent presence information.
         cache_read_tokens: sum(|usage| usage.cache_read_input_tokens),
         cache_creation_tokens: sum(|usage| usage.cache_creation_input_tokens),
     };
-    if stats.input_tokens.is_some()
-        || stats.output_tokens.is_some()
-        || stats.cache_read_tokens.is_some()
-        || stats.cache_creation_tokens.is_some()
-    {
+    if stats != ResponseStats::default() {
         row.response_stats = Some(stats);
     }
 }
@@ -148,6 +157,13 @@ mod tests {
             text(Role::Assistant, "answer", usage(40)),
         ];
         tool_call(&mut messages[1]);
+        // Separate cache counts on one provider, already included in input on
+        // the next. Neither convention can be applied to the whole turn.
+        for (index, prompt, nanos) in [(1, 17, 3), (3, 20, 5)] {
+            let usage = messages[index].token_usage.as_mut().unwrap();
+            usage.prompt_tokens = Some(prompt);
+            usage.metered_cost_nanos = Some(nanos);
+        }
         messages[2].content = vec![ContentBlock::ToolResult {
             tool_use_id: "tool".into(),
             content: "result".into(),
@@ -160,17 +176,53 @@ mod tests {
         let first = rows[0].response_stats.as_ref().unwrap();
         assert_eq!(first.input_tokens, Some(30));
         assert_eq!(first.output_tokens, Some(4));
+        assert_eq!(first.prompt_tokens, Some(37));
+        assert_eq!(first.metered_cost_nanos, Some(8));
         assert_eq!(first.cache_read_tokens, Some(6));
         assert_eq!(first.cache_creation_tokens, Some(8));
         assert_eq!(first.duration_secs, None);
-        assert_eq!(
-            rows[1].response_stats.as_ref().unwrap().input_tokens,
-            Some(40)
-        );
+        let next = rows[1].response_stats.as_ref().unwrap();
+        assert_eq!(next.input_tokens, Some(40));
+        assert_eq!(next.prompt_tokens, None);
+        assert_eq!(next.metered_cost_nanos, None);
         // A compacted rendering still includes all calls in the visible turn.
         let mut tail = vec![row(3)];
         attach(&messages, &mut tail);
         assert_eq!(tail[0].response_stats, rows[0].response_stats);
+    }
+
+    #[test]
+    fn response_stats_require_each_stored_prompt_and_receipt_and_check_overflow() {
+        let round = |prompt_tokens, metered_cost_nanos| {
+            let usage = StoredTokenUsage {
+                prompt_tokens,
+                metered_cost_nanos,
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+                ..usage(0).unwrap()
+            };
+            text(Role::Assistant, "answer", Some(usage))
+        };
+        let totals = |a, b| {
+            let mut rows = [row(1)];
+            attach(&[a, b], &mut rows);
+            let stats = rows[0].response_stats.as_ref().unwrap();
+            (stats.prompt_tokens, stats.metered_cost_nanos)
+        };
+        let zero = Some(0);
+        let one = Some(1);
+        let max = Some(u64::MAX);
+        assert_eq!(totals(round(zero, zero), round(zero, zero)), (zero, zero));
+        for missing_or_overflow in [None, max] {
+            assert_eq!(
+                totals(round(one, one), round(missing_or_overflow, zero)),
+                (None, one)
+            );
+            assert_eq!(
+                totals(round(one, one), round(zero, missing_or_overflow)),
+                (one, None)
+            );
+        }
     }
 
     #[test]
@@ -229,12 +281,19 @@ mod tests {
             text(Role::Assistant, "round", usage(10)),
             text(Role::Assistant, "answer", usage(0)),
         ];
+        for message in &mut messages {
+            let usage = message.token_usage.as_mut().unwrap();
+            usage.prompt_tokens = Some(10);
+            usage.metered_cost_nanos = Some(0);
+        }
         messages[1].token_usage.as_mut().unwrap().partial = true;
         let mut rows = vec![row(1)];
         attach(&messages, &mut rows);
         let stats = rows[0].response_stats.as_ref().unwrap();
         assert_eq!(stats.input_tokens, None);
         assert_eq!(stats.output_tokens, None);
+        assert_eq!(stats.prompt_tokens, None);
+        assert_eq!(stats.metered_cost_nanos, None);
         assert_eq!(stats.cache_read_tokens, Some(6));
         assert_eq!(stats.cache_creation_tokens, Some(8));
     }
