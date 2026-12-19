@@ -12,6 +12,12 @@ struct Totals {
     requests: u64,
     input: u64,
     output: u64,
+    // At least one response reported this direction, including explicit zero.
+    // None is reserved for ledgers predating directional evidence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_reported: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_reported: Option<bool>,
     cached: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     cache_creation: u64,
@@ -40,7 +46,20 @@ fn format_usage_tokens(tokens: u64) -> String {
 }
 
 impl Totals {
+    fn reported(&self) -> (bool, bool) {
+        // A legacy zero is ambiguous unless at least one request was complete.
+        let complete = self.requests > self.incomplete_requests;
+        (
+            self.input_reported.unwrap_or(complete || self.input > 0),
+            self.output_reported.unwrap_or(complete || self.output > 0),
+        )
+    }
+
     fn add(&mut self, other: &Self) {
+        let (input, output) = self.reported();
+        let (more_input, more_output) = other.reported();
+        self.input_reported = Some(input || more_input);
+        self.output_reported = Some(output || more_output);
         self.requests = self.requests.saturating_add(other.requests);
         self.input = self.input.saturating_add(other.input);
         self.output = self.output.saturating_add(other.output);
@@ -83,14 +102,17 @@ impl Totals {
         } else {
             ""
         };
-        if self.incomplete_requests == self.requests
-            && self.input == 0
-            && self.output == 0
-            && self.cached == 0
-            && self.cache_creation == 0
-        {
+        let (input, output) = self.reported();
+        if !input && !output && self.cached == 0 && self.cache_creation == 0 {
             return format!("tokens unknown · {cost}{partial}");
         }
+        let direction = |reported: bool, count| {
+            if reported {
+                format_usage_tokens(count)
+            } else {
+                "unknown".into()
+            }
+        };
         let cached = if self.cached > 0 {
             format!(" · {} cached", format_usage_tokens(self.cached))
         } else {
@@ -106,8 +128,8 @@ impl Totals {
         };
         format!(
             "{} in · {} out{}{} · {}{}",
-            format_usage_tokens(self.input),
-            format_usage_tokens(self.output),
+            direction(input, self.input),
+            direction(output, self.output),
             cached,
             created,
             cost,
@@ -210,6 +232,8 @@ fn openai_priced_usage(
         requests: 1,
         input: input.unwrap_or(0),
         output: output.unwrap_or(0),
+        input_reported: Some(input.is_some()),
+        output_reported: Some(output.is_some()),
         cached,
         cache_creation: created,
         known_usd: cost.unwrap_or(0.0),
@@ -309,6 +333,8 @@ fn anthropic_priced_usage(
             .saturating_add(cached)
             .saturating_add(created),
         output: output.unwrap_or(0),
+        input_reported: Some(input.is_some()),
+        output_reported: Some(output.is_some()),
         cached,
         cache_creation: created,
         known_usd: cost.map_or(0.0, |(usd, _)| usd),
@@ -610,6 +636,7 @@ mod tests {
             known_usd: 12.3456,
             unpriced_requests: 12_345,
             incomplete_requests: 1,
+            ..Totals::default()
         };
         assert_eq!(
             totals.display(),
@@ -700,6 +727,74 @@ mod tests {
             );
             assert!((usage.known_usd - 3.71502 * multiplier).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn directional_evidence_distinguishes_reported_zero_from_absence() {
+        let model = "claude-sonnet-4-6";
+        let claude = |input, output, read| {
+            anthropic_priced_usage(model, input, output, read, None, None, None, None)
+        };
+        for (input, output, tokens) in [
+            (None, None, "tokens unknown"),
+            (None, Some(9), "unknown in · 9 out"),
+            (None, Some(0), "unknown in · 0 out"),
+            (Some(0), None, "0 in · unknown out"),
+            (Some(0), Some(0), "0 in · 0 out"),
+        ] {
+            let cost = if input.is_some() && output.is_some() {
+                "$0.00 est."
+            } else {
+                "cost unknown (1 unpriced) · partial tokens"
+            };
+            for usage in [
+                priced_usage("gpt-5.5", None, input, output, None),
+                claude(input, output, None),
+            ] {
+                assert_eq!(usage.display(), format!("{tokens} · {cost}"));
+            }
+        }
+        let cached = claude(None, Some(0), Some(5)).display();
+        assert!(cached.starts_with("unknown in · 0 out · 5 cached"));
+    }
+
+    #[test]
+    fn directional_evidence_survives_legacy_merges_and_late_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("usage.json");
+        std::fs::write(
+            &path,
+            r#"{"accounts":{"one":{"lifetime":{
+                "requests":1,"input":0,"output":9,"unpriced_requests":1,"incomplete_requests":1
+            }}}}"#,
+        )
+        .unwrap();
+        let today = Local.with_ymd_and_hms(2026, 9, 6, 12, 0, 0).unwrap();
+        let prior = Local.with_ymd_and_hms(2026, 9, 5, 12, 0, 0).unwrap();
+        let write = |input, output, when| {
+            let usage = priced_usage("gpt-5.5", None, input, output, None);
+            update(&path, "one", &usage, when).unwrap();
+        };
+        write(None, Some(0), today);
+        let rows = summary(&load(&path).unwrap(), "one", today);
+        assert!(rows[1].1.starts_with("unknown in · 9 out"));
+        write(Some(0), None, prior);
+        write(None, None, today);
+        let rows = summary(&load(&path).unwrap(), "one", today);
+        assert_eq!(
+            rows[0].1,
+            "unknown in · 0 out · cost unknown (2 unpriced) · partial tokens"
+        );
+        assert_eq!(
+            rows[1].1,
+            "0 in · 9 out · cost unknown (4 unpriced) · partial tokens · since 2026-09-05"
+        );
+
+        let mut legacy: Totals =
+            serde_json::from_str(r#"{"requests":1,"incomplete_requests":1}"#).unwrap();
+        assert!(legacy.display().starts_with("tokens unknown"));
+        legacy.requests = 2; // At least one complete measurement, even with old zero counters.
+        assert!(legacy.display().starts_with("0 in · 0 out"));
     }
 
     #[test]
