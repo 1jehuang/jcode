@@ -634,7 +634,7 @@ fn build_top_pad_lines(width: u16, pad_top: usize) -> Vec<Line<'static>> {
 
 fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> PreparedChatFrame {
     let header_start = Instant::now();
-    let header_prepared = prepare_header_cached(app, width);
+    let (header_prepared, header_height) = prepare_header_cached(app, width);
     let header_ms = header_start.elapsed().as_secs_f64() * 1000.0;
 
     let body_start = Instant::now();
@@ -796,7 +796,8 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             message_boundaries: Vec::new(),
             mermaid_pending_epoch: None,
         });
-        let frame = PreparedChatFrame::from_single(prepared);
+        let mut frame = PreparedChatFrame::from_single(prepared);
+        frame.header_rows = pad_top..pad_top + header_height;
         super::note_full_prep_phase_metrics(super::FullPrepPhaseMetrics {
             header_ms,
             body_ms,
@@ -841,7 +842,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
     } else {
         header_prepared
     };
-    let frame = PreparedChatFrame::from_sections(vec![
+    let mut frame = PreparedChatFrame::from_sections(vec![
         (PreparedSectionKind::Header, padded_header),
         (PreparedSectionKind::Body, body_prepared),
         (PreparedSectionKind::InlineImages, inline_images_prepared),
@@ -853,6 +854,7 @@ fn prepare_messages_inner(app: &dyn TuiState, width: u16, height: u16) -> Prepar
             Arc::new(prepare_todo_blockers(app, width)),
         ),
     ]);
+    frame.header_rows = pad_top..pad_top + header_height;
     super::note_full_prep_phase_metrics(super::FullPrepPhaseMetrics {
         header_ms,
         body_ms,
@@ -906,7 +908,7 @@ const HEADER_PREP_CACHE_TTL: std::time::Duration = std::time::Duration::from_sec
 struct HeaderPrepCacheState {
     signature: u64,
     built_at: Instant,
-    prepared: Arc<PreparedMessages>,
+    prepared: (Arc<PreparedMessages>, usize),
 }
 
 fn header_prep_cache() -> &'static std::sync::Mutex<Option<HeaderPrepCacheState>> {
@@ -982,11 +984,16 @@ fn header_prep_signature(app: &dyn TuiState, width: u16) -> u64 {
     hasher.finish()
 }
 
-fn prepare_header_cached(app: &dyn TuiState, width: u16) -> Arc<PreparedMessages> {
+fn prepare_header_cached(app: &dyn TuiState, width: u16) -> (Arc<PreparedMessages>, usize) {
     let build = || {
         let (mut all_header_lines, secondary_lines) = header::build_header_sections(app, width);
+        let persistent = all_header_lines.len();
         all_header_lines.extend(secondary_lines);
-        Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width))
+        let prepared = Arc::new(wrap_lines(all_header_lines, &[], &[], &[], width));
+        let rows = prepared
+            .wrapped_line_map
+            .partition_point(|line| line.raw_line < persistent);
+        (prepared, rows)
     };
 
     if app.is_replay() || prep_cache_bypassed() {

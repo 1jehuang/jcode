@@ -150,6 +150,7 @@ impl App {
         if self.remote_session_id.as_deref() != Some(session_id) {
             self.remote_available_service_tiers = None;
             if self.remote_session_id.is_some() {
+                self.observation = Default::default();
                 self.accept_startup_pastes = false;
                 // A failed-turn offer cannot follow a switch, even if we
                 // switch back. AwaitingHistory checks the actual attach ID.

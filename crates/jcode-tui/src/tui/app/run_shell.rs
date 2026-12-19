@@ -631,6 +631,7 @@ impl StatusSpinnerRenderer {
             !sync || crossterm::execute!(terminal.backend_mut(), EndSynchronizedUpdate).is_ok();
         if frame_released {
             app.acknowledge_rendered_oauth_notice(&completed_buffer);
+            app.note_displayed_frame(completed_buffer.area);
         }
         crate::tui::ui::record_draw_call_attribution(crate::tui::ui::DrawCallAttribution {
             timestamp_ms: crate::tui::ui::wall_clock_ms(),

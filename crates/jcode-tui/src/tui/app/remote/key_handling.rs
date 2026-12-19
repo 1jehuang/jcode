@@ -219,6 +219,20 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
     remote: &mut RemoteConnection,
     prepared: input::PreparedInput,
 ) -> Result<()> {
+    let mut action = None;
+    dispatch_prepared(app, remote, prepared, &mut action).await?;
+    if let Some(action) = action {
+        app.note_client_action(action);
+    }
+    Ok(())
+}
+
+async fn dispatch_prepared(
+    app: &mut App,
+    remote: &mut RemoteConnection,
+    prepared: input::PreparedInput,
+    action: &mut Option<crate::serverless::gateway::client_view::Action>,
+) -> Result<()> {
     {
         if !prepared.images.is_empty()
             && matches!(
@@ -252,6 +266,12 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
             return Ok(());
         }
         let trimmed = prepared.expanded.trim();
+        if app.pending_login.is_none()
+            && app.pending_account_input.is_none()
+            && app.pending_ssh_remote_name.is_none()
+        {
+            *action = App::builtin_action(trimmed);
+        }
 
         // Before the SSH gate: `/local` must work from a client attached
         // to the cloud copy, because the return is coordinated locally.
@@ -1949,6 +1969,9 @@ pub(in crate::tui::app) async fn submit_prepared_remote_enter_input(
                 }
                 return submit_prepared_remote_input(app, remote, prepared).await;
             }
+            // Skills and paths are not actions. The local fallback logs only
+            // the built-ins it actually claims, including command sequences.
+            *action = None;
             submit_remote_slash_input(app, remote, prepared).await?;
             return Ok(());
         }

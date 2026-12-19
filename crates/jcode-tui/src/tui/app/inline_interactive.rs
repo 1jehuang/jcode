@@ -2133,6 +2133,7 @@ impl App {
                 Ok(true)
             }
             KeyCode::Enter => {
+                self.note_picker_command();
                 if let Some(ref mut picker) = self.inline_interactive_state {
                     if picker.filtered.is_empty() {
                         if picker.is_loading_model_picker() {
@@ -3675,6 +3676,9 @@ impl App {
                         let route_selection = picker_route_selection(&entry, route);
 
                         let effort = entry.effort.clone();
+                        self.note_client_action(
+                            crate::serverless::gateway::client_view::Action::ModelSelected,
+                        );
                         record_model_picker_selection(&bare_name, route, effort.as_deref());
                         let method_label =
                             crate::provider::ModelRouteApiMethod::parse(&route.api_method)

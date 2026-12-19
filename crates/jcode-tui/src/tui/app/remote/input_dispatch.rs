@@ -651,6 +651,7 @@ pub(super) async fn submit_remote_input_shell(
     }
 
     let request_id = remote.send_input_shell(command.clone()).await?;
+    app.note_client_action(crate::serverless::gateway::client_view::Action::Shell);
     app.current_message_id = Some(request_id);
     app.is_processing = true;
     app.status = ProcessingStatus::Sending;

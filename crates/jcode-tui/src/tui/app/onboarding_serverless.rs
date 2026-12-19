@@ -249,6 +249,8 @@ impl App {
             config.features.serverless = Some(enabled);
             if let Err(err) = config.save() {
                 crate::logging::warn(&format!("failed to save serverless choice: {err}"));
+            } else if enabled {
+                self.stage_setup_for_hosted_launch();
             }
             self.set_status_notice(match (enabled, email) {
                 (true, Some(email)) => format!(
