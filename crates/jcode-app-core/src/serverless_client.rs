@@ -430,7 +430,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
     async fn complete(
         &self,
         messages: &[crate::message::Message],
-        _tools: &[crate::message::ToolDefinition],
+        tools: &[crate::message::ToolDefinition],
         _system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<crate::provider::EventStream> {
@@ -481,6 +481,12 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         // is not a local session id and must never select an execution workspace.
         let execution = self.execution.clone();
         let (sid, generation) = execution.session_binding();
+        // The gateway builds its own definitions. Forward only the capability
+        // from the issuing task, after the local tool policy has filtered it.
+        context.supports_inline_html = crate::tool::inline_html::enabled(&sid)
+            && tools
+                .iter()
+                .any(|tool| tool.name == crate::tool::inline_html::NAME);
         context.jarvis = crate::tool::sdk::config(&sid)
             .as_ref()
             .and_then(crate::jarvis_voice::mode);

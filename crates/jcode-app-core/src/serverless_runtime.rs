@@ -1128,7 +1128,13 @@ async fn start_gateway_with(
                     }),
                     TURN_HUB.scope(
                         (swarms, submitting_env.clone()),
-                        conversation::execute(&mut agent, Some(swarm_endpoint)),
+                        crate::tool::inline_html::ISSUER.scope(
+                            req.context
+                                .as_ref()
+                                .filter(|c| c.supports_inline_html)
+                                .map(|_| scoped.clone()),
+                            conversation::execute(&mut agent, Some(swarm_endpoint)),
+                        ),
                     ),
                 ),
             )

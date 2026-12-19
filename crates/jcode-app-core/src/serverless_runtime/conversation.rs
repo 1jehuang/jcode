@@ -494,6 +494,7 @@ pub(super) async fn execute(
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
@@ -606,6 +607,8 @@ mod tests {
     struct ObservingProvider {
         requests: Arc<Mutex<Vec<(Vec<Message>, String)>>>,
         tool_first: bool,
+        html_first: bool,
+        html_offers: Arc<Mutex<Vec<bool>>>,
         reject_first: Option<&'static str>,
     }
 
@@ -627,6 +630,26 @@ mod tests {
                 && let Some(error) = self.reject_first
             {
                 anyhow::bail!(error);
+            }
+            self.html_offers
+                .lock()
+                .unwrap()
+                .push(_tools.iter().any(|t| t.name == "inline_html"));
+            if self.html_first && step == 1 {
+                return Ok(Box::pin(futures::stream::iter(vec![
+                    Ok(StreamEvent::ToolUseStart {
+                        id: "card-1".into(),
+                        name: "inline_html".into(),
+                    }),
+                    Ok(StreamEvent::ToolInputDelta(
+                        serde_json::json!({"title":"XPS", "html":"<p>Two programs</p>"})
+                            .to_string(),
+                    )),
+                    Ok(StreamEvent::ToolUseEnd),
+                    Ok(StreamEvent::MessageEnd {
+                        stop_reason: Some("tool_use".into()),
+                    }),
+                ])));
             }
             if self.tool_first && step == 1 {
                 return Ok(Box::pin(futures::stream::iter(vec![
@@ -663,6 +686,68 @@ mod tests {
             }
             crate::config::Config::invalidate_cache();
         }
+    }
+
+    #[tokio::test]
+    async fn gateway_inline_html_is_executed_only_for_the_submitting_turn() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        let storage = tempfile::tempdir().unwrap();
+        let signer = TenantGrantSigner::new(SecretString::new("preview-contract-test"));
+        let grant = signer.issue(&TenantId::remote("preview-phone").unwrap(), "anthropic", 60);
+        let observed = ObservingProvider {
+            html_first: true,
+            ..Default::default()
+        };
+        let provider = observed.clone();
+        let gateway = crate::serverless_runtime::start_agent_gateway(
+            "127.0.0.1:0".parse().unwrap(),
+            storage.path().to_owned(),
+            "http://127.0.0.1:1".into(),
+            signer,
+            Arc::new(move |_, _| Ok(Arc::new(provider.clone()))),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{}/v1/sessions/preview/turn", gateway.addr());
+        let store = jcode_serverless::TenantStore::for_tenant(
+            storage.path(),
+            TenantId::remote("preview-phone").unwrap(),
+        )
+        .unwrap();
+        let (prompt, mut context) = crate::serverless_client::conversation::prepare_turn(
+            &[Message::user("show a diagram")],
+            "",
+        )
+        .unwrap();
+        context.supports_inline_html = true;
+        for request in [
+            serde_json::json!({"provider":"anthropic", "prompt":prompt, "context":context}),
+            serde_json::json!({"provider":"anthropic", "prompt":"legacy follow-up"}),
+        ] {
+            let response = client
+                .post(&url)
+                .header(GRANT_HEADER, grant.expose())
+                .json(&request)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.text().await.unwrap();
+            assert!(status.is_success(), "{status}: {body}");
+            // The model sees a timing-decorated copy. UI clients replay the
+            // exact tool receipts in the durable native transcript instead.
+            let bytes = store.read_scoped("sessions/preview.json").unwrap();
+            let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(saved["context"].get("supports_inline_html").is_none());
+            let messages: Vec<Message> =
+                serde_json::from_value(saved["context"]["history"].clone()).unwrap();
+            assert!(messages.iter().flat_map(|m| &m.content).any(|b| matches!(b,
+                ContentBlock::ToolUse { id, name, input, .. } if id == "card-1" && name == "inline_html" && input["html"] == "<p>Two programs</p>")));
+            assert!(messages.iter().flat_map(|m| &m.content).any(|b| matches!(b,
+                ContentBlock::ToolResult { tool_use_id, content, .. } if tool_use_id == "card-1" && content == jcode_harness_api::inline_html::RECEIPT)));
+        }
+        assert_eq!(*observed.html_offers.lock().unwrap(), [true, true, false]);
     }
 
     #[tokio::test]
@@ -919,6 +1004,7 @@ mod tests {
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
@@ -965,6 +1051,7 @@ mod tests {
             worker_handles_tools: false,
             inference_binding: None,
             feedback_enabled: false,
+            supports_inline_html: false,
             submitting_client_env: None,
             route: None,
             allow_account_failover: false,
