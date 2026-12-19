@@ -1,8 +1,8 @@
 use super::ServerlessGatewayProvider;
 use super::inference::WorkerRoute;
 use crate::message::StreamEvent;
-use jcode_serverless::gateway::LiveTurnProgress;
-use tokio::sync::{mpsc, watch};
+use jcode_serverless::gateway::{LiveTurnProgress, ResponseUsage};
+use tokio::sync::{mpsc, oneshot, watch};
 
 #[cfg(test)]
 #[path = "live_relay_tests.rs"]
@@ -62,12 +62,33 @@ pub(super) fn served_oauth_label(account_key: &str) -> Option<String> {
     jcode_provider_core::oauth_account_label(&method).map(str::to_owned)
 }
 
+/// Only observations from the successful terminal can become TokenUsage.
+/// Keep absent fields absent, even if the live preview had both counters.
+pub(super) fn usage_events(usage: Option<ResponseUsage>) -> impl Iterator<Item = StreamEvent> {
+    usage.filter(|u| !u.is_empty()).into_iter().flat_map(|u| {
+        u.input_includes_cache
+            .map(StreamEvent::InputIncludesCache)
+            .into_iter()
+            .chain([StreamEvent::TokenUsage {
+                input_tokens: u.input_tokens,
+                output_tokens: u.output_tokens,
+                cache_read_input_tokens: u.cache_read_input_tokens,
+                cache_creation_input_tokens: u.cache_creation_input_tokens,
+            }])
+    })
+}
+
 /// Only local model observations may enter a delegated turn. Drop both live
 /// and terminal gateway identity claims before merging the two sources.
 pub(super) fn worker_stream(
     provider: &ServerlessGatewayProvider,
     mut rx: mpsc::Receiver<anyhow::Result<StreamEvent>>,
-) -> (crate::provider::EventStream, watch::Sender<WorkerRoute>) {
+) -> (
+    crate::provider::EventStream,
+    watch::Sender<WorkerRoute>,
+    oneshot::Sender<Option<ResponseUsage>>,
+) {
+    let (usage_tx, mut usage_rx) = oneshot::channel();
     let (tx, mut routes) = watch::channel(WorkerRoute::default());
     let events = async_stream::stream! {
         let mut last = WorkerRoute::default();
@@ -94,17 +115,28 @@ pub(super) fn worker_stream(
                 }
                 event = rx.recv() => match event {
                     Some(Ok(StreamEvent::ResolvedModel { .. } | StreamEvent::ServingAccount { .. }
-                        | StreamEvent::UpstreamProvider { .. } | StreamEvent::ServingRoute { .. })) => {
+                        | StreamEvent::UpstreamProvider { .. } | StreamEvent::ServingRoute { .. }
+                        | StreamEvent::InputIncludesCache(_) | StreamEvent::TokenUsage { .. }
+                        | StreamEvent::MeteredCost(_))) => {
                         continue;
                     }
                     Some(event) => event,
                     None => break,
                 },
             };
+            if matches!(event, Ok(StreamEvent::MessageEnd { .. })) {
+                // Sent before MessageEnd on a separate in-process path. Never
+                // wait on a worker after the turn or accept a gateway claim.
+                if let Ok(usage) = usage_rx.try_recv() {
+                    for measured in usage_events(usage) {
+                        yield Ok(measured);
+                    }
+                }
+            }
             yield event;
         }
     };
-    (serving_events(provider, None, events), tx)
+    (serving_events(provider, None, events), tx, usage_tx)
 }
 
 pub(super) fn serving_stream(
@@ -150,6 +182,9 @@ fn serving_events(
                     confirmed_model = false;
                 }
                 Ok(StreamEvent::UpstreamProvider { .. }) if local => drop(current()?),
+                Ok(StreamEvent::InputIncludesCache(_) | StreamEvent::TokenUsage { .. }) => {
+                    drop(current()?)
+                }
                 Ok(StreamEvent::ServingAccount { account_key }) => {
                     if !byok
                         || jcode_serverless::gateway::account_oauth_mode(&family, account_key)
@@ -289,17 +324,10 @@ impl LiveRelay {
                 workers_changed,
             } => (start, frame, workers_changed),
         };
-        let (input_tokens, output_tokens) = (p.input_tokens, p.output_tokens);
-        let mut events = self.advance(start, p, workers_changed, local_session);
-        if input_tokens.is_some() || output_tokens.is_some() {
-            events.push(StreamEvent::TokenUsage {
-                input_tokens,
-                output_tokens,
-                cache_read_input_tokens: None,
-                cache_creation_input_tokens: None,
-            });
-        }
-        events
+        // Progress includes adjusted context and byte-derived estimates. Keep
+        // them on the progress surface, never in provider settlement. Even a
+        // complete-looking legacy snapshot may belong to an earlier request.
+        self.advance(start, p, workers_changed, local_session)
     }
 
     fn advance(

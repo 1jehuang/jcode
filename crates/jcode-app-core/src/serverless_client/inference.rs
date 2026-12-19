@@ -3,6 +3,8 @@
 use super::*;
 use crate::message::StreamEvent;
 use crate::provider::Provider;
+use jcode_provider_core::SimpleCompletionUsage;
+use jcode_serverless::gateway::ResponseUsage;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tokio::sync::watch;
 
@@ -21,6 +23,14 @@ struct ActiveBinding {
     provider: Weak<dyn Provider>,
     route: watch::Sender<WorkerRoute>,
     call: u64,
+    response_usage: Option<ResponseUsage>,
+}
+
+impl ActiveBinding {
+    fn advance(&mut self) {
+        self.call = self.call.wrapping_add(1);
+        self.response_usage = None;
+    }
 }
 
 static ACTIVE: LazyLock<Mutex<HashMap<String, ActiveBinding>>> = LazyLock::new(Default::default);
@@ -39,12 +49,21 @@ impl Binding {
             provider: Arc::downgrade(provider),
             route,
             call: 0,
+            response_usage: None,
         };
         ACTIVE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone(), binding);
         Self(key)
+    }
+
+    pub(super) fn response_usage(&self) -> Option<ResponseUsage> {
+        ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&self.0)?
+            .response_usage
     }
 }
 impl Drop for Binding {
@@ -56,13 +75,55 @@ impl Drop for Binding {
     }
 }
 
-type BoundInference<Observer> = (Arc<dyn Provider>, Observer);
+/// Invalidate both completed evidence and late callbacks from before a handoff.
+pub(super) fn reset_response_usage(binding: &str, session: &str) {
+    let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(active) = bindings.get_mut(binding).filter(|b| b.session == session) {
+        active.advance();
+    }
+}
+
+pub(crate) struct InferenceObserver(Option<Arc<Coordinator>>);
+
+struct Coordinator {
+    binding: String,
+    call: u64,
+    draft: Mutex<Measurement>,
+}
+
+#[derive(Default)]
+struct Measurement {
+    usage: SimpleCompletionUsage,
+    ended: bool,
+    failed: bool,
+}
+
+impl Measurement {
+    fn completed(&self) -> Option<ResponseUsage> {
+        if !self.ended || self.failed || self.usage.is_empty() {
+            return None;
+        }
+        let [
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+        ] = self.usage.counters();
+        Some(ResponseUsage {
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+            input_includes_cache: self.usage.input_includes_cache,
+        })
+    }
+}
 
 pub(crate) fn bound_inference_provider(
     binding: &str,
     session: &str,
     coordinator: bool,
-) -> Result<BoundInference<impl Fn(&Result<StreamEvent>) + use<>>> {
+) -> Result<(Arc<dyn Provider>, InferenceObserver)> {
     let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     let (provider, active) = bindings
         .get_mut(binding)
@@ -72,13 +133,89 @@ pub(crate) fn bound_inference_provider(
     // A fork uses this same capability. It must neither publish a model nor
     // invalidate the coordinator's observer. A later root RPC supersedes it.
     let observer = coordinator.then(|| {
-        active.call = active.call.wrapping_add(1);
-        (binding.to_owned(), active.call)
+        active.advance();
+        Arc::new(Coordinator {
+            binding: binding.to_owned(),
+            call: active.call,
+            draft: Default::default(),
+        })
     });
-    let observe = move |item: &Result<StreamEvent>| {
-        let (Some((key, call)), Ok(event)) = (&observer, item) else {
-            return;
+    Ok((provider, InferenceObserver(observer)))
+}
+
+impl InferenceObserver {
+    /// Capture the same transport layout as the reverse RPC, after complete()
+    /// accepted the request. A different fork may switch providers mid-stream.
+    pub(crate) fn observe(&self, provider: &dyn Provider) -> impl Fn(&Result<StreamEvent>) + use<> {
+        let observer = self.0.clone();
+        let layout = jcode_provider_core::input_includes_cache(provider.name());
+        move |item: &Result<StreamEvent>| {
+            let Some(root) = &observer else { return };
+            match item {
+                Err(_) | Ok(StreamEvent::Error { .. }) => root.draft().failed = true,
+                Ok(StreamEvent::MessageEnd { stop_reason }) => {
+                    let mut draft = root.draft();
+                    draft.ended = true;
+                    draft.failed |= stop_reason.as_deref().is_some_and(|reason| {
+                        let reason = reason.to_ascii_lowercase();
+                        reason.contains("cancel") || reason.contains("error") || reason == "failed"
+                    });
+                }
+                Ok(StreamEvent::TokenUsage {
+                    input_tokens,
+                    output_tokens,
+                    cache_read_input_tokens,
+                    cache_creation_input_tokens,
+                }) => {
+                    let usage = &mut root.draft().usage;
+                    usage.observe_cumulative(
+                        *input_tokens,
+                        *output_tokens,
+                        *cache_read_input_tokens,
+                        *cache_creation_input_tokens,
+                    );
+                    usage.input_includes_cache = layout;
+                }
+                Ok(
+                    event @ (StreamEvent::RetryRollback { .. } | StreamEvent::ServingRoute { .. }),
+                ) => {
+                    *root.draft() = Measurement::default();
+                    root.observe_route(event);
+                }
+                Ok(event) => root.observe_route(event),
+            }
+        }
+    }
+
+    /// Dropping a cancelled or failed RPC drops its draft. Only expose the
+    /// successful snapshot once the worker queues its terminal frame. Hold the
+    /// binding lock across that nonblocking send so the client can't race it.
+    pub(crate) fn finish(self, send_end: impl FnOnce() -> bool) -> bool {
+        let Some(root) = self.0 else {
+            return send_end();
         };
+        let Some(usage) = root.draft().completed() else {
+            return send_end();
+        };
+        let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = send_end();
+        if sent
+            && let Some(active) = bindings
+                .get_mut(&root.binding)
+                .filter(|a| a.call == root.call)
+        {
+            active.response_usage = Some(usage);
+        }
+        sent
+    }
+}
+
+impl Coordinator {
+    fn draft(&self) -> std::sync::MutexGuard<'_, Measurement> {
+        self.draft.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn observe_route(&self, event: &StreamEvent) {
         match event {
             StreamEvent::ServingRoute { model, .. } | StreamEvent::ResolvedModel { model }
                 if jcode_serverless::gateway::valid_served_model(model) => {}
@@ -89,13 +226,13 @@ pub(crate) fn bound_inference_provider(
             _ => return,
         }
         let bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(active) = bindings.get(key).filter(|a| a.call == *call) else {
+        let Some(active) = bindings.get(&self.binding).filter(|a| a.call == self.call) else {
             return;
         };
         active.route.send_modify(|route| {
-            if route.call != *call || matches!(event, StreamEvent::ServingRoute { .. }) {
+            if route.call != self.call || matches!(event, StreamEvent::ServingRoute { .. }) {
                 *route = WorkerRoute {
-                    call: *call,
+                    call: self.call,
                     ..Default::default()
                 };
             }
@@ -110,8 +247,7 @@ pub(crate) fn bound_inference_provider(
                 _ => unreachable!(),
             }
         });
-    };
-    Ok((provider, observe))
+    }
 }
 
 impl ServerlessGatewayProvider {

@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 #[derive(Clone)]
 struct Sdk {
+    transport: &'static str,
     sender: NativeToolResultSender,
     replies: Arc<Mutex<Option<mpsc::Receiver<NativeToolResult>>>>,
     calls: Arc<AtomicUsize>,
@@ -18,7 +19,7 @@ struct Sdk {
 #[async_trait::async_trait]
 impl Provider for Sdk {
     fn name(&self) -> &str {
-        "callback-test"
+        self.transport
     }
     fn display_name(&self) -> String {
         "SDK profile".into()
@@ -54,6 +55,10 @@ impl Provider for Sdk {
             yield StreamEvent::ServingRoute { model: "sdk-test".into(), auth_method: jcode_provider_core::ServingAuth::ApiKey };
             yield StreamEvent::ResolvedModel { model: "sdk-actual".into() };
             yield StreamEvent::UpstreamProvider { provider: "Compute".into() };
+            // Local metadata is never relayed as a charge or a transport override.
+            yield StreamEvent::MeteredCost(Some(123));
+            yield StreamEvent::InputIncludesCache(false);
+            yield usage(Some(15), Some(1), Some(6), None);
             yield StreamEvent::NativeToolCall {
                 request_id:"one".into(), tool_name:"write".into(),
                 input:serde_json::json!({"file_path":"callback.txt","content":"first"}),
@@ -79,18 +84,211 @@ impl Provider for Sdk {
             }
             yield StreamEvent::TextDelta("both receipts verified".into());
             yield StreamEvent::MessageEnd { stop_reason: Some("end_turn".into()) };
+            yield usage(Some(15), Some(2), Some(4), Some(0));
         }))
     }
 }
 
-#[tokio::test]
-async fn delegated_model_requires_a_current_local_coordinator_observation() -> Result<()> {
-    let local: Arc<dyn Provider> = Arc::new(Sdk {
+fn local_provider(transport: &'static str) -> Arc<dyn Provider> {
+    Arc::new(Sdk {
+        transport,
         sender: mpsc::channel(1).0,
         replies: Default::default(),
         calls: Default::default(),
         duplicate: false,
-    });
+    })
+}
+
+fn usage(
+    input: Option<u64>,
+    output: Option<u64>,
+    read: Option<u64>,
+    write: Option<u64>,
+) -> StreamEvent {
+    StreamEvent::TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        cache_read_input_tokens: read,
+        cache_creation_input_tokens: write,
+    }
+}
+
+fn end() -> StreamEvent {
+    StreamEvent::MessageEnd { stop_reason: None }
+}
+
+fn stage_call(
+    binding: &Binding,
+    coordinator: bool,
+    events: impl IntoIterator<Item = StreamEvent>,
+) -> Result<InferenceObserver> {
+    let (provider, observer) = bound_inference_provider(&binding.0, "bound", coordinator)?;
+    let observe = observer.observe(provider.as_ref());
+    for event in events {
+        observe(&Ok(event));
+    }
+    Ok(observer)
+}
+
+#[test]
+fn final_usage_belongs_only_to_the_current_bound_root() -> Result<()> {
+    let local = local_provider("callback-test");
+    let binding = Binding::new("bound", &local, watch::channel(WorkerRoute::default()).0);
+    let measured = |root, n| stage_call(&binding, root, [usage(None, Some(n), None, None), end()]);
+    let stale = measured(true, 111)?;
+    let current = measured(true, 2)?;
+    // A fork and a legacy worker both lack coordinator scope.
+    let fork = measured(false, 333)?;
+    assert!(binding.response_usage().is_none());
+    assert!(current.finish(|| true));
+    assert!(fork.finish(|| true));
+    stale.observe(local.as_ref())(&Ok(usage(Some(999), None, None, None)));
+    assert!(stale.finish(|| true));
+    assert!(bound_inference_provider(&binding.0, "other", true).is_err());
+    reset_response_usage(&binding.0, "other");
+    assert_eq!(
+        binding.response_usage().and_then(|u| u.output_tokens),
+        Some(2)
+    );
+
+    let silent = stage_call(&binding, true, [end()])?;
+    assert!(binding.response_usage().is_none());
+    assert!(silent.finish(|| true));
+    assert!(binding.response_usage().is_none());
+
+    assert!(measured(true, 4)?.finish(|| true));
+    reset_response_usage(&binding.0, "bound");
+    assert!(binding.response_usage().is_none());
+    let before_handoff = measured(true, 5)?;
+    reset_response_usage(&binding.0, "bound");
+    assert!(before_handoff.finish(|| true));
+    assert!(binding.response_usage().is_none());
+
+    let expired = measured(true, 6)?;
+    let key = binding.0.clone();
+    drop(binding);
+    assert!(expired.finish(|| true));
+    assert!(bound_inference_provider(&key, "bound", true).is_err());
+    Ok(())
+}
+
+#[test]
+fn final_usage_merges_partial_corrections_with_the_bound_layout_only() -> Result<()> {
+    for (transport, layout) in [
+        ("openai", Some(true)),
+        ("anthropic", Some(false)),
+        ("private", None),
+    ] {
+        let local = local_provider(transport);
+        let binding = Binding::new("bound", &local, watch::channel(WorkerRoute::default()).0);
+        let root = stage_call(
+            &binding,
+            true,
+            [
+                usage(Some(12), None, Some(3), None),
+                StreamEvent::ResolvedModel {
+                    model: "claude-future".into(),
+                },
+                StreamEvent::InputIncludesCache(layout != Some(true)),
+                usage(None, Some(2), None, None),
+                end(),
+                usage(Some(12), Some(4), Some(0), None),
+                usage(Some(12), Some(2), Some(3), Some(1)),
+                usage(Some(0), Some(0), None, None),
+            ],
+        )?;
+        assert!(root.finish(|| true));
+        assert_eq!(
+            binding.response_usage(),
+            Some(ResponseUsage {
+                input_tokens: Some(12),
+                output_tokens: Some(4),
+                cache_read_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
+                input_includes_cache: layout,
+            })
+        );
+        assert!(
+            stage_call(&binding, true, [usage(None, None, None, None), end()])?.finish(|| true)
+        );
+        assert!(binding.response_usage().is_none());
+        let zero = stage_call(&binding, true, [usage(Some(0), Some(0), None, None), end()])?;
+        assert!(zero.finish(|| true));
+        let measured = binding.response_usage().context("missing measured zero")?;
+        assert_eq!(
+            (measured.input_tokens, measured.output_tokens),
+            (Some(0), Some(0))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rollback_and_changed_serving_route_discard_every_earlier_counter() -> Result<()> {
+    let local = local_provider("anthropic");
+    let binding = Binding::new("bound", &local, watch::channel(WorkerRoute::default()).0);
+    for reset in [
+        StreamEvent::RetryRollback { attempt: 1, max: 2 },
+        StreamEvent::ServingRoute {
+            model: "gpt-future".into(),
+            auth_method: jcode_provider_core::ServingAuth::ApiKey,
+        },
+    ] {
+        let previous = usage(Some(7), Some(8), Some(9), Some(10));
+        let silent = stage_call(&binding, true, [previous.clone(), reset.clone(), end()])?;
+        assert!(silent.finish(|| true));
+        assert!(binding.response_usage().is_none());
+        let partial = stage_call(
+            &binding,
+            true,
+            [previous, reset, usage(None, None, None, Some(0)), end()],
+        )?;
+        assert!(partial.finish(|| true));
+        assert_eq!(
+            binding.response_usage(),
+            Some(ResponseUsage {
+                cache_creation_input_tokens: Some(0),
+                input_includes_cache: Some(false),
+                ..Default::default()
+            })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn incomplete_failed_or_cancelled_calls_never_commit_usage() -> Result<()> {
+    let local = local_provider("openai");
+    let binding = Binding::new("bound", &local, watch::channel(WorkerRoute::default()).0);
+    let count = || usage(Some(1), None, None, None);
+    let completed = || stage_call(&binding, true, [count(), end()]);
+    drop(completed()?);
+    assert!(binding.response_usage().is_none());
+    assert!(!completed()?.finish(|| false));
+    assert!(binding.response_usage().is_none());
+    assert!(stage_call(&binding, true, [count()])?.finish(|| true));
+    assert!(binding.response_usage().is_none());
+    for error in [
+        Ok(StreamEvent::MessageEnd {
+            stop_reason: Some("cancelled".into()),
+        }),
+        Ok(StreamEvent::Error {
+            message: "failed".into(),
+            retry_after_secs: None,
+        }),
+        Err(anyhow::anyhow!("stream failed")),
+    ] {
+        let root = completed()?;
+        root.observe(local.as_ref())(&error);
+        assert!(root.finish(|| true));
+        assert!(binding.response_usage().is_none());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn delegated_model_requires_a_current_local_coordinator_observation() -> Result<()> {
+    let local = local_provider("callback-test");
     let provider = ServerlessGatewayProvider {
         inference: Some(local.clone()),
         gateway_url: String::new(),
@@ -102,13 +300,16 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
         interrupts: Default::default(),
     };
     provider.set_session_id("bound");
-    let (gateway, rx) = mpsc::channel(2);
-    let (mut stream, models) = live_relay::worker_stream(&provider, rx);
+    let (gateway, rx) = mpsc::channel(5);
+    let (mut stream, models, _) = live_relay::worker_stream(&provider, rx);
     let binding = Binding::new("bound", &local, models);
     assert!(bound_inference_provider(&binding.0, "other", true).is_err());
     let (_, old) = bound_inference_provider(&binding.0, "bound", true)?;
     let (_, root) = bound_inference_provider(&binding.0, "bound", true)?;
     let (_, fork) = bound_inference_provider(&binding.0, "bound", false)?;
+    let old = old.observe(local.as_ref());
+    let root = root.observe(local.as_ref());
+    let fork = fork.observe(local.as_ref());
     let model = |id: &str| Ok(StreamEvent::ResolvedModel { model: id.into() });
     root(&model("sdk-real"));
     old(&model("superseded"));
@@ -116,7 +317,13 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
     root(&model("https://invalid"));
     drop(binding);
     root(&model("expired"));
-    for event in live_relay::identity_events(Some("openai:fake".into()), Some("gpt-fake".into())) {
+    for event in live_relay::identity_events(Some("openai:fake".into()), Some("gpt-fake".into()))
+        .chain([
+            StreamEvent::InputIncludesCache(true),
+            usage(Some(99), Some(88), None, None),
+            StreamEvent::MeteredCost(Some(123)),
+        ])
+    {
         gateway.try_send(Ok(event)).unwrap();
     }
     drop(gateway);
@@ -128,13 +335,13 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
     assert_eq!(provider.serving_model().as_deref(), Some("sdk-real"));
     assert_eq!(provider.serving_account_key(), None);
 
-    let (mut stale, late) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
+    let (mut stale, late, _) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
     late.send(WorkerRoute {
         resolved: Some("previous-call".into()),
         ..Default::default()
     })
     .unwrap();
-    let (mut current, local) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
+    let (mut current, local, _) = live_relay::worker_stream(&provider, mpsc::channel(1).1);
     assert!(stale.next().await.is_none());
     local
         .send(WorkerRoute {
@@ -169,6 +376,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         let (sender, rx) = mpsc::channel(1);
         let calls = Arc::new(AtomicUsize::new(0));
         let sdk = Sdk {
+            transport: "openai",
             sender,
             replies: Arc::new(Mutex::new(Some(rx))),
             calls: calls.clone(),
@@ -189,6 +397,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         assert_eq!(provider.serving_model(), None);
         assert_eq!(provider.model(), "sdk-test");
         let mut observed = Vec::new();
+        let mut measurements = Vec::new();
         let mut upstream = None;
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut stream = provider
@@ -207,6 +416,27 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
                         observed.push(model);
                     }
                     StreamEvent::TextDelta(delta) => text.push_str(&delta),
+                    StreamEvent::InputIncludesCache(inclusive) => {
+                        assert!(inclusive);
+                        measurements.push("layout");
+                    }
+                    StreamEvent::TokenUsage {
+                        input_tokens,
+                        output_tokens,
+                        cache_read_input_tokens,
+                        cache_creation_input_tokens,
+                    } => {
+                        assert_eq!((input_tokens, output_tokens), (Some(15), Some(2)));
+                        assert_eq!(
+                            (cache_read_input_tokens, cache_creation_input_tokens),
+                            (Some(4), Some(0))
+                        );
+                        measurements.push("usage");
+                    }
+                    StreamEvent::MeteredCost(_) => {
+                        anyhow::bail!("worker charge leaked into client loop")
+                    }
+                    StreamEvent::MessageEnd { .. } => measurements.push("end"),
                     StreamEvent::Error { message, .. } => anyhow::bail!(message),
                     StreamEvent::NativeToolCall { .. } => {
                         anyhow::bail!("callback leaked to the client loop")
@@ -218,6 +448,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
         })
         .await?;
         if duplicate {
+            assert!(measurements.is_empty(), "{measurements:?}");
             let error = format!("{:#}", result.unwrap_err());
             assert!(
                 crate::network_retry::hosted_turn_stop(&error).is_some(),
@@ -225,6 +456,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             );
         } else {
             assert_eq!(result?, "both receipts verified");
+            assert_eq!(measurements, ["layout", "usage", "end"]);
             assert_eq!(observed, ["sdk-actual"]);
             assert_eq!(upstream.as_deref(), Some("Compute"));
             assert_eq!(provider.fork().serving_auth_method(), None);

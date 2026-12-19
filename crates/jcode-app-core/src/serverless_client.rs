@@ -445,8 +445,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let (mut selection, stream, worker) = {
             let selected = self.lock_selection();
             if let Some(local) = &self.inference {
-                let (stream, models) = live_relay::worker_stream(self, rx);
-                (selected.clone(), stream, Some((local, models)))
+                let (stream, models, measured) = live_relay::worker_stream(self, rx);
+                (selected.clone(), stream, Some((local, models, measured)))
             } else {
                 let stream = live_relay::serving_stream(self, &selected.provider, rx);
                 (selected.clone(), stream, None)
@@ -483,8 +483,10 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         context.jarvis = crate::tool::sdk::config(&sid)
             .as_ref()
             .and_then(crate::jarvis_voice::mode);
-        let binding = worker.map(|(local, models)| inference::Binding::new(&sid, local, models));
-        context.inference_binding = binding.as_ref().map(|b| b.0.clone());
+        let binding = worker.map(|(local, models, measured)| {
+            (inference::Binding::new(&sid, local, models), measured)
+        });
+        context.inference_binding = binding.as_ref().map(|(b, _)| b.0.clone());
         // Stream turn events, with progress snapshots only for legacy gateways.
         let gateway_url = self.gateway_url.clone();
         let interleaves = self
@@ -494,7 +496,6 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             .clone()
             .map(InterleaveForwarder::new);
         tokio::spawn(async move {
-            let _binding = binding;
             let _heartbeat = mobile_relay::heartbeat();
             let interleaves_fwd = interleaves.clone();
             let (progress_tx, mut progress_rx) = live_relay::progress_channel();
@@ -540,9 +541,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                     {
                         context.allow_account_failover = false;
                     }
-                    context.route = selection.route;
+                    context.route = selection.route.take();
                 }
-                context.reasoning_effort = selection.reasoning_effort;
+                context.reasoning_effort = selection.reasoning_effort.take();
                 let native = NativeTurn {
                     execution: &execution,
                     generation,
@@ -629,6 +630,16 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             }
             match outcome {
                 Ok(result) => {
+                    // The last request, not all tool rounds or an earlier estimate.
+                    let usage = match binding {
+                        Some((binding, measured)) => {
+                            if measured.send(binding.response_usage()).is_err() {
+                                return;
+                            }
+                            None
+                        }
+                        None => result.native_usage(&selection.provider),
+                    };
                     for event in
                         live_relay::identity_events(result.served_account, result.served_model)
                     {
@@ -640,6 +651,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         .final_rest(result.response);
                     if !rest.is_empty() {
                         let _ = tx.send(Ok(StreamEvent::TextDelta(rest))).await;
+                    }
+                    for event in live_relay::usage_events(usage) {
+                        if tx.send(Ok(event)).await.is_err() {
+                            return;
+                        }
                     }
                     let _ = tx
                         .send(Ok(StreamEvent::MessageEnd {
@@ -1407,7 +1423,6 @@ async fn read_turn_events(
     let mut pending = None;
     let mut sync_vault = Some(sync_vault);
     let mut offset = ProgressOffset::default();
-    let mut tokens = (None, None);
     loop {
         buffer.clear();
         // The gateway sends a heartbeat every 15s even during long tools.
@@ -1455,9 +1470,8 @@ async fn read_turn_events(
                 input_tokens,
                 output_tokens,
             }) => {
-                // SSE carries deltas. Never rebuild and enqueue every prefix of
-                // a long turn: only the positions and token counters carry over.
-                tokens = (input_tokens.or(tokens.0), output_tokens.or(tokens.1));
+                // Keep counters for the work/replay fence, never settlement.
+                // A sparse delta may already describe the next request.
                 let mut frame = jcode_serverless::gateway::LiveTurnProgress {
                     served_account,
                     served_model,
@@ -1465,8 +1479,8 @@ async fn read_turn_events(
                     seq,
                     committed,
                     silent_video_preview,
-                    input_tokens: tokens.0,
-                    output_tokens: tokens.1,
+                    input_tokens,
+                    output_tokens,
                     ..Default::default()
                 };
                 let workers_changed = worker_live.is_some();

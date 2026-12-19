@@ -267,19 +267,21 @@ where
             } => {
                 let callbacks = callbacks.clone();
                 let results = results.clone();
-                let session = binding.as_ref().map(|(session, _)| session.clone());
+                // Claim the coordinator generation in frame order, not in task
+                // scheduling order. Even a cancelled, unpolled root starts empty.
+                let bound = match &binding {
+                    Some((session, _)) if !capability.trim().is_empty() => {
+                        crate::serverless_client::bound_inference_provider(
+                            &capability,
+                            session,
+                            callback_v1.is_some_and(|mode| mode.coordinator),
+                        )
+                    }
+                    _ => Err(anyhow::anyhow!("inference requires a bound reverse worker")),
+                };
                 let task = tasks.spawn(async move {
-                    let result = async {
-                        anyhow::ensure!(
-                            session.is_some() && !capability.trim().is_empty(),
-                            "inference requires a bound reverse worker"
-                        );
-                        let (provider, observe) =
-                            crate::serverless_client::bound_inference_provider(
-                                &capability,
-                                session.as_deref().context("missing worker session")?,
-                                callback_v1.is_some_and(|mode| mode.coordinator),
-                            )?;
+                    let result: Result<_> = async {
+                        let (provider, observer) = bound?;
                         if let Some(mode) = callback_v1 {
                             anyhow::ensure!(
                                 mode.owns_loop == provider.owns_agent_loop()
@@ -296,19 +298,20 @@ where
                             crate::message::video::for_provider(&messages, provider.as_ref())?;
                         let stream = provider.complete(&outbound, &tools, &system, None).await?;
                         // Only observe the bound provider's own stream, never a gateway receipt.
+                        let observe = observer.observe(provider.as_ref());
                         let stream = Box::pin(futures::StreamExt::inspect(stream, observe));
                         callbacks
                             .forward(id, provider.as_ref(), callback_v1, stream, &results)
-                            .await
+                            .await?;
+                        Ok(observer)
                     }
                     .await;
-                    if results
-                        .send(Frame::InferEnd {
-                            id,
-                            error: result.err().map(|error| format!("{error:#}")),
-                        })
-                        .is_err()
-                    {
+                    let send_end = |error| results.send(Frame::InferEnd { id, error }).is_ok();
+                    let sent = match result {
+                        Ok(observer) => observer.finish(|| send_end(None)),
+                        Err(error) => send_end(Some(format!("{error:#}"))),
+                    };
+                    if !sent {
                         crate::logging::debug("Inference writer closed before completion");
                     }
                     id

@@ -113,6 +113,10 @@ fn only_unambiguous_terminal_200_can_authorize_resume() {
         r#"{"response":"first","response":"second"}"#.to_owned(),
         r#"{"response":"ok","served_model":"first","served_model":"second"}"#.to_owned(),
         r#"{"response":"ok","handoff":null}"#.to_owned(),
+        r#"{"response":"ok","response_usage":{"input_tokens":1,"input_tokens":2}}"#.to_owned(),
+        r#"{"response":"ok","response_usage":{"metered_cost_nanos":0}}"#.to_owned(),
+        r#"{"response":"ok","response_usage":[1,2,null,null,true]}"#.to_owned(),
+        json!({"handoff":id,"response_usage":{}}).to_string(),
         r#"["response",null]"#.to_owned(),
         "{}".to_owned(),
     ] {
@@ -369,6 +373,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
             let (mut socket, headers) = next_request(&listener).await;
             assert_eq!(header(&headers, "x-jcode-handoff"), "v1");
             assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
+            assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
             assert_eq!(
                 header(&headers, CAPABILITIES_HEADER),
                 "turns.v1,turns.recovery.v1"
@@ -398,7 +403,8 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                 } else {
                     (
                         "after",
-                        json!({"response":"after!","served_account":"claude:test", "served_model":"claude-final"}).to_string(),
+                        json!({"response":"after!","served_account":"claude:test", "served_model":"claude-final",
+                         "response_usage":{"input_tokens":7,"output_tokens":1,"cache_read_input_tokens":0,"input_includes_cache":false}}).to_string(),
                     )
                 };
                 let account = if stage == 1 {
@@ -407,7 +413,7 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
                     "claude:test"
                 };
                 let progress = json!({"type":"progress", "seq":1, "served_account":account,
-                    "served_model":"claude-live",
+                    "served_model":"claude-live", "input_tokens":120, "output_tokens":55,
                     "events":[{"kind":"text","text":text}]});
                 let end = json!({"type":"end","status":"200 OK","body":body});
                 reply(
@@ -447,6 +453,19 @@ async fn native_turn_reattaches_across_json_and_sse_handoffs() {
         assert!(
             matches!(stream.next().await.unwrap().unwrap(), StreamEvent::TextDelta(text) if text == "!")
         );
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::InputIncludesCache(false)
+        ));
+        assert!(matches!(
+            stream.next().await.unwrap().unwrap(),
+            StreamEvent::TokenUsage {
+                input_tokens: Some(7),
+                output_tokens: Some(1),
+                cache_read_input_tokens: Some(0),
+                cache_creation_input_tokens: None,
+            }
+        ));
         assert!(matches!(
             stream.next().await.unwrap().unwrap(),
             StreamEvent::MessageEnd { .. }
@@ -540,6 +559,7 @@ async fn next_lookup(listener: &TcpListener, session: &str, id: &str) -> BufRead
         }
         assert!(headers.starts_with(&format!("{turn}/result ")));
         assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
+        assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
         return socket;
     }
 }
@@ -646,7 +666,7 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
             .unwrap();
         drop(first);
         let mut second = next_lookup(&listener, session, &id).await;
-        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work", "served_model":"claude-actual"});
+        let body = json!({"session_id":session, "turn_id":id, "response":"hello", "served_account":"work", "served_model":"claude-actual", "response_usage":{"input_tokens":0,"cache_creation_input_tokens":20,"input_includes_cache":false}});
         reply(&mut second, "application/json", &body.to_string()).await;
     };
     let ((), result) = tokio::time::timeout(Duration::from_secs(6), async {
@@ -661,6 +681,15 @@ async fn severed_result_body_retries_only_the_get_and_preserves_the_serving_acco
     assert_eq!(result.response, "hello");
     assert_eq!(result.served_account.as_deref(), Some("work"));
     assert_eq!(result.served_model.as_deref(), Some("claude-actual"));
+    assert_eq!(
+        result.native_usage("anthropic"),
+        Some(ResponseUsage {
+            input_tokens: Some(0),
+            cache_creation_input_tokens: Some(20),
+            input_includes_cache: Some(false),
+            ..Default::default()
+        })
+    );
 }
 
 #[tokio::test]
@@ -671,6 +700,10 @@ async fn unverifiable_receipts_end_lookup_without_another_request() {
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response":"two"}"#,
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"ok","served_model":"one","served_model":"two"}"#,
         r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","handoff":"ID"}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":{"output_tokens":1,"output_tokens":2}}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":{"api_cost_usd":0}}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":[1,2,3,4,true]}"#,
+        r#"{"session_id":"invalid-receipt","turn_id":"ID","response":"one","response_usage":{},"response_usage":{}}"#,
         r#"["invalid-receipt","ID","array",null]"#,
         r#"{"handoff":"ID"}"#,
         "not JSON",

@@ -1,7 +1,9 @@
 //! A completed handoff, never a transport failure, authorizes continuation.
 use super::*;
 use futures::TryStreamExt;
-use jcode_serverless::gateway::{LiveTurnProgress, SERVING_MODEL_HEADER, TurnRequest};
+use jcode_serverless::gateway::{
+    LiveTurnProgress, RESPONSE_USAGE_HEADER, ResponseUsage, SERVING_MODEL_HEADER, TurnRequest,
+};
 use reqwest::StatusCode;
 
 #[path = "receipt.rs"]
@@ -20,6 +22,32 @@ pub(super) struct FinishedTurn {
     pub response: String,
     pub served_account: Option<String>,
     pub served_model: Option<String>,
+    pub response_usage: Option<ResponseUsage>,
+}
+
+impl FinishedTurn {
+    /// Counter layout describes the native transport, never the model id. A
+    /// delegated worker has its own local evidence and cannot use this path.
+    pub(super) fn native_usage(&self, provider: &str) -> Option<ResponseUsage> {
+        let mut usage = self.response_usage?;
+        let model = self.served_model.as_deref()?;
+        if !matches!(provider, "openai" | "anthropic")
+            || !jcode_serverless::gateway::valid_served_model(model)
+            || !exact_route::compatible(provider, None, model)
+            || usage.is_empty()
+        {
+            return None;
+        }
+        let layout = jcode_provider_core::input_includes_cache(provider)?;
+        if usage
+            .input_includes_cache
+            .is_some_and(|included| included != layout)
+        {
+            return None;
+        }
+        usage.input_includes_cache = Some(layout);
+        Some(usage)
+    }
 }
 
 pub(super) enum TurnOutcome {
@@ -179,6 +207,16 @@ pub(super) async fn submit(
                     tokens.insert(token.clone()),
                     "hosted turn outcome unknown: repeated handoff"
                 );
+                // Do this before starting the successor, not asynchronously in the
+                // progress consumer. A legacy successor may never send a root RPC.
+                if let Some(key) = turn
+                    .request
+                    .context
+                    .as_ref()
+                    .and_then(|ctx| ctx.inference_binding.as_deref())
+                {
+                    inference::reset_response_usage(key, session_id);
+                }
                 if native.progress.send(Progress::Handoff).await.is_err() {
                     crate::logging::debug("Handoff progress receiver closed");
                 }
@@ -243,6 +281,7 @@ impl Submission<'_> {
             .header("x-jcode-client-version", client_version_header())
             .header(jcode_serverless::gateway::STREAM_TURN_HEADER, "1")
             .header(SERVING_MODEL_HEADER, "1")
+            .header(RESPONSE_USAGE_HEADER, "1")
             .header(
                 jcode_serverless::gateway::CAPABILITIES_HEADER,
                 "turns.v1,turns.recovery.v1",

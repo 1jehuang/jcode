@@ -11,7 +11,7 @@ async fn receipt_fixture_accepts_lookup_after_abandoned_progress_connections() {
         let send = |endpoint: &'static str| async move {
             let mut client = TcpStream::connect(addr).await.unwrap();
             let request = format!(
-                "GET /v1/sessions/s/turns/t/{endpoint} HTTP/1.1\r\n{GRANT_HEADER}: grant\r\n{SERVING_MODEL_HEADER}: 1\r\n\r\n"
+                "GET /v1/sessions/s/turns/t/{endpoint} HTTP/1.1\r\n{GRANT_HEADER}: grant\r\n{SERVING_MODEL_HEADER}: 1\r\n{RESPONSE_USAGE_HEADER}: 1\r\n\r\n"
             );
             client.write_all(request.as_bytes()).await.unwrap();
             client
@@ -143,6 +143,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
         socket.read_exact(&mut body).await?;
         let request: serde_json::Value = serde_json::from_slice(&body)?;
         assert_eq!(header(&headers, SERVING_MODEL_HEADER), "1");
+        assert_eq!(header(&headers, RESPONSE_USAGE_HEADER), "1");
         assert_eq!(request["context"]["route"]["model"], "gpt-future");
         assert_eq!(
             request["context"]["route"]["api_method"],
@@ -159,7 +160,7 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
             (2, "openai-api", ResolvedCredential::ApiKey, None),
         ] {
             let frame = json!({"type":"progress", "seq":seq, "served_account":key,
-                "served_model":"gpt-actual-2099"});
+                "served_model":"gpt-actual-2099", "input_tokens":2048, "output_tokens":550});
             socket
                 .get_mut()
                 .write_all(format!("data: {frame}\n\n").as_bytes())
@@ -207,7 +208,9 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
                 }
             }
         }
-        let body = json!({"response":"ok", "served_account":"openai-api", "served_model":"gpt-actual-2099"}).to_string();
+        let body = json!({"response":"ok", "served_account":"openai-api", "served_model":"gpt-actual-2099",
+            "response_usage":{"input_tokens":100,"output_tokens":7,"cache_read_input_tokens":80,
+            "cache_creation_input_tokens":5,"input_includes_cache":true}}).to_string();
         let end = json!({"type":"end", "status":"200 OK", "body":body});
         socket
             .get_mut()
@@ -222,9 +225,34 @@ async fn live_account_updates_daemon_before_end_without_repinning_oauth() -> Res
         )
     })
     .await??;
+    let mut reports = vec![];
     while let Ok(event) = rx.try_recv() {
         assert!(!matches!(event, ServerEvent::ModelChanged { .. }));
+        if let ServerEvent::TokenUsage {
+            input,
+            output,
+            prompt_tokens,
+            cache_read_input,
+            cache_creation_input,
+            pricing,
+            ..
+        } = event
+        {
+            reports.push((
+                input,
+                output,
+                prompt_tokens,
+                cache_read_input,
+                cache_creation_input,
+                pricing,
+            ));
+        }
     }
+    assert_eq!(reports, [(100, 7, Some(100), Some(80), Some(5), None)]);
+    let stored = crate::session::Session::load(&session)?.token_usage_totals();
+    assert_eq!(stored.prompt_tokens(), Some(100));
+    assert_eq!(stored.output_tokens, 7);
+    assert_eq!(stored.metered_cost_nanos, None);
     assert_eq!(
         provider.active_resolved_credential(),
         Some(ResolvedCredential::ApiKey)
@@ -279,7 +307,7 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
         drop(worker);
         stream.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Jcode-Turn-Result: v1\r\n\r\ndata: {\"type\":\"progress\",\"text\":\"hel\"}\n\n").await.unwrap();
         let mut lookup = next_lookup(&listener, session, id).await;
-        let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot"}"#;
+        let body = r#"{"seq":2,"text":"hello","served_model":"claude-snapshot","input_tokens":5000,"output_tokens":3500}"#;
         lookup.get_mut().write_all(format!("HTTP/1.1 202 Accepted\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         let _replacement = accept_worker(&listener, session, &env).await;
         let mut last = next_lookup(&listener, session, id).await;
@@ -313,6 +341,9 @@ async fn silent_stream_recovers_same_worker_and_emits_each_delta_once() {
                     models.push(model);
                 }
                 StreamEvent::RetryRollback { .. } => panic!("attempt was replayed"),
+                StreamEvent::TokenUsage { .. } | StreamEvent::InputIncludesCache(_) => {
+                    panic!("legacy pending estimates settled")
+                }
                 _ => {}
             }
         }

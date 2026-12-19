@@ -238,9 +238,7 @@ async fn legacy_text_overlap_and_sparse_frame_state_survive_sse_and_receipt() {
     }
     out.extend(relay.progress(snapshot("aé!z"), "test"));
     assert!(matches!(&out[..], [
-        S::TextDelta(a), S::TokenUsage { input_tokens: Some(42), .. }, S::TextDelta(b),
-        S::TokenUsage { input_tokens: Some(42), output_tokens: Some(7), .. },
-        S::TokenUsage { input_tokens: Some(42), output_tokens: Some(7), .. }, S::TextDelta(c)
+        S::TextDelta(a), S::TextDelta(b), S::TextDelta(c)
     ] if a == "aé" && b == "!" && c == "z"));
     assert_eq!(relay.final_rest("aé!z.".into()), ".");
 }

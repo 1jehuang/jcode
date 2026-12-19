@@ -1,7 +1,7 @@
 //! A lost event stream is not a failed turn. Read the original result only.
 use super::{
-    FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, SERVING_MODEL_HEADER,
-    Submission, TurnOutcome,
+    FinishedTurn, GRANT_HEADER, LiveTurnProgress, Progress, ProgressSender, RESPONSE_USAGE_HEADER,
+    ResponseUsage, SERVING_MODEL_HEADER, Submission, TurnOutcome,
 };
 use crate::message::ConnectionPhase;
 use crate::network_retry::{NetworkRecoveryOutcome, NetworkRecoveryTracker};
@@ -25,6 +25,7 @@ struct Receipt {
     response: String,
     served_account: Option<String>,
     served_model: Option<String>,
+    response_usage: Option<ResponseUsage>,
 }
 
 enum Lookup {
@@ -149,6 +150,7 @@ impl Submission<'_> {
             response: receipt.response,
             served_account: receipt.served_account,
             served_model: receipt.served_model,
+            response_usage: receipt.response_usage,
         }))
     }
 
@@ -172,7 +174,8 @@ impl Submission<'_> {
                 client
                     .get(&url)
                     .header(GRANT_HEADER, self.grant)
-                    .header(SERVING_MODEL_HEADER, "1"),
+                    .header(SERVING_MODEL_HEADER, "1")
+                    .header(RESPONSE_USAGE_HEADER, "1"),
             )
             .await;
             self.check_cancelled()?;
