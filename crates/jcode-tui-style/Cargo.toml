@@ -5,9 +5,13 @@ edition = "2024"
 publish = false
 
 [dependencies]
+crossterm = { version = "0.29", features = ["event-stream"] }
 jcode-env = { path = "../jcode-env" }
 jcode-logging = { path = "../jcode-logging" }
 ratatui = "0.30"
+
+[target.'cfg(windows)'.dependencies]
+jcode-sys = { path = "../jcode-sys" }
 
 [lints]
 workspace = true

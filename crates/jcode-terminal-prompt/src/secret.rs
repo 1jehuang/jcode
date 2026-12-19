@@ -25,16 +25,16 @@ fn echo_secret_mask(rendered: &str) -> bool {
 /// the prompt still visibly responds to typing. When stdin is not a TTY (piped
 /// input) it falls back to a plain line read.
 pub fn read_secret_line() -> Result<String> {
-    use crossterm::terminal;
-
     if !io::stdin().is_terminal() {
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
         return Ok(input.trim().to_string());
     }
 
-    let was_raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
-    if !was_raw && terminal::enable_raw_mode().is_err() {
+    // jcode_tui_style::terminal_modes sets VT input with raw mode on
+    // Windows; plain crossterm raw mode leaves escape bytes echoing.
+    let was_raw = jcode_tui_style::terminal_modes::is_raw_mode_enabled().unwrap_or(false);
+    if !was_raw && jcode_tui_style::terminal_modes::enable_raw_mode().is_err() {
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
         return Ok(input.trim().to_string());
@@ -44,7 +44,7 @@ pub fn read_secret_line() -> Result<String> {
     impl Drop for RawModeGuard {
         fn drop(&mut self) {
             if self.0
-                && let Err(error) = crossterm::terminal::disable_raw_mode()
+                && let Err(error) = jcode_tui_style::terminal_modes::disable_raw_mode()
             {
                 eprintln!("Failed to restore terminal input mode: {error}");
             }

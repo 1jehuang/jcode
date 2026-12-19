@@ -246,6 +246,43 @@ pub fn enable_stderr_vt_processing() -> bool {
     unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0 }
 }
 
+/// `ENABLE_VIRTUAL_TERMINAL_INPUT` (0x0200). Mirrored here so callers can
+/// compose console modes without depending on windows-sys directly.
+pub const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+
+/// Read the current stdin console mode, if stdin is a console.
+pub fn stdin_console_mode() -> Option<u32> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_MODE, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE,
+    };
+    // SAFETY: GetStdHandle takes an integer and returns a borrowed handle.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut mode: CONSOLE_MODE = 0;
+    // SAFETY: handle is a valid std handle; mode is a valid out pointer.
+    if unsafe { GetConsoleMode(handle, &mut mode) } == 0 {
+        return None;
+    }
+    Some(mode)
+}
+
+/// Replace the stdin console mode. Returns `false` when stdin is not a
+/// console or the OS rejects the mode.
+pub fn set_stdin_console_mode(mode: u32) -> bool {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
+    // SAFETY: GetStdHandle takes an integer and returns a borrowed handle.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    // SAFETY: handle is a valid console handle; mode is an integer.
+    unsafe { SetConsoleMode(handle, mode) != 0 }
+}
+
 /// Call `SetThreadExecutionState(flags)` for the current thread. Returns the
 /// previous state, or the OS error if the call failed.
 pub fn set_thread_execution_state(flags: u32) -> io::Result<u32> {
