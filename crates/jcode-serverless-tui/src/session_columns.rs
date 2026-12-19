@@ -4,6 +4,8 @@ use unicode_width::UnicodeWidthStr;
 
 mod accounts;
 pub(super) mod order;
+mod versions;
+pub(super) use versions::{newest_baseline, semver_label};
 mod viewport;
 pub(super) use viewport::Viewport;
 
@@ -383,13 +385,6 @@ impl Columns {
     }
 }
 
-pub(super) fn semver_label(raw: &str) -> Option<&str> {
-    let raw = raw.trim();
-    let value = raw.strip_prefix('v').unwrap_or(raw);
-    semver::Version::parse(value).ok()?;
-    Some(value.split_once('+').map_or(value, |(core, _)| core))
-}
-
 /// Self-reported build provenance carried as semver build metadata on the
 /// client version: `release.<hash>`, `<hash>` (clean source), `<hash>.dirty`.
 /// Display only. A modified client can claim anything.
@@ -495,87 +490,6 @@ fn os_label(raw: &str) -> &str {
         "freebsd" => "FreeBSD",
         other => other,
     }
-}
-
-fn freshness(raw: Option<&str>, baseline: Option<&str>) -> ratatui::style::Color {
-    let parse = |s: Option<&str>| {
-        s.and_then(semver_label)
-            .and_then(|v| semver::Version::parse(v).ok())
-    };
-    let (Some(version), Some(stable)) = (parse(raw), parse(baseline)) else {
-        return MUTED;
-    };
-    if !stable.pre.is_empty() {
-        return MUTED;
-    }
-    // Green when at or ahead of the latest release at the time, then yellow,
-    // orange, red as the client falls further behind.
-    if version.cmp_precedence(&stable) != std::cmp::Ordering::Less {
-        return GOOD;
-    }
-    let minors_behind = if version.major < stable.major {
-        u64::MAX
-    } else {
-        stable.minor.saturating_sub(version.minor)
-    };
-    match minors_behind {
-        0 => WARN,
-        1 => ratatui::style::Color::Rgb(255, 150, 90),
-        _ => BAD,
-    }
-}
-
-/// Newest stable release any session observed, used when a session's own
-/// baseline is unknown (gateway had no fresh release info at the time).
-pub(super) fn newest_baseline(snap: &GatewayStatusSnapshot) -> Option<&str> {
-    snap.session_usage
-        .iter()
-        .filter_map(|u| u.stable_version_at_use.as_deref())
-        .max_by_key(|v| semver_label(v).and_then(|v| semver::Version::parse(v).ok()))
-}
-
-#[test]
-fn freshness_uses_release_at_acceptance_not_lexical_order_or_build_metadata() {
-    for (version, color) in [
-        ("1.10.0+build", GOOD),
-        ("1.10.1", GOOD),
-        ("1.9.3", ratatui::style::Color::Rgb(255, 150, 90)),
-        ("1.8.0", BAD),
-        ("0.99.0", BAD),
-        ("1.11.0-dev", GOOD),
-        ("1.10.0-rc.1", WARN),
-        ("012345abc", MUTED),
-    ] {
-        assert_eq!(freshness(Some(version), Some("1.10.0")), color);
-    }
-    assert_eq!(freshness(Some("1.0.0"), None), MUTED);
-}
-
-fn version_pair(runtime: Option<&str>, client: Option<&str>, width: usize) -> String {
-    let (r, c) = (
-        runtime.and_then(semver_label).unwrap_or("-"),
-        client.and_then(semver_label).unwrap_or("-"),
-    );
-    let budget = width.saturating_sub(1);
-    let left = budget
-        .saturating_sub(c.width().min(budget / 2))
-        .min(r.width());
-    format!("{}/{}", clip_str(r, left), clip_str(c, budget - left))
-}
-
-#[test]
-fn paired_versions_keep_order_and_unknowns() {
-    assert_eq!(
-        version_pair(Some("v1.4.0"), Some("v1.5.0"), 19),
-        "1.4.0/1.5.0"
-    );
-    assert_eq!(version_pair(None, Some("1.5.0"), 19), "-/1.5.0");
-    assert_eq!(version_pair(Some("ba4233477"), None, 19), "-/-");
-    assert_eq!(version_pair(None, None, 19), "-/-");
-    assert_eq!(
-        version_pair(Some("1.5.0-preview.12"), Some("1.4.0"), 12),
-        "1.5.0…/1.4.0"
-    );
 }
 
 #[test]
@@ -1014,10 +928,7 @@ impl<'a> Table<'a> {
             let baseline = usage
                 .and_then(|u| u.stable_version_at_use.as_deref())
                 .or(snap.baseline.as_deref());
-            (
-                version_pair(runtime, client, columns.0[2]),
-                [freshness(runtime, baseline), freshness(client, baseline)],
-            )
+            versions::pair(runtime, client, baseline, columns.0[2])
         } else {
             (String::new(), [MUTED; 2])
         };
