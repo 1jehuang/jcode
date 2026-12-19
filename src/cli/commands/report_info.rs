@@ -504,6 +504,11 @@ pub(super) async fn run_usage_command(emit_json: bool) -> Result<()> {
 
         if let Some(error) = &provider.error {
             println!("error: {}", error);
+            for (key, value) in &provider.extra_info {
+                if crate::usage::is_local_usage_detail(key) {
+                    println!("{key}: {value}");
+                }
+            }
             continue;
         }
 

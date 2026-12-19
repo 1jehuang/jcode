@@ -1694,12 +1694,18 @@ impl App {
     /// (`*%\tpeak` for utilization), `= label\tpct\treset` gauges,
     /// `: key\tvalue` details (`+` highlights the value), `! alert`, `- note`,
     /// and blank spacer rows.
-    fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
+    pub(super) fn format_usage_provider_card(provider: &crate::usage::ProviderUsage) -> String {
         let one_line = |text: &str| text.replace(['\t', '\n'], " ");
         let mut lines = vec![Self::format_usage_provider_summary(provider)];
 
         if let Some(error) = &provider.error {
             lines.push(format!("! {}", one_line(error)));
+            // Local estimates do not depend on the provider's quota endpoint.
+            for (key, value) in &provider.extra_info {
+                if crate::usage::is_local_usage_detail(key) {
+                    lines.push(format!(": {}\t{}", one_line(key), one_line(value)));
+                }
+            }
             return lines.join("\n");
         }
         if provider.hard_limit_reached {

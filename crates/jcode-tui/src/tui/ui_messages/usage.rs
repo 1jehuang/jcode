@@ -499,6 +499,10 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
     let cached = usage_utilization_style(0.0);
     let parse = |text: &str| {
         let mut cells = vec!["—".to_string(); 5];
+        if text.starts_with("Usage unavailable") {
+            cells[3] = "Unavailable".into();
+            return (cells, vec![text.to_owned()]);
+        }
         let mut notes = Vec::new();
         for part in text.split(" · ") {
             let field = [
@@ -654,6 +658,12 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
                 format!("{period}: {note}")
             });
         }
+    }
+    if [1, 4]
+        .into_iter()
+        .any(|i| today_cells[i] != "—" || lifetime_cells[i] != "—")
+    {
+        notes.push("Input includes cache reads and writes.".into());
     }
     notes.push("Jcode only · API-equivalent value, not a bill · today from local midnight".into());
     for note in notes {
