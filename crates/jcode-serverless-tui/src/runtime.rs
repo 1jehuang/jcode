@@ -133,6 +133,7 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
     });
     let mut history = history::Poller::default();
     let mut loader = open::Loader::default();
+    let mut viewport = session_columns::Viewport::default();
     let mut dirty = true;
     let mut next_draw = Instant::now();
     let mut manual = false;
@@ -163,7 +164,7 @@ fn interactive(state: DashboardState, admin_token: Option<String>, onboarding: b
                 if onboarding {
                     onboarding_dash::draw(f, &view, &displayed);
                 } else {
-                    animated = draw(f, &view, &displayed);
+                    animated = draw_cached(f, &view, &displayed, &mut viewport);
                 }
             })?;
             next_draw = Instant::now()

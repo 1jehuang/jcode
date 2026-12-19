@@ -4,6 +4,8 @@ use unicode_width::UnicodeWidthStr;
 
 mod accounts;
 pub(super) mod order;
+mod viewport;
+pub(super) use viewport::Viewport;
 
 pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     match created
@@ -750,7 +752,7 @@ fn quota_hours(seconds: u64) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SessionPage {
     Activity,
     Accounts,
@@ -807,6 +809,7 @@ pub(super) fn selected_session(snap: &Snapshot, cursor: usize) -> Option<(String
     Some((row.tenant.to_owned(), row.session.to_owned()))
 }
 
+#[cfg(test)]
 pub(super) fn render_session_rows(
     snap: &Snapshot,
     width: usize,
@@ -817,81 +820,152 @@ pub(super) fn render_session_rows(
     page: SessionPage,
     host: Option<&AwsHostStatus>,
 ) -> (Vec<Line<'static>>, bool) {
-    let columns = match page {
-        SessionPage::Activity => Columns::new(width),
-        SessionPage::Accounts => Columns::accounts(width),
-        SessionPage::Environments => Columns::environments(width),
-    };
-    let mut lines = vec![columns.row(
-        "AGE",
-        [
-            "SESSION STATUS",
-            "TENANT EMAIL",
-            "RUNTIME/CLIENT",
-            "TOKENS",
-            "API EST $",
-            "MODEL\u{1f}PROVIDER",
-            "LAST PROMPT",
-            "PLAN TITLE",
-            if columns.0[8] < 7 { "OS" } else { "LOCAL OS" },
-            "DIR / REPO",
-            "HOURS LEFT/TOTAL",
-            "SUBSCRIPTION",
-            "EXEC ENV",
-            "EC2 EST $/H",
-            "LAST ERROR",
-            "RUNTIME",
-            "BUILD",
-            "MAIN",
-            "AUTO",
-            "CPU% RAM DISK",
-            "FEEDBACK",
-        ],
-        width,
-        true,
-        HEADER,
-        MUTED,
-        MUTED,
-        None,
-        [MUTED; 2],
-    )];
-    let rows = &snap.rows;
-    if rows.is_empty() {
-        lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
-        return (lines, false);
-    }
-    let selected = cursor.min(rows.len() - 1);
-    let target = &rows[selected];
-    let feedback = |tenant: &str| {
-        if !matches!(page, SessionPage::Accounts) {
-            return None;
-        }
-        accounts::feedback(snap, tenant)
-    };
-    let selected_feedback = if focused && height >= 2 && matches!(page, SessionPage::Accounts) {
-        feedback(&target.tenant)
-    } else {
-        None
-    };
-    // Selecting a row reveals a full-width preview, also available on narrow screens.
-    let detail = (focused && matches!(page, SessionPage::Activity) && height >= 2)
-        .then(|| {
-            target
-                .usage
-                .and_then(|i| snap.session_usage[i].last_error.as_ref())
-        })
-        .flatten();
-    let height =
-        height.saturating_sub(usize::from(detail.is_some() || selected_feedback.is_some()));
-    let first = (selected + 1).saturating_sub(height);
-    let allocation = if columns.0[13] > 0 {
-        cost::allocation(snap, host)
-    } else {
-        None
-    };
+    let table = Table::new(snap, width, height, cursor, focused, now, page);
+    let mut lines = vec![table.heading()];
     let mut animated = false;
-    for (idx, row) in rows.iter().enumerate().skip(first).take(height) {
-        animated |= columns.0[0] != 0 && row.animated();
+    for key in table.rows(host) {
+        animated |= key.animated;
+        lines.push(table.row(key));
+    }
+    lines.extend(table.detail);
+    (lines, animated)
+}
+
+/// Layout is cheap to recompute on each cursor move. Only format a row when
+/// its painted cells aren't already available in the viewport.
+struct Table<'a> {
+    snap: &'a Snapshot,
+    columns: Columns,
+    width: usize,
+    page: SessionPage,
+    now: u64,
+    selected: Option<usize>,
+    visible: std::ops::Range<usize>,
+    detail: Option<Line<'static>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RowKey {
+    index: usize,
+    selected: bool,
+    animated: bool,
+    hourly: Option<f64>,
+}
+
+impl<'a> Table<'a> {
+    fn new(
+        snap: &'a Snapshot,
+        width: usize,
+        height: usize,
+        cursor: usize,
+        focused: bool,
+        now: u64,
+        page: SessionPage,
+    ) -> Self {
+        let columns = match page {
+            SessionPage::Activity => Columns::new(width),
+            SessionPage::Accounts => Columns::accounts(width),
+            SessionPage::Environments => Columns::environments(width),
+        };
+        let rows = &snap.rows;
+        let selected = cursor.min(rows.len().saturating_sub(1));
+        // A selection preview takes one row away from the scrolling body.
+        let detail = if rows.is_empty() {
+            Some(fit_line(vec![s("No sessions recorded.", MUTED)], width))
+        } else if focused && height >= 2 {
+            let target = &rows[selected];
+            match page {
+                SessionPage::Activity => target
+                    .usage
+                    .and_then(|i| snap.session_usage[i].last_error.as_ref())
+                    .map(|e| {
+                        let age = error_age(now, e.at_unix_s);
+                        Line::from(s(
+                            clip_str(&format!("Last error ({age} ago): {}", e.message), width),
+                            BAD,
+                        ))
+                    }),
+                SessionPage::Accounts => accounts::feedback(snap, &target.tenant).map(|value| {
+                    Line::from(s(clip_str(&format!("Feedback: {value}"), width), INK))
+                }),
+                SessionPage::Environments => None,
+            }
+        } else {
+            None
+        };
+        let height = height.saturating_sub(usize::from(detail.is_some()));
+        let first = (selected + 1).saturating_sub(height);
+        Self {
+            snap,
+            columns,
+            width,
+            page,
+            now,
+            selected: focused.then_some(selected),
+            visible: first..(first + height).min(rows.len()),
+            detail,
+        }
+    }
+
+    fn heading(&self) -> Line<'static> {
+        let (columns, width) = (&self.columns, self.width);
+        columns.row(
+            "AGE",
+            [
+                "SESSION STATUS",
+                "TENANT EMAIL",
+                "RUNTIME/CLIENT",
+                "TOKENS",
+                "API EST $",
+                "MODEL\u{1f}PROVIDER",
+                "LAST PROMPT",
+                "PLAN TITLE",
+                if columns.0[8] < 7 { "OS" } else { "LOCAL OS" },
+                "DIR / REPO",
+                "HOURS LEFT/TOTAL",
+                "SUBSCRIPTION",
+                "EXEC ENV",
+                "EC2 EST $/H",
+                "LAST ERROR",
+                "RUNTIME",
+                "BUILD",
+                "MAIN",
+                "AUTO",
+                "CPU% RAM DISK",
+                "FEEDBACK",
+            ],
+            width,
+            true,
+            HEADER,
+            MUTED,
+            MUTED,
+            None,
+            [MUTED; 2],
+        )
+    }
+
+    fn rows(&self, host: Option<&AwsHostStatus>) -> impl Iterator<Item = RowKey> {
+        let allocation = if self.columns.0[13] > 0 {
+            cost::allocation(self.snap, host)
+        } else {
+            None
+        };
+        self.visible.clone().map(move |index| {
+            let row = &self.snap.rows[index];
+            RowKey {
+                index,
+                selected: self.selected == Some(index),
+                // At width one fit_line replaces the whole row with an ellipsis.
+                animated: self.width > 1 && self.columns.0[0] != 0 && row.animated(),
+                // Key the effective value, including host identity/state and rate overrides.
+                hourly: allocation.as_ref().map(|rate| rate(&row.tenant)),
+            }
+        })
+    }
+
+    fn row(&self, key: RowKey) -> Line<'static> {
+        let (snap, columns, now, width) = (self.snap, &self.columns, self.now, self.width);
+        let row = &snap.rows[key.index];
         let (tenant, session) = (row.tenant.as_str(), row.session.as_str());
         let (label, color) = row.status(snap, now, width);
         // Gateway-proven onboarding session (tenant had never completed a turn).
@@ -958,9 +1032,7 @@ pub(super) fn render_session_rows(
             Some((None, Some(total))) => format!("-/{}", quota_hours(total)),
             _ => "-".into(),
         };
-        let hardware = allocation
-            .as_ref()
-            .map(|rate| format!("${:.5}", rate(tenant)));
+        let hardware = key.hourly.map(|rate| format!("${rate:.5}"));
         let resources = if columns.0[19] > 0 {
             session_resources(snap, tenant, session)
         } else {
@@ -980,7 +1052,12 @@ pub(super) fn render_session_rows(
             .filter(|_| columns.0[14] > 0)
             .and_then(|u| u.last_error.as_ref())
             .map(|e| format!("{} ago {}", error_age(now, e.at_unix_s), e.message));
-        let mut line = columns.row(
+        let feedback = if self.page == SessionPage::Accounts {
+            accounts::feedback(snap, tenant)
+        } else {
+            None
+        };
+        let line = columns.row(
             &account_age(now, entitlement.and_then(|e| e.account_created_at_unix_s)),
             [
                 &label,
@@ -1011,7 +1088,7 @@ pub(super) fn render_session_rows(
                 client_flag(client.filter(|_| columns.0[17] > 0), "main"),
                 client_flag(client.filter(|_| columns.0[18] > 0), "au"),
                 &resources,
-                feedback(tenant).as_deref().unwrap_or("-"),
+                feedback.as_deref().unwrap_or("-"),
             ],
             width,
             false,
@@ -1033,31 +1110,12 @@ pub(super) fn render_session_rows(
                 .and_then(|u| u.prompt_count),
             version_colors,
         );
-        if focused && idx == selected {
-            line = line.style(Style::default().bg(SELECTION));
+        if key.selected {
+            line.style(Style::default().bg(SELECTION))
+        } else {
+            line
         }
-        lines.push(line);
     }
-    if let Some(value) = selected_feedback {
-        lines.push(Line::from(s(
-            clip_str(&format!("Feedback: {value}"), width),
-            INK,
-        )));
-    }
-    if let Some(e) = detail {
-        lines.push(Line::from(s(
-            clip_str(
-                &format!(
-                    "Last error ({} ago): {}",
-                    error_age(now, e.at_unix_s),
-                    e.message
-                ),
-                width,
-            ),
-            BAD,
-        )));
-    }
-    (lines, animated)
 }
 
 /// Executor CPU share of the host over the last window, peak heap of the

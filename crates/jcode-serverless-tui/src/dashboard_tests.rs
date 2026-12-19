@@ -178,13 +178,25 @@ fn large_dashboard_frames() {
         ..Default::default()
     };
     let mut terminal = Terminal::new(TestBackend::new(220, 60)).unwrap();
-    for (label, tabs) in [
-        ("sessions", [0, 0]),
-        ("accounts", [4, 0]),
-        ("environments", [5, 0]),
-        ("clients", [1, 0]),
-        ("workers", [2, 0]),
-        ("onboarding", [3, 5]),
+    let mut viewport = session_columns::Viewport::default();
+    enum Scenario {
+        Cold,
+        Scroll,
+        Cursor,
+        Spinner,
+    }
+    use Scenario::*;
+    for (label, tabs, scenario) in [
+        ("sessions cold", [0, 0], Cold),
+        ("sessions", [0, 0], Scroll),
+        ("sessions cursor", [0, 0], Cursor),
+        ("sessions spinner", [0, 0], Spinner),
+        ("accounts cold", [4, 0], Cold),
+        ("accounts", [4, 0], Scroll),
+        ("environments", [5, 0], Scroll),
+        ("clients", [1, 0], Scroll),
+        ("workers", [2, 0], Scroll),
+        ("onboarding", [3, 5], Scroll),
     ] {
         let mut view = View {
             tabs,
@@ -192,12 +204,20 @@ fn large_dashboard_frames() {
         };
         let mut samples = Vec::new();
         for n in 0..21 {
-            view.cursor[0] = 400 + n;
+            view.cursor[0] = match scenario {
+                Cold => {
+                    viewport = session_columns::Viewport::default();
+                    400 + n
+                }
+                Scroll => 400 + n,
+                Cursor => 1 + n,
+                Spinner => 0,
+            };
             let start = Instant::now();
             let frame = state.clone();
             terminal
                 .draw(|f| {
-                    draw(f, &view, &frame);
+                    draw_cached(f, &view, &frame, &mut viewport);
                 })
                 .unwrap();
             drop(frame);

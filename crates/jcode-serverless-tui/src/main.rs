@@ -616,7 +616,13 @@ fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&s
 }
 
 /// Report visible spinners so static tables can sleep between data updates.
-fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) -> bool {
+fn render_workers(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View,
+    state: &DashboardState,
+    viewport: &mut session_columns::Viewport,
+) -> bool {
     let block = panel_block(Panel::Workers, view);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -637,7 +643,6 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         history::render(frame, inner, snap, &state.history, cursor, focused);
         return false;
     }
-    let mut animated = false;
     if matches!(tab, 0 | 4 | 5) {
         use session_columns::SessionPage;
         let page = match tab {
@@ -645,10 +650,10 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             5 => SessionPage::Environments,
             _ => SessionPage::Activity,
         };
-        (lines, animated) = session_columns::render_session_rows(
+        return viewport.render(
+            frame.buffer_mut(),
+            inner,
             snap,
-            w,
-            height,
             cursor,
             focused,
             now_unix_s(),
@@ -770,7 +775,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
-    animated
+    false
 }
 
 fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
@@ -1084,6 +1089,16 @@ fn tenant_age(snapshot: &Snapshot, tenant: &str) -> String {
 
 /// Returns whether a visible working-session animation needs another frame.
 pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) -> bool {
+    let mut viewport = session_columns::Viewport::default();
+    draw_cached(frame, view, state, &mut viewport)
+}
+
+fn draw_cached(
+    frame: &mut Frame,
+    view: &View,
+    state: &DashboardState,
+    viewport: &mut session_columns::Viewport,
+) -> bool {
     let root = Layout::vertical([
         Constraint::Length(4),
         Constraint::Min(8),
@@ -1096,7 +1111,7 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) -> bool {
     let mut animated = false;
     if view.zoom {
         match view.focus {
-            Panel::Workers => animated = render_workers(frame, root[1], view, state),
+            Panel::Workers => animated = render_workers(frame, root[1], view, state, viewport),
             Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
     } else {
@@ -1107,7 +1122,7 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) -> bool {
             Constraint::Percentage(40)
         };
         let body = Layout::vertical([Constraint::Min(0), runtime]).split(root[1]);
-        animated = render_workers(frame, body[0], view, state);
+        animated = render_workers(frame, body[0], view, state, viewport);
         render_runtime(frame, body[1], view, state);
     }
 
