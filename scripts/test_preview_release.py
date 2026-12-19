@@ -588,16 +588,16 @@ class PreviewWorkflowTests(unittest.TestCase):
                 self.assertEqual(archive.getnames(), [arm_runtime.MEMBER])
                 self.assertEqual(archive.extractfile(arm_runtime.MEMBER).read(), binary.read_bytes())
 
-    def test_ci_runs_preview_tests(self):
-        self.assertIn('python3 scripts/test_preview_release.py',
-                      (ROOT / '.github/workflows/ci.yml').read_text())
+    def test_manual_release_validation_discovers_preview_tests(self):
+        workflow = (ROOT / '.github/workflows/release-recovery.yml').read_text()
+        self.assertIn("python3 -m unittest discover -s scripts -p 'test_*release*.py'", workflow)
+        self.assertTrue(Path(__file__).match('test_*release*.py'))
 
-    def test_dispatched_ci_is_sha_isolated_but_pr_checks_remain_latest(self):
+    def test_dispatched_ci_is_sha_isolated_and_never_cancelled_by_a_newer_build(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         concurrency = workflow.split('concurrency:\n', 1)[1].split('\nenv:', 1)[0]
-        self.assertIn('group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}',
-                      concurrency)
-        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", concurrency)
+        self.assertIn('group: ci-${{ github.sha }}', concurrency)
+        self.assertIn('cancel-in-progress: false', concurrency)
 
 
 if __name__ == "__main__":
