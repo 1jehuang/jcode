@@ -50,6 +50,14 @@ const DEFAULT_MODEL: &str = "anthropic.claude-opus-5-5";
 const DEFAULT_MAX_OUTPUT_TOKENS: usize = 4096;
 
 #[cfg(feature = "aws-sdk")]
+fn bedrock_message_end(reason: &aws_sdk_bedrockruntime::types::StopReason) -> StreamEvent {
+    StreamEvent::MessageEnd {
+        // Turn recovery matches wire values (max_tokens), not SDK Debug (MaxTokens).
+        stop_reason: Some(reason.as_str().to_owned()),
+    }
+}
+
+#[cfg(feature = "aws-sdk")]
 fn bedrock_token_usage(usage: &aws_sdk_bedrockruntime::types::TokenUsage) -> StreamEvent {
     // Bedrock input is disjoint from the cache counters. Leave normalization
     // to the usage-report boundary, rather than folding cache tokens in here.
@@ -284,6 +292,8 @@ impl BedrockProvider {
             "Bedrock throttled the request. Retry later or request a quota increase."
         } else if lower.contains("region") && lower.contains("missing") {
             "AWS region is missing. Set AWS_REGION or JCODE_BEDROCK_REGION."
+        } else if lower.contains("validationexception") {
+            return format!("Bedrock rejected the request: {}", raw.trim());
         } else {
             "Bedrock request failed. Check AWS credentials, region, model access, and IAM permissions."
         };
@@ -484,11 +494,19 @@ impl BedrockProvider {
                         JContentBlock::ToolUse {
                             id, name, input, ..
                         } => {
+                            // Converse requires an object even when replaying a rejected
+                            // call. Preserve its paired error and the original transcript;
+                            // never substitute arguments at execution time.
+                            let replay_input = if input.is_object() {
+                                Self::json_to_document(input)
+                            } else {
+                                aws_smithy_types::Document::Object(Default::default())
+                            };
                             let tool_use =
                                 match aws_sdk_bedrockruntime::types::ToolUseBlock::builder()
                                     .tool_use_id(id)
                                     .name(name)
-                                    .input(Self::json_to_document(input))
+                                    .input(replay_input)
                                     .build()
                                 {
                                     Ok(tool_use) => tool_use,
@@ -1213,10 +1231,15 @@ impl Provider for BedrockProvider {
             let resp = match req.send().await {
                 Ok(resp) => resp,
                 Err(err) => {
+                    use aws_sdk_bedrockruntime::error::ProvideErrorMetadata;
+                    let reason = err
+                        .as_service_error()
+                        .filter(|e| e.is_validation_exception())
+                        .and_then(|e| e.message())
+                        .map(|message| format!("ValidationException: {message}"))
+                        .unwrap_or_else(|| Self::sdk_error_message(&err));
                     let _ = tx
-                        .send(Err(anyhow::anyhow!(Self::classify_error_message(
-                            &Self::sdk_error_message(&err)
-                        ))))
+                        .send(Err(anyhow::anyhow!(Self::classify_error_message(&reason))))
                         .await;
                     return;
                 }
@@ -1275,12 +1298,7 @@ impl Provider for BedrockProvider {
                             }
                         }
                         ConverseStreamOutput::MessageStop(stop) => {
-                            let reason = Some(format!("{:?}", stop.stop_reason()));
-                            let _ = tx
-                                .send(Ok(StreamEvent::MessageEnd {
-                                    stop_reason: reason,
-                                }))
-                                .await;
+                            let _ = tx.send(Ok(bedrock_message_end(stop.stop_reason()))).await;
                         }
                         ConverseStreamOutput::Metadata(meta) => {
                             if let Some(usage) = meta.usage() {

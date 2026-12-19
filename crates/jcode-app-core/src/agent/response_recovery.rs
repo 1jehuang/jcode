@@ -1098,6 +1098,32 @@ mod malformed_tool_call_recovery_tests {
     }
 
     #[tokio::test]
+    async fn max_tokens_resumes_without_executing_any_part_of_a_truncated_batch() {
+        let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+        for mixed in [false, true] {
+            let mut events = if mixed {
+                mixed_round("bad", "good")
+            } else {
+                malformed_round("bad", None)
+            };
+            for event in &mut events {
+                if let StreamEvent::MessageEnd { stop_reason } = event {
+                    *stop_reason = Some("max_tokens".into());
+                }
+            }
+            for streaming in [false, true] {
+                let (mut agent, requests, exec_log) =
+                    scripted_agent(vec![events.clone(), final_text_round()]).await;
+                run_scripted_turn(&mut agent, streaming).await.unwrap();
+                assert_eq!(requests.lock().unwrap().len(), 2);
+                assert!(exec_log.lock().unwrap().is_empty());
+                assert_eq!(null_tool_use_count(&agent), 0);
+                assert_eq!(error_tool_result_count(&agent), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn mixed_round_counts_as_progress_and_resets_the_bound() {
         let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
         // Round 2 is mixed (one malformed + one valid call): it must not

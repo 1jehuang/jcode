@@ -715,6 +715,15 @@ fn known_no_tool_models_do_not_advertise_tools() {
 }
 
 #[test]
+fn tool_input_validation_reports_the_rejected_field() {
+    let reason = "The value at messages.402.content.0.toolUse.input is empty.";
+    let message =
+        BedrockProvider::classify_error_message(&format!("ValidationException: {reason}"));
+    assert!(message.contains(reason));
+    assert!(!message.contains("credentials"));
+}
+
+#[test]
 fn error_classification_mentions_model_access() {
     let message = BedrockProvider::classify_error_message(
         "ValidationException: The provided model identifier is invalid",
@@ -794,4 +803,66 @@ async fn bedrock_live_smoke_test() {
         .await
         .expect("live Bedrock completion");
     assert!(output.to_ascii_lowercase().contains("bedrock ok"));
+}
+
+#[cfg(feature = "aws-sdk")]
+#[test]
+fn message_end_preserves_stop_reasons_for_turn_recovery() {
+    use aws_sdk_bedrockruntime::types::StopReason;
+    for (reason, expected) in [
+        (StopReason::MaxTokens, "max_tokens"),
+        (StopReason::ToolUse, "tool_use"),
+        (StopReason::EndTurn, "end_turn"),
+    ] {
+        let StreamEvent::MessageEnd { stop_reason } = bedrock_message_end(&reason) else {
+            panic!("expected message end");
+        };
+        assert_eq!(stop_reason.as_deref(), Some(expected));
+    }
+}
+
+#[cfg(feature = "aws-sdk")]
+#[test]
+fn rejected_tool_call_replays_with_object_and_original_error() {
+    use aws_sdk_bedrockruntime::types::ToolResultStatus;
+    for input in [
+        serde_json::Value::Null,
+        serde_json::json!(["bad"]),
+        serde_json::json!({"path":"x"}),
+    ] {
+        let history = [
+            JMessage {
+                role: JRole::Assistant,
+                content: vec![JContentBlock::ToolUse {
+                    id: "bad".into(),
+                    name: "write".into(),
+                    input: input.clone(),
+                    thought_signature: None,
+                }]
+                .into(),
+                ..JMessage::user("")
+            },
+            JMessage {
+                content: vec![JContentBlock::ToolResult {
+                    tool_use_id: "bad".into(),
+                    content: "Invalid tool call".into(),
+                    is_error: Some(true),
+                }]
+                .into(),
+                ..JMessage::user("")
+            },
+        ];
+        let native = BedrockProvider::to_bedrock_messages(&history, false).unwrap();
+        let call = native[0].content()[0].as_tool_use().unwrap();
+        let result = native[1].content()[0].as_tool_result().unwrap();
+        let expected = if input.is_object() {
+            input
+        } else {
+            serde_json::json!({})
+        };
+        assert_eq!(call.input(), &BedrockProvider::json_to_document(&expected));
+        assert_eq!(call.tool_use_id(), result.tool_use_id());
+        assert_eq!(result.status(), Some(&ToolResultStatus::Error));
+        assert_eq!(result.content()[0].as_text().unwrap(), "Invalid tool call");
+    }
 }
