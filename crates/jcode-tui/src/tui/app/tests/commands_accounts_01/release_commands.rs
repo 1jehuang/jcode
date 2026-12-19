@@ -199,6 +199,21 @@ fn test_release_prompts_require_green_metadata_ci_before_tagging_or_staging() {
             .or_else(|| prompt.find("calls scripts/quick-release.sh --remote only after green CI"))
             .unwrap();
         assert!(gate < helper, "metadata CI must precede tagging or staging");
+        let scene = prompt
+            .find("changelog/visuals/v<version>/<bullet-slug>.json")
+            .unwrap();
+        let metadata = prompt
+            .find("one release-metadata commit, and push")
+            .unwrap();
+        let verified = prompt.find("installer smoke checks").unwrap();
+        let gallery = prompt
+            .find("python3 scripts/release_visuals/render.py")
+            .unwrap();
+        assert!(scene < metadata && metadata < gate);
+        assert!(helper < verified && verified < gallery);
+        assert!(prompt.contains("four bullets require four distinct PNGs"));
+        assert!(prompt.contains("against the published binaries"));
+        assert!(prompt.contains("verify their live links on desktop and mobile"));
     }
 }
 

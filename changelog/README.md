@@ -9,6 +9,9 @@ consumed by jcode.sh and the GitHub release body.
 - `v<version>.json` - one entry per release (e.g. `v0.34.0.json`).
 - `index.json` - newest-first list of released versions with dates, so
   consumers can discover entries without directory listings.
+- `visuals/v<version>/<bullet-slug>.json` - a reproducible, synthetic session
+  for a [Kitty before/after comparison](../scripts/release_visuals/README.md).
+  Keep scene inputs here, not the generated website files.
 - `discord/v<version>.json` - optional custom Discord announcement override.
   Omit it unless you need custom copy or before/after images. If an override
   exists when editing `v<version>.json`, update or remove it in the same commit
@@ -70,7 +73,15 @@ to the full release. The full changelog belongs on GitHub.
   before **Improvements**. Like the other sections, it is an array of strings.
   Older entries without it render unchanged. Avoid repeating an item across
   sections.
-- For each `visual_ui` bullet, capture matching previous and new TUI frames
+- For each visible CLI change, including ones in `highlights`, add one scene
+  to the release metadata. Use matching example data, keys and terminal size.
+  Assert what should be visible in each version and crop to the relevant rows.
+  See the [scene examples and capture instructions](../scripts/release_visuals/README.md).
+  Do not invent a visible difference for nonvisual changes.
+- For Discord, each `visual_ui` bullet still needs a separate reviewed PNG
+  **before tagging**. When both versioned executables are already available,
+  the Kitty renderer's `--bin-dir` and `--discord-dir changelog/discord`
+  can generate it from the same scene. Otherwise, capture matching TUI frames
   (`client:cells:64x34`) showing that change. Use `cargo run --locked -p jcode-compose --`
   with `--before-cells` and `--after-cells` to make and inspect a separate
   `changelog/discord/v<version>-<bullet-slug>-before-after.png` for each pair.
@@ -87,6 +98,13 @@ to the full release. The full changelog belongs on GitHub.
   first. Up to ten files appear directly. For larger sets, the first nine
   previews and a ZIP of the remaining comparisons share the same post.
   Check with `python3 -m unittest scripts/test_post_discord_release.py`.
+- **After verifying publication**, render the website comparisons from the
+  actual published releases, not drafts, development builds or Discord PNGs:
+  `python3 scripts/release_visuals/render.py --output "$out" changelog/visuals/v<version>/*.json`
+  (set `out` to a scratch directory and substitute the tag). Inspect each
+  pair and follow the [website publication checklist](../scripts/release_visuals/README.md#publish-after-the-release-is-public).
+  Verify the live [Visual changes](https://jcode.sh/releases#visual-changes)
+  links on desktop and mobile. Skip this step if there are no scenes.
 - `title` is optional. Use it only when a release has an obvious theme.
 - Keep the full commit log as the source of truth; the changelog is a
   user-facing layer over it, never a replacement.
