@@ -35,10 +35,15 @@ const EVENTS_DDL = `
 CREATE TABLE events (
     event TEXT,
     created_at TEXT,
+    model_start TEXT,
     model_end TEXT,
+    provider_start TEXT,
     provider_end TEXT,
     telemetry_id TEXT,
     is_ci INTEGER DEFAULT 0,
+    provider_switches INTEGER DEFAULT 0,
+    model_switches INTEGER DEFAULT 0,
+    total_tokens INTEGER DEFAULT 0,
     input_tokens INTEGER DEFAULT 0,
     output_tokens INTEGER DEFAULT 0,
     cache_read_input_tokens INTEGER DEFAULT 0,
@@ -75,17 +80,18 @@ function insertSession(db, row) {
   db.prepare(
     `INSERT INTO events (event, created_at, model_end, provider_end, is_ci,
        input_tokens, output_tokens, cache_read_input_tokens,
-       cache_creation_input_tokens, telemetry_id)
-     VALUES ('session_end', datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?)`,
+       cache_creation_input_tokens, telemetry_id, total_tokens)
+     VALUES ('session_end', datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     row.model,
-    row.provider ?? "TestProvider",
+    row.provider ?? "Claude",
     row.isCi ?? 0,
     row.input ?? 0,
     row.output ?? 0,
     row.cacheRead ?? 0,
     row.cacheWrite ?? 0,
     row.user ?? "user-1",
+    row.total ?? (row.input ?? 0) + (row.output ?? 0) + (row.cacheRead ?? 0) + (row.cacheWrite ?? 0),
   );
 }
 
@@ -114,7 +120,7 @@ test("cache reads are not double charged for OpenAI-style providers", () => {
   });
   // 1M prompt tokens of which 900k were cache hits, plus 10k output.
   insertSession(db, {
-    model: "gpt-5.6-sol",
+    model: "gpt-5.6-sol", provider: "OpenAI",
     input: 1_000_000,
     cacheRead: 900_000,
     output: 10_000,
@@ -160,7 +166,7 @@ test("the two provider conventions agree on identical real usage", () => {
   insertPrice(db, { model: "openai-style", ...rates, inputIncludesCacheRead: 1 });
   insertPrice(db, { model: "anthropic-style", ...rates, inputIncludesCacheRead: 0 });
   insertSession(db, {
-    model: "openai-style",
+    model: "openai-style", provider: "OpenAI",
     input: 1_000_000,
     cacheRead: 900_000,
     output: 10_000,
@@ -254,8 +260,8 @@ test("the 24h summary uses a rolling window, not two partial calendar days", () 
   const db = makeDb();
   insertPrice(db, { model: "m", input: 10, output: 10, cacheRead: 1 });
   db.prepare(
-    `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens)
-     VALUES ('session_end', datetime('now', '-40 hours'), 'm', 'p', 1000000)`,
+    `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens, total_tokens)
+     VALUES ('session_end', datetime('now', '-40 hours'), 'm', 'p', 1000000, 1000000)`,
   ).run();
   insertSession(db, { model: "m", input: 1_000_000 });
 
@@ -285,8 +291,8 @@ test("the 7-day window is a rolling 168 hours, not 8 calendar days", () => {
   // One session per day for the last 10 days, $7 of usage each.
   for (let daysAgo = 0; daysAgo < 10; daysAgo += 1) {
     db.prepare(
-      `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens)
-       VALUES ('session_end', datetime('now', '-' || ? || ' hours'), 'm', 'p', 1000000)`,
+      `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens, total_tokens)
+       VALUES ('session_end', datetime('now', '-' || ? || ' hours'), 'm', 'p', 1000000, 1000000)`,
     ).run(daysAgo * 24 + 1);
   }
 
@@ -307,6 +313,60 @@ function runDaily(db) {
   return db.prepare(DAILY_SQL).all();
 }
 
+test("omitted lifecycle fields neither reconstruct a price nor inflate coverage", () => {
+  const db = makeDb();
+  insertPrice(db, { model: "m", input: 5, output: 20, cacheRead: 1, cacheWrite: 4 });
+  for (const column of ["input_tokens", "output_tokens", "cache_read_input_tokens",
+      "cache_creation_input_tokens", "total_tokens"]) {
+    insertSession(db, { model: "m", input: 1_000_000, output: 500, cacheRead: 400, cacheWrite: 300 });
+    db.exec(`UPDATE events SET ${column} = NULL WHERE rowid = last_insert_rowid()`);
+  }
+  insertSession(db, { model: "m", input: 1_000_000, total: 0 });
+  insertSession(db, { model: "m", provider: "serverless", input: 500_000 });
+  for (const row of [runDaily(db)[0], ...runDashboard(db)]) {
+    assert.equal(row.tokens, null, row.bucket);
+    assert.equal(row.usd ?? row.usd_value ?? null, null);
+    assert.equal(row.incomplete_sessions, row.panel === "model_7d" ?
+      (row.bucket.includes("serverless") ? 1 : 6) : 7);
+  }
+  insertSession(db, { model: "m", input: 0, output: 0 });
+  insertSession(db, { model: "m", input: 1_000_000 });
+  const panels = runDashboard(db);
+  const [daily] = runDaily(db);
+  assert.equal(daily.sessions, 9);
+  for (const row of [daily, summary(panels, "last_24h"), panels.find(r => r.panel === "daily")]) {
+    assert.equal(row.tokens, 1_000_000);
+    assert.equal(row.incomplete_sessions, 7);
+    assert.equal(row.usd ?? row.usd_value, 5);
+    assert.equal(row.unpriced_tokens, 0);
+    assert.equal(row.panel ? row.priced_token_pct : row.priced_pct, null);
+  }
+  db.close();
+});
+
+test("neither an unrelated label flag nor a final route can price ambiguous usage", () => {
+  for (const inputIncludesCacheRead of [0, 1]) {
+    const db = makeDb();
+    insertPrice(db, { model: "m", input: 5, cacheRead: 1, inputIncludesCacheRead });
+    const counts = { model: "m", input: 1_000_000, cacheRead: 500_000 };
+    insertSession(db, { ...counts, provider: "custom-relay" });
+    insertSession(db, { ...counts, provider: "openai" });
+    db.exec("UPDATE events SET provider_switches = 1 WHERE rowid = last_insert_rowid()");
+    insertSession(db, { ...counts, provider: "claude" });
+    db.exec("UPDATE events SET model_switches = 1 WHERE rowid = last_insert_rowid()");
+    // Both corrected and old double-counted gross totals are recognizable.
+    insertSession(db, { ...counts, provider: "openai", total: 1_000_000 });
+    insertSession(db, { ...counts, provider: "openai" });
+    for (const row of [runDaily(db)[0], summary(runDashboard(db), "last_24h")]) {
+      assert.equal(row.tokens, 3_500_000);
+      assert.equal(row.unpriced_tokens, 1_500_000);
+      assert.equal(row.incomplete_sessions, 2);
+      assert.equal(row.usd ?? row.usd_value, 6);
+    }
+    db.close();
+  }
+});
+
 test("the daily series returns one row per day in date order", () => {
   const db = makeDb();
   insertPrice(db, { model: "m", input: 10, output: 0, cacheRead: 0 });
@@ -315,8 +375,8 @@ test("the daily series returns one row per day in date order", () => {
   insertSession(db, { model: "m", input: 1_000_000 });
   insertSession(db, { model: "m", input: 1_000_000 });
   db.prepare(
-    `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens, telemetry_id)
-     VALUES ('session_end', datetime('now', '-1 days'), 'm', 'p', 1000000, 'user-2')`,
+    `INSERT INTO events (event, created_at, model_end, provider_end, input_tokens, total_tokens, telemetry_id)
+     VALUES ('session_end', datetime('now', '-1 days'), 'm', 'p', 1000000, 1000000, 'user-2')`,
   ).run();
 
   const rows = runDaily(db);
@@ -363,7 +423,7 @@ test("the daily series agrees with the token-value panel for the same day", () =
     inputIncludesCacheRead: 0,
   });
   insertSession(db, {
-    model: "openai-style",
+    model: "openai-style", provider: "OpenAI",
     input: 1_000_000,
     cacheRead: 900_000,
     output: 10_000,
@@ -447,7 +507,7 @@ test("legacy totals subtract reads and writes exactly once, v2 never subtracts e
   const db = makeDb();
   insertPrice(db, { model: "m", input: 5, output: 30, cacheRead: 0.5,
     cacheWrite: 6.25, inputIncludesCacheRead: 1 });
-  insertSession(db, { model: "m", input: 1_000_000, output: 10_000,
+  insertSession(db, { model: "m", provider: "OpenAI", input: 1_000_000, output: 10_000,
     cacheRead: 900_000, cacheWrite: 50_000 });
   insertUsage(db, { model: "m", input: 50_000, output: 10_000,
     cacheRead: 900_000, cacheWrite: 50_000 });
@@ -590,23 +650,25 @@ test("catalog labels without rates and unpriced labels with stale rates remain u
 test("fully cached reads and writes do not require an unused fresh input rate", () => {
   const db = makeDb();
   insertPrice(db, { model: "m", cacheRead: 0.5, cacheWrite: 2.5, inputIncludesCacheRead: 1 });
-  insertSession(db, { model: "m", input: 1_000_000, cacheRead: 750_000, cacheWrite: 250_000 });
+  insertSession(db, { model: "m", provider: "OpenAI", input: 1_000_000, cacheRead: 750_000, cacheWrite: 250_000 });
   insertUsage(db, { model: "m", cacheRead: 750_000, cacheWrite: 250_000 });
   assert.equal(runDaily(db)[0].usd, 1);
   assert.equal(summary(runDashboard(db), "last_24h").usd_value, 1);
   assert.equal(db.prepare(MODEL_SQL).get().list_usd, 1);
 });
 
-test("legacy cache subtraction clamps to zero, includes writes and ignores turn duplicates", () => {
+test("contradictory inclusive subsets are unknown, and turn duplicates are ignored", () => {
   const db = makeDb();
   insertPrice(db, { model: "m", input: 5, cacheRead: 0.5,
     cacheWrite: 6.25, inputIncludesCacheRead: 1 });
-  insertSession(db, { model: "m", input: 1, cacheRead: 1_000_000, cacheWrite: 1_000_000 });
+  insertSession(db, { model: "m", provider: "OpenAI", input: 1, cacheRead: 1_000_000, cacheWrite: 1_000_000 });
   db.exec(`INSERT INTO events (event, created_at, model_end, input_tokens)
     VALUES ('turn_end', datetime('now'), 'm', 99000000)`);
-  assert.equal(runDaily(db)[0].tokens, 2_000_000);
-  assert.equal(summary(runDashboard(db), "last_24h").tokens, 2_000_000);
-  assert.equal(runDaily(db)[0].usd, 6.75);
+  for (const row of [runDaily(db)[0], ...runDashboard(db)]) {
+    assert.equal(row.tokens, null);
+    assert.equal(row.incomplete_sessions, 1);
+    assert.equal(row.usd ?? row.usd_value ?? null, null);
+  }
 });
 
 test("token run rates preserve fractions instead of truncating before projection", () => {
@@ -622,9 +684,9 @@ test("ISO timestamps respect rolling 24h, 7d, 30d and 60d cutoffs", () => {
   const db = makeDb();
   insertPrice(db, { model: "m", input: 7 });
   for (const hours of [1, 25, 169, 721, 1441]) {
-    db.prepare(`INSERT INTO events (event, created_at, model_end, input_tokens)
+    db.prepare(`INSERT INTO events (event, created_at, model_end, input_tokens, total_tokens)
       VALUES ('session_end', strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ? || ' hours'),
-        'm', 1000000)`).run(hours);
+        'm', 1000000, 1000000)`).run(hours);
   }
   const rows = runDashboard(db);
   assert.equal(summary(rows, "last_24h").usd_value, 7);

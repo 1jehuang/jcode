@@ -47,6 +47,31 @@ test("lifecycle token counters preserve unknown, measured zero and partial evide
   assert.equal(db.prepare("SELECT count(*) n FROM usage_report_ledger").get().n, 0);
 });
 
+test("ingested silent and switched sessions cannot become covered legacy estimates", async (t) => {
+  const db = database();
+  t.after(() => db.close());
+  db.exec("INSERT INTO model_prices (model, price_kind, input_usd_per_mtok) VALUES ('m', 'catalog', 5)");
+  const event = { id: "install-a", event: "session_end", version: "test", os: "linux", arch: "x64",
+    model_end: "m", provider_end: "OpenAI" };
+  const measured = { input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0, total_tokens: 1_000_000 };
+  for (const [i, data] of [{}, measured, { ...measured, model_start: "other" },
+      { ...measured, provider_start: "Claude" }].entries()) {
+    assert.equal((await ingest(db, { ...event, ...data, event_id: `lifecycle-${i}` })).durable, true);
+  }
+  const [day] = db.prepare(sql("token-value-daily.sql")).all();
+  assert.equal(day.sessions, 4);
+  const headline = db.prepare(sql("token-value.sql")).all().find(r => r.bucket === "last_24h");
+  for (const row of [day, headline]) {
+    assert.equal(row.tokens, 3_000_000);
+    assert.equal(row.incomplete_sessions, 1);
+    assert.equal(row.unpriced_tokens, 2_000_000);
+    assert.equal(row.usd ?? row.usd_value, 5);
+    assert.equal(row.panel ? row.priced_token_pct : row.priced_pct, null);
+  }
+  assert.deepEqual(db.prepare(sql("model-usage.sql")).all(), []);
+});
+
 test("response model drives rollup while coarse attribution and firehose retain alias", async () => {
   const db = database();
   const points = [];

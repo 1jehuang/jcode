@@ -578,10 +578,11 @@ Three things to know before quoting the number:
   Gemini and other inclusive transports, fresh input is `max(input - cache read
   - cache creation, 0)`. Claude and Bedrock inputs are already disjoint. The
   session's `provider_end` determines the convention even before a price sync
-  and when the same model runs on different transports. Unrecognized providers
-  fall back to `model_prices.input_includes_cache_read = 1` for both subsets.
-  Totals and coverage use the same corrected denominator. Never apply this
-  correction to the already disjoint response rollup.
+  and when the same model runs on different transports. A model price flag
+  cannot establish the wire format. Missing or contradictory counters, unknown
+  cache overlap, and hosted client mirrors count as `incomplete_sessions`.
+  Known model or provider switches are not priced at the final label's rate.
+  Never apply legacy corrections to the already disjoint response rollup.
 - **It is list-price equivalent, not spend.** It is neither revenue, an actual
   bill nor COGS. Prices are current model-label mappings, not historical,
   provider-route, service-tier or context-tier billing records.
@@ -593,8 +594,10 @@ Three things to know before quoting the number:
   guesses are used. Known explicit free rows count toward coverage.
 
 `priced_token_pct` (legacy panels) and `priced_pct` (legacy daily series) measure
-fully priced token coverage, including known free traffic. Empty token totals
-have NULL percentage, not 100%. `model-usage` exposes exact unpriced counts as
+fully priced token coverage, including known free traffic. A window with
+incomplete sessions or no tokens has NULL coverage, not 100%. Token and dollar
+sums are known subtotals. Incomplete session counts are actual window counts,
+not scaled estimates, even for projected rows. `model-usage` exposes exact unpriced counts as
 well as rounded billions. Dollar totals include only fully priced usage. A
 group with no fully priced tokens reports NULL (blank in the table), not $0.
 Mixed groups show the known subtotal alongside the count of omitted tokens.
