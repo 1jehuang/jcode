@@ -1419,7 +1419,7 @@ impl Agent {
 mod turn_history;
 
 #[path = "turn_usage.rs"]
-mod turn_usage;
+pub(super) mod turn_usage;
 use turn_usage::turn_token_usage_after;
 #[path = "late_tool_announcements.rs"]
 mod late_tool_announcements;

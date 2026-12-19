@@ -66,3 +66,39 @@ fn returns_none_without_assistant_usage() {
 
     assert_eq!(turn_token_usage_after(&messages, 0), None);
 }
+
+#[test]
+fn evaluate_session_budget_enforces_token_cap_across_turns() {
+    let cap = jcode_swarm_core::BudgetCap {
+        max_tokens: Some(1_000),
+        max_cost_usd: None,
+        warn_at_fraction: 0.80,
+    };
+
+    let under = vec![assistant_message("t1", 400, 100, None, None, None)];
+    assert_eq!(
+        turn_usage::evaluate_session_budget(&under, cap.clone()),
+        jcode_swarm_core::BudgetStatus::Ok
+    );
+
+    let warning = vec![
+        assistant_message("t1", 400, 100, None, None, None),
+        assistant_message("t2", 250, 100, None, None, None),
+    ];
+    assert!(matches!(
+        turn_usage::evaluate_session_budget(&warning, cap.clone()),
+        jcode_swarm_core::BudgetStatus::Warning { .. }
+    ));
+
+    let exceeded = vec![
+        assistant_message("t1", 400, 100, None, None, None),
+        assistant_message("t2", 450, 100, None, None, None),
+    ];
+    assert!(matches!(
+        turn_usage::evaluate_session_budget(&exceeded, cap),
+        jcode_swarm_core::BudgetStatus::Exceeded {
+            used_tokens: 1_050,
+            ..
+        }
+    ));
+}

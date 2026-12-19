@@ -1,4 +1,8 @@
 #![deny(unsafe_code)]
+pub mod budget;
+pub mod worktree;
+pub use budget::{BudgetCap, BudgetStatus, BudgetTracker};
+pub use worktree::{WorktreeIsolation, WorktreeSpec};
 use jcode_plan::PlanItem;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::borrow::Cow;
