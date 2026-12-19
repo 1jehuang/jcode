@@ -1079,7 +1079,7 @@ async fn continue_persistent_ws_locked(
     ));
 
     // Stream the response, extracting the new response_id
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -1218,7 +1218,7 @@ async fn continue_persistent_ws_locked(
 
                 if let Some(mut event) = parse_openai_response_event(
                     &text,
-                    &mut saw_text_delta,
+                    &mut response_text,
                     &mut saw_thinking_delta,
                     &mut streaming_tool_calls,
                     &mut completed_tool_items,
@@ -1595,7 +1595,7 @@ async fn stream_response_websocket_authenticated(
         request_input_stats.log_fields(),
     ));
 
-    let mut saw_text_delta = false;
+    let mut response_text = Default::default();
     let mut saw_thinking_delta = false;
     let mut streaming_tool_calls = HashMap::new();
     let mut completed_tool_items = HashSet::new();
@@ -1723,7 +1723,7 @@ async fn stream_response_websocket_authenticated(
                     };
                     if let Some(mut event) = parse_openai_response_event(
                         &text,
-                        &mut saw_text_delta,
+                        &mut response_text,
                         &mut saw_thinking_delta,
                         &mut streaming_tool_calls,
                         &mut completed_tool_items,

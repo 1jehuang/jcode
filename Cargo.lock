@@ -4553,6 +4553,7 @@ dependencies = [
  "jcode-logging",
  "jcode-message-types",
  "jcode-provider-core",
+ "pulldown-cmark",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
