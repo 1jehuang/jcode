@@ -1828,6 +1828,12 @@ fn handle_server_event_inner(
                 app.remote_server_icon = server_icon.clone();
                 app.remote_server_has_update = server_has_update;
             }
+            if !session_changed && app.pending_remote_rewind_notice.is_some() {
+                // Rewinding within the same session discards the old prompt
+                // and pending request just as surely as a session switch.
+                app.reset_session_usage();
+                remote.reset_call_output_tokens_seen();
+            }
             app.apply_history_usage(
                 token_usage_totals,
                 total_tokens,
