@@ -2219,8 +2219,7 @@ impl BridgeState {
                         messages
                             .iter()
                             .map(|m| HistoryMessage {
-                                response_stats: serde_json::from_value(m["response_stats"].clone())
-                                    .unwrap_or(None),
+                                response_stats: usage::response_stats(&m["response_stats"]),
                                 role: jcode_harness_api::transcript::history_role(
                                     m["role"].as_str().unwrap_or(""),
                                     m["content"].as_str().unwrap_or(""),

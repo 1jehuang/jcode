@@ -8,7 +8,7 @@
  */
 
 export const API_VERSION_MAJOR = 1;
-export const API_VERSION_MINOR = 16;
+export const API_VERSION_MINOR = 17;
 
 export type RuntimeCommand = "skills" | "context" | "info" | "cache" | "memory" | "swarm" | "agents" | "subagent_model" | "autoreview" | "autojudge" | "transport" | "fast" | "telemetry" | "subscription" | "overnight" | "productivity" | "initiatives" | "premium" | "provider_test_coverage" | "refresh_model_list" | "continue" | "resume_all" | "remote" | "server_reload" | "review" | "judge" | "subagent" | "auth" | "logout";
 
@@ -108,13 +108,24 @@ export interface CacheWriteTtls {
   one_hour: number;
 }
 
-/** Durable raw provider counts summed over all assistant rounds in one user turn.
+/** API-equivalent estimate for one provider response, not a bill. `nanos` is a
+ * decimal u64 string (billionths of a US dollar), never a JS number. */
+export type UsagePricingStatus =
+  | { status: "metered"; nanos: string }
+  | { status: "unpriced" }
+  | { status: "partial" };
+
+/** Durable usage summed over all assistant rounds in one completed user turn.
  * Missing metrics are unknown, not zero. Cache accounting differs by provider.
  * Restored duration is currently unavailable. */
 export interface ResponseStats {
   duration_secs?: number;
   input_tokens?: number;
   output_tokens?: number;
+  /** Complete sum of normalized prompts, already including cache reads and writes. */
+  prompt_tokens?: number;
+  /** Complete sum of stored API-equivalent estimates, decimal u64 in billionths of a US dollar. */
+  metered_cost_nanos?: string;
   cache_read_tokens?: number;
   cache_creation_tokens?: number;
 }
@@ -331,9 +342,13 @@ export type ApiEvent =
       session_id: string;
       input: number;
       output: number;
+      /** Full prompt including cache hits and writes, when normalized by the daemon. */
+      prompt_tokens?: number;
       cache_read_input?: number;
       cache_creation_input?: number;
       cache_write_ttls?: CacheWriteTtls;
+      /** Replaces the previous response's estimate. Absence is unknown, not free. */
+      pricing?: UsagePricingStatus;
       effective_budget?: number;
     }
   | { ev: "context_cap_changed"; session_id: string; max_context_tokens: number | null; effective_budget: number }

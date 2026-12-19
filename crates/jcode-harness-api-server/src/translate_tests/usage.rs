@@ -1,4 +1,108 @@
 use super::*;
+use jcode_harness_api::UsagePricingStatus::{Metered, Partial, Unpriced};
+
+#[test]
+fn token_usage_translates_only_the_current_daemon_receipt() {
+    use jcode_base::protocol::{ServerEvent, UsagePricingStatus as Daemon};
+
+    let mut state = state_with_session();
+    for (pricing, expected) in [
+        (
+            Some(Daemon::Metered { nanos: 0 }),
+            Some(Metered { nanos: 0 }),
+        ),
+        (Some(Daemon::Unpriced), Some(Unpriced)),
+        (Some(Daemon::Partial), Some(Partial)),
+        (None, None),
+    ] {
+        let snapshot = ServerEvent::TokenUsage {
+            input: 0,
+            output: 0,
+            prompt_tokens: Some(0),
+            cache_read_input: None,
+            cache_creation_input: None,
+            cache_write_ttls: None,
+            effective_budget: None,
+            pricing,
+        };
+        let frames = state.legacy_event_to_api(&serde_json::to_value(snapshot).unwrap());
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            frames[0].event,
+            ApiEvent::TokenUsage { prompt_tokens: Some(0), pricing, .. } if pricing == expected
+        ));
+    }
+    assert!(
+        state
+            .legacy_event_to_api(&json!({"type":"metered_cost", "nanos":1}))
+            .is_empty()
+    );
+}
+
+#[test]
+fn token_usage_never_prices_missing_or_malformed_counters_as_free() {
+    let mut state = state_with_session();
+    for mut event in [
+        json!({"output":1}),
+        json!({"input":0}),
+        json!({"input":null, "output":2}),
+        json!({"input":-1, "output":2}),
+        json!({"input":3, "output":"0"}),
+        json!({"input":3, "output":0.5}),
+        json!({"input":3, "output":0, "prompt_tokens":"0"}),
+        json!({"input":3, "output":0, "prompt_tokens":-1}),
+        json!({"input":3, "output":0, "cache_read_input":-1}),
+        json!({"input":3, "output":0, "cache_creation_input":"0"}),
+        json!({"input":3, "output":0, "cache_write_ttls":{"one_hour":0}}),
+    ] {
+        event["type"] = json!("tokens");
+        for pricing in [None, Some(json!({"status":"metered", "nanos":0}))] {
+            if let Some(receipt) = pricing {
+                event["pricing"] = receipt;
+            }
+            let frames = state.legacy_event_to_api(&event);
+            assert!(
+                matches!(
+                    frames[0].event,
+                    ApiEvent::TokenUsage {
+                        prompt_tokens: None,
+                        cache_read_input: None,
+                        cache_creation_input: None,
+                        cache_write_ttls: None,
+                        pricing: Some(Partial),
+                        ..
+                    }
+                ),
+                "{event}"
+            );
+        }
+    }
+}
+
+#[test]
+fn token_usage_downgrades_bad_receipts_without_losing_counts() {
+    let mut state = state_with_session();
+    for price in [
+        json!({"status":"metered"}),
+        json!({"status":"metered", "nanos":-1}),
+        json!({"status":"metered", "nanos":0.5}),
+        json!({"status":"metered", "nanos":"0"}),
+        json!({"status":"future", "nanos":0}),
+    ] {
+        let frames = state.legacy_event_to_api(&json!({
+            "type":"tokens", "input":3, "output":5, "pricing":price
+        }));
+        assert!(matches!(
+            frames[0].event,
+            ApiEvent::TokenUsage {
+                input: 3,
+                output: 5,
+                pricing: Some(Partial),
+                ..
+            }
+        ));
+    }
+}
 
 #[test]
 fn token_usage_ignores_incomplete_ttls_without_losing_the_write_total() {
@@ -43,9 +147,11 @@ fn token_usage_preserves_cache_creation_and_missing_counters() {
                 session_id: "s1".into(),
                 input: 10,
                 output: 5,
+                prompt_tokens: None,
                 cache_read_input: Some(2),
                 cache_creation_input,
                 cache_write_ttls: None,
+                pricing: None,
                 effective_budget: None,
             }
         );
@@ -91,7 +197,8 @@ fn history_response_stats_roundtrip_and_active_turn_suppression() {
         let Outbound::Legacy(request) = &out[0] else {
             panic!("expected history request")
         };
-        let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,"cache_creation_tokens":8});
+        let stats = json!({"input_tokens":30,"output_tokens":4,"cache_read_tokens":6,"cache_creation_tokens":8,
+            "prompt_tokens":37,"metered_cost_nanos":0});
         let frames = state.legacy_event_to_api(&json!({
             "type":"history", "id":request["id"], "session_id":"s1",
             "messages":[
@@ -108,6 +215,8 @@ fn history_response_stats_roundtrip_and_active_turn_suppression() {
         let previous = messages[1].response_stats.as_ref().unwrap();
         assert_eq!(previous.input_tokens, Some(30));
         assert_eq!(previous.output_tokens, Some(4));
+        assert_eq!(previous.prompt_tokens, Some(37));
+        assert_eq!(previous.metered_cost_nanos, Some(0));
         assert_eq!(previous.cache_read_tokens, Some(6));
         assert_eq!(previous.cache_creation_tokens, Some(8));
         assert_eq!(previous.duration_secs, None);
@@ -125,16 +234,26 @@ fn history_response_stats_old_and_malformed_fields_are_optional() {
     let frames =
         state.legacy_event_to_api(&json!({"type":"history", "id":request["id"], "messages":[
             {"role":"assistant","content":"old"},
-            {"role":"assistant","content":"bad","response_stats":{"input_tokens":"oops"}}
+            {"role":"assistant","content":"bad","response_stats":{"input_tokens":"oops"}},
+            {"role":"assistant","content":"invalid extras","response_stats":{
+                "input_tokens":12,"output_tokens":0,"prompt_tokens":"0","metered_cost_nanos":-1}},
+            {"role":"assistant","content":"incomplete","response_stats":{
+                "output_tokens":3,"prompt_tokens":0,"metered_cost_nanos":0}}
         ]}));
     let ApiEvent::History { messages, .. } = &frames[0].event else {
         panic!("expected history")
     };
     assert!(
-        messages
+        messages[..2]
             .iter()
             .all(|message| message.response_stats.is_none())
     );
+    for (message, output) in messages[2..].iter().zip([0, 3]) {
+        let stats = message.response_stats.as_ref().unwrap();
+        assert_eq!(stats.output_tokens, Some(output));
+        assert_eq!(stats.prompt_tokens, None);
+        assert_eq!(stats.metered_cost_nanos, None);
+    }
 }
 
 #[test]
@@ -143,7 +262,8 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     session.messages = serde_json::from_value(json!([
         {"id":"u","role":"user","content":[{"type":"text","text":"question"}]},
         {"id":"a","role":"assistant","content":[{"type":"text","text":"answer"}],
-            "token_usage":{"input_tokens":123,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":8}}
+            "token_usage":{"input_tokens":123,"output_tokens":45,"cache_read_input_tokens":7,"cache_creation_input_tokens":8,
+                "prompt_tokens":138,"metered_cost_nanos":u64::MAX}}
     ])).unwrap();
     let legacy: Vec<_> = jcode_base::session::render_messages(&session)
         .into_iter()
@@ -162,12 +282,20 @@ fn history_response_stats_cross_real_render_protocol_and_sdk_boundary() {
     };
     let frames = state.legacy_event_to_api(&json!({"type":"history", "id":request["id"],
         "messages":legacy,"activity":{"is_processing":false}}));
-    let ApiEvent::History { messages, .. } = &frames[0].event else {
+    let wire = serde_json::to_value(&frames[0]).unwrap();
+    assert_eq!(
+        wire["messages"][1]["response_stats"]["metered_cost_nanos"],
+        "18446744073709551615"
+    );
+    let decoded: jcode_harness_api::ServerFrame = serde_json::from_value(wire).unwrap();
+    let ApiEvent::History { messages, .. } = &decoded.event else {
         panic!("expected history")
     };
     let stats = messages[1].response_stats.as_ref().unwrap();
     assert_eq!(stats.input_tokens, Some(123));
     assert_eq!(stats.output_tokens, Some(45));
+    assert_eq!(stats.prompt_tokens, Some(138));
+    assert_eq!(stats.metered_cost_nanos, Some(u64::MAX));
     assert_eq!(stats.cache_read_tokens, Some(7));
     assert_eq!(stats.cache_creation_tokens, Some(8));
     assert_eq!(stats.duration_secs, None);

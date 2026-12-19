@@ -379,8 +379,26 @@ latest snapshot, not a total across tool rounds. Don't sum streaming events:
 providers can revise or repeat them. For persisted turn totals, see the final
 assistant history row's `response_stats` when available.
 
+On that completed turn, `response_stats.prompt_tokens` sums the normalized
+prompt sizes, and `response_stats.metered_cost_nanos` sums the recorded
+API-equivalent estimates as a decimal string. Each total requires complete
+coverage across all rounds, including tool-only calls. Missing totals are
+unknown. The SDK never prices old history at current rates.
+
+`event.pricing` on `token_usage` and `turn.usage?.pricing` instead describe a
+single provider response, not a bill. Each snapshot replaces the previous
+price, even when the new snapshot omits it. A `metered` status carries the
+API-equivalent estimate in billionths of a US dollar. `nanos` is a decimal string: use
+`BigInt(pricing.nanos)` for exact arithmetic, not `Number`. Only `"0"` denotes
+an explicit zero estimate. `unpriced` means the response could not be priced,
+`partial` means coverage is incomplete or ambiguous (zero counters can be
+placeholders), and absent pricing means unknown, including on older bridges.
+
 Cache counts depend on the provider. OpenAI includes cache reads in `input`,
 while Anthropic reports `cacheReadInput` and `cacheCreationInput` separately.
+When available, `turn.usage.promptTokens` (raw `prompt_tokens`) is the full
+prompt size normalized by the daemon. It already includes cache reads and
+writes. If absent, the total is unknown: don't infer it from the raw counts.
 `cacheWriteTtls`, when present, splits `cacheCreationInput` into `fiveMinutes`
 and `oneHour` token counts. These are not extra tokens. Missing counts are
 unknown, not zero. Raw events use `cache_write_ttls.five_minutes` and

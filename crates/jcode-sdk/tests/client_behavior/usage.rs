@@ -1,5 +1,6 @@
 use super::*;
-use jcode_sdk::CacheWriteTtls;
+use jcode_sdk::UsagePricingStatus::{Metered, Partial, Unpriced};
+use jcode_sdk::{CacheWriteTtls, Usage, UsagePricingStatus};
 
 /// `run` collects one turn: text, reasoning, tool calls, usage. The turn ends
 /// on `turn_done` rather than on the stream closing.
@@ -56,9 +57,11 @@ fn run_collects_one_turn() {
                     session_id: s.clone(),
                     input: 10,
                     output: 5,
+                    prompt_tokens: Some(15),
                     cache_read_input: Some(2),
                     cache_creation_input: Some(3),
                     cache_write_ttls: Some(WRITES),
+                    pricing: Some(Metered { nanos: u64::MAX }),
                     effective_budget: None,
                 },
                 writer,
@@ -87,29 +90,39 @@ fn run_collects_one_turn() {
     let usage = turn.usage.expect("usage");
     assert_eq!(usage.input, 10);
     assert_eq!(usage.output, 5);
+    assert_eq!(usage.prompt_tokens, Some(15));
     assert_eq!(usage.cache_read_input, Some(2));
     assert_eq!(usage.cache_creation_input, Some(3));
     assert_eq!(usage.cache_write_ttls, Some(WRITES));
+    assert_eq!(usage.pricing, Some(Metered { nanos: u64::MAX }));
 }
 
-#[test]
-fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
-    let client = fake_harness(|frame, writer| {
+fn latest_usage(latest: Option<UsagePricingStatus>) -> Usage {
+    let client = fake_harness(move |frame, writer| {
         if let ApiRequest::SendMessage { session_id, .. } = &frame.request {
-            for (input, cache_read_input, cache_creation_input) in
-                [(10, Some(2), Some(3)), (20, None, None)]
-            {
+            push(
+                ApiEvent::MessageAccepted {
+                    session_id: session_id.clone(),
+                },
+                writer,
+            );
+            for (input, prompt_tokens, cache_read_input, cache_creation_input, pricing) in [
+                (10, Some(15), Some(2), Some(3), Some(Metered { nanos: 9 })),
+                (20, None, None, None, latest),
+            ] {
                 push(
                     ApiEvent::TokenUsage {
                         session_id: session_id.clone(),
                         input,
                         output: 5,
+                        prompt_tokens,
                         cache_read_input,
                         cache_creation_input,
                         cache_write_ttls: cache_creation_input.map(|five_minutes| CacheWriteTtls {
                             five_minutes,
                             one_hour: 0,
                         }),
+                        pricing,
                         effective_budget: None,
                     },
                     writer,
@@ -126,14 +139,58 @@ fn run_usage_is_latest_call_and_does_not_retain_previous_cache_counters() {
             );
         }
     });
-    let usage = client
+    client
         .run("s1", "hi", Default::default())
         .expect("the turn must complete")
         .usage
-        .expect("usage");
-    assert_eq!(usage.input, 20);
-    assert_eq!(usage.output, 5);
-    assert_eq!(usage.cache_read_input, None);
-    assert_eq!(usage.cache_creation_input, None);
-    assert_eq!(usage.cache_write_ttls, None);
+        .expect("usage")
+}
+
+#[test]
+fn run_usage_replaces_previous_cache_counters_and_pricing() {
+    for latest in [
+        Some(Metered { nanos: 0 }),
+        Some(Unpriced),
+        Some(Partial),
+        None,
+    ] {
+        let usage = latest_usage(latest);
+        assert_eq!(usage.input, 20);
+        assert_eq!(usage.output, 5);
+        assert_eq!(usage.prompt_tokens, None);
+        assert_eq!(usage.cache_read_input, None);
+        assert_eq!(usage.cache_creation_input, None);
+        assert_eq!(usage.cache_write_ttls, None);
+        assert_eq!(usage.pricing, latest);
+    }
+}
+
+#[test]
+fn history_response_stats_keep_complete_turn_totals_distinct_from_unknown() {
+    let client = fake_harness(|frame, writer| {
+        let ApiRequest::GetHistory { session_id, .. } = &frame.request else {
+            panic!("expected history request")
+        };
+        let wire = serde_json::json!({"v":1, "reply_to":frame.id, "ev":"history", "session_id":session_id,
+        "messages":[
+            {"role":"assistant","content":"old","response_stats":{"input_tokens":2,"output_tokens":1}},
+            {"role":"assistant","content":"zero","response_stats":{"input_tokens":0,"output_tokens":0,
+                "prompt_tokens":0,"metered_cost_nanos":"0"}},
+            {"role":"assistant","content":"priced","response_stats":{"input_tokens":5,"output_tokens":3,
+                "prompt_tokens":8,"metered_cost_nanos":"18446744073709551615"}}
+        ]});
+        writeln!(writer, "{wire}").expect("history frame");
+    });
+    let messages = client.get_history("s1").expect("history");
+    let totals: Vec<_> = messages
+        .iter()
+        .map(|row| {
+            let stats: &jcode_sdk::ResponseStats = row.response_stats.as_ref().expect("stats");
+            (stats.prompt_tokens, stats.metered_cost_nanos)
+        })
+        .collect();
+    assert_eq!(
+        totals,
+        [(None, None), (Some(0), Some(0)), (Some(8), Some(u64::MAX))]
+    );
 }
