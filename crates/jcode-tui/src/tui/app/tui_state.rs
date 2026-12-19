@@ -785,6 +785,11 @@ impl crate::tui::TuiState for App {
     }
 
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>) {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+        {
+            return (None, None);
+        }
         (
             self.streaming.streaming_cache_read_tokens,
             self.streaming.streaming_cache_creation_tokens,
@@ -1651,7 +1656,9 @@ impl crate::tui::TuiState for App {
         };
 
         let history_cache = self.remote_token_usage_totals;
-        let history_prompt = history_cache.map_or(Some(0), |usage| usage.cache_prompt_tokens);
+        let history_prompt = history_cache
+            .map_or(Some(0), |usage| usage.cache_prompt_tokens)
+            .filter(|_| !self.token_accounting.cache_prompt_incomplete);
         let history_read = history_cache.map_or(0, |usage| usage.cache_read_input_tokens);
         let history_write = history_cache.map_or(0, |usage| usage.cache_creation_input_tokens);
         let history_input = history_cache.map_or(0, |usage| usage.cache_reported_input_tokens);
@@ -1670,7 +1677,7 @@ impl crate::tui::TuiState for App {
                     .checked_add(self.token_accounting.total_cache_read_tokens)?,
                 creation_tokens: history_write
                     .checked_add(self.token_accounting.total_cache_creation_tokens)?,
-                optimal_input_tokens: if history_read == 0 {
+                optimal_input_tokens: if history_read == 0 && history_prompt.is_some() {
                     self.token_accounting.total_cache_optimal_input_tokens
                 } else {
                     0

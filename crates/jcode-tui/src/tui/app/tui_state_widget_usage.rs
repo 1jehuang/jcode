@@ -142,6 +142,8 @@ impl App {
         };
 
         let (display_input_tokens, display_output_tokens) = self.observed_session_tokens();
+        let (cache_read_tokens, cache_write_tokens) =
+            <Self as crate::tui::TuiState>::streaming_cache_tokens(self);
         let tokens_partial = self.session_tokens_partial();
         let cost_based_usage = || crate::tui::info_widget::UsageInfo {
             provider: crate::tui::info_widget::UsageProvider::CostBased,
@@ -162,12 +164,13 @@ impl App {
             tokens_partial,
             input_tokens: display_input_tokens,
             output_tokens: display_output_tokens,
-            cache_read_tokens: self.streaming.streaming_cache_read_tokens,
-            cache_write_tokens: self.streaming.streaming_cache_creation_tokens,
+            cache_read_tokens,
+            cache_write_tokens,
             output_tps,
             limit_reached: false,
             available: self.cost.price_available()
                 && (self.cost.priced
+                    || self.cost.remote_call.receipt_usd().is_some()
                     || self.streaming.response_output.pending_cost > 0.0
                     || (self.is_processing
                         && self.streaming.response_output.estimated_output_cost() > 0.0)),

@@ -3678,7 +3678,7 @@ impl App {
     /// discarded. Render-only resets intentionally preserve these counters,
     /// so full session clears must call this separately.
     pub(super) fn clear_live_usage_state(&mut self) {
-        self.cost = Default::default();
+        self.replace_usage_state(Default::default());
         self.streaming.response_output.reset();
         self.streaming.streaming_input_tokens = 0;
         self.streaming.streaming_output_tokens = 0;
@@ -3699,8 +3699,7 @@ impl App {
     /// replayed from the top, so everything from the aborted attempt must
     /// disappear or the replay would render duplicated output.
     pub(super) fn rollback_streaming_attempt(&mut self) {
-        self.streaming.response_output.reset();
-        self.mark_stream_usage_call_boundary();
+        self.rollback_usage_attempt();
         self.stream_buffer.clear();
         self.clear_streaming_render_state();
         self.streaming_tool_calls.clear();
@@ -4085,14 +4084,7 @@ impl App {
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
-        self.upstream_provider = None;
-        self.status_detail = None;
-        self.reset_streaming_tps();
+        self.begin_inline_turn_usage();
         self.processing_started = Some(Instant::now());
         self.start_visible_turn();
         self.pending_turn = true;
@@ -4160,14 +4152,7 @@ impl App {
             self.thinking_prefix_emitted = false;
             self.thinking_buffer.clear();
             self.streaming_tool_calls.clear();
-            self.streaming.streaming_input_tokens = 0;
-            self.streaming.streaming_output_tokens = 0;
-            self.streaming.streaming_cache_read_tokens = None;
-            self.streaming.streaming_cache_creation_tokens = None;
-            self.kv_cache.current_api_usage_recorded = false;
-            self.upstream_provider = None;
-            self.status_detail = None;
-            self.reset_streaming_tps();
+            self.begin_inline_turn_usage();
             self.processing_started = Some(Instant::now());
             self.start_queued_turn_timing(&messages);
             self.is_processing = true;

@@ -1052,11 +1052,17 @@ impl App {
         // After a compaction event the last usage report describes the old,
         // pre-compaction message list; report "unknown" so the UI falls back
         // to the local estimate over the new active messages (issue #441).
-        if self.streaming.streaming_context_stale {
+        if self.streaming.streaming_context_stale || self.cost.remote_call.prompt_invalidated {
             return None;
         }
+        if !self.is_replay
+            && self.streaming.streaming_usage_call_reset_pending
+            && let Some(prompt) = self.last_turn_input_tokens
+        {
+            return Some(prompt);
+        }
         let prompt = self.stream_prompt_tokens();
-        (prompt > 0).then_some(prompt)
+        (prompt > 0 || self.cost.remote_call.prompt_tokens == Some(0)).then_some(prompt)
     }
 
     /// Apply a provider usage report's input/cache counters to the streaming
@@ -1100,24 +1106,28 @@ impl App {
             usage_changed = true;
         }
         if usage_changed {
-            // Fresh provider usage describes the current active message list
-            // again, so the stream-derived context figure is trustworthy.
-            self.streaming.streaming_context_stale = false;
+            // A late frame can still describe the pre-compaction request.
+            self.streaming.streaming_context_stale = self.cost.remote_call.prompt_invalidated;
         }
         usage_changed
     }
 
-    pub(super) fn update_compaction_usage_from_stream(&mut self) {
-        if self.is_remote || !self.provider.uses_jcode_compaction() {
+    pub(super) async fn update_compaction_usage_from_stream(&self) {
+        if self.is_remote {
             return;
         }
-        let Some(tokens) = self.current_stream_context_tokens() else {
-            return;
-        };
         let compaction = self.registry.compaction();
-        if let Ok(mut manager) = compaction.try_write() {
+        let mut manager = compaction.write().await;
+        if (self.provider.uses_jcode_compaction() || self.provider.name() == "serverless")
+            && let Some(tokens) = self.current_stream_context_tokens()
+        {
             manager.update_observed_input_tokens(tokens);
-        };
+            if tokens > 0 {
+                manager.push_token_snapshot(tokens);
+            }
+        } else {
+            manager.clear_observed_input_tokens();
+        }
     }
 
     /// Recover the complete user payload before a terminal retry path clears it.
@@ -1307,6 +1317,7 @@ impl App {
             let recovery = manager.recover_within_budget(&mut provider_messages);
             if recovery.did_anything() {
                 self.messages = provider_messages.clone();
+                self.invalidate_kv_cache_after_compaction();
                 self.sync_session_compaction_state_from_manager(&manager);
                 return Some(format!(
                     "{} You can continue.",
@@ -1331,6 +1342,7 @@ impl App {
                 ));
                 match manager.hard_compact_with(&provider_messages) {
                     Ok(dropped) => {
+                        self.invalidate_kv_cache_after_compaction();
                         self.sync_session_compaction_state_from_manager(&manager);
                         Some(format!(
                             "⚡ Emergency compaction: dropped {} old messages. You can continue.",
@@ -1341,6 +1353,7 @@ impl App {
                         let truncated = manager.emergency_truncate_with(&mut provider_messages);
                         if truncated > 0 {
                             self.messages = provider_messages;
+                            self.invalidate_kv_cache_after_compaction();
                             Some(format!(
                                 "⚡ Emergency truncation: shortened {} large tool result(s) to fit context. You can continue.",
                                 truncated
@@ -1396,22 +1409,17 @@ impl App {
     /// Reset session and streaming state so a turn can be safely retried after
     /// an emergency compaction or truncation changed the context.
     ///
-    /// Every auto-recovery path used to inline this same ~15-line block; keeping
-    /// it in one place means they can no longer drift apart (e.g. one path
-    /// forgetting to clear `streaming_cache_creation_tokens`). Callers that hold
-    /// the compaction manager lock must `drop` it before calling this.
+    /// Synchronous recovery and payload trimming can bypass the regular
+    /// compaction event. Do not reuse the old context if the retry fails.
     fn reset_state_for_compaction_retry(&mut self) {
-        self.provider_session_id = None;
-        self.session.provider_session_id = None;
-        self.context_warning_shown = false;
+        if !self.cost.remote_call.prompt_invalidated {
+            self.invalidate_kv_cache_after_compaction();
+        }
+        self.mark_stream_usage_call_boundary();
+        self.withdraw_stream_prompt();
         self.clear_streaming_render_state();
         self.stream_buffer.clear();
         self.streaming_tool_calls.clear();
-        self.streaming.streaming_input_tokens = 0;
-        self.streaming.streaming_output_tokens = 0;
-        self.streaming.streaming_cache_read_tokens = None;
-        self.streaming.streaming_cache_creation_tokens = None;
-        self.kv_cache.current_api_usage_recorded = false;
         self.thought_line_inserted = false;
         self.thinking_prefix_emitted = false;
         self.thinking_buffer.clear();

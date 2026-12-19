@@ -97,14 +97,7 @@ fn start_visible_overnight_turn(app: &mut App, content: String) {
     app.thinking_buffer.clear();
     app.streaming_tool_calls.clear();
     app.batch_progress = None;
-    app.streaming.streaming_input_tokens = 0;
-    app.streaming.streaming_output_tokens = 0;
-    app.streaming.streaming_cache_read_tokens = None;
-    app.streaming.streaming_cache_creation_tokens = None;
-    app.kv_cache.current_api_usage_recorded = false;
-    app.upstream_provider = None;
-    app.status_detail = None;
-    app.reset_streaming_tps();
+    app.begin_inline_turn_usage();
     app.processing_started = Some(Instant::now());
     app.start_visible_turn();
     app.pending_turn = true;

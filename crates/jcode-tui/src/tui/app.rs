@@ -816,6 +816,8 @@ struct TokenAccounting {
     // Total session KV cache usage for turns where the provider reported cache telemetry.
     total_cache_reported_input_tokens: u64,
     total_cache_prompt_tokens: u64,
+    /// The subtotal includes a lower bound, not a valid hit-rate denominator.
+    cache_prompt_incomplete: bool,
     total_cache_read_tokens: u64,
     total_cache_creation_tokens: u64,
     total_cache_optimal_input_tokens: u64,
@@ -2018,10 +2020,6 @@ impl App {
         }
 
         let baseline = self.kv_cache_baseline_for_current_session();
-        let baseline_messages_prefix_matches = baseline
-            .as_ref()
-            .and_then(|baseline| baseline.signature.as_ref())
-            .map(|previous| Self::kv_cache_signatures_prefix_match(&signature, previous));
         self.maybe_push_cold_cache_warning(
             turn_number,
             self.kv_cache.kv_cache_turn_call_index,
@@ -2029,15 +2027,29 @@ impl App {
         );
         self.pause_streaming_tps(false);
         self.mark_stream_usage_call_boundary();
+        let ttl = crate::tui::cache_ttl_for_provider_model(
+            &self.kv_cache_provider_name(),
+            Some(&self.kv_cache_provider_model()),
+        );
+        self.stage_remote_cache_request(signature, ttl, baseline);
+    }
+
+    fn stage_remote_cache_request(
+        &mut self,
+        signature: KvCacheRequestSignature,
+        cache_ttl_secs: Option<u64>,
+        baseline: Option<KvCacheBaseline>,
+    ) {
+        let baseline_messages_prefix_matches = baseline
+            .as_ref()
+            .and_then(|baseline| baseline.signature.as_ref())
+            .map(|previous| Self::kv_cache_signatures_prefix_match(&signature, previous));
         self.kv_cache.pending_kv_cache_request = Some(PendingKvCacheRequest {
             started_at: Some(Instant::now()),
             utc_day: crate::kv_cache_monitor::utc_day_now(),
-            turn_number,
+            turn_number: self.kv_cache.kv_cache_turn_number.unwrap_or(1),
             call_index: self.kv_cache.kv_cache_turn_call_index,
-            cache_ttl_secs: crate::tui::cache_ttl_for_provider_model(
-                &self.kv_cache_provider_name(),
-                Some(&self.kv_cache_provider_model()),
-            ),
+            cache_ttl_secs,
             provider: self.kv_cache_provider_name(),
             model: self.kv_cache_provider_model(),
             upstream_provider: self.upstream_provider.clone(),
@@ -2201,7 +2213,10 @@ impl App {
         // A request boundary intentionally retains the last context counters
         // until fresh usage arrives. Cancellation before that first report
         // must not bill or compare those previous-request counters again.
-        if self.streaming.streaming_usage_call_reset_pending {
+        if self.streaming.streaming_usage_call_reset_pending
+            || self.streaming.streaming_context_stale
+            || self.cost.remote_call.prompt_invalidated
+        {
             return false;
         }
         let has_cache_telemetry = self.streaming.streaming_cache_read_tokens.is_some()
@@ -2235,7 +2250,7 @@ impl App {
         let baseline_session_id = self.kv_cache_session_id();
 
         if has_cache_telemetry {
-            self.add_cache_counters(effective_prompt_tokens, optimal_input_tokens);
+            self.add_cache_counters(Some(effective_prompt_tokens), optimal_input_tokens);
         }
 
         self.log_kv_cache_usage_summary(&request, optimal_input_tokens, effective_prompt_tokens);
