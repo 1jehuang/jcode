@@ -3082,29 +3082,15 @@ async fn run_single_message_command_ndjson(
 
     match result {
         Ok(()) => {
-            write_json_line(
-                &mut stdout,
-                &serde_json::json!({
-                    "type": "done",
-                    "session_id": session_id,
-                    "provider": provider_name,
-                    "model": provider.model(),
-                    "text": state.text,
-                    "usage": agent.last_usage(),
-                    "run_usage": RunUsage::collect(agent, provider.as_ref(), run_start),
-                    "upstream_provider": state.upstream_provider,
-                    "connection_type": state.connection_type,
-                    "connection_phase": state.connection_phase,
-                    "status_detail": state.status_detail,
-                    "requested_service_tier": state.requested_service_tier,
-                    "reported_service_tier": state.served_service_tier,
-                    "service_tier_report_status": state.service_tier_report_status(),
-                    // Retained for compatibility; this is provider-reported
-                    // metadata, not independently verified serving evidence.
-                    "served_service_tier": state.served_service_tier,
-                }),
-            )?;
-            Ok(())
+            let report = RunCommandReport {
+                session_id,
+                provider: provider_name,
+                model: provider.model(),
+                text: std::mem::take(&mut state.text),
+                usage: agent.last_usage().clone(),
+                run_usage: RunUsage::collect(agent, provider.as_ref(), run_start),
+            };
+            state.write_done(&mut stdout, &report)
         }
         Err(err) => {
             write_json_line(

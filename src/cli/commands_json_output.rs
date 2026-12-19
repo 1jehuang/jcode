@@ -63,6 +63,30 @@ impl RunUsage {
     }
 }
 
+impl NdjsonRunState {
+    pub(super) fn write_done(
+        &self,
+        stdout: &mut impl Write,
+        report: &RunCommandReport,
+    ) -> Result<()> {
+        // Completion and plain JSON share the authoritative final response,
+        // never the last streamed preview (which can belong to a retry).
+        let mut done = serde_json::to_value(report)?;
+        done["type"] = "done".into();
+        done["upstream_provider"] = serde_json::to_value(&self.upstream_provider)?;
+        done["connection_type"] = serde_json::to_value(&self.connection_type)?;
+        done["connection_phase"] = serde_json::to_value(&self.connection_phase)?;
+        done["status_detail"] = serde_json::to_value(&self.status_detail)?;
+        done["requested_service_tier"] = serde_json::to_value(&self.requested_service_tier)?;
+        done["reported_service_tier"] = serde_json::to_value(&self.served_service_tier)?;
+        done["service_tier_report_status"] =
+            serde_json::to_value(self.service_tier_report_status())?;
+        // Compatibility alias, not independent verification of the tier.
+        done["served_service_tier"] = done["reported_service_tier"].clone();
+        write_json_line(stdout, &done)
+    }
+}
+
 pub(super) fn emit_ndjson_event(
     stdout: &mut impl Write,
     state: &mut NdjsonRunState,
@@ -302,6 +326,79 @@ pub(super) fn write_json_line(stdout: &mut impl Write, value: &impl Serialize) -
 mod usage_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn json_and_ndjson_preserve_last_response_coverage_separately_from_run_usage() {
+        use crate::protocol::{
+            ServerEvent,
+            UsagePricingStatus::{Metered, Partial, Unpriced},
+        };
+        let mut state = NdjsonRunState::default();
+        for (prompt, pricing, expected) in [
+            (None, Some(Partial), json!({"status":"partial"})),
+            (Some(12), Some(Unpriced), json!({"status":"unpriced"})),
+            (
+                Some(12),
+                Some(Metered { nanos: 0 }),
+                json!({"status":"metered","nanos":0}),
+            ),
+            (
+                Some(12),
+                Some(Metered { nanos: u64::MAX }),
+                json!({"status":"metered","nanos":u64::MAX}),
+            ),
+        ] {
+            let mut bytes = Vec::new();
+            let input = if prompt.is_some() { 10 } else { 0 };
+            emit_ndjson_event(
+                &mut bytes,
+                &mut state,
+                ServerEvent::TokenUsage {
+                    input,
+                    output: 1,
+                    prompt_tokens: prompt,
+                    pricing,
+                    cache_read_input: Some(2),
+                    cache_creation_input: None,
+                    cache_write_ttls: None,
+                    effective_budget: None,
+                },
+            )
+            .unwrap();
+            let streamed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let report = RunCommandReport {
+                session_id: "ses_test".into(),
+                provider: "Claude".into(),
+                model: "test".into(),
+                text: "ok".into(),
+                usage: crate::agent::TokenUsage {
+                    input_tokens: input,
+                    output_tokens: 1,
+                    prompt_tokens: prompt,
+                    cache_read_input_tokens: Some(2),
+                    cache_creation_input_tokens: None,
+                    pricing,
+                },
+                run_usage: None,
+            };
+            let mut terminal = Vec::new();
+            state.write_done(&mut terminal, &report).unwrap();
+            let done: serde_json::Value = serde_json::from_slice(&terminal).unwrap();
+            let report = json!(report);
+            assert_eq!(done["type"], "done");
+            for (key, value) in report.as_object().unwrap() {
+                assert_eq!(done.get(key), Some(value), "{key}");
+            }
+            for snapshot in [&streamed, &report["usage"]] {
+                assert_eq!(snapshot["pricing"], expected);
+                assert_eq!(
+                    snapshot.get("prompt_tokens"),
+                    prompt.map(|n| json!(n)).as_ref()
+                );
+            }
+            assert!(report["run_usage"].is_null());
+        }
+    }
 
     #[test]
     fn run_usage_excludes_resumed_history_and_preserves_provider_prompt_counts() {
