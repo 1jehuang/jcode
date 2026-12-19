@@ -1,5 +1,5 @@
 // Execute all three checked-in dashboards against real in-memory SQLite.
-// Prices and model names below are synthetic fixtures, not current list rates.
+// Prices are synthetic except where explicitly testing the native price sync.
 // Legacy session counters can contain overlapping cache reads and writes. Contract-v2
 // response rollups are already disjoint and must never be corrected twice.
 // Run with: node --test test/token-value.test.mjs
@@ -9,6 +9,9 @@ import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import {
+  CACHE_INCLUSIVE_PROVIDERS, UPSERT_PRICE_SQL, buildPriceIndex, resolvePriceRows, upsertParams,
+} from "../src/model-pricing.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -464,23 +467,56 @@ test("the same model can have different legacy cache conventions on different tr
     const db = makeDb();
     const model = "shared-model";
     insertPrice(db, { model, input: 4, cacheRead: 0.2, cacheWrite: 5, inputIncludesCacheRead: flag });
-    for (const provider of ["OpenRouter", " OpenAI ", "Gemini", "Antigravity", "Copilot"]) {
+    for (const name of CACHE_INCLUSIVE_PROVIDERS) {
+      const provider = ` ${name.toUpperCase()} `;
       insertSession(db, { model, provider, input: 1_000_000, cacheRead: 500_000, cacheWrite: 200_000 });
     }
     for (const provider of ["Claude", "Anthropic", "Bedrock"]) {
       insertSession(db, { model, provider, input: 300_000, cacheRead: 500_000, cacheWrite: 200_000 });
     }
     const rows = modelRows(runDashboard(db));
-    assert.equal(rows.length, 8);
+    const sessions = CACHE_INCLUSIVE_PROVIDERS.size + 3;
+    assert.equal(rows.length, sessions);
     for (const row of rows) {
       assert.equal(row.input_tokens, 300_000, row.bucket);
       assert.equal(row.tokens, 1_000_000, row.bucket);
       assert.equal(row.usd_value, 2.3, row.bucket);
     }
-    assert.equal(runDaily(db)[0].tokens, 8_000_000);
-    assert.equal(runDaily(db)[0].usd, 18.4);
+    assert.equal(runDaily(db)[0].tokens, sessions * 1_000_000);
+    assert.equal(runDaily(db)[0].usd, sessions * 230 / 100);
     db.close();
   }
+});
+
+test("native price sync replaces guessed rates and all dashboards use only covered tokens", () => {
+  const db = makeDb();
+  const index = buildPriceIndex({ openai: { models: {
+    "missing-write": { cost: { input: 8, output: 40, cache_read: 0.4 } },
+    "explicit-zero": { cost: { cache_read: 0, cache_write: 0 } },
+    "future-model-1": { cost: { input: 4, output: 20, cache_read: 0.2, cache_write: 5 } },
+  } } });
+  const models = ["gpt-6.3-astra", "missing-write", "explicit-zero", "future-model-2"];
+  const rows = resolvePriceRows(models.map(model => ({ model, provider: "OpenAI" })), index);
+  // A previous sync invented this write rate. A real upsert must clear it.
+  insertPrice(db, { model: "missing-write", input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
+  for (const [model, price] of rows) {
+    db.prepare(UPSERT_PRICE_SQL).run(...upsertParams(price));
+    const cacheRead = model === "explicit-zero" ? 900_000 : 800_000;
+    insertSession(db, { model, provider: "OpenAI", input: 1_000_000, cacheRead, cacheWrite: 100_000 });
+    insertUsage(db, { model, input: 900_000 - cacheRead, cacheRead, cacheWrite: 100_000 });
+  }
+  const panels = runDashboard(db);
+  const modelUsd = name => modelRows(panels).find(row => row.bucket.startsWith(name)).usd_value;
+  assert.equal(modelUsd("gpt-6.3-astra"), 2.12); // 0.1 * 8 + 0.8 * 0.4 + 0.1 * 10
+  assert.equal(modelUsd("explicit-zero"), 0);
+  assert.equal(modelUsd("missing-write"), null);
+  assert.equal(modelUsd("future-model-2"), null, "family estimates are not exact prices");
+  for (const row of [summary(panels, "last_24h"), runDaily(db)[0], db.prepare(MODEL_SQL).get()]) {
+    assert.equal(row.tokens, 4_000_000);
+    assert.equal(row.unpriced_tokens, 2_000_000);
+    assert.equal(row.usd_value ?? row.usd ?? row.list_usd, 2.12);
+  }
+  db.close();
 });
 
 test("a known transport corrects overlapping tokens even without a model price", () => {

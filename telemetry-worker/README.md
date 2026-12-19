@@ -498,13 +498,23 @@ tracked tokens-per-user almost exactly (coefficient of variation 0.147 vs
 0.142 over a 10-day sample): the blended rate per million tokens barely moves,
 so it was the same series twice in different units.
 
-`scripts/sync-model-prices.mjs` reads the model labels actually observed in
-telemetry (`events.model_end` on `session_end` rows) and matches each one to a
-models.dev price, normalizing the gateway aliases users produce
-(`cc/claude-opus-5`, `openai/gpt-5.6-sol`, `claude-opus-4-5-20251101`,
-`...-4-8@Anthropic`, `-xhigh` effort suffixes). Re-run it after new models
-appear; it is an idempotent upsert. Coverage changes as models and gateway
-aliases change. Do not rely on a fixed historical coverage percentage.
+`scripts/sync-model-prices.mjs` and the nightly worker share `src/model-pricing.js`.
+They discover labels in `session_end` and both response rollups. This is label
+discovery only, not a combined usage series. Current native GPT-5.6, GPT-6 and
+Claude 5 releases enumerated in `NATIVE_LIST_RATES` use the CLI's published
+standard, short-context reference prices, including supported dated snapshots.
+Anthropic writes use the five-minute list rate. The rollups cannot reconstruct
+request sizes, service tiers or cache retention premiums. Keep this table in
+sync with `crates/jcode-provider-core/src/pricing.rs` and
+`crates/jcode-base/src/provider/usage_pricing.rs` when prices change.
+
+Other releases use models.dev rates after normalizing gateway labels such as
+`cc/claude-opus-5`, `openai/gpt-5.6-sol`, `...-4-8@Anthropic` and `-xhigh`
+effort suffixes. Unavailable or invalid bucket rates stay NULL, including cache
+reads and writes. Refresh the full reporting window after changing a mapping:
+an upsert repairs old inferred rates only on refreshed labels. The manual
+default is 30 days (`--days=60` for the whole daily series), the nightly
+default is three. Neither rewrites usage records.
 
 To investigate missing prices without modifying production, export the full
 unmatched-label list, ranked by volume, with the observed providers:
@@ -515,8 +525,10 @@ node scripts/sync-model-prices.mjs --dry-run --days=90 --report-json=unpriced.js
 
 The report counts every model/provider pair, even when the same label occurs
 under several providers. Its denominator is **raw reported token counters**,
-which may contain overlapping cache counts, not normalized billable tokens or
-the percentage of dollar value covered. Empty usage reports unknown coverage.
+which may include overlapping counters and multiple reports of the same work.
+This diagnostic counts label matches, including family estimates and partial
+rates, not billable tokens or covered dollar value. The dashboards exclude
+`family_estimate` rows and check each used bucket. Empty usage reports unknown coverage.
 `--dry-run` performs remote reads and writes the requested local report only.
 Without `--dry-run`, the command still updates production prices as usual.
 
@@ -570,7 +582,7 @@ SQLite with migrations 0023, 0027 and 0031, including isolation from the legacy
 response rollup:
 
 ```bash
-node --test test/token-value.test.mjs
+node --test test/token-value.test.mjs test/model-pricing.test.mjs
 ```
 
 
