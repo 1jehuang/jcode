@@ -1327,9 +1327,8 @@ impl Agent {
             if let Some(event) = final_usage {
                 let _ = event_tx.send(event);
             }
+            self.record_attempt_metrics(&usage).await;
             if !usage.is_empty() {
-                self.record_attempt_metrics(&usage).await;
-
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
                 // evidence from the completed stream, not the later event or
@@ -1406,6 +1405,7 @@ impl Agent {
                 self.record_model_turn_usage(&usage_turn_id);
                 Some(message_id)
             } else {
+                self.session.record_omitted_response()?;
                 None
             };
 

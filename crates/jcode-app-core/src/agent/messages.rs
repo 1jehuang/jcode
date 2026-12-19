@@ -149,25 +149,34 @@ impl Agent {
     /// Keep native counters for session statistics and count each cache token
     /// only once in the context gauge and total, including on delegated calls.
     pub(super) async fn record_attempt_metrics(&self, usage: &AttemptUsage) {
-        let counts = crate::telemetry::ProviderUsage::from(usage.counters());
-        let provider = &usage.provider;
         if usage.mirror {
-            counts.record_session(provider, usage.counters.input_includes_cache);
+            crate::telemetry::ProviderUsage::from(usage.counters()).record_mirrored_session();
+        } else if usage.is_empty() {
+            // The stream recorder sees only measured attempts. A successful
+            // silent call still invalidates the turn and session aggregates.
+            crate::telemetry::ProviderUsage::record_observation(
+                &usage.provider,
+                usage.counters(),
+                None,
+            );
         }
-        let context = usage.counters.prompt(provider).map(|p| p.context());
-        let total = context
-            .unwrap_or_else(|| usage.reusable_tokens())
-            .saturating_add(counts.output_tokens);
-        crate::session_metrics::record_token_usage(&self.session.id, total, counts.output_tokens);
-        if let Some(context) = context {
+        crate::session_metrics::record_token_usage(
+            &self.session.id,
+            usage.prompt_tokens,
+            usage.counters.output_tokens,
+            usage.mirror,
+        );
+        if let Some(context) = usage.prompt_tokens {
             crate::session_telemetry::save_context(
                 &self.session,
                 context,
                 Some(self.effective_context_budget().await),
-                provider,
+                &usage.provider,
                 self.provider.active_resolved_credential(),
                 self.provider.serving_oauth_account_label(),
             );
+        } else {
+            crate::session_telemetry::clear_context(&self.session.id);
         }
     }
 

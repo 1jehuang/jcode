@@ -935,9 +935,7 @@ impl Agent {
                 ],
             );
 
-            if !usage.is_empty() {
-                self.record_attempt_metrics(&usage).await;
-            }
+            self.record_attempt_metrics(&usage).await;
 
             if print_output && !usage.is_empty() {
                 print!("\n{}\n", usage.token_summary());
@@ -982,6 +980,7 @@ impl Agent {
                 self.record_model_turn_usage(&usage_turn_id);
                 Some(message_id)
             } else {
+                self.session.record_omitted_response()?;
                 None
             };
 

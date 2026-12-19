@@ -116,6 +116,92 @@ async fn run_script(agent: &mut Agent, streaming: bool) -> Result<()> {
 }
 
 #[tokio::test]
+async fn both_agent_loops_keep_omitted_response_history_incomplete() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    for streaming in [false, true] {
+        let end = StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        };
+        let counters = StreamEvent::TokenUsage {
+            input_tokens: Some(20),
+            output_tokens: Some(1),
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        };
+        let omitted = if streaming {
+            vec![end.clone()]
+        } else {
+            vec![
+                StreamEvent::TextDelta(" \t ".into()),
+                counters.clone(),
+                end.clone(),
+            ]
+        };
+        let provider = ScriptedNetworkProvider::new(vec![
+            MockCallScript::Events(omitted),
+            MockCallScript::Events(vec![
+                StreamEvent::TextDelta("recovered".into()),
+                counters,
+                StreamEvent::MeteredCost(Some(7)),
+                end,
+            ]),
+        ]);
+        let calls = provider.calls.clone();
+        let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+        agent.add_message(Role::User, Message::user("check").content);
+        agent.add_message_ext(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: "call".into(),
+                name: "read".into(),
+                input: serde_json::json!({}),
+                thought_signature: None,
+            }],
+            None,
+            Some(serde_json::from_value(serde_json::json!({
+                "input_tokens": 10, "output_tokens": 1, "metered_cost_nanos": 3
+            }))?),
+        );
+        agent.add_message(
+            Role::User,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: "call".into(),
+                content: "ok".into(),
+                is_error: None,
+            }],
+        );
+        if streaming {
+            let (tx, _rx) = tokio_mpsc::unbounded_channel();
+            agent.run_turn_streaming_mpsc(tx).await?;
+        } else {
+            agent.run_turn(false).await?;
+        }
+        assert_eq!(*calls.lock().unwrap(), 2);
+        let restored = Session::load(agent.session_id())?;
+        let receipts: Vec<_> = restored
+            .messages
+            .iter()
+            .filter(|msg| msg.role == Role::Assistant)
+            .map(|msg| {
+                msg.token_usage
+                    .as_ref()
+                    .and_then(|u| u.response_cost_nanos())
+            })
+            .collect();
+        assert_eq!(receipts, [Some(3), Some(7)]);
+        let totals = restored.token_usage_totals();
+        assert!(totals.partial);
+        assert_eq!(totals.complete_cost_nanos(), None);
+        assert!(
+            crate::session::render_messages(&restored)
+                .iter()
+                .all(|row| row.response_stats.is_none())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn streamed_errors_cannot_replay_a_relay_or_a_completed_tool() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
