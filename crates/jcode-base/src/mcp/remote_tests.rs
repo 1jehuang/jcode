@@ -28,6 +28,8 @@ struct Plan {
     notification_status: u16,
     protocol_version: String,
     get_content_type: String,
+    /// Serve the stateless MCP 2026-07-28 revision (`server/discover`).
+    modern: bool,
 }
 
 impl Default for Plan {
@@ -43,6 +45,7 @@ impl Default for Plan {
             notification_status: 202,
             protocol_version: "2025-06-18".to_string(),
             get_content_type: "text/event-stream".to_string(),
+            modern: false,
         }
     }
 }
@@ -271,6 +274,15 @@ async fn serve(socket: TcpStream, state: Arc<FixtureState>) -> Result<()> {
         )
         .await;
     }
+    if method == "server/discover" {
+        let id = request.body.get("id").and_then(Value::as_u64).unwrap_or(0);
+        let reply = if plan.modern {
+            json!({"jsonrpc":"2.0","id":id,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"modern","version":"1"}}}})
+        } else {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}})
+        };
+        return response(&mut socket, 200, "application/json", &reply.to_string(), "").await;
+    }
     if method == "initialize"
         && let Some(status) = plan.initialize_status
     {
@@ -293,7 +305,11 @@ async fn serve(socket: TcpStream, state: Arc<FixtureState>) -> Result<()> {
         state.initialized.store(true, Ordering::SeqCst);
         return response(&mut socket, plan.notification_status, "text/plain", "", "").await;
     }
-    if method != "initialize" && !state.initialized.load(Ordering::SeqCst) {
+    if method != "initialize"
+        && method != "server/discover"
+        && !plan.modern
+        && !state.initialized.load(Ordering::SeqCst)
+    {
         state.ordering_violation.store(true, Ordering::SeqCst);
     }
     let id = request.body.get("id").and_then(Value::as_u64).unwrap_or(0);
@@ -446,9 +462,12 @@ async fn public_json_connect_list_call_refresh_and_shutdown() {
     assert!(!client.is_running());
     assert!(handle.call_tool("echo", json!({})).await.is_err());
     let requests = fixture.requests();
-    assert_eq!(requests[0].body["method"], "initialize");
-    assert!(!requests[0].headers.contains_key(SESSION_HEADER));
-    for request in requests.iter().skip(1) {
+    let first = requests
+        .iter()
+        .position(|request| request.body["method"] == "initialize")
+        .unwrap();
+    assert!(!requests[first].headers.contains_key(SESSION_HEADER));
+    for request in requests.iter().skip(first + 1) {
         assert_eq!(
             request.headers.get(SESSION_HEADER).map(String::as_str),
             Some("fixture-session")
@@ -463,6 +482,64 @@ async fn public_json_connect_list_call_refresh_and_shutdown() {
         );
     }
     assert_eq!(requests.last().unwrap().method, "DELETE");
+}
+
+#[tokio::test]
+async fn public_modern_discover_headers_and_meta() {
+    let fixture = Fixture::start(Plan {
+        modern: true,
+        protocol_version: "2026-07-28".into(),
+        ..Plan::default()
+    })
+    .await;
+    let mut client = fixture.connect("http").await;
+    assert_eq!(client.server_info().unwrap().name, "modern");
+    assert_eq!(client.tools()[0].name, "echo");
+    assert_eq!(
+        text(client.call_tool("echo", json!({"ok":true})).await.unwrap()),
+        "{\"ok\":true}"
+    );
+    client.shutdown().await;
+
+    let requests = fixture.requests();
+    assert_eq!(requests[0].body["method"], "server/discover");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.body["method"] != "initialize")
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !request.headers.contains_key(SESSION_HEADER))
+    );
+    for request in &requests {
+        let method = request.body["method"].as_str().unwrap();
+        assert_eq!(
+            request.headers.get(PROTOCOL_HEADER).map(String::as_str),
+            Some("2026-07-28")
+        );
+        assert_eq!(
+            request.headers.get("mcp-method").map(String::as_str),
+            Some(method)
+        );
+        assert_eq!(
+            request.body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+        assert_eq!(
+            request.body["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"],
+            "jcode"
+        );
+    }
+    let call = requests
+        .iter()
+        .find(|request| request.body["method"] == "tools/call")
+        .unwrap();
+    assert_eq!(
+        call.headers.get("mcp-name").map(String::as_str),
+        Some("echo")
+    );
 }
 
 #[tokio::test]
@@ -685,7 +762,19 @@ async fn static_authorization_401_never_falls_back_or_retries() {
         .err()
         .unwrap();
     assert!(format!("{err:#}").contains("configured Authorization"));
-    assert_eq!(fixture.requests().len(), 1);
+    let requests = fixture.requests();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.body["method"] == "initialize")
+            .count(),
+        1
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.body["method"] != "tools/list")
+    );
 }
 
 #[tokio::test]
@@ -755,14 +844,30 @@ async fn remote_handshake_deadline_is_independent_of_long_tool_timeout() {
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
     let (started_tx, started_rx) = oneshot::channel();
     let server = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let (request, mut socket) = parse_request(socket).await.unwrap();
-        assert_eq!(request.body["method"], "initialize");
-        open_stream(&mut socket, "text/event-stream").await.unwrap();
-        started_tx.send(()).unwrap();
-        // Never send a response. The client must close the socket on deadline.
-        let mut bytes = Vec::new();
-        socket.read_to_end(&mut bytes).await.unwrap();
+        loop {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (request, mut socket) = parse_request(socket).await.unwrap();
+            if request.body["method"] == "server/discover" {
+                // Legacy server: discovery is not implemented, so the client
+                // falls back to `initialize`.
+                let reply = json!({
+                    "jsonrpc": "2.0",
+                    "id": request.body["id"],
+                    "error": {"code": -32601, "message": "Method not found"}
+                });
+                response(&mut socket, 200, "application/json", &reply.to_string(), "")
+                    .await
+                    .unwrap();
+                continue;
+            }
+            assert_eq!(request.body["method"], "initialize");
+            open_stream(&mut socket, "text/event-stream").await.unwrap();
+            started_tx.send(()).unwrap();
+            // Never send a response. The client must close the socket on deadline.
+            let mut bytes = Vec::new();
+            socket.read_to_end(&mut bytes).await.unwrap();
+            break;
+        }
     });
     let config: McpServerConfig = serde_json::from_value(json!({
         "type": "http", "url": url, "timeout_secs": 3600
