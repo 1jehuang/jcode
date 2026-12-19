@@ -1,9 +1,31 @@
 //! Runtime tab 5: per-person onboarding timelines reported by the gateway.
 use crate::widgets::*;
-use jcode_serverless::gateway::{GatewayStatusSnapshot, TenantOnboardingSnapshot};
+use jcode_serverless::gateway::{GatewayStatusSnapshot, OnboardingEvent, TenantOnboardingSnapshot};
 use ratatui::text::Line;
 
 const MAX_EVENTS_PER_PERSON: usize = 8;
+
+pub(crate) fn presentation<'a>(
+    tenant: &str,
+    event: &'a OnboardingEvent,
+    background: &std::collections::BTreeSet<(&str, &str)>,
+) -> (String, &'a str) {
+    if event.kind == "client_view" {
+        return ("display".into(), "Client display reported");
+    }
+    let kind = event.kind.replace('_', " ");
+    if event
+        .session_id
+        .as_deref()
+        .is_some_and(|id| background.contains(&(tenant, id)))
+    {
+        if event.kind == "submitted" {
+            return ("Background".into(), "Memory extraction");
+        }
+        return (format!("BG {kind}"), &event.detail);
+    }
+    (kind, &event.detail)
+}
 
 fn state_rank(o: &TenantOnboardingSnapshot) -> u8 {
     match o.state.as_str() {
@@ -66,6 +88,7 @@ pub(crate) fn onboarding_lines(
         ],
         width,
     ));
+    let background = crate::transcript::background_sessions(snap);
     for o in people {
         let email = crate::tenant_email(snap, &o.tenant_id).to_owned();
         let (label, color) = match o.state.as_str() {
@@ -111,6 +134,7 @@ pub(crate) fn onboarding_lines(
             ));
         }
         for e in &o.events[skip..] {
+            let (kind, detail) = presentation(&o.tenant_id, e, &background);
             let ago = if e.at_unix_s == 0 {
                 "?".into()
             } else {
@@ -124,12 +148,9 @@ pub(crate) fn onboarding_lines(
             lines.push(fit_line(
                 vec![
                     s(format!("    {ago:>7} ago  "), MUTED),
-                    s(
-                        format!("{:<10} ", e.kind.replace('_', " ")),
-                        event_color(&e.kind),
-                    ),
+                    s(format!("{kind:<10} "), event_color(&e.kind)),
                     s(session, FAINT),
-                    s(e.detail.clone(), INK),
+                    s(detail.to_owned(), INK),
                 ],
                 width,
             ));

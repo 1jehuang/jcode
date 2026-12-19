@@ -17,13 +17,67 @@ fn worker_session(session: &str) -> bool {
     })
 }
 
-/// Both admin previews collapse whitespace and clip inside the initial
-/// context. Recognize the prefix, but never reconstruct input from it.
+/// Status and onboarding collapse whitespace. History preserves newlines.
+/// All three can clip inside the context. Never reconstruct input from it.
 pub(crate) fn is_auxiliary_preview(session: &str, prompt: &str) -> bool {
-    worker_session(session)
-        && prompt
-            .strip_prefix("**User:** ")
-            .is_some_and(context_preview)
+    if !worker_session(session) {
+        return false;
+    }
+    match prompt.strip_prefix("**User:**") {
+        Some(body) if body.starts_with('\n') => context_preview(&body[1..].replace('\n', " ")),
+        Some(body) => body.strip_prefix(' ').is_some_and(context_preview),
+        None => false,
+    }
+}
+
+pub(super) fn submitted_prompt(event: &OnboardingEvent) -> &str {
+    event
+        .detail
+        .split_once(" · ")
+        .map_or(&event.detail, |(_, text)| text)
+}
+
+fn auxiliary_submission(event: &OnboardingEvent) -> bool {
+    event.kind == "submitted"
+        && event
+            .session_id
+            .as_deref()
+            .is_some_and(|id| is_auxiliary_preview(id, submitted_prompt(event)))
+}
+
+fn auxiliary_usage(usage: &SessionUsageSnapshot) -> bool {
+    usage
+        .last_prompt
+        .as_deref()
+        .is_some_and(|text| is_auxiliary_preview(&usage.session_id, text))
+}
+
+pub(super) fn background_preview(info: &SessionInfo) -> bool {
+    info.usage.as_ref().is_some_and(auxiliary_usage)
+        || info.onboarding.iter().any(auxiliary_submission)
+}
+
+/// A failed background turn frequently has no saved transcript. Keep its
+/// subsequent error rows marked, without borrowing a sibling tenant's ID.
+pub(crate) fn background_sessions(
+    snap: &GatewayStatusSnapshot,
+) -> std::collections::BTreeSet<(&str, &str)> {
+    let mut background = std::collections::BTreeSet::new();
+    for row in &snap.session_usage {
+        if auxiliary_usage(row) {
+            background.insert((row.tenant_id.as_str(), row.session_id.as_str()));
+        }
+    }
+    for tenant in &snap.onboarding {
+        for event in &tenant.events {
+            if auxiliary_submission(event)
+                && let Some(id) = event.session_id.as_deref()
+            {
+                background.insert((tenant.tenant_id.as_str(), id));
+            }
+        }
+    }
+    background
 }
 
 pub(super) fn context_preview(prompt: &str) -> bool {

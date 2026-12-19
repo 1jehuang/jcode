@@ -1,4 +1,4 @@
-//! "History" tab: a resume-menu style browser of every saved gateway transcript.
+//! "History" tab: saved gateway transcripts and last-observed client displays.
 //!
 //! Data comes from the admin-only `GET /v1/admin/sessions` endpoint, polled in
 //! the background every few seconds. The gateway caches parsed summaries, so
@@ -24,6 +24,30 @@ fn saved() -> std::sync::MutexGuard<'static, Saved> {
     SAVED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn display_only(row: &SavedSessionSummary) -> bool {
+    row.turns == 0 && row.bytes == 0 && row.preview.is_empty() && row.title == "Client display only"
+}
+
+fn background(row: &SavedSessionSummary) -> bool {
+    row.turns == 1
+        && matches!(row.preview.as_slice(), [turn] if transcript::is_auxiliary_preview(&row.session_id, &turn.prompt))
+}
+
+impl Saved {
+    fn replace(&mut self, mut sessions: Vec<SavedSessionSummary>) {
+        sessions.sort_by_cached_key(|s| {
+            (
+                background(s),
+                std::cmp::Reverse(s.updated_at_unix_s),
+                display_only(s),
+            )
+        });
+        self.sessions = sessions;
+        self.loaded = true;
+        self.error = None;
+    }
+}
+
 pub(super) fn selected_session(cursor: usize) -> Option<(String, String)> {
     let saved = saved();
     let row = saved
@@ -31,14 +55,6 @@ pub(super) fn selected_session(cursor: usize) -> Option<(String, String)> {
         .get(cursor)
         .or_else(|| saved.sessions.last())?;
     Some((row.tenant_id.clone(), row.session_id.clone()))
-}
-
-#[cfg(test)]
-pub(super) fn set_for_test(sessions: Vec<SavedSessionSummary>) {
-    let mut s = saved();
-    s.sessions = sessions;
-    s.loaded = true;
-    s.error = None;
 }
 
 /// GET an admin endpoint and return the body.
@@ -94,13 +110,12 @@ pub(super) fn start(gateway_url: String, token: Option<String>) {
                 .and_then(|body| Ok(serde_json::from_slice::<Vec<SavedSessionSummary>>(&body)?));
             {
                 let mut s = saved();
-                s.loaded = true;
                 match result {
-                    Ok(list) => {
-                        s.sessions = list;
-                        s.error = None;
+                    Ok(list) => s.replace(list),
+                    Err(e) => {
+                        s.loaded = true;
+                        s.error = Some(e.to_string());
                     }
-                    Err(e) => s.error = Some(e.to_string()),
                 }
             }
             std::thread::sleep(Duration::from_secs(5));
@@ -166,7 +181,7 @@ pub(super) fn render(
     let mut lines = vec![fit_line(
         vec![bold(
             format!(
-                "{:<8} {:<20} {:>5}  TITLE  ({} saved)",
+                "{:<8} {:<20} {:>5}  TITLE  ({} sessions)",
                 "UPDATED",
                 "TENANT EMAIL",
                 "TURNS",
@@ -192,9 +207,19 @@ pub(super) fn render(
                 ),
                 s(
                     format!("{:>5}  ", item.turns),
-                    if item.turns == 0 { BAD } else { GOOD },
+                    if display_only(item) {
+                        MUTED
+                    } else if item.turns == 0 {
+                        BAD
+                    } else {
+                        GOOD
+                    },
                 ),
-                s(item.title.replace(['\n', '\r'], " "), INK),
+                if background(item) {
+                    s("Background · memory extraction", MUTED)
+                } else {
+                    s(item.title.replace(['\n', '\r'], " "), INK)
+                },
             ],
             w,
         );
@@ -210,6 +235,18 @@ pub(super) fn render(
     }
     let item = &saved.sessions[selected];
     let pw = preview_area.width.saturating_sub(2) as usize;
+    let age = fmt_uptime(now.saturating_sub(item.updated_at_unix_s));
+    let summary = if display_only(item) {
+        format!("Client display observed {age} ago")
+    } else if background(item) {
+        format!("Background · memory extraction · {age} ago")
+    } else {
+        format!(
+            "{} turns · {} KB · updated {age} ago",
+            item.turns,
+            item.bytes / 1024
+        )
+    };
     let mut out = vec![
         fit_line(
             vec![
@@ -218,18 +255,7 @@ pub(super) fn render(
             ],
             pw,
         ),
-        fit_line(
-            vec![s(
-                format!(
-                    "{} turns · {} KB · updated {} ago",
-                    item.turns,
-                    item.bytes / 1024,
-                    fmt_uptime(now.saturating_sub(item.updated_at_unix_s))
-                ),
-                MUTED,
-            )],
-            pw,
-        ),
+        fit_line(vec![s(summary, MUTED)], pw),
     ];
     if item.turns > item.preview.len() {
         out.push(fit_line(
@@ -240,7 +266,16 @@ pub(super) fn render(
             pw,
         ));
     }
-    for turn in &item.preview {
+    let preview = if background(item) {
+        out.push(fit_line(
+            vec![s("Enter to inspect reconstructed chat", MUTED)],
+            pw,
+        ));
+        &[][..]
+    } else {
+        item.preview.as_slice()
+    };
+    for turn in preview {
         out.push(Line::default());
         for (i, l) in wrap(&turn.prompt, pw.saturating_sub(2))
             .into_iter()
@@ -279,7 +314,7 @@ mod tests {
 
     #[test]
     fn history_tab_lists_sessions_and_previews_newest_turns() {
-        set_for_test(vec![SavedSessionSummary {
+        let chat = SavedSessionSummary {
             tenant_id: "t1".into(),
             session_id: "session_fox_1".into(),
             title: "fix the login bug".into(),
@@ -296,26 +331,53 @@ mod tests {
                     response: String::new(),
                 },
             ],
-        }]);
+        };
+        let worker = SavedSessionSummary {
+            tenant_id: "t1".into(),
+            session_id: "sess_36d9194d-afa5-418a-be7d-37527c27aa59".into(),
+            title: "**User:**".into(),
+            turns: 1,
+            bytes: 128,
+            updated_at_unix_s: chat.updated_at_unix_s + 1,
+            preview: vec![SavedSessionTurn {
+                prompt: "**User:**\n<system-reminder>\n# Session Context\nDate: private".into(),
+                response: "internal extraction output".into(),
+            }],
+        };
+        let display = SavedSessionSummary {
+            tenant_id: "t1".into(),
+            session_id: "idle".into(),
+            title: "Client display only".into(),
+            updated_at_unix_s: chat.updated_at_unix_s - 1,
+            ..Default::default()
+        };
+        saved().replace(vec![worker.clone(), display, chat]);
         let backend = TestBackend::new(120, 20);
         assert_eq!(
-            selected_session(usize::MAX),
+            selected_session(0),
             Some(("t1".into(), "session_fox_1".into()))
         );
+        assert_eq!(selected_session(1).unwrap().1, "idle");
+        assert_eq!(selected_session(usize::MAX).unwrap().1, worker.session_id);
         let mut terminal = Terminal::new(backend).unwrap();
         let snap = demo_snapshot();
-        terminal
-            .draw(|f| render(f, f.area(), &snap, 0, true))
-            .unwrap();
-        let text: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let mut frame = |cursor| -> String {
+            terminal
+                .draw(|f| render(f, f.area(), &snap, cursor, true))
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect()
+        };
+        let text = frame(0);
         for want in [
             "fix the login bug",
+            "Client display only",
+            "Background",
             "session_fox_1",
             "9 turns",
             "7 earlier turns",
@@ -325,5 +387,14 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want:?}");
         }
+        let idle = frame(1);
+        assert!(idle.contains("Client display observed") && !idle.contains("0 KB"));
+        let bg = frame(2);
+        assert!(bg.contains("reconstructed chat"));
+        assert!(
+            !bg.contains("**User:**")
+                && !bg.contains("private")
+                && !bg.contains("internal extraction output")
+        );
     }
 }

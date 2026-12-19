@@ -3,6 +3,7 @@ use super::*;
 use unicode_width::UnicodeWidthStr;
 
 mod accounts;
+mod order;
 
 pub(super) fn account_age(now: u64, created: Option<u64>) -> String {
     match created
@@ -807,45 +808,14 @@ pub(super) fn account_lines(
     )
 }
 
-type SessionKey<'a> = (&'a str, &'a str);
-
-/// Row order shared by rendering and Enter: live sessions, then most recently closed.
-fn session_order(
-    snap: &GatewayStatusSnapshot,
-) -> (
-    std::collections::BTreeSet<SessionKey<'_>>,
-    Vec<(SessionKey<'_>, Option<u64>)>,
-) {
-    let live = live_sessions(snap);
-    // Old gateways only report recent turns. They establish session identity, not time of closure.
-    let mut offline = std::collections::BTreeMap::new();
-    for t in &snap.recent_turns {
-        offline.insert((t.tenant_id.as_str(), t.session_id.as_str()), None);
-    }
-    for c in &snap.closed_sessions {
-        offline.insert(
-            (c.tenant_id.as_str(), c.session_id.as_str()),
-            c.closed_at_unix_s,
-        );
-    }
-    offline.retain(|key, _| !live.contains(key));
-    let mut offline: Vec<_> = offline.into_iter().collect();
-    offline.sort_by_key(|(_, ended)| std::cmp::Reverse(*ended));
-    (live, offline)
-}
-
 /// `(tenant, session)` of the row under `cursor` on the session pages.
 pub(super) fn selected_session(
     snap: &GatewayStatusSnapshot,
     cursor: usize,
 ) -> Option<(String, String)> {
-    let (live, offline) = session_order(snap);
-    let count = live.len() + offline.len();
-    let (t, s) = live
-        .into_iter()
-        .chain(offline.into_iter().map(|(key, _)| key))
-        .nth(cursor.min(count.checked_sub(1)?))?;
-    Some((t.to_owned(), s.to_owned()))
+    let rows = order::rows(snap);
+    let row = rows.get(cursor).or_else(|| rows.last())?;
+    Some((row.tenant.to_owned(), row.session.to_owned()))
 }
 
 pub(super) fn render_session_rows(
@@ -896,13 +866,13 @@ pub(super) fn render_session_rows(
         None,
         [MUTED; 2],
     )];
-    let (live, offline) = session_order(snap);
-    let count = live.len() + offline.len();
-    if count == 0 {
+    let rows = order::rows(snap);
+    if rows.is_empty() {
         lines.push(fit_line(vec![s("No sessions recorded.", MUTED)], width));
         return lines;
     }
-    let selected = cursor.min(count - 1);
+    let selected = cursor.min(rows.len() - 1);
+    let target = &rows[selected];
     let last_error = |tenant: &str, session: &str| {
         snap.session_usage
             .iter()
@@ -916,68 +886,25 @@ pub(super) fn render_session_rows(
         accounts::feedback(snap, tenant)
     };
     let selected_feedback = if focused && height >= 2 && matches!(page, SessionPage::Accounts) {
-        live.iter()
-            .chain(offline.iter().map(|(key, _)| key))
-            .nth(selected)
-            .and_then(|(t, _)| feedback(t))
+        feedback(target.tenant)
     } else {
         None
     };
     // Selecting a row reveals a full-width preview, also available on narrow screens.
     let detail = (focused && matches!(page, SessionPage::Activity) && height >= 2)
-        .then(|| {
-            live.iter()
-                .chain(offline.iter().map(|(key, _)| key))
-                .nth(selected)
-        })
-        .flatten()
-        .and_then(|(t, s)| last_error(t, s));
+        .then(|| last_error(target.tenant, target.session))
+        .flatten();
     let height =
         height.saturating_sub(usize::from(detail.is_some() || selected_feedback.is_some()));
     let first = (selected + 1).saturating_sub(height);
-    for (idx, ((tenant, session), status, age)) in live
-        .into_iter()
-        .map(|key| (key, "live", "-".into()))
-        .chain(offline.into_iter().map(|(key, ended)| match ended {
-            Some(ts) => (key, "closed", fmt_uptime(now.saturating_sub(ts))),
-            None => (key, "offline", "unknown".into()),
-        }))
-        .enumerate()
-        .skip(first)
-        .take(height)
-    {
-        let (label, color) = match status {
-            "live"
-                if snap
-                    .working_sessions
-                    .iter()
-                    .flatten()
-                    .any(|(t, s)| t == tenant && s == session) =>
-            {
-                static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = (START.get_or_init(Instant::now).elapsed().as_millis() / 150)
-                    % frames.len() as u128;
-                (format!("{} Working", frames[frame as usize]), GOOD)
-            }
-            "live" if snap.working_sessions.is_some() || snap.active_turns == 0 => {
-                (idle::label(snap, tenant, session, now), WARN)
-            }
-            "live" => ("● Connected".into(), INPUT_TINT),
-            "closed" => (
-                format!("Closed {age} ago"),
-                closed_status_color(
-                    snap.session_usage
-                        .iter()
-                        .find(|u| u.tenant_id == tenant && u.session_id == session),
-                ),
-            ),
-            _ if width < 72 => ("Offline (?)".into(), BAD),
-            _ => ("Offline · unknown".into(), BAD),
-        };
+    for (idx, row) in rows.iter().enumerate().skip(first).take(height) {
+        let (tenant, session) = (row.tenant, row.session);
+        let (label, color) = row.status(snap, now, width);
         // Gateway-proven onboarding session (tenant had never completed a turn).
         // Marked on the email so the status column keeps its full width.
-        let email = if is_onboarding_session(snap, tenant, session) {
+        let email = if row.background && columns.0[0] == 0 {
+            format!("BG {}", tenant_email(snap, tenant))
+        } else if is_onboarding_session(snap, tenant, session) {
             format!("◆ {}", tenant_email(snap, tenant))
         } else {
             tenant_email(snap, tenant).to_owned()
@@ -1061,7 +988,11 @@ pub(super) fn render_session_rows(
                 &tokens,
                 cost.as_deref().unwrap_or("-"),
                 &route,
-                usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-"),
+                if row.background {
+                    "Background · memory extraction"
+                } else {
+                    usage.and_then(|u| u.last_prompt.as_deref()).unwrap_or("-")
+                },
                 usage.and_then(|u| u.plan_title.as_deref()).unwrap_or("-"),
                 usage
                     .and_then(|u| u.client_os.as_deref())
@@ -1096,7 +1027,9 @@ pub(super) fn render_session_rows(
                     ))
                 })
                 .unwrap_or(MUTED),
-            usage.and_then(|u| u.prompt_count),
+            usage
+                .filter(|_| !row.background)
+                .and_then(|u| u.prompt_count),
             [
                 freshness(usage.and_then(|u| u.runtime_version.as_deref()), baseline),
                 freshness(usage.and_then(|u| u.client_version.as_deref()), baseline),

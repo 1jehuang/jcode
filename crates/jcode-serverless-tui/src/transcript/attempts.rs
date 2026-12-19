@@ -131,10 +131,7 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
     for event in &info.onboarding {
         match event.kind.as_str() {
             "submitted" => {
-                let text = event
-                    .detail
-                    .split_once(" · ")
-                    .map_or(event.detail.as_str(), |(_, text)| text);
+                let text = history::submitted_prompt(event);
                 prompt = event
                     .session_id
                     .as_deref()

@@ -13,7 +13,7 @@ mod attempts;
 mod display;
 mod follow;
 mod history;
-pub(crate) use history::is_auxiliary_preview;
+pub(crate) use history::{background_sessions, is_auxiliary_preview};
 
 /// Only the selected session needs a ledger. Refresh it when a live checkpoint
 /// changes turns or becomes terminal, not on each streaming delta.
@@ -137,7 +137,8 @@ impl ReplaySource {
             mut messages,
             completed,
         } = history::for_replay(saved, &self.session);
-        let background = matches!(completed, history::Completed::Auxiliary);
+        let background = matches!(completed, history::Completed::Auxiliary)
+            || (messages.is_empty() && view.is_none() && history::background_preview(info));
         let mut out = json!({
             "id": self.session,
             "parent_id": null,

@@ -37,6 +37,7 @@ fn clipped_extraction_previews_are_not_replayed_as_user_commands() {
     let file = source
         .to_session(&json!({}), "test", &source.info(Some(&snap)))
         .unwrap();
+    assert_eq!(file["replay_facts"]["background"], true);
     assert_eq!(file["messages"], json!([]));
     assert_eq!(errors_in(&file).len(), 2);
     assert!(!file.to_string().contains("Session Context"));

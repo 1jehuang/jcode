@@ -83,7 +83,8 @@ fn event_session(event: &OnboardingEvent) -> Option<&str> {
         .filter(|id| !id.trim().is_empty())
 }
 
-/// People opens the latest session. Timeline opens only the highlighted event's session.
+/// Prefer the latest foreground session on People. An explicit Timeline
+/// selection still opens exactly that event, including background work.
 pub(crate) fn selected_session(
     snap: &GatewayStatusSnapshot,
     view: &View,
@@ -94,9 +95,11 @@ pub(crate) fn selected_session(
     let session = if view.focus == Panel::Runtime {
         events.nth(timeline_cursor(o, view)).and_then(event_session)
     } else {
+        let background = transcript::background_sessions(snap);
         events
-            .find_map(event_session)
-            .or_else(|| o.onboarding_sessions.last().map(String::as_str))
+            .filter_map(event_session)
+            .chain(o.onboarding_sessions.iter().rev().map(String::as_str))
+            .min_by_key(|id| background.contains(&(o.tenant_id.as_str(), *id)))
     }?;
     Some((o.tenant_id.clone(), session.to_owned()))
 }
@@ -397,7 +400,9 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
     let cursor = timeline_cursor(o, view);
     let first = cursor.saturating_sub(rows.saturating_sub(1));
     let now = now_unix_s();
+    let background = transcript::background_sessions(snap);
     for (i, e) in o.events.iter().rev().enumerate().skip(first).take(rows) {
+        let (kind, detail) = onboarding::presentation(&o.tenant_id, e, &background);
         let selected = focused && i == cursor;
         let ago = if e.at_unix_s == 0 {
             "?".into()
@@ -413,12 +418,9 @@ fn render_timeline(frame: &mut Frame, area: Rect, view: &View, state: &Dashboard
             vec![
                 bold(if selected { "›" } else { " " }, ACCENT),
                 s(format!("{ago:>7} ago "), MUTED),
-                s(
-                    format!("{:<10} ", e.kind.replace('_', " ")),
-                    event_color(&e.kind),
-                ),
+                s(format!("{kind:<10} "), event_color(&e.kind)),
                 s(session, FAINT),
-                s(e.detail.clone(), INK),
+                s(detail.to_owned(), INK),
             ],
             w,
         );
@@ -537,6 +539,63 @@ mod tests {
             selected_session(snap, &view),
             Some(("jeremy".into(), "sess_previous".into()))
         );
+    }
+
+    #[test]
+    fn people_prefers_chat_but_timeline_can_still_open_a_background_failure() {
+        let mut state = demo_state();
+        let worker = "sess_36d9194d-afa5-418a-be7d-37527c27aa59";
+        let events = &mut state.snapshot.as_mut().unwrap().onboarding[0].events;
+        for (kind, detail) in [
+            (
+                "submitted",
+                "openai · **User:** <system-reminder> # Session Context Date: private",
+            ),
+            ("failed", "409 Conflict: cooling down"),
+        ] {
+            events.push(OnboardingEvent {
+                session_id: Some(worker.into()),
+                at_unix_s: now_unix_s(),
+                kind: kind.into(),
+                detail: detail.into(),
+            });
+        }
+        let snap = state.snapshot.as_ref().unwrap();
+        let mut view = View::default();
+        assert_eq!(selected_session(snap, &view).unwrap().1, "sess_previous");
+        press(&mut view, KeyCode::Tab);
+        assert_eq!(selected_session(snap, &view).unwrap().1, worker);
+        let timeline = dump(&view, &state, 200, 20).unwrap();
+        let compact = onboarding_lines(snap, now_unix_s(), 200)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<String>();
+        for text in [timeline, compact] {
+            assert!(text.contains("Background") && text.contains("BG failed"));
+            assert!(!text.contains("**User:**") && !text.contains("private"));
+        }
+    }
+
+    #[test]
+    fn people_can_open_a_display_before_the_first_submission() {
+        let mut state = demo_state();
+        let tenant = &mut state.snapshot.as_mut().unwrap().onboarding[0];
+        tenant.onboarding_sessions.clear();
+        tenant.events = vec![OnboardingEvent {
+            session_id: Some("idle".into()),
+            at_unix_s: now_unix_s(),
+            kind: "client_view".into(),
+            detail: "Client display connected".into(),
+        }];
+        let view = View::default();
+        assert_eq!(
+            selected_session(state.snapshot.as_ref().unwrap(), &view)
+                .unwrap()
+                .1,
+            "idle"
+        );
+        let text = dump(&view, &state, 160, 20).unwrap();
+        assert!(text.contains("Client display reported") && !text.contains("display connected"));
     }
 
     #[test]
