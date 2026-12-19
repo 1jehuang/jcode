@@ -233,6 +233,22 @@ fn cancellation_and_other_clients_drop_a_pending_retry() {
 }
 
 #[test]
+fn peer_prompt_supersedes_a_failed_turn_without_a_local_ack() {
+    let now = Instant::now();
+    let mut retry = TurnRetry::default();
+    assert!(scheduled(&retry.observe(&error("timed out"), now)).is_some());
+    retry.observe(&done(), now);
+    let peer = ApiEvent::PeerUserMessage {
+        session_id: "s".into(),
+        content: "a new question".into(),
+    };
+    assert_eq!(retry.observe(&peer, now), RetryDecision::Cancelled);
+    assert_eq!(retry.attempts(), 0);
+    retry.observe(&done(), now);
+    assert!(!retry.take_due(now + Duration::from_secs(60)));
+}
+
+#[test]
 fn interrupted_crashed_and_guardrail_turns_are_not_retried() {
     let now = Instant::now();
     for reason in [

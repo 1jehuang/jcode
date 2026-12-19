@@ -464,7 +464,7 @@ impl TurnRetry {
             // A completed turn proves the session works again. The API
             // bridge also closes a failed turn with TurnDone right after its
             // Error. That close neither cancels the retry nor resets the
-            // budget. Real new work cancels a retry through MessageAccepted.
+            // budget. New input cancels a retry, including a peer's prompt.
             ApiEvent::TurnDone { .. } => {
                 if std::mem::take(&mut self.awaiting_close) {
                     return RetryDecision::None;
@@ -483,7 +483,9 @@ impl TurnRetry {
             {
                 self.user_cancelled()
             }
-            // Another client (or the server) started work in this session.
+            // A peer starts a new request without acknowledging a local send.
+            ApiEvent::PeerUserMessage { .. } => self.user_sent(),
+            // Local acceptance can also be for our own retry. Keep its budget.
             ApiEvent::MessageAccepted { .. } => {
                 self.suppressed = false;
                 self.cancel_pending()
