@@ -97,11 +97,8 @@ fn offscreen_clients_and_workers_scroll_and_timeline_stops_at_the_viewport() {
     }
 }
 
-/// Time the same snapshot handoff and draw as the interactive loop. Include
-/// sessions with no version baseline, duplicate tenants and long event lists.
-#[test]
-#[ignore = "manual dashboard latency benchmark"]
-fn large_dashboard_frames() {
+/// Include sessions with no version baseline, duplicate tenants and long event lists.
+fn large_fleet() -> GatewayStatusSnapshot {
     let mut snap = demo_snapshot();
     for i in 0..500 {
         let tenant = format!("tenant-{i:04}");
@@ -135,8 +132,46 @@ fn large_dashboard_frames() {
             snap.session_usage.push(usage);
         }
     }
+    snap
+}
+
+fn report(label: &str, mut samples: Vec<Duration>) {
+    samples.sort_unstable();
+    eprintln!("{label}: p50 {:?} p95 {:?}", samples[9], samples[18]);
+}
+
+/// The old generation can be expensive to release even after publication.
+/// Measure all three stages separately from network or terminal latency.
+#[test]
+#[ignore = "manual dashboard latency benchmark"]
+fn large_dashboard_refresh() {
+    let body = serde_json::to_vec(&large_fleet()).unwrap();
+    eprintln!("status: {} bytes", body.len());
+    let (mut decode, mut index, mut retire) = (vec![], vec![], vec![]);
+    for n in 0..21 {
+        let start = Instant::now();
+        let raw = serde_json::from_slice(&body).unwrap();
+        let decoded = Instant::now();
+        let snap = Snapshot::prepare(raw);
+        let indexed = Instant::now();
+        drop(std::hint::black_box(snap));
+        if n > 0 {
+            retire.push(indexed.elapsed());
+            index.push(indexed - decoded);
+            decode.push(decoded - start);
+        }
+    }
+    report("decode", decode);
+    report("index", index);
+    report("retire", retire);
+}
+
+/// Time the same snapshot handoff and draw as the interactive loop.
+#[test]
+#[ignore = "manual dashboard latency benchmark"]
+fn large_dashboard_frames() {
     let state = DashboardState {
-        snapshot: Some(Snapshot::prepare(snap)),
+        snapshot: Some(Snapshot::prepare(large_fleet())),
         gateway_url: "demo".into(),
         demo: true,
         poll_count: 1,
@@ -170,8 +205,7 @@ fn large_dashboard_frames() {
                 samples.push(start.elapsed());
             }
         }
-        samples.sort_unstable();
-        eprintln!("{label}: p50 {:?} p95 {:?}", samples[9], samples[18]);
+        report(label, samples);
     }
 }
 
