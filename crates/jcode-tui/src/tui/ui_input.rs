@@ -1665,22 +1665,25 @@ fn overscroll_context_usage(
 }
 
 fn overscroll_cost(data: &crate::tui::info_widget::InfoWidgetData) -> Option<String> {
-    let info = data.usage_info.as_ref()?;
-    if !matches!(
-        info.provider,
-        crate::tui::info_widget::UsageProvider::CostBased
-    ) || !info.available
-        || !info.total_cost.is_finite()
-        || info.total_cost < 0.0
-    {
+    let info = data.visible_usage()?;
+    if info.provider != crate::tui::info_widget::UsageProvider::CostBased {
         return None;
     }
-    let estimate = info.estimated_output_cost;
-    let total = info.total_cost + estimate;
-    if estimate > 0.0 && total.is_finite() {
-        Some(format!("~${total:.4}"))
+    if let Some(note) = info.token_caveat() {
+        return Some(note.to_owned());
+    }
+    // Even a complete token report is valued at estimated API rates. The
+    // extra tilde distinguishes a live preview including unreported output.
+    let live = if info.estimated_output_cost > 0.0 {
+        "~"
     } else {
-        Some(format!("${:.4}", info.total_cost))
+        ""
+    };
+    let total = info.total_cost + info.estimated_output_cost;
+    if total > 0.0 && total < 0.0001 {
+        Some(format!("{live}<$0.0001 est."))
+    } else {
+        Some(format!("{live}${total:.4} est."))
     }
 }
 

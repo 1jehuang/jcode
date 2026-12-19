@@ -316,6 +316,56 @@ fn overscroll_context_shows_small_bar_and_counts_and_compacts_when_narrow() {
 }
 
 #[test]
+fn overscroll_cost_distinguishes_free_estimated_and_incomplete_usage() {
+    use crate::tui::info_widget::{AuthMethod, InfoWidgetData, UsageInfo, UsageProvider};
+
+    for (available, tokens_partial, total_cost, estimated_output_cost, expected) in [
+        (true, false, 0.0, 0.0, "$0.0000 est."),
+        (true, false, 0.00001, 0.0, "<$0.0001 est."),
+        (true, false, 1.25, 0.0, "$1.2500 est."),
+        (true, false, 1.25, 0.5, "~$1.7500 est."),
+        (false, false, 0.0, 0.0, "price unknown"),
+        (false, false, 1.25, 0.5, "price unknown"),
+        (false, true, 1.25, 0.5, "partial tokens"),
+        (true, true, 1.25, 0.0, "partial tokens"),
+        (true, false, -1.0, 0.0, "price unknown"),
+        (true, false, f32::NAN, 0.0, "price unknown"),
+        (true, false, 1.25, f32::INFINITY, "price unknown"),
+    ] {
+        let data = InfoWidgetData {
+            provider_name: Some("模型".into()),
+            auth_method: AuthMethod::ApiKey,
+            usage_info: Some(UsageInfo {
+                provider: UsageProvider::CostBased,
+                input_tokens: 123,
+                output_tokens: 45,
+                available,
+                tokens_partial,
+                total_cost,
+                estimated_output_cost,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(overscroll_cost(&data).as_deref(), Some(expected));
+        assert!(
+            preview_overscroll_line(&data, 80)
+                .to_string()
+                .contains(expected)
+        );
+        for width in 0..=40 {
+            let line = preview_overscroll_line(&data, width);
+            assert!(line.width() <= usize::from(width), "width={width}: {line}");
+            let text = line.to_string();
+            // A narrow line may drop the cost, but never its estimate marker alone.
+            if text.contains('$') {
+                assert!(expected.contains('$') && text.contains(expected), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn overscroll_account_remaining_uses_available_matching_subscription_limits() {
     use crate::tui::info_widget::{AuthMethod, InfoWidgetData, UsageInfo, UsageProvider};
     let mut data = InfoWidgetData::default();
