@@ -266,22 +266,26 @@ impl<'a> ProviderCard<'a> {
         let box_width = if width >= 14 { width - 4 } else { width }.min(CARD_MAX_WIDTH);
         let status = self.status_spans(display_used);
         if box_width < 18 {
-            // Too narrow for a frame: plain rows, each clipped to the width.
+            // Too narrow for a frame. Reflow rather than losing a login name,
+            // cost qualifier or the end of a percentage to an ellipsis.
             let mut lines = vec![Line::from(card_title_spans(title)), Line::from(status)];
             lines.extend(self.body_lines(width, display_used));
-            return lines
-                .iter()
-                .map(|line| super::truncate_line_with_ellipsis_to_width(line, width))
-                .collect();
+            return usage_wrap_lines(lines, width);
         }
         let border = Style::default().fg(rgb(120, 140, 190));
         let inner = box_width - 6;
-        let (top, status_in_border) = card_top_border(title, status.clone(), box_width, border);
-        let mut body = Vec::new();
+        let title_rows = wrap_words(title, inner);
+        let (top, status_in_border) =
+            card_top_border(&title_rows[0], status.clone(), box_width, border);
+        // The qualifier can be the only difference between two logins.
+        let mut body: Vec<_> = title_rows
+            .into_iter()
+            .skip(1)
+            .map(|part| Line::from(Span::styled(part, Style::default().fg(dim_color()))))
+            .collect();
         if !status_in_border {
-            // No room beside the title: keep the status as the first row
-            // rather than dropping it.
-            body.push(Line::from(status));
+            // No room beside the title: put the status below it instead.
+            body.extend(usage_wrap_lines(vec![Line::from(status)], inner));
         }
         body.extend(self.body_lines(inner, display_used));
         let mut lines = vec![top];
@@ -329,7 +333,7 @@ impl<'a> ProviderCard<'a> {
         // Gauges sit on one row (label, bar, percent, countdown) when they all
         // fit. Otherwise each label moves above its bar with the countdown
         // right-aligned beside it, so nothing is truncated or dropped.
-        let inline = gauge_label + 2 + MIN_BAR + PERCENT + countdown_width <= inner;
+        let inline = gauge_label.max(detail_key) + 2 + MIN_BAR + PERCENT + countdown_width <= inner;
         // Details align with the gauge labels when gauges are inline.
         let column = if inline {
             gauge_label.max(detail_key)
@@ -585,16 +589,23 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
         .max()
         .unwrap_or(0)
         .max(8);
-    let inline = key_width + 4 + today_width + lifetime_width <= width;
-    let mut lines = vec![Line::from(Span::styled("Jcode usage", value.bold()))];
+    let empty = |cells: &[String]| cells.iter().all(|s| s == "—");
+    let inline = key_width + 4 + today_width + lifetime_width <= width
+        && !(empty(&today_cells) && empty(&lifetime_cells));
+    let wrapped = |text: &str, style: Style| {
+        wrap_words(text, width)
+            .into_iter()
+            .map(move |s| Line::from(Span::styled(s, style)))
+    };
+    let mut lines = Vec::new();
     if inline {
-        lines[0] = Line::from(vec![
+        lines.push(Line::from(vec![
             Span::styled(format!("{:<key_width$}  ", "Jcode usage"), value.bold()),
             Span::styled(
                 format!("{:>today_width$}  {:>lifetime_width$}", "Today", "Lifetime"),
                 label,
             ),
-        ]);
+        ]));
         for (index, name) in labels.iter().enumerate() {
             if index == 4 && today_cells[index] == "—" && lifetime_cells[index] == "—" {
                 continue;
@@ -610,21 +621,24 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
                 ),
             ]));
         }
-    } else {
         for (period, cells) in [("Today", &today_cells), ("Lifetime", &lifetime_cells)] {
-            lines.push(Line::from(Span::styled(period, label.bold())));
-            if cells.iter().all(|s| s == "—") {
-                lines.extend(
-                    wrap_words("No recorded usage", width)
-                        .into_iter()
-                        .map(|s| Line::from(Span::styled(s, label))),
-                );
+            if empty(cells) {
+                lines.extend(wrapped(&format!("{period}: No recorded usage"), label));
+            }
+        }
+    } else {
+        lines.extend(wrapped("Jcode usage", value.bold()));
+        for (period, cells) in [("Today", &today_cells), ("Lifetime", &lifetime_cells)] {
+            lines.extend(wrapped(period, label.bold()));
+            if empty(cells) {
+                lines.extend(wrapped("No recorded usage", label));
                 continue;
             }
             for (index, name) in labels.iter().enumerate() {
                 if index == 4 && cells[index] == "—" {
                     continue;
                 }
+                let style = if index == 1 { cached } else { value };
                 if name.width() + cells[index].width() + 2 <= width {
                     lines.push(Line::from(vec![
                         Span::styled(
@@ -634,17 +648,11 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
                             ),
                             label,
                         ),
-                        Span::styled(
-                            cells[index].clone(),
-                            if index == 1 { cached } else { value },
-                        ),
+                        Span::styled(cells[index].clone(), style),
                     ]));
                 } else {
-                    lines.push(Line::from(Span::styled(clip_to_width(name, width), label)));
-                    lines.push(Line::from(Span::styled(
-                        clip_to_width(&cells[index], width),
-                        value,
-                    )));
+                    lines.extend(wrapped(name, label));
+                    lines.extend(wrapped(&cells[index], style));
                 }
             }
         }
@@ -667,11 +675,7 @@ fn activity_summary_lines(today: &str, lifetime: &str, width: usize) -> Vec<Line
     }
     notes.push("Jcode only · API-equivalent value, not a bill · today from local midnight".into());
     for note in notes {
-        lines.extend(
-            wrap_words(&note, width)
-                .into_iter()
-                .map(|s| Line::from(Span::styled(s, Style::default().fg(dim_color())))),
-        );
+        lines.extend(wrapped(&note, Style::default().fg(dim_color())));
     }
     lines
 }
@@ -693,9 +697,8 @@ fn card_title_spans(title: &str) -> Vec<Span<'static>> {
     }
 }
 
-/// `╭─ Title ───────── ● status ─╮`. When the card is too narrow it drops the
-/// title qualifier, then moves the status out of the border (the returned flag
-/// is false) and clips the title, so the border never wraps.
+/// `╭─ Title ───────── ● status ─╮`. The title is already wrapped to fit.
+/// Move the status into the body when there is no room alongside it.
 fn card_top_border(
     title: &str,
     status: Vec<Span<'static>>,
@@ -704,26 +707,8 @@ fn card_top_border(
 ) -> (Line<'static>, bool) {
     let status_width: usize = status.iter().map(|span| span.width()).sum();
     // Frame and padding take 8 cells, plus at least one cell of border rule.
-    let fits = |line: &Line<'_>| box_width > 8 + line.width() + status_width;
-    // Prefer dropping the dim qualifier ("(Claude)") over the status pill,
-    // and the status over clipping the brand.
-    let full = Line::from(card_title_spans(title));
-    let brand = Line::from(
-        card_title_spans(title)
-            .into_iter()
-            .take(1)
-            .collect::<Vec<_>>(),
-    );
-    let (title_line, with_status) = if fits(&full) {
-        (full, true)
-    } else if fits(&brand) {
-        (brand, true)
-    } else {
-        (
-            super::truncate_line_with_ellipsis_to_width(&full, box_width.saturating_sub(6)),
-            false,
-        )
-    };
+    let title_line = Line::from(card_title_spans(title));
+    let with_status = box_width > 8 + title_line.width() + status_width;
     let mut spans = vec![Span::styled("╭─ ", border)];
     spans.extend(title_line.spans.iter().cloned());
     if with_status {

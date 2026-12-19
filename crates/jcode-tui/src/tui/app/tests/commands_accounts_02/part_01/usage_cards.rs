@@ -1,6 +1,99 @@
 use super::*;
 
 #[test]
+fn test_usage_card_connection_status_requires_more_than_local_activity() {
+    let mut report = crate::usage::ProviderUsage::default();
+    let check = |report: &crate::usage::ProviderUsage, expected: &str| {
+        let card = App::format_usage_provider_card(report);
+        assert_eq!(card.lines().next(), Some(expected), "{card}");
+    };
+    check(&report, "*none\tno data");
+    report
+        .extra_info
+        .push(("Last used".into(), "1h ago".into()));
+    check(&report, "*none\tlocal only");
+    report
+        .extra_info
+        .push(("Local spend (this machine)".into(), "$1.00 today".into()));
+    check(&report, "*none\tlocal only");
+    for (key, value, expected) in [
+        ("Key status", "check failed (offline)", "*warn\tunverified"),
+        (
+            "Key status",
+            "invalid or unauthorized (401)",
+            "*crit\tkey error",
+        ),
+        ("Key status", "balance exhausted", "*crit\texhausted"),
+        ("Key status", "rate limited (429)", "*warn\trate limited"),
+        ("Balance", "unavailable (offline)", "*warn\tunavailable"),
+        (
+            "Inference balance",
+            "Unavailable: no credential",
+            "*warn\tunavailable",
+        ),
+        ("Key status", "valid", "*ok\tconnected"),
+        ("Key status", "valid (balance available)", "*ok\tconnected"),
+    ] {
+        report.extra_info.push((key.into(), value.into()));
+        check(&report, expected);
+        report.extra_info.pop();
+    }
+    report.error = Some("offline".into());
+    check(&report, "*crit\terror");
+    assert!(App::format_usage_provider_card(&report).contains("$1.00 today"));
+}
+
+#[test]
+fn test_usage_card_failed_quota_preserves_activity_in_narrow_terminal() {
+    let mut app = create_test_app();
+    app.handle_usage_report(vec![crate::usage::ProviderUsage {
+        provider_name: "OpenAI - team-login".into(),
+        error: Some("Quota unavailable".into()),
+        extra_info: vec![
+            ("Balance".into(), "stale".into()),
+            (
+                "Today".into(),
+                "10 in · 5 out · cost unknown (1 unpriced)".into(),
+            ),
+            (
+                "Lifetime".into(),
+                "100 in · 50 out · $12345678.90 est. + unknown cost (2 unpriced) · partial tokens"
+                    .into(),
+            ),
+        ],
+        ..Default::default()
+    }]);
+    for width in [24, 32, 48, 96] {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 100)).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &app))
+            .unwrap();
+        let text = buffer_to_text(&terminal);
+        let visible: String = text
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && *ch != '│')
+            .collect();
+        for expected in [
+            "team-login",
+            "Quotaunavailable",
+            "Est.APIvalue",
+            "Unknown*",
+            "$12,345,678.90*",
+            "2unpriced",
+            "partialtokens",
+            "notabill",
+        ] {
+            assert!(
+                visible.contains(expected),
+                "{width} cols, missing {expected}:\n{text}"
+            );
+        }
+        assert!(!text.contains("stale"), "{text}");
+    }
+}
+
+#[test]
 fn test_usage_card_openai_credits_are_not_resets_or_api_charges() {
     let mut app = create_test_app();
     let mut report = crate::usage::ProviderUsage {
