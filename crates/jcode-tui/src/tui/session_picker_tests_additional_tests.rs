@@ -11,10 +11,10 @@ fn copy_session_identifier_reports_success_and_failure() {
         true
     });
     assert_eq!(copied, "session_alpha");
-    assert_eq!(picker.copy_notice, Some("Session ID copied"));
+    assert_eq!(picker.copy_notice.as_deref(), Some("Session ID copied"));
     assert_eq!(picker.selected_session().unwrap().id, "session_alpha");
     picker.copy_selected_session_with(|_| false);
-    assert_eq!(picker.copy_notice, Some("Could not copy to clipboard"));
+    assert_eq!(picker.copy_notice.as_deref(), Some("Could not copy to clipboard"));
 }
 
 /// Copy the actual external identifier and label Pi's path accurately.
@@ -29,7 +29,7 @@ fn copy_external_session_uses_resume_target() {
         assert_eq!(id, "pi/session.jsonl");
         true
     });
-    assert_eq!(picker.copy_notice, Some("Session path copied"));
+    assert_eq!(picker.copy_notice.as_deref(), Some("Session path copied"));
 }
 
 /// Search still accepts y as text and the copy action handles an empty list.
@@ -39,7 +39,7 @@ fn copy_shortcut_does_not_interfere_with_search_or_empty_picker() {
     picker
         .handle_overlay_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();
-    assert_eq!(picker.copy_notice, Some("No session selected"));
+    assert_eq!(picker.copy_notice.as_deref(), Some("No session selected"));
     picker
         .handle_overlay_key(KeyCode::Char('/'), KeyModifiers::empty())
         .unwrap();
@@ -63,7 +63,7 @@ fn copy_shortcut_copies_highlighted_session() {
     picker
         .handle_overlay_key(KeyCode::Char('y'), KeyModifiers::empty())
         .unwrap();
-    assert_eq!(picker.copy_notice, Some("Session ID copied"));
+    assert_eq!(picker.copy_notice.as_deref(), Some("Session ID copied"));
 }
 
 /// The picker advertises the shortcut and shows the result in its footer.
