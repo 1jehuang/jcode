@@ -438,7 +438,7 @@ The existing `/v1/event` endpoint remains compatible with legacy reports. Its mo
 keep `agent`, `compaction`, and `sidecar` sources separate. These are distinct
 response categories, not alternative copies of session totals. Input is already
 normalized to **uncached, disjoint tokens** before ingestion, so total tokens are
-input + output + cache read + cache creation. Do not subtract cache reads again,
+input + output + cache read + cache creation. Do not subtract either cache bucket again,
 regardless of `model_prices.input_includes_cache_read`. Exact `tokens` and
 `unpriced_tokens` accompany rounded billion-token display columns. CI is excluded.
 The old `daily_model_usage` rollup contains provider-native, mixed cache
@@ -534,12 +534,14 @@ There are two distinct fixes for unmatched labels:
 
 Three things to know before quoting the number:
 
-- **Legacy cache accounting is provider-specific.** The session-end dashboards
-  subtract cache reads from input, clamped to zero, only when
-  `model_prices.input_includes_cache_read = 1`. They use the same corrected token
-  denominator for totals and coverage. Unknown model mappings cannot establish
-  cache semantics, so legacy totals for those labels remain estimates. The
-  response rollup is already disjoint and must not use this correction.
+- **Legacy cache accounting is provider-specific.** For OpenAI-compatible,
+  Gemini and other inclusive transports, fresh input is `max(input - cache read
+  - cache creation, 0)`. Claude and Bedrock inputs are already disjoint. The
+  session's `provider_end` determines the convention even before a price sync
+  and when the same model runs on different transports. Unrecognized providers
+  fall back to `model_prices.input_includes_cache_read = 1` for both subsets.
+  Totals and coverage use the same corrected denominator. Never apply this
+  correction to the already disjoint response rollup.
 - **It is list-price equivalent, not spend.** It is neither revenue, an actual
   bill nor COGS. Prices are current model-label mappings, not historical,
   provider-route, service-tier or context-tier billing records.
@@ -553,9 +555,10 @@ Three things to know before quoting the number:
 `priced_token_pct` (legacy panels) and `priced_pct` (legacy daily series) measure
 fully priced token coverage, including known free traffic. Empty token totals
 have NULL percentage, not 100%. `model-usage` exposes exact unpriced counts as
-well as rounded billions. Dollar totals include only fully priced rows and can
-therefore omit partially priced usage. Refreshing cannot resolve ambiguous
-private aliases by itself.
+well as rounded billions. Dollar totals include only fully priced usage. A
+group with no fully priced tokens reports NULL (blank in the table), not $0.
+Mixed groups show the known subtotal alongside the count of omitted tokens.
+Refreshing cannot resolve ambiguous private aliases by itself.
 
 Legacy daily dates are UTC session-end dates. The headline windows are rolling
 24 hours, 7 days and 30 days, not calendar-day approximations. The daily series
