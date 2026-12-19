@@ -588,7 +588,7 @@ fn parse_openai_response_event_inner(
             let stop_reason = event
                 .response
                 .as_ref()
-                .and_then(extract_stop_reason_from_response)
+                .and_then(|response| extract_stop_reason_from_response(response, false))
                 .or_else(|| Some("incomplete".to_string()));
             if let Some(response) = event.response
                 && let Some(usage_event) = extract_usage_from_response(&response)
@@ -602,10 +602,15 @@ fn parse_openai_response_event_inner(
             if let Some(tier) = event.response.as_ref().and_then(extract_service_tier) {
                 pending.push_back(tier);
             }
+            // A progress message can precede a tool call in the same response.
+            // Marking that batch as truncated discards its calls and forces a
+            // full replay instead of answering them on the warm WebSocket.
+            let tools_complete =
+                !completed_tool_items.is_empty() && streaming_tool_calls.is_empty();
             let stop_reason = event
                 .response
                 .as_ref()
-                .and_then(extract_stop_reason_from_response);
+                .and_then(|response| extract_stop_reason_from_response(response, tools_complete));
             if let Some(response) = event.response
                 && let Some(usage_event) = extract_usage_from_response(&response)
             {
@@ -706,10 +711,12 @@ fn extract_last_assistant_message_phase(response: &Value) -> Option<String> {
     })
 }
 
-fn extract_stop_reason_from_response(response: &Value) -> Option<String> {
+fn extract_stop_reason_from_response(response: &Value, tools_complete: bool) -> Option<String> {
     let status = response.get("status").and_then(|v| v.as_str());
     if status == Some("completed") {
-        if extract_last_assistant_message_phase(response).as_deref() == Some("commentary") {
+        if !tools_complete
+            && extract_last_assistant_message_phase(response).as_deref() == Some("commentary")
+        {
             return Some("commentary".to_string());
         }
         return None;
