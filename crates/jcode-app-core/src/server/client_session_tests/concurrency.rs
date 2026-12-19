@@ -101,6 +101,7 @@ async fn restore_for_concurrency_test(
         &swarm_event_tx,
         false,
         false,
+        false,
     )
     .await;
     while let Ok(event) = client_event_rx.try_recv() {

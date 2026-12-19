@@ -67,6 +67,7 @@ mod runtime_ssh_host;
 mod runtime_ssh_loops;
 mod runtime_ssh_sessions;
 mod runtime_upgrade;
+mod session_identity;
 mod socket;
 mod swarm;
 mod swarm_channels;

@@ -1273,6 +1273,7 @@ pub(super) async fn handle_resume_session(
     swarm_event_tx: &broadcast::Sender<SwarmEvent>,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
+    supports_session_identity: bool,
 ) -> Result<Arc<Mutex<Agent>>> {
     let resume_start = Instant::now();
     let incoming_client_instance_id = client_instance_id.map(str::to_string);
@@ -1496,6 +1497,7 @@ pub(super) async fn handle_resume_session(
             None,
             supports_pdf_panels,
             supports_turn_identity,
+            supports_session_identity,
             history_base,
         )
         .await?;
@@ -1959,6 +1961,7 @@ pub(super) async fn handle_resume_session(
                     Some(was_interrupted),
                     supports_pdf_panels,
                     supports_turn_identity,
+                    supports_session_identity,
                     history_base,
                 )
                 .await

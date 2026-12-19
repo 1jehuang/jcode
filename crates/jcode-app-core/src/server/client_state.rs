@@ -141,6 +141,7 @@ pub(super) async fn handle_get_history(
     was_interrupted: Option<bool>,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
+    supports_session_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
 ) -> Result<()> {
     let mut timing = Timing::new("history", Some(id), client_session_id);
@@ -171,6 +172,7 @@ pub(super) async fn handle_get_history(
             activity,
             supports_pdf_panels,
             supports_turn_identity,
+            supports_session_identity,
             history_base,
         )
         .await;
@@ -200,6 +202,7 @@ pub(super) async fn handle_get_history(
         true,
         supports_pdf_panels,
         supports_turn_identity,
+        supports_session_identity,
         history_base,
     )
     .await;
@@ -749,6 +752,7 @@ async fn send_history_from_persisted_session(
     activity: Option<SessionActivitySnapshot>,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
+    supports_session_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
 ) -> Result<()> {
     let mut timing = Timing::new("persisted_history", Some(id), session_id);
@@ -787,6 +791,7 @@ async fn send_history_from_persisted_session(
     let provider = busy_provider(session_id, provider);
     let provider_name = history_provider_name(&session, provider.as_ref());
     let provider_model = Some(snapshot_model(provider.as_ref(), session.model.clone()));
+    let working_dir = session.working_dir.clone();
     let subagent_model = session.subagent_model.clone();
     let autoreview_enabled = session.autoreview_enabled;
     let autojudge_enabled = session.autojudge_enabled;
@@ -801,6 +806,15 @@ async fn send_history_from_persisted_session(
         .then(|| session_interrupted_by_reload(&session));
     drop(session);
 
+    let identity_event = supports_session_identity.then(|| {
+        super::run_blocking_io(|| {
+            super::session_identity::session_identity_event(
+                session_id,
+                working_dir,
+                provider_model.clone(),
+            )
+        })
+    });
     let messages: Vec<HistoryMessage> = rendered_messages
         .into_iter()
         .map(rendered_to_history_message)
@@ -880,10 +894,11 @@ async fn send_history_from_persisted_session(
 
     timing.stage("encode");
     let json = encode_event(&history_event);
+    let identity_json = identity_event.as_ref().map(encode_event);
     timing.stage("writer_lock");
     let mut writer_guard = writer.lock().await;
     timing.stage("write");
-    let result = write_history_snapshot(
+    let mut result = write_history_snapshot(
         &mut writer_guard,
         &json,
         sessions,
@@ -891,6 +906,9 @@ async fn send_history_from_persisted_session(
         supports_turn_identity,
     )
     .await;
+    if let (Ok(()), Some(identity_json)) = (&result, identity_json.as_ref()) {
+        result = writer_guard.write_all(identity_json.as_bytes()).await;
+    }
     timing.result(&result);
     result.map_err(Into::into)
 }
@@ -944,6 +962,7 @@ async fn send_history_with_guard(
     include_model_catalog: bool,
     supports_pdf_panels: bool,
     supports_turn_identity: bool,
+    supports_session_identity: bool,
     history_base: Option<crate::protocol::HistoryBase>,
 ) -> Result<()> {
     let mut timing = Timing::new("live_history", Some(id), session_id);
@@ -1053,10 +1072,21 @@ async fn send_history_with_guard(
     let inferred_interrupted = was_interrupted
         .is_none()
         .then(|| session_interrupted_by_reload(agent_guard.session_for_history()));
+    let working_dir = agent_guard.session_for_history().working_dir.clone();
 
     // Only snapshot preparation needs the agent. Never hold it across session
     // metadata locks or socket backpressure.
     drop(agent_guard);
+
+    let identity_event = supports_session_identity.then(|| {
+        super::run_blocking_io(|| {
+            super::session_identity::session_identity_event(
+                session_id,
+                working_dir,
+                Some(provider_model.clone()),
+            )
+        })
+    });
 
     // The model-name catalog is fetched after the agent is released: on a
     // cold memo it can take far longer than the rest of the snapshot, and it
@@ -1200,6 +1230,7 @@ async fn send_history_with_guard(
     timing.stage("encode");
     let encode_start = Instant::now();
     let json = encode_event(&history_event);
+    let identity_json = identity_event.as_ref().map(encode_event);
     // Free the structured event as soon as the wire bytes exist so only ~1x
     // the payload stays resident across the awaited socket write.
     drop(history_event);
@@ -1211,7 +1242,7 @@ async fn send_history_with_guard(
     let writer_lock_ms = writer_lock_start.elapsed().as_millis();
     timing.stage("write");
     let write_start = Instant::now();
-    let result = write_history_snapshot(
+    let mut result = write_history_snapshot(
         &mut writer_guard,
         &json,
         sessions,
@@ -1219,6 +1250,9 @@ async fn send_history_with_guard(
         supports_turn_identity,
     )
     .await;
+    if let (Ok(()), Some(identity_json)) = (&result, identity_json.as_ref()) {
+        result = writer_guard.write_all(identity_json.as_bytes()).await;
+    }
     timing.result(&result);
     drop(writer_guard);
     // Release the serialized payload before any further work (logging below
