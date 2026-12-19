@@ -408,11 +408,20 @@ fn developer_api_streams_thoughts_live_over_sse() {
             while let Some(ev) = events.next().await {
                 match ev.unwrap() {
                     StreamEvent::ServingRoute { model, auth_method } => {
+                        assert!(!saw_route, "a second route would reset accepted evidence");
                         assert_eq!(model, "gemini-2.5-pro");
                         assert_eq!(auth_method, jcode_provider_core::ServingAuth::ApiKey);
                         saw_route = true;
                     }
-                    StreamEvent::MeteredCost(nanos) => prices.push(nanos),
+                    StreamEvent::ResolvedModel { model } => {
+                        assert!(saw_route);
+                        assert_eq!(model, "actual-version");
+                    }
+                    StreamEvent::TokenUsage { .. } => assert!(saw_route),
+                    StreamEvent::MeteredCost(nanos) => {
+                        assert!(saw_route);
+                        prices.push(nanos);
+                    }
                     StreamEvent::ThinkingStart => saw_thinking_start = true,
                     StreamEvent::ThinkingDelta(delta) => {
                         thoughts.push(delta);
