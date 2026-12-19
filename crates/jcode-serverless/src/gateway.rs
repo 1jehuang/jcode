@@ -1273,6 +1273,7 @@ async fn handle_request(
             metrics,
             (path == "/v1/mobile/turn").then_some(mobile_http::Submission {
                 account: mobile_account,
+                inline_html: mobile_http::inline_html_requested(capabilities_header.as_deref()),
                 turn_id: turn_id_header,
                 stream: stream_turn,
                 client_version: version_header,
