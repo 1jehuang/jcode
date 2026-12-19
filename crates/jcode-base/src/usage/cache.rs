@@ -504,13 +504,11 @@ pub(super) fn invalidate_openai_usage_after_reset(access_token: &str, account_la
             map.remove(&openai_usage_cache_key(access_token, None));
         }
     }
-    if let Some(cache) = super::PROVIDER_USAGE_CACHE.get()
-        && let Ok(mut map) = cache.lock()
-    {
+    if let Ok(mut cache) = super::PROVIDER_USAGE_CACHE.lock() {
         // Removing just OpenAI can leave an all-fresh map of other providers,
         // causing fetch_all_provider_usage to skip fetching OpenAI entirely.
         // Their per-account caches remain intact, so clearing this aggregate is cheap.
-        map.clear();
+        *cache = None;
     }
 }
 
@@ -541,11 +539,9 @@ pub(super) fn invalidate_anthropic_usage_after_reset(account_label: Option<&str>
             super::disk_cache::invalidate(|key| key.starts_with("token:") || key == "label:default")
         }
     }
-    if let Some(cache) = super::PROVIDER_USAGE_CACHE.get()
-        && let Ok(mut map) = cache.lock()
-    {
+    if let Ok(mut cache) = super::PROVIDER_USAGE_CACHE.lock() {
         // As for OpenAI: a partially cleared aggregate would skip the refetch.
-        map.clear();
+        *cache = None;
     }
 }
 

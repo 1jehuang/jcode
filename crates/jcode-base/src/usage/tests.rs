@@ -871,8 +871,12 @@ fn test_activity_sweeper_skips_sources_with_dedicated_reports() {
 
 #[test]
 fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let label = "test-usage-summary-no-account";
     let mut report = ProviderUsage {
+        oauth_source_key: Some(format!("openai:oauth:{label}")),
         provider_name: "OpenAI".into(),
         error: Some("quota request unavailable".into()),
         extra_info: vec![("Plan".into(), "Plus".into())],
@@ -886,7 +890,7 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
             .push((key.clone(), "stale cached value".into()));
     }
     for _ in 0..2 {
-        attach_activity(&mut report, &format!("openai:oauth:{label}"));
+        local_activity::Snapshot::read().attach(&mut report);
         for row in &expected {
             assert!(report.extra_info.contains(row));
             assert_eq!(
@@ -903,8 +907,8 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
         assert!(report.extra_info.contains(&("Plan".into(), "Plus".into())));
         assert!(report.error.is_some());
     }
-    let mut api_report = ProviderUsage::default();
-    attach_activity(&mut api_report, "openai:api:test-key");
+    let mut api_report = sourced(ProviderUsage::default(), "openai:api:test-key");
+    local_activity::Snapshot::read().attach(&mut api_report);
     assert!(
         !api_report
             .extra_info
@@ -915,9 +919,13 @@ fn attach_activity_refreshes_openai_oauth_totals_even_on_error() {
 
 #[test]
 fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
+    let _lock = crate::storage::lock_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let _home = jcode_env::EnvVarGuard::set("JCODE_HOME", home.path());
     let label = "test-anthropic-summary-no-account";
     let expected = crate::provider_activity::anthropic_oauth_usage_summary(label);
     let mut report = ProviderUsage {
+        oauth_source_key: Some(format!("claude:oauth:{label}")),
         error: Some("quota unavailable".into()),
         extra_info: vec![
             ("Plan".into(), "Max".into()),
@@ -926,7 +934,7 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
         ..Default::default()
     };
     for _ in 0..2 {
-        attach_activity(&mut report, &format!("claude:oauth:{label}"));
+        local_activity::Snapshot::read().attach(&mut report);
         for row in &expected {
             assert!(report.extra_info.contains(row));
             assert_eq!(
@@ -943,8 +951,8 @@ fn attach_activity_refreshes_anthropic_oauth_totals_even_on_error() {
         assert!(report.error.is_some());
         assert!(report.extra_info.contains(&("Plan".into(), "Max".into())));
     }
-    let mut api = ProviderUsage::default();
-    attach_activity(&mut api, "claude:api-key");
+    let mut api = sourced(ProviderUsage::default(), "claude:api-key");
+    local_activity::Snapshot::read().attach(&mut api);
     assert!(!api.extra_info.iter().any(|(key, _)| key == "Today"));
 }
 

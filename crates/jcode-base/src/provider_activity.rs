@@ -40,6 +40,34 @@ use std::path::{Path, PathBuf};
 /// this many seconds, so busy sessions do not rewrite the file on every call.
 const LAST_USED_WRITE_THROTTLE_SECS: u64 = 30;
 
+// These compatible profiles exist for provider-doctor probes. Their actual
+// login targets are the native providers with the same credential, unlike a
+// custom compatible endpoint or the separate Gemini-compatible transport.
+const NATIVE_PROFILE_ALIASES: [(&str, &str); 3] = [
+    ("openai-api", "openai:api-key"),
+    ("anthropic-api", "claude:api-key"),
+    ("openrouter", "openrouter"),
+];
+
+pub(crate) fn native_profile_source_key(id: &str) -> Option<&'static str> {
+    NATIVE_PROFILE_ALIASES
+        .iter()
+        .find_map(|&(alias, key)| (id == alias).then_some(key))
+}
+
+fn canonical_source_key(key: &str) -> &str {
+    let key = key.trim();
+    key.strip_prefix("openai-compatible:")
+        .and_then(native_profile_source_key)
+        .unwrap_or(key)
+}
+
+fn profile_source_key(id: &str) -> String {
+    native_profile_source_key(id)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("openai-compatible:{id}"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProviderSpend {
     /// `YYYY-MM-DD` the `day_usd` bucket belongs to.
@@ -101,7 +129,7 @@ fn parse_store(data: &[u8]) -> Result<ProviderActivityStore> {
     Ok(store)
 }
 
-fn load_store(path: &Path) -> Result<ProviderActivityStore> {
+fn load_store(path: &Path, locked_for_update: bool) -> Result<ProviderActivityStore> {
     let data = match fs::read(path) {
         Ok(data) => data,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
@@ -115,7 +143,13 @@ fn load_store(path: &Path) -> Result<ProviderActivityStore> {
         if !backup.try_exists()? {
             return Err(error);
         }
-        parse_store(&fs::read(backup)?)
+        let recovered = parse_store(&fs::read(&backup)?)?;
+        if locked_for_update {
+            // Promote the known-good version before write_json rotates the
+            // primary into .bak. A failed commit then still has a good copy.
+            fs::rename(backup, path)?;
+        }
+        Ok(recovered)
     })
 }
 
@@ -153,7 +187,7 @@ fn update_store(
         .truncate(false)
         .open(path.with_extension("lock"))?;
     lock.lock()?;
-    let mut store = load_store(path)?;
+    let mut store = load_store(path, true)?;
     if mutate(&mut store) {
         crate::storage::write_json(path, &store)?;
     }
@@ -168,7 +202,7 @@ fn with_fresh_store(mutate: impl FnOnce(&mut ProviderActivityStore) -> bool) {
 
 /// Record a successful use of a login/credential right now.
 pub fn record_use(source_key: &str) {
-    let source_key = source_key.trim();
+    let source_key = canonical_source_key(source_key);
     if source_key.is_empty() {
         return;
     }
@@ -201,7 +235,7 @@ pub fn record_unpriced_spend(source_key: &str) {
 }
 
 fn record_api_request(source_key: &str, usd: Option<f64>) {
-    let source_key = source_key.trim();
+    let source_key = canonical_source_key(source_key);
     if source_key.is_empty() || source_key.contains(":oauth:") {
         return;
     }
@@ -229,21 +263,52 @@ fn record_api_request(source_key: &str, usd: Option<f64>) {
 /// A single, consistent view for all reports in one `/usage` refresh. Unlike
 /// the convenience accessors, distinguish unreadable data from no activity.
 pub(crate) fn activity_snapshot() -> Result<ProviderActivityStore> {
-    let mut store = load_store(&ledger_path()?)?;
+    let mut store = load_store(&ledger_path()?, false)?;
     let date = Local::now().date_naive();
     for entry in store.entries.values_mut() {
         if let Some(spend) = entry.spend.as_mut() {
             roll_spend(spend, date);
         }
     }
+    // Old TUI versions wrote some native charges under the probe profile.
+    // Combine only after rolling both sides, and only in this read-only view.
+    for (profile, key) in NATIVE_PROFILE_ALIASES {
+        let Some(alias) = store
+            .entries
+            .remove(&format!("openai-compatible:{profile}"))
+        else {
+            continue;
+        };
+        let entry = store.entries.entry(key.into()).or_default();
+        entry.last_used_unix_secs = entry.last_used_unix_secs.max(alias.last_used_unix_secs);
+        if let Some(old) = alias.spend {
+            if let Some(spend) = &mut entry.spend {
+                spend.day_usd += old.day_usd;
+                spend.month_usd += old.month_usd;
+                spend.all_time_usd += old.all_time_usd;
+                spend.day_unpriced_requests = spend
+                    .day_unpriced_requests
+                    .saturating_add(old.day_unpriced_requests);
+                spend.month_unpriced_requests = spend
+                    .month_unpriced_requests
+                    .saturating_add(old.month_unpriced_requests);
+                spend.all_time_unpriced_requests = spend
+                    .all_time_unpriced_requests
+                    .saturating_add(old.all_time_unpriced_requests);
+                anyhow::ensure!(spend.valid_amounts(), "provider spend overflow");
+            } else {
+                entry.spend = Some(old);
+            }
+        }
+    }
     Ok(store)
 }
 
 pub fn last_used_unix_secs(source_key: &str) -> Option<u64> {
-    load_store(&ledger_path().ok()?)
+    activity_snapshot()
         .ok()?
         .entries
-        .get(source_key.trim())?
+        .get(canonical_source_key(source_key))?
         .last_used_unix_secs
 }
 
@@ -252,7 +317,7 @@ pub fn spend_snapshot(source_key: &str) -> Option<ProviderSpend> {
     activity_snapshot()
         .ok()?
         .entries
-        .remove(source_key.trim())?
+        .remove(canonical_source_key(source_key))?
         .spend
 }
 
@@ -357,7 +422,7 @@ pub fn source_key_for_provider_label(label: &str, runtime_provider: Option<&str>
     if let Some(profile_id) = normalized.strip_prefix("openai-compatible:") {
         let profile_id = profile_id.trim();
         if !profile_id.is_empty() {
-            return format!("openai-compatible:{profile_id}");
+            return profile_source_key(profile_id);
         }
     }
 
@@ -366,11 +431,17 @@ pub fn source_key_for_provider_label(label: &str, runtime_provider: Option<&str>
     if normalized.contains("openrouter") {
         // The OpenRouter slot multiplexes direct profiles; prefer the runtime
         // provider key when it names one.
-        if let Some(runtime) = runtime.as_deref()
-            && runtime != "openrouter"
-            && crate::provider_catalog::openai_compatible_profile_by_id(runtime).is_some()
-        {
-            return format!("openai-compatible:{}", runtime);
+        if let Some(runtime) = runtime.as_deref() {
+            if let Some(id) = runtime.strip_prefix("openai-compatible:")
+                && !id.is_empty()
+            {
+                return profile_source_key(id);
+            }
+            if native_profile_source_key(runtime).is_none()
+                && crate::provider_catalog::openai_compatible_profile_by_id(runtime).is_some()
+            {
+                return profile_source_key(runtime);
+            }
         }
         return "openrouter".to_string();
     }
@@ -378,7 +449,7 @@ pub fn source_key_for_provider_label(label: &str, runtime_provider: Option<&str>
     // Direct OpenAI-compatible profiles, matched by id or display name.
     for profile in crate::provider_catalog::openai_compatible_profiles() {
         if normalized == profile.id || normalized == profile.display_name.to_ascii_lowercase() {
-            return format!("openai-compatible:{}", profile.id);
+            return profile_source_key(profile.id);
         }
     }
 
@@ -387,6 +458,9 @@ pub fn source_key_for_provider_label(label: &str, runtime_provider: Option<&str>
     }
     if normalized.contains("bedrock") {
         return "bedrock".to_string();
+    }
+    if normalized == "openai compatible" {
+        return profile_source_key(crate::provider_catalog::OPENAI_COMPAT_PROFILE.id);
     }
     if normalized.contains("anthropic") || normalized.contains("claude") {
         return "claude:api-key".to_string();
@@ -536,7 +610,7 @@ mod tests {
             r#"{"entries":{"test":{"spend":{"all_time_usd":2}}}}"#,
         )
         .unwrap();
-        let stored = load_store(&path).unwrap();
+        let stored = load_store(&path, false).unwrap();
         let spend = stored.entries["test"].spend.as_ref().unwrap();
         assert_eq!(
             (spend.all_time_usd, spend.all_time_unpriced_requests),
@@ -544,6 +618,7 @@ mod tests {
         );
         assert!(fs::read_to_string(&path).unwrap().contains("-2"));
         update_store(&path, |_| true).unwrap();
+        assert!(parse_store(&fs::read(backup).unwrap()).is_ok());
         assert_eq!(
             parse_store(&fs::read(&path).unwrap())
                 .unwrap()
@@ -633,6 +708,82 @@ mod tests {
             source_key_for_provider_label("Some Custom Endpoint", None),
             "some-custom-endpoint"
         );
+    }
+
+    #[test]
+    fn native_api_probe_aliases_do_not_turn_into_compatible_charges() {
+        for name in [
+            "OpenAI",
+            "OpenAI API",
+            "OpenAI API key",
+            "openai-api",
+            "openai-compatible:openai-api",
+        ] {
+            assert_eq!(source_key_for_provider_label(name, None), "openai:api-key");
+        }
+        for name in [
+            "Claude",
+            "Anthropic",
+            "Anthropic/Claude",
+            "Anthropic API",
+            "anthropic-api",
+            "openai-compatible:anthropic-api",
+        ] {
+            assert_eq!(source_key_for_provider_label(name, None), "claude:api-key");
+        }
+        for (name, key) in [
+            ("openai-compatible:openrouter", "openrouter"),
+            ("Gemini API", "openai-compatible:gemini-api"),
+            ("OpenAI Compatible", "openai-compatible:openai-compatible"),
+            (
+                "openai-compatible:my-openai-proxy",
+                "openai-compatible:my-openai-proxy",
+            ),
+            (
+                "openai-compatible:claude-via-proxy",
+                "openai-compatible:claude-via-proxy",
+            ),
+            ("Azure OpenAI", "azure-openai"),
+        ] {
+            assert_eq!(source_key_for_provider_label(name, None), key);
+        }
+        assert_eq!(
+            source_key_for_provider_label("OpenRouter", Some("openai-compatible:custom")),
+            "openai-compatible:custom"
+        );
+    }
+
+    #[test]
+    fn legacy_native_aliases_are_rolled_then_combined_in_the_read_only_view() {
+        let _lock = lock_test_env();
+        let dir = tempfile::tempdir().unwrap();
+        let _home = EnvVarGuard::set("JCODE_HOME", dir.path());
+        let path = ledger_path().unwrap();
+        fs::write(&path, r#"{"entries":{
+            "openai-compatible:openai-api":{"last_used_unix_secs":1,"spend":{
+              "day_date":"1999-12-01","day_usd":1,"month":"1999-12","month_usd":2,"all_time_usd":3}},
+            "openai-compatible:custom":{"spend":{"all_time_usd":12}}
+        }}"#).unwrap();
+        record_spend("openai:api-key", 0.5);
+        record_unpriced_spend("openai-compatible:openai-api");
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(all_entries().len(), 2);
+        for name in ["openai:api-key", "openai-compatible:openai-api"] {
+            let spend = spend_snapshot(name).unwrap();
+            assert_eq!(
+                (spend.day_usd, spend.month_usd, spend.all_time_usd),
+                (0.5, 0.5, 3.5)
+            );
+            assert_eq!(spend.all_time_unpriced_requests, 1);
+            assert!(last_used_unix_secs(name).unwrap() > 1);
+        }
+        assert_eq!(
+            spend_snapshot("openai-compatible:custom")
+                .unwrap()
+                .all_time_usd,
+            12.0
+        );
+        assert_eq!(fs::read(path).unwrap(), saved);
     }
 
     /// A label can already *be* a ledger source key: the `History` payload
