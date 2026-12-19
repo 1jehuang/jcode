@@ -175,6 +175,8 @@ pub mod collections;
 mod diagnostics;
 mod errors;
 mod launch;
+#[cfg(feature = "local-bridge")]
+mod local_bridge;
 #[cfg(feature = "ssh-native")]
 mod native_ssh;
 mod process;

@@ -1716,6 +1716,7 @@ fn event_session(event: &ApiEvent) -> Option<&str> {
         | TurnStopped { session_id, .. }
         | BackgroundProgress { session_id, .. }
         | MessageAccepted { session_id, .. }
+        | PeerUserMessage { session_id, .. }
         | PermissionRequest { session_id, .. }
         | SessionStatus { session_id, .. }
         | SessionRecovery { session_id, .. }
