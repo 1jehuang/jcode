@@ -3,7 +3,7 @@ pub mod cache;
 pub mod content_capacity;
 pub mod provider_native;
 mod shared_content;
-pub use shared_content::SharedContent;
+pub use shared_content::{SharedContent, WeakSharedContent};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolCall {
@@ -120,7 +120,7 @@ pub struct Message {
 }
 
 /// Cache control metadata for prompt caching
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CacheControl {
     #[serde(rename = "type")]
     pub kind: String,
@@ -138,7 +138,7 @@ impl CacheControl {
 }
 
 /// Content block within a message
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
     Text {
