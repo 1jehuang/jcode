@@ -85,6 +85,11 @@ fn matches_error(f: &Failure, at: u64, detail: &str) -> bool {
     f.at.abs_diff(at) <= 1 && code(&f.detail) == code(detail)
 }
 
+fn visible_preview(session: &str, text: &str) -> Option<String> {
+    (!text.is_empty() && !is_auxiliary_preview(session, text) && !history::context_preview(text))
+        .then(|| text.to_owned())
+}
+
 fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: bool) {
     let last = gaps.len() - 1;
     let success = |t: &TurnLogEntry| t.status.starts_with('2') && t.error.is_none();
@@ -130,9 +135,10 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
                     .detail
                     .split_once(" · ")
                     .map_or(event.detail.as_str(), |(_, text)| text);
-                let session = event.session_id.as_deref().unwrap_or_default();
-                prompt = (!text.is_empty() && !is_auxiliary_preview(session, text))
-                    .then(|| text.to_owned());
+                prompt = event
+                    .session_id
+                    .as_deref()
+                    .and_then(|session| visible_preview(session, text));
             }
             "completed" => break,
             "failed" | "rejected" | "no_reply" if event.kind != "no_reply" || !live => {
@@ -191,9 +197,8 @@ fn collect(gaps: &mut [Gap], turns: &[TurnLogEntry], info: &SessionInfo, live: b
     {
         failure.prompt = usage
             .last_prompt
-            .as_ref()
-            .filter(|text| !is_auxiliary_preview(&usage.session_id, text))
-            .cloned();
+            .as_deref()
+            .and_then(|text| visible_preview(&usage.session_id, text));
     }
 }
 
@@ -255,9 +260,13 @@ fn system_notice(message: &Value) -> Option<&str> {
     }
     let body = block["text"]
         .as_str()?
-        .strip_prefix("<system-reminder>\n")?
-        .strip_suffix("\n</system-reminder>")?;
-    (!body.is_empty() && !body.contains("</system-reminder>")).then_some(body)
+        .strip_prefix("<system-reminder>")?
+        .strip_suffix("</system-reminder>")?
+        .trim();
+    (!body.is_empty()
+        && !body.contains("<system-reminder>")
+        && !body.contains("</system-reminder>"))
+    .then_some(body)
 }
 
 /// `export_timeline` paces untimed text and tool rounds before sorting display
@@ -276,12 +285,18 @@ fn playback_budget(message: &Value) -> Duration {
 
 pub(super) fn merge(
     history: &mut Vec<Value>,
-    completed: &[Range<usize>],
+    completed: &history::Completed,
     turns: &[TurnLogEntry],
     info: &SessionInfo,
     live: bool,
 ) -> Vec<Value> {
-    let mut gaps = gaps(history, completed, live);
+    let mut gaps = match completed {
+        history::Completed::Conversation(ranges) => gaps(history, ranges, live),
+        history::Completed::Auxiliary => vec![Gap {
+            end: history.len(),
+            ..Gap::default()
+        }],
+    };
     collect(&mut gaps, turns, info, live);
     // Match from the end: a checkpoint may retain only the last of N retries.
     let mut insertions = vec![];
@@ -289,6 +304,10 @@ pub(super) fn merge(
         let mut before = gap.end;
         let mut inputs = gap.inputs.into_iter().rev().peekable();
         for mut f in gap.failures.into_iter().rev() {
+            if matches!(completed, history::Completed::Auxiliary) {
+                // Its gateway preview is the envelope, not another command.
+                f.prompt = None;
+            }
             if let Some(&index) = inputs.peek()
                 && f.prompt.as_ref().is_none_or(|preview| {
                     let Some(text) = input(&history[index]) else {

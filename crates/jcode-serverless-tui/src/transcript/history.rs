@@ -22,19 +22,31 @@ fn worker_session(session: &str) -> bool {
 pub(crate) fn is_auxiliary_preview(session: &str, prompt: &str) -> bool {
     worker_session(session)
         && prompt
-            .strip_prefix("**User:** <system-reminder> # Session Context ")
-            .is_some_and(|fields| {
-                fields
-                    .strip_prefix("Self-development mode: desktop ")
-                    .unwrap_or(fields)
-                    .starts_with("Date: ")
-            })
+            .strip_prefix("**User:** ")
+            .is_some_and(context_preview)
+}
+
+pub(super) fn context_preview(prompt: &str) -> bool {
+    prompt
+        .strip_prefix("<system-reminder> # Session Context ")
+        .is_some_and(|fields| {
+            fields
+                .strip_prefix("Self-development mode: desktop ")
+                .unwrap_or(fields)
+                .starts_with("Date: ")
+        })
+}
+
+pub(super) enum Completed {
+    /// Verified prompt through final reply, excluding any subsequent retries.
+    Conversation(Vec<Range<usize>>),
+    /// Nested replies belong to the captured chat, not the worker's ledger.
+    Auxiliary,
 }
 
 pub(super) struct History {
     pub messages: Vec<Value>,
-    /// Verified prompt through final reply, excluding any subsequent retries.
-    pub completed: Vec<Range<usize>>,
+    pub completed: Completed,
 }
 
 fn array(value: &Value) -> &[Value] {
@@ -112,6 +124,112 @@ fn message(role: &str, text: &str) -> Value {
     json!({"role": role, "content": [{"type": "text", "text": text}]})
 }
 
+// Session::ensure_initial_session_context_message persists this provider-only
+// block. A heading, quoted reminder or reminder followed by input isn't it.
+fn session_context(text: &str) -> bool {
+    let Some(fields) = text
+        .strip_prefix("<system-reminder>\n# Session Context\n")
+        .and_then(|s| s.strip_suffix("\n</system-reminder>"))
+    else {
+        return false;
+    };
+    let fields = fields
+        .strip_prefix("Self-development mode: desktop\n")
+        .unwrap_or(fields);
+    (fields.starts_with("Date: ") || fields.starts_with("OS: "))
+        && !fields.contains("<system-reminder>")
+        && !fields.contains("</system-reminder>")
+}
+
+// The legacy memory sidecar sent Agent::build_transcript_for_extraction as
+// one prompt on a fresh worker. Only its complete leading context verifies
+// the delimiters. Never deserialize commands, tools or results from its text.
+fn extraction_messages(messages: &[Value]) -> Option<Vec<Value>> {
+    let request = match messages {
+        [request] => request,
+        [request, reply]
+            if reply["role"] == "assistant"
+                && array(&reply["content"])
+                    .iter()
+                    .all(|block| block["type"] == "text") =>
+        {
+            request
+        }
+        _ => return None,
+    };
+    let [block] = array(&request["content"]) else {
+        return None;
+    };
+    if request["role"] != "user" || block["type"] != "text" {
+        return None;
+    }
+    let raw = block["text"].as_str()?.strip_prefix("**User:**\n")?;
+    let raw = raw.strip_suffix("\n\n").unwrap_or(raw);
+    let Some((context, body)) = raw.split_once("\n\n**User:**\n") else {
+        return session_context(raw).then(Vec::new);
+    };
+    if !session_context(context) {
+        return None;
+    }
+    let mut recovered = captured_rows(body);
+    if let (Some(first), Some(time)) = (recovered.first_mut(), request.get("timestamp")) {
+        first["timestamp"] = time.clone();
+    }
+    Some(recovered)
+}
+
+fn captured_rows(body: &str) -> Vec<Value> {
+    const MAX_ROWS: usize = 16_384;
+    let mut rows = vec![];
+    let mut after_tool = false;
+    let mut push = |role: &str, text: &str| {
+        if role == "user" && after_tool && text.starts_with("[Result: ") && text.ends_with(']') {
+            rows.push(json!({"role":"system", "content":text}));
+        } else if !text.is_empty() {
+            rows.push(message(role, text));
+        }
+        after_tool = role == "assistant"
+            && text
+                .lines()
+                .any(|s| s.starts_with("[Used tool: ") && s.ends_with(']'));
+        rows.len()
+    };
+    // Only whole headers after a row separator count. In particular, leave
+    // role examples in fenced Markdown inside the user's original text.
+    let (mut role, mut start, mut offset) = ("user", 0, 0);
+    let mut fence = None;
+    for line in body.split_inclusive('\n') {
+        let end = offset;
+        offset += line.len();
+        if let Some(mark) = ["```", "~~~"]
+            .into_iter()
+            .find(|s| line.trim_start().starts_with(s))
+        {
+            fence = match fence {
+                Some(open) if open == mark => None,
+                _ => fence.or(Some(mark)),
+            };
+        }
+        let next = match line {
+            "**User:**\n" => "user",
+            "**Assistant:**\n" => "assistant",
+            _ => continue,
+        };
+        if fence.is_none() && body[start..end].ends_with("\n\n") {
+            let count = push(role, &body[start..end - 2]);
+            role = next;
+            start = offset;
+            // One uploaded text block must not expand to millions of JSON
+            // messages. Retain any overflow verbatim in the final row.
+            if count + 1 >= MAX_ROWS {
+                break;
+            }
+        }
+    }
+    push(role, &body[start..]);
+    rows
+}
+
 fn pairs(turns: &[Value]) -> Vec<Value> {
     turns
         .iter()
@@ -123,37 +241,60 @@ fn pairs(turns: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-pub(super) fn for_replay(saved: &Value, _session: &str) -> History {
+pub(super) fn for_replay(saved: &Value, session: &str) -> History {
     let native = array(&saved["context"]["history"]);
     let relay = array(&saved["relay_history"]);
     let turns = array(&saved["turns"]);
     let source = if native.is_empty() { relay } else { native };
-    let Some(notice) = source.first().and_then(checkpoint) else {
-        return History {
-            messages: if source.is_empty() {
-                pairs(turns)
-            } else {
-                source.to_vec()
-            },
-            completed: vec![],
-        };
+    let notice = source.first().and_then(checkpoint);
+    let mut messages = if let Some(notice) = &notice {
+        let tail = &source[1..];
+        let mut messages = Vec::new();
+        if !native.is_empty()
+            && let Some(prefix) = relay_prefix(relay, tail)
+        {
+            // The relay itself may already have checkpointed an older prefix.
+            let skip = usize::from(prefix.first().and_then(checkpoint).is_some());
+            messages.extend_from_slice(&prefix[skip..]);
+        }
+        messages.push(json!({"role":"system", "content":notice}));
+        messages.extend_from_slice(tail);
+        messages
+    } else if source.is_empty() {
+        pairs(turns)
+    } else {
+        source.to_vec()
     };
-    let tail = &source[1..];
-    let mut messages = Vec::new();
-    if !native.is_empty()
-        && let Some(prefix) = relay_prefix(relay, tail)
+    let mut completed = Completed::Conversation(vec![]);
+    if worker_session(session)
+        && saved["context"]["system"].as_str().is_none_or(|system| {
+            system.is_empty() || system.starts_with("You are a memory extraction assistant.")
+        })
+        && let Some(recovered) = extraction_messages(&messages)
     {
-        // The relay itself may already have checkpointed an older prefix.
-        let skip = usize::from(prefix.first().and_then(checkpoint).is_some());
-        messages.extend_from_slice(&prefix[skip..]);
+        messages = recovered;
+        completed = Completed::Auxiliary;
     }
-    messages.push(json!({"role":"system", "content":notice}));
-    messages.extend_from_slice(tail);
+    // Keep media, tool results and unrelated text in a mixed message. Do
+    // this before assigning completed ranges, not while inserting failures.
+    messages.retain_mut(|m| {
+        if m["role"] != "user" {
+            return true;
+        }
+        let Some(blocks) = m.get_mut("content").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let was_empty = blocks.is_empty();
+        blocks.retain(|b| b["type"] != "text" || !b["text"].as_str().is_some_and(session_context));
+        was_empty || !blocks.is_empty()
+    });
     let mut history = History {
         messages,
-        completed: vec![],
+        completed,
     };
-    history.restore_turns(turns);
+    if notice.is_some() {
+        history.restore_turns(turns);
+    }
     history
 }
 
@@ -207,7 +348,7 @@ impl History {
             start = reply + 1;
             completed.push(prompt_index..prefix.len() + start);
         }
-        self.completed = completed;
+        self.completed = Completed::Conversation(completed);
         if !prefix.is_empty() {
             prefix.append(&mut self.messages);
             self.messages = prefix;
