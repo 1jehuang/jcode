@@ -1,4 +1,6 @@
 use super::*;
+use crate::protocol::UsagePricingStatus;
+use jcode_message_types::CacheWriteTtls;
 use serde_json::{Value, json};
 use std::sync::Mutex;
 
@@ -134,86 +136,242 @@ async fn next_tool_event(rx: &mut tokio_mpsc::UnboundedReceiver<ServerEvent>) ->
     .expect("tool event must arrive without more provider output")
 }
 
+fn token_report(
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+) -> StreamEvent {
+    StreamEvent::TokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LiveUsage {
+    input: u64,
+    output: u64,
+    read: Option<u64>,
+    write: Option<u64>,
+    ttls: Option<CacheWriteTtls>,
+    budget: Option<usize>,
+    pricing: Option<UsagePricingStatus>,
+}
+
+async fn usage_round(
+    streaming: bool,
+    events: impl IntoIterator<Item = StreamEvent>,
+    late_receipts: &[Option<u64>],
+) -> (Option<crate::session::StoredTokenUsage>, Vec<LiveUsage>) {
+    let (mut agent, provider, _) = setup().await;
+    for event in events
+        .into_iter()
+        .chain([
+            StreamEvent::TextDelta("done".into()),
+            StreamEvent::MessageEnd {
+                stop_reason: Some("end_turn".into()),
+            },
+        ])
+        .chain(late_receipts.iter().copied().map(StreamEvent::MeteredCost))
+    {
+        provider.try_send(Ok(event)).unwrap();
+    }
+    drop(provider);
+    let mut reports = Vec::new();
+    if streaming {
+        let (tx, mut rx) = tokio_mpsc::unbounded_channel();
+        agent.run_turn_streaming_mpsc(tx).await.unwrap();
+        while let Ok(event) = rx.try_recv() {
+            if let ServerEvent::TokenUsage {
+                input,
+                output,
+                cache_read_input,
+                cache_creation_input,
+                cache_write_ttls,
+                effective_budget,
+                pricing,
+            } = event
+            {
+                reports.push(LiveUsage {
+                    input,
+                    output,
+                    read: cache_read_input,
+                    write: cache_creation_input,
+                    ttls: cache_write_ttls,
+                    budget: effective_budget,
+                    pricing,
+                });
+            }
+        }
+    } else {
+        agent.run_turn(false).await.unwrap();
+    }
+    let restored = Session::load(agent.session_id()).unwrap();
+    let assistant = restored
+        .messages
+        .into_iter()
+        .find(|m| m.role == Role::Assistant)
+        .unwrap();
+    (assistant.token_usage, reports)
+}
+
 #[tokio::test]
 async fn both_agent_loops_preserve_absent_partial_and_zero_usage() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {
-        for (input, output, read) in [
-            (None, None, None),
-            (None, Some(9), None),
-            (Some(12), None, None),
-            (None, None, Some(4)),
-            (Some(0), Some(0), Some(0)),
-            (Some(12), Some(9), None),
+        for (input, output, read, receipt, snapshots) in [
+            (None, None, None, None, 0),
+            (None, None, None, Some(123), 0),
+            (None, Some(9), None, Some(123), 1),
+            (Some(12), None, None, Some(123), 2),
+            (None, None, Some(4), Some(123), 1),
+            (Some(0), Some(0), Some(0), None, 2),
+            (Some(12), Some(9), None, None, 2),
         ] {
-            let (mut agent, provider, _) = setup().await;
+            let mut events = Vec::new();
             // A discarded attempt cannot fill in an absent final output.
             if input.is_some() && output.is_none() {
-                provider
-                    .try_send(Ok(StreamEvent::TokenUsage {
-                        input_tokens: None,
-                        output_tokens: Some(42),
-                        cache_read_input_tokens: None,
-                        cache_creation_input_tokens: None,
-                    }))
-                    .unwrap();
-                provider
-                    .try_send(Ok(StreamEvent::RetryRollback { attempt: 1, max: 2 }))
-                    .unwrap();
+                events.push(token_report(None, Some(42), None, None));
+                events.push(StreamEvent::RetryRollback { attempt: 1, max: 2 });
             }
             // Providers can report output first and fill in the prompt later.
-            for (input_tokens, output_tokens, cache_read_input_tokens) in
-                [(None, output, None), (input, None, read)]
-            {
-                if input_tokens.is_none()
-                    && output_tokens.is_none()
-                    && cache_read_input_tokens.is_none()
-                {
-                    continue;
-                }
-                provider
-                    .try_send(Ok(StreamEvent::TokenUsage {
-                        input_tokens,
-                        output_tokens,
-                        cache_read_input_tokens,
-                        cache_creation_input_tokens: None,
-                    }))
-                    .unwrap();
+            if output.is_some() {
+                events.push(token_report(None, output, None, None));
             }
-            provider
-                .try_send(Ok(StreamEvent::TextDelta("done".into())))
-                .unwrap();
-            provider
-                .try_send(Ok(StreamEvent::MessageEnd {
-                    stop_reason: Some("end_turn".into()),
-                }))
-                .unwrap();
-            drop(provider);
-            if streaming {
-                let (tx, _rx) = tokio_mpsc::unbounded_channel();
-                agent.run_turn_streaming_mpsc(tx).await.unwrap();
-            } else {
-                agent.run_turn(false).await.unwrap();
+            if input.is_some() || read.is_some() {
+                events.push(token_report(input, None, read, None));
             }
-            let restored: Session =
-                serde_json::from_slice(&serde_json::to_vec(&agent.session).unwrap()).unwrap();
-            let assistant = restored
-                .messages
-                .iter()
-                .find(|m| m.role == Role::Assistant)
-                .unwrap();
+            let partial = input.is_none() || output.is_none();
+            // A receipt cannot fill in missing usage or make a partial report complete.
+            let late = receipt.map(Some);
+            let (stored, reports) = usage_round(streaming, events, late.as_slice()).await;
+            assert_eq!(reports.len(), if streaming { snapshots } else { 0 });
             if input.is_none() && output.is_none() && read.is_none() {
-                assert!(assistant.token_usage.is_none());
+                assert!(stored.is_none());
+                assert!(reports.is_empty());
                 continue;
             }
-            let usage = assistant.token_usage.as_ref().unwrap();
-            assert_eq!(usage.partial, input.is_none() || output.is_none());
+            let usage = stored.unwrap();
+            assert_eq!(usage.partial, partial);
             assert_eq!(usage.input_tokens, input.unwrap_or(0));
             assert_eq!(usage.output_tokens, output.unwrap_or(0));
             assert_eq!(usage.cache_read_input_tokens, read);
             assert_eq!(usage.prompt_tokens, input);
             assert!(usage.request_elapsed_ms.is_some());
             assert_eq!(usage.metered_cost_nanos, None);
+            if streaming {
+                let last = reports.last().unwrap();
+                assert_eq!(last.input, input.unwrap_or(0));
+                assert_eq!(last.output, output.unwrap_or(0));
+                assert_eq!(last.read, read);
+                assert_eq!(last.pricing, partial.then_some(UsagePricingStatus::Partial));
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_agent_loops_price_only_complete_single_receipts() {
+    use UsagePricingStatus::{Metered, Partial, Unpriced};
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let ttls = CacheWriteTtls {
+        five_minutes: 4,
+        one_hour: 3,
+    };
+    let price = Some(Metered { nanos: 123_456_789 });
+    for streaming in [false, true] {
+        for (early, late, expected) in [
+            (vec![], vec![], vec![None]),
+            (vec![Some(0)], vec![], vec![Some(Metered { nanos: 0 })]),
+            (vec![None], vec![], vec![Some(Unpriced)]),
+            (vec![], vec![Some(123_456_789)], vec![None, price]),
+            (vec![], vec![None], vec![None, Some(Unpriced)]),
+            (
+                vec![Some(123_456_789)],
+                vec![None],
+                vec![price, Some(Partial)],
+            ),
+            (vec![], vec![Some(1), Some(1)], vec![None, Some(Partial)]),
+            (vec![None, Some(2)], vec![], vec![Some(Partial)]),
+        ] {
+            let events = early.into_iter().map(StreamEvent::MeteredCost).chain([
+                StreamEvent::CacheWriteTtls(ttls),
+                token_report(Some(60), None, Some(20), Some(7)),
+                // A placeholder zero cannot rewind the prompt count.
+                token_report(Some(0), Some(9), None, None),
+                // A stale report must not change cache classification either.
+                token_report(Some(40), Some(7), Some(0), Some(0)),
+            ]);
+            let (stored, reports) = usage_round(streaming, events, &late).await;
+            let stored = stored.unwrap();
+            assert_eq!((stored.input_tokens, stored.output_tokens), (60, 9));
+            assert_eq!(stored.cache_read_input_tokens, Some(20));
+            assert_eq!(stored.cache_creation_input_tokens, Some(7));
+            let terminal = *expected.last().unwrap();
+            assert_eq!(stored.partial, terminal == Some(Partial));
+            assert_eq!(
+                stored.metered_cost_nanos,
+                match terminal {
+                    Some(Metered { nanos }) => Some(nanos),
+                    _ => None,
+                }
+            );
+            if streaming {
+                assert_eq!(reports.len(), expected.len());
+                let budget = reports[0].budget;
+                assert!(budget.is_some());
+                for (report, pricing) in reports.into_iter().zip(expected) {
+                    assert_eq!(
+                        report,
+                        LiveUsage {
+                            input: 60,
+                            output: 9,
+                            read: Some(20),
+                            write: Some(7),
+                            ttls: Some(ttls),
+                            budget,
+                            pricing,
+                        }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn both_agent_loops_clear_receipts_and_counters_on_retry() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        let events = [
+            StreamEvent::MeteredCost(Some(123)),
+            StreamEvent::CacheWriteTtls(CacheWriteTtls {
+                five_minutes: 1,
+                one_hour: 2,
+            }),
+            token_report(Some(30), Some(40), Some(5), Some(3)),
+            StreamEvent::RetryRollback { attempt: 1, max: 2 },
+            token_report(Some(0), Some(0), None, None),
+        ];
+        let (stored, reports) = usage_round(streaming, events, &[]).await;
+        let usage = stored.unwrap();
+        assert!(!usage.partial);
+        assert_eq!(usage.metered_cost_nanos, None);
+        assert_eq!((usage.input_tokens, usage.output_tokens), (0, 0));
+        assert_eq!(usage.cache_read_input_tokens, None);
+        assert_eq!(usage.cache_creation_input_tokens, None);
+        if streaming {
+            assert_eq!(reports.len(), 2);
+            assert_eq!(
+                reports[0].pricing,
+                Some(UsagePricingStatus::Metered { nanos: 123 })
+            );
+            assert_eq!(reports[1].pricing, None);
+            assert_eq!(reports[1].ttls, None);
+            assert_eq!((reports[1].input, reports[1].output), (0, 0));
         }
     }
 }
@@ -230,28 +388,38 @@ async fn live_api_cost_forwards_output_before_prompt_or_stream_end() {
             reports.push((Some(500), None, (500, 200)));
         }
         for (input_tokens, output_tokens, expected) in reports {
+            let pricing = if input_tokens.is_some() {
+                // The receipt arrived after output, but the late prompt is
+                // itself a new snapshot and must not need a final correction.
+                provider_tx
+                    .send(Ok(StreamEvent::MeteredCost(Some(17))))
+                    .await
+                    .unwrap();
+                UsagePricingStatus::Metered { nanos: 17 }
+            } else {
+                UsagePricingStatus::Partial
+            };
             provider_tx
-                .send(Ok(StreamEvent::TokenUsage {
-                    input_tokens,
-                    output_tokens,
-                    cache_read_input_tokens: None,
-                    cache_creation_input_tokens: None,
-                }))
+                .send(Ok(token_report(input_tokens, output_tokens, None, None)))
                 .await
                 .unwrap();
             // Do not release any more output until the client sees this report.
             let got = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
-                    if let ServerEvent::TokenUsage { input, output, .. } =
-                        rx.recv().await.expect("turn remains open")
+                    if let ServerEvent::TokenUsage {
+                        input,
+                        output,
+                        pricing,
+                        ..
+                    } = rx.recv().await.expect("turn remains open")
                     {
-                        break (input, output);
+                        break ((input, output), pricing);
                     }
                 }
             })
             .await
             .expect("usage must arrive during inference");
-            assert_eq!(got, expected);
+            assert_eq!(got, (expected, Some(pricing)));
         }
         provider_tx
             .send(Ok(StreamEvent::TextDelta("done".into())))

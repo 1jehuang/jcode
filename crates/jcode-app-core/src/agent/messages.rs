@@ -1,4 +1,70 @@
 use super::*;
+use crate::protocol::UsagePricingStatus;
+
+/// One provider attempt, not a whole turn. A terminal receipt can arrive on
+/// either side of the counters, so only assess coverage when taking a snapshot.
+#[derive(Default)]
+pub(super) struct AttemptUsage {
+    counters: jcode_provider_core::SimpleCompletionUsage,
+    receipt: Option<UsagePricingStatus>,
+}
+
+impl AttemptUsage {
+    pub(super) fn observe(
+        &mut self,
+        agent: &mut Agent,
+        recorder: &mut super::streaming::StreamUsageRecorder,
+        input: Option<u64>,
+        output: Option<u64>,
+        read: Option<u64>,
+        write: Option<u64>,
+    ) -> bool {
+        if !self.counters.observe_cumulative(input, output, read, write) {
+            return false;
+        }
+        let counts = self.counters();
+        recorder.observe(agent.provider.name(), &agent.provider.model(), counts);
+        if let [Some(input), _, read, write] = counts {
+            agent.update_compaction_usage_from_stream(input, read, write);
+        }
+        true
+    }
+
+    pub(super) fn counters(&self) -> [Option<u64>; 4] {
+        [
+            self.counters.input_tokens,
+            self.counters.output_tokens,
+            self.counters.cache_read_input_tokens,
+            self.counters.cache_creation_input_tokens,
+        ]
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.counters.is_empty()
+    }
+
+    pub(super) fn has_output(&self) -> bool {
+        self.counters.output_tokens.is_some()
+    }
+
+    pub(super) fn observe_cost(&mut self, nanos: Option<u64>) {
+        // Multiple upstream completions (e.g. video continuations) cannot be
+        // reconciled with one set of cumulative counters. Never sum or reprice.
+        self.receipt = Some(match (self.receipt, nanos) {
+            (Some(_), _) => UsagePricingStatus::Partial,
+            (None, Some(nanos)) => UsagePricingStatus::Metered { nanos },
+            (None, None) => UsagePricingStatus::Unpriced,
+        });
+    }
+
+    pub(super) fn pricing(&self) -> Option<UsagePricingStatus> {
+        if self.counters.input_tokens.is_none() || !self.has_output() {
+            Some(UsagePricingStatus::Partial)
+        } else {
+            self.receipt
+        }
+    }
+}
 
 impl Agent {
     /// Called by the continuation owner, not by individual model retries.
@@ -83,19 +149,20 @@ impl Agent {
     /// debug snapshot that cannot distinguish missing counts from real zeros.
     pub(super) fn stored_token_usage(
         &self,
-        input_tokens: Option<u64>,
-        output_tokens: Option<u64>,
-        cache_read_input_tokens: Option<u64>,
-        cache_creation_input_tokens: Option<u64>,
+        usage: &AttemptUsage,
         elapsed: Duration,
     ) -> Option<crate::session::StoredTokenUsage> {
-        if input_tokens.is_none()
-            && output_tokens.is_none()
-            && cache_read_input_tokens.is_none()
-            && cache_creation_input_tokens.is_none()
-        {
+        if usage.is_empty() {
             return None;
         }
+        let [
+            input_tokens,
+            output_tokens,
+            cache_read_input_tokens,
+            cache_creation_input_tokens,
+        ] = usage.counters();
+        let pricing = usage.pricing();
+        let elapsed_ms = elapsed.as_millis();
         Some(crate::session::StoredTokenUsage {
             prompt_tokens: input_tokens.map(|input| {
                 self.effective_context_tokens_from_usage(
@@ -108,9 +175,12 @@ impl Agent {
             output_tokens: output_tokens.unwrap_or(0),
             cache_read_input_tokens,
             cache_creation_input_tokens,
-            request_elapsed_ms: elapsed.as_millis().try_into().ok(),
-            partial: input_tokens.is_none() || output_tokens.is_none(),
-            metered_cost_nanos: None,
+            request_elapsed_ms: (elapsed_ms <= u128::from(u64::MAX)).then_some(elapsed_ms as u64),
+            partial: pricing == Some(UsagePricingStatus::Partial),
+            metered_cost_nanos: match pricing {
+                Some(UsagePricingStatus::Metered { nanos }) => Some(nanos),
+                _ => None,
+            },
         })
     }
 

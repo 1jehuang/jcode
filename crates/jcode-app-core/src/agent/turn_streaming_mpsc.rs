@@ -1,3 +1,4 @@
+use super::messages::AttemptUsage;
 use super::response_recovery::MalformedToolCallInfo;
 use super::*;
 
@@ -19,6 +20,25 @@ mod stream_request_preparation;
 pub(super) use turn_network_recovery_mpsc::NetworkRecoveryAction;
 #[path = "turn_network_recovery_mpsc.rs"]
 mod turn_network_recovery_mpsc;
+
+impl AttemptUsage {
+    fn live_event(
+        &self,
+        budget: usize,
+        cache_write_ttls: Option<jcode_message_types::CacheWriteTtls>,
+    ) -> ServerEvent {
+        let [input, output, cache_read_input, cache_creation_input] = self.counters();
+        ServerEvent::TokenUsage {
+            input: input.unwrap_or(0),
+            output: output.unwrap_or(0),
+            cache_read_input,
+            cache_creation_input,
+            cache_write_ttls,
+            effective_budget: Some(budget),
+            pricing: self.pricing(),
+        }
+    }
+}
 
 impl Agent {
     #[cfg(test)]
@@ -373,10 +393,8 @@ impl Agent {
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
-            let mut usage_input: Option<u64> = None;
-            let mut usage_output: Option<u64> = None;
-            let mut usage_cache_read: Option<u64> = None;
-            let mut usage_cache_creation: Option<u64> = None;
+            let mut usage = AttemptUsage::default();
+            let mut last_published_usage = None;
             let mut cache_write_ttls = None;
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
             let mut serving_auth = None;
@@ -941,53 +959,29 @@ impl Agent {
                         }
                     }
                     StreamEvent::CacheWriteTtls(ttls) => cache_write_ttls = Some(ttls),
+                    StreamEvent::MeteredCost(nanos) => usage.observe_cost(nanos),
                     StreamEvent::TokenUsage {
                         input_tokens,
                         output_tokens,
                         cache_read_input_tokens,
                         cache_creation_input_tokens,
                     } => {
-                        if let Some(input) = input_tokens {
-                            usage_input = Some(input);
-                        }
-                        if let Some(output) = output_tokens {
-                            usage_output = Some(output);
-                        }
-                        if cache_read_input_tokens.is_some() {
-                            usage_cache_read = cache_read_input_tokens;
-                        }
-                        if cache_creation_input_tokens.is_some() {
-                            usage_cache_creation = cache_creation_input_tokens;
-                        }
+                        let accepted = usage.observe(
+                            self,
+                            &mut usage_recorder,
+                            input_tokens,
+                            output_tokens,
+                            cache_read_input_tokens,
+                            cache_creation_input_tokens,
+                        );
                         // Don't hold output updates until the provider reports
                         // its prompt. Use the same wire zero as the final flush,
                         // never a previous request's context or session totals.
-                        if let Some(output) = usage_output {
-                            let _ = event_tx.send(ServerEvent::TokenUsage {
-                                input: usage_input.unwrap_or(0),
-                                output,
-                                cache_read_input: usage_cache_read,
-                                cache_creation_input: usage_cache_creation,
-                                cache_write_ttls,
-                                effective_budget: Some(self.effective_context_budget().await),
-                            });
-                        }
-                        usage_recorder.observe(
-                            provider.name(),
-                            &provider.model(),
-                            [
-                                usage_input,
-                                usage_output,
-                                usage_cache_read,
-                                usage_cache_creation,
-                            ],
-                        );
-                        if let Some(input) = usage_input {
-                            self.update_compaction_usage_from_stream(
-                                input,
-                                usage_cache_read,
-                                usage_cache_creation,
-                            );
+                        if accepted && usage.has_output() {
+                            let budget = self.effective_context_budget().await;
+                            last_published_usage =
+                                Some((usage.pricing(), budget, cache_write_ttls));
+                            let _ = event_tx.send(usage.live_event(budget, cache_write_ttls));
                         }
                     }
                     StreamEvent::CacheObservation(observation) => {
@@ -1065,12 +1059,10 @@ impl Agent {
                     StreamEvent::RetryRollback { attempt, max } => {
                         serving_auth = None;
                         // Preserve reported usage from the failed attempt, but
-                        // never let its model or counters bleed into the retry.
+                        // never let its model, counters or cost bleed into the retry.
                         usage_recorder.finish();
-                        usage_input = None;
-                        usage_output = None;
-                        usage_cache_read = None;
-                        usage_cache_creation = None;
+                        usage = AttemptUsage::default();
+                        last_published_usage = None;
                         cache_write_ttls = None;
                         // A transient transport fault hit mid-stream after partial
                         // output was already emitted; the provider is replaying the
@@ -1277,6 +1269,12 @@ impl Agent {
             network_recovery.record_success();
 
             let api_elapsed = api_start.elapsed();
+            let [
+                usage_input,
+                usage_output,
+                usage_cache_read,
+                usage_cache_creation,
+            ] = usage.counters();
             logging::info(&format!(
                 "API call complete in {:.2}s (input={} output={} cache_read={} cache_write={})",
                 api_elapsed.as_secs_f64(),
@@ -1304,11 +1302,7 @@ impl Agent {
                 ],
             );
 
-            if usage_input.is_some()
-                || usage_output.is_some()
-                || usage_cache_read.is_some()
-                || usage_cache_creation.is_some()
-            {
+            if !usage.is_empty() {
                 crate::telemetry::record_token_usage_for_provider(
                     provider.name(),
                     usage_input.unwrap_or(0),
@@ -1337,23 +1331,19 @@ impl Agent {
                         self.provider.serving_oauth_account_label(),
                     );
                 }
-            }
 
-            if usage_input.is_some()
-                || usage_output.is_some()
-                || usage_cache_read.is_some()
-                || usage_cache_creation.is_some()
-            {
-                // All snapshots with output were already published live.
-                if usage_output.is_none() {
-                    let _ = event_tx.send(ServerEvent::TokenUsage {
-                        input: usage_input.unwrap_or(0),
-                        output: 0,
-                        cache_read_input: usage_cache_read,
-                        cache_creation_input: usage_cache_creation,
-                        cache_write_ttls,
-                        effective_budget: Some(self.effective_context_budget().await),
-                    });
+                // Flush input-only usage once. If a receipt followed the last
+                // output, correct just its pricing, not the budget or TTLs.
+                let final_usage = match last_published_usage {
+                    Some((pricing, budget, ttls)) => {
+                        (pricing != usage.pricing()).then(|| usage.live_event(budget, ttls))
+                    }
+                    None => Some(
+                        usage.live_event(self.effective_context_budget().await, cache_write_ttls),
+                    ),
+                };
+                if let Some(event) = final_usage {
+                    let _ = event_tx.send(event);
                 }
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
@@ -1433,13 +1423,7 @@ impl Agent {
 
             let assistant_message_id = if !content_blocks.is_empty() {
                 crate::telemetry::record_assistant_response();
-                let token_usage = self.stored_token_usage(
-                    usage_input,
-                    usage_output,
-                    usage_cache_read,
-                    usage_cache_creation,
-                    api_elapsed,
-                );
+                let token_usage = self.stored_token_usage(&usage, api_elapsed);
                 let message_id =
                     self.add_message_ext(Role::Assistant, content_blocks, None, token_usage);
                 self.push_embedding_snapshot_if_semantic(&text_content);
