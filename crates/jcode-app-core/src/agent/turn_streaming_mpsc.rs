@@ -1280,25 +1280,8 @@ impl Agent {
             context_limit_retries = 0;
             network_recovery.record_success();
 
-            let api_elapsed = api_start.elapsed();
-            let [
-                usage_input,
-                usage_output,
-                usage_cache_read,
-                usage_cache_creation,
-            ] = usage.counters();
-            logging::info(&format!(
-                "API call complete in {:.2}s (input={} output={} cache_read={} cache_write={})",
-                api_elapsed.as_secs_f64(),
-                usage_input.unwrap_or(0),
-                usage_output.unwrap_or(0),
-                usage_cache_read.unwrap_or(0),
-                usage_cache_creation.unwrap_or(0),
-            ));
-            log_agent_provider_stream_lifecycle(
-                logging::LogLevel::Info,
+            let api_elapsed = usage.log_complete(
                 self,
-                "stream_complete",
                 api_start,
                 vec![
                     ("mode", "mpsc".to_string()),
@@ -1307,10 +1290,6 @@ impl Agent {
                         "stop_reason",
                         stop_reason.clone().unwrap_or_else(|| "none".to_string()),
                     ),
-                    ("input_tokens", usage_input.unwrap_or(0).to_string()),
-                    ("output_tokens", usage_output.unwrap_or(0).to_string()),
-                    ("cache_read", usage_cache_read.unwrap_or(0).to_string()),
-                    ("cache_write", usage_cache_creation.unwrap_or(0).to_string()),
                 ],
             );
 

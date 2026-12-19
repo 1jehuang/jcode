@@ -123,20 +123,18 @@ impl AttemptUsage {
         }
     }
 
+    pub(super) fn counter_labels(&self) -> [String; 4] {
+        self.counters()
+            .map(|n| n.map_or_else(|| "unknown".to_string(), |n| n.to_string()))
+    }
+
     pub(super) fn token_summary(&self) -> String {
-        let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_string(), |n| n.to_string());
-        let [input, output, read, write] = self.counters();
-        let mut summary = format!(
-            "[Tokens] upload: {} download: {}",
-            count(input),
-            count(output)
-        );
-        if read.is_some() || write.is_some() {
-            summary.push_str(&format!(
-                " cache_read: {} cache_write: {}",
-                count(read),
-                count(write)
-            ));
+        let [input, output, read, write] = self.counter_labels();
+        let mut summary = format!("[Tokens] upload: {input} download: {output}");
+        if self.counters.cache_read_input_tokens.is_some()
+            || self.counters.cache_creation_input_tokens.is_some()
+        {
+            summary.push_str(&format!(" cache_read: {read} cache_write: {write}"));
         }
         if self.pricing() == Some(UsagePricingStatus::Partial) {
             summary.push_str(" (partial)");

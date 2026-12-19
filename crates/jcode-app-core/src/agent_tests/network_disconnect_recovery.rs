@@ -116,6 +116,49 @@ async fn run_script(agent: &mut Agent, streaming: bool) -> Result<()> {
 }
 
 #[tokio::test]
+async fn receipt_history_rewind_drops_context_not_lifetime_output() -> Result<()> {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let provider = ScriptedNetworkProvider::new(vec![MockCallScript::Events(vec![
+        StreamEvent::TokenUsage {
+            input_tokens: Some(20),
+            output_tokens: Some(2),
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        },
+        StreamEvent::TextDelta("answer".into()),
+        StreamEvent::MessageEnd {
+            stop_reason: Some("end_turn".into()),
+        },
+    ])]);
+    let mut agent = Agent::new(Arc::new(provider), Registry::empty());
+    let text = agent
+        .run_once_capture_with_attachments("prompt", vec![])
+        .await?;
+    assert_eq!(text.trim(), "answer");
+    let id = agent.session_id().to_string();
+    assert_eq!(
+        crate::session_metrics::snapshot(&id, std::time::Duration::from_secs(60))
+            .unwrap()
+            .turns,
+        1
+    );
+    assert_eq!(
+        crate::session_metrics::token_totals(&id),
+        (Some(20), Some(2))
+    );
+    assert!(agent.rewind_to_message(0).is_err());
+    assert!(crate::session_telemetry::load_context(&agent.session).is_some());
+    assert_eq!(agent.rewind_to_message(1).unwrap(), 1);
+    assert!(crate::session_telemetry::load_context(&agent.session).is_none());
+    assert_eq!(crate::session_metrics::token_totals(&id), (None, Some(2)));
+    crate::session_telemetry::save_context(&agent.session, 9, None, "mock-network", None, None);
+    assert_eq!(agent.undo_rewind().unwrap(), 1);
+    assert!(crate::session_telemetry::load_context(&agent.session).is_none());
+    assert_eq!(agent.session.token_usage_totals().output_tokens, 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn both_agent_loops_keep_omitted_response_history_incomplete() -> Result<()> {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
     for streaming in [false, true] {
@@ -383,6 +426,10 @@ async fn streaming_turn_waits_for_network_on_connect_error_and_resumes() {
     }
 
     assert_eq!(*calls.lock().unwrap(), 2);
+    let metrics =
+        crate::session_metrics::snapshot(agent.session_id(), std::time::Duration::from_secs(60))
+            .unwrap();
+    assert_eq!(metrics.turns, 1, "reconnecting is not a second prompt");
     assert!(
         saw_waiting_phase,
         "server must emit WaitingForNetwork ConnectionPhase while offline"

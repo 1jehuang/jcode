@@ -25,6 +25,19 @@ impl Agent {
         user_message: &str,
         attachments: Vec<(String, String)>,
     ) -> Result<()> {
+        self.run_foreground(user_message, attachments, true)
+            .await
+            .map(|_| ())
+    }
+
+    /// `run --json` and plain `run` differ in rendering, not lifecycle.
+    /// Internal captures must not start a foreground telemetry turn.
+    async fn run_foreground(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+        print_output: bool,
+    ) -> Result<String> {
         let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
@@ -34,12 +47,11 @@ impl Agent {
         if trace_enabled() {
             eprintln!("[trace] session_id {}", self.session.id);
         }
+        crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
         self.fire_turn_start_hook("run");
-        let result = self.run_turn_observed(&lease, true, None).await.map(|_| ());
-        // `jcode run` uses this path, so headless turns fire the same
-        // lifecycle hooks as streaming turns (docs/HOOKS.md).
+        let result = self.run_turn_observed(&lease, print_output, None).await;
         self.fire_turn_end_hook(&result, turn_started_at, start_message_index);
         result
     }
@@ -64,26 +76,6 @@ impl Agent {
         display_role: Option<crate::session::StoredDisplayRole>,
         status: Option<&crate::server::CaptureStatus>,
     ) -> Result<String> {
-        self.capture_with_attachments(user_message, Vec::new(), display_role, status)
-            .await
-    }
-
-    pub async fn run_once_capture_with_attachments(
-        &mut self,
-        user_message: &str,
-        attachments: Vec<(String, String)>,
-    ) -> Result<String> {
-        self.capture_with_attachments(user_message, attachments, None, None)
-            .await
-    }
-
-    async fn capture_with_attachments(
-        &mut self,
-        user_message: &str,
-        attachments: Vec<(String, String)>,
-        display_role: Option<crate::session::StoredDisplayRole>,
-        status: Option<&crate::server::CaptureStatus>,
-    ) -> Result<String> {
         let lease = self.claim_server_turn()?;
         let _runtime_activity =
             crate::runtime_activity::global().try_enter_session(&self.session.id)?;
@@ -91,7 +83,7 @@ impl Agent {
         self.announce_late_skills();
         self.append_user_context_message_with_display_role(
             user_message,
-            attachments,
+            Vec::new(),
             display_role,
             false,
         )?;
@@ -99,6 +91,14 @@ impl Agent {
             eprintln!("[trace] session_id {}", self.session.id);
         }
         self.run_turn_observed(&lease, false, status).await
+    }
+
+    pub async fn run_once_capture_with_attachments(
+        &mut self,
+        user_message: &str,
+        attachments: Vec<(String, String)>,
+    ) -> Result<String> {
+        self.run_foreground(user_message, attachments, false).await
     }
 
     /// Run one conversation turn with streaming events via mpsc channel (per-client)
@@ -236,6 +236,7 @@ impl Agent {
             self.append_turn_system_reminder(&reminder)?;
             self.emit_context_messages_since(reminder_start, &event_tx);
         }
+        crate::session_metrics::record_turn(&self.session.id);
         crate::telemetry::record_turn();
         let turn_started_at = Instant::now();
         let start_message_index = self.message_count();
@@ -414,9 +415,9 @@ impl Agent {
 
     /// Fire the `turn_end` observer hook with turn outcome metadata.
     /// No-op (without building the payload) when the hook is not configured.
-    fn fire_turn_end_hook(
+    fn fire_turn_end_hook<T>(
         &self,
-        result: &Result<()>,
+        result: &Result<T>,
         started_at: Instant,
         start_message_index: usize,
     ) {

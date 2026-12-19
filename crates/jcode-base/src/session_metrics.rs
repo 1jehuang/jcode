@@ -164,6 +164,15 @@ pub fn last_activity_age_secs(session_id: &str) -> Option<u64> {
     .flatten()
 }
 
+/// Rewinding changes the active context, not the work the provider performed.
+pub fn invalidate_context(session_id: &str) {
+    with_registry(|map| {
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.latest_context_tokens = None;
+        }
+    });
+}
+
 /// Latest context size and cumulative output tokens, independently known.
 pub fn token_totals(session_id: &str) -> (Option<u64>, Option<u64>) {
     with_registry(|map| {
