@@ -131,6 +131,24 @@ test("upsert repairs obsolete free classifications without erasing catalog rates
   db.close();
 });
 
+test("sync repairs a stale base-price guess but preserves a real variant price", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec(readFileSync(new URL("../migrations/0023_model_prices.sql", import.meta.url), "utf8"));
+  const put = db.prepare(UPSERT_PRICE_SQL);
+  for (const suffix of ["-fast", "-highspeed", "-preview"]) {
+    const base = "gpt-6.3-astra";
+    const model = `gateway/${base}${suffix}`;
+    const get = () => db.prepare("SELECT price_kind FROM model_prices WHERE model=?").get(model).price_kind;
+    put.run(model, base, "openai", 8, 40, 0.4, 10, 1, "catalog");
+    put.run(model, base, "openai", 8, 40, 0.4, 10, 1, "family_estimate");
+    assert.equal(get(), "family_estimate");
+    put.run(model, base + suffix, "openai", 16, 80, 0.8, 20, 1, "catalog");
+    put.run(model, null, null, null, null, null, null, 1, "unpriced");
+    assert.equal(get(), "catalog");
+  }
+  db.close();
+});
+
 test("upsert clears a stale price left on a router placeholder, and only there", () => {
   const db = new DatabaseSync(":memory:");
   db.exec(readFileSync(new URL("../migrations/0023_model_prices.sql", import.meta.url), "utf8"));

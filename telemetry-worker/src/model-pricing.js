@@ -520,8 +520,16 @@ export const PRICE_KIND_RANK_SQL = (col) =>
 // preserved. Mirrors ROUTER_LABEL.
 export const ROUTER_LABEL_SQL = (col) =>
   `(lower(${col}) IN ('auto', 'default', 'unknown', 'router', 'pool') OR (lower(${col}) GLOB 'pool[0-9]*' AND lower(${col}) NOT GLOB 'pool*[^0-9]*'))`;
+// Older syncs stripped these suffixes and marked the base rate as exact.
+// Repair that specific mapping, but preserve an exact variant entry through
+// a transient catalog miss. A label may carry a gateway prefix.
+const LEGACY_BASE_MATCH_SQL = ["-fast", "-highspeed", "-preview"].map(suffix => {
+  const variant = `lower(model_prices.source_model || '${suffix}')`;
+  return `substr(lower(model_prices.model), -length(${variant})) = ${variant}`;
+}).join(" OR ");
 export const PRICE_UPSERT_GUARD_SQL = `${PRICE_KIND_RANK_SQL("excluded.price_kind")} >= ${PRICE_KIND_RANK_SQL("model_prices.price_kind")}
    OR (model_prices.price_kind = 'free' AND excluded.price_kind = 'unpriced')
+   OR (model_prices.price_kind = 'catalog' AND (${LEGACY_BASE_MATCH_SQL}))
    OR (excluded.price_kind = 'unpriced' AND ${ROUTER_LABEL_SQL("model_prices.model")})`;
 export const UPSERT_PRICE_SQL = `INSERT INTO model_prices (model, source_model, source_provider, input_usd_per_mtok, output_usd_per_mtok, cache_read_usd_per_mtok, cache_write_usd_per_mtok, input_includes_cache_read, price_kind, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
