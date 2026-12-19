@@ -441,7 +441,8 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         }
         // Bind the stream to the selected route before any await. A later call
         // or route switch can invalidate it even during grant/worker setup.
-        let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent>>(128);
+        use live_relay::RelayItem;
+        let (tx, rx) = tokio::sync::mpsc::channel::<RelayItem>(128);
         let (mut selection, stream, worker) = {
             let selected = self.lock_selection();
             if let Some(local) = &self.inference {
@@ -507,6 +508,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             let forward = tokio::spawn(async move {
                 while let Some(p) = progress_rx.recv().await {
                     execution_fwd.observe_execution(generation, &p);
+                    if matches!(p, Progress::Handoff)
+                        && forward_tx.send(RelayItem::Reset).await.is_err()
+                    {
+                        return;
+                    }
                     let events = streamed_fwd
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -523,7 +529,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                         {
                             fwd.confirm(content, display_role.as_deref(), client_ids);
                         }
-                        if forward_tx.send(Ok(event)).await.is_err() {
+                        if forward_tx.send(RelayItem::Event(Ok(event))).await.is_err() {
                             return;
                         }
                     }
@@ -570,11 +576,11 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                             && !mobile_relay::read_only()
                             && is_missing_vault_account(&error) =>
                     {
-                        let _ = tx.send(Ok(StreamEvent::StatusDetail {
+                        let _ = tx.send(RelayItem::Event(Ok(StreamEvent::StatusDetail {
                             detail:
                                 "Message received. Checking the selected account before retrying…"
                                     .into(),
-                        })).await;
+                        }))).await;
                         crate::logging::warn(
                             "serverless: selected account missing from vault; checking local accounts",
                         );
@@ -587,9 +593,9 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                                 reupload.context(format!("{MISSING_VAULT_ACCOUNT} Automatic account sync failed. Check /login before sending again."))
                             })?;
                         let _ = tx
-                            .send(Ok(StreamEvent::StatusDetail {
+                            .send(RelayItem::Event(Ok(StreamEvent::StatusDetail {
                                 detail: "Account synced. Retrying your message once…".into(),
-                            }))
+                            })))
                             .await;
                         send_turn_detailed(
                             &gateway_url,
@@ -630,41 +636,12 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
             }
             match outcome {
                 Ok(result) => {
-                    // The last request, not all tool rounds or an earlier estimate.
-                    let usage = match binding {
-                        Some((binding, measured)) => {
-                            if measured.send(binding.response_usage()).is_err() {
-                                return;
-                            }
-                            None
-                        }
-                        None => result.native_usage(&selection.provider),
-                    };
-                    for event in
-                        live_relay::identity_events(result.served_account, result.served_model)
-                    {
-                        let _ = tx.send(Ok(event)).await;
-                    }
-                    let rest = streamed
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .final_rest(result.response);
-                    if !rest.is_empty() {
-                        let _ = tx.send(Ok(StreamEvent::TextDelta(rest))).await;
-                    }
-                    for event in live_relay::usage_events(usage) {
-                        if tx.send(Ok(event)).await.is_err() {
-                            return;
-                        }
-                    }
-                    let _ = tx
-                        .send(Ok(StreamEvent::MessageEnd {
-                            stop_reason: Some("end_turn".to_string()),
-                        }))
-                        .await;
+                    live_relay::finish(&tx, result, &selection.provider, &streamed, binding).await;
                 }
                 Err(error) => {
-                    let _ = tx.send(Err(error)).await;
+                    if tx.send(RelayItem::Event(Err(error))).await.is_err() {
+                        crate::logging::debug("Hosted turn stopped before error delivery");
+                    }
                 }
             }
         });
@@ -800,7 +777,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
         let served = self.serving_account_key();
         match served.as_deref().and_then(served_oauth_label) {
             Some(label) => Some(label),
-            None if served.is_some() => None,
+            None if served.is_some() || self.lock_serving().started => None,
             None => self.oauth_account_label(),
         }
     }
@@ -902,6 +879,7 @@ impl crate::provider::Provider for ServerlessGatewayProvider {
                 Some(ResolvedCredential::Oauth)
             }
             Some(_) => None,
+            None if self.lock_serving().started => None,
             None => self.active_explicit_credential(),
         }
     }

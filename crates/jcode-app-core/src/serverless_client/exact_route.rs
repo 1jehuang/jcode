@@ -218,6 +218,7 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    use super::super::live_relay::RelayItem::Event;
     use super::*;
     use crate::provider::Provider;
 
@@ -561,9 +562,9 @@ mod tests {
             "claude-actual",
             "claude-late",
         ] {
-            tx.try_send(Ok(StreamEvent::ResolvedModel {
+            tx.try_send(Event(Ok(StreamEvent::ResolvedModel {
                 model: model.into(),
-            }))
+            })))
             .unwrap();
         }
         drop(tx);
@@ -602,9 +603,9 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let mut old = serving_stream(&provider, "openai", rx);
         for model in ["gpt-live", "gpt-live", "gpt-refined", "gpt-late"] {
-            tx.try_send(Ok(StreamEvent::ResolvedModel {
+            tx.try_send(Event(Ok(StreamEvent::ResolvedModel {
                 model: model.into(),
-            }))
+            })))
             .unwrap();
         }
         drop(tx);
@@ -617,7 +618,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         let mut legacy = serving_stream(&provider, "openai", rx);
         assert_eq!(provider.serving_model(), None);
-        tx.try_send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+        tx.try_send(Event(Ok(StreamEvent::MessageEnd { stop_reason: None })))
             .unwrap();
         assert!(matches!(
             legacy.next().await,
@@ -630,6 +631,142 @@ mod tests {
             provider.active_route_api_method().as_deref(),
             Some("openai-oauth@work")
         );
+    }
+
+    #[tokio::test]
+    async fn hosted_receipt_reconfirms_same_identity_after_handoff_or_rollback() -> Result<()> {
+        use super::super::{
+            handoff::FinishedTurn,
+            live_relay::{self, RelayItem},
+        };
+        use crate::message::StreamEvent as S;
+        use futures::StreamExt;
+        use jcode_provider_core::ResolvedCredential::ApiKey;
+        let provider = gateway();
+        provider.set_model("openai-api:gpt-5.4")?;
+        for reset in [
+            RelayItem::Reset,
+            Event(Ok(S::RetryRollback { attempt: 1, max: 2 })),
+        ] {
+            let (tx, rx) = tokio::sync::mpsc::channel(12);
+            let mut stream = live_relay::serving_stream(&provider, "openai", rx);
+            let rollback = matches!(reset, Event(_));
+            let account = Some("openai-api".to_owned());
+            let model = Some("gpt-5.4".to_owned());
+            for e in live_relay::identity_events(account.clone(), model.clone()) {
+                tx.try_send(Event(Ok(e))).unwrap();
+            }
+            tx.try_send(reset).unwrap();
+            live_relay::finish(
+                &tx,
+                FinishedTurn {
+                    response: String::new(),
+                    served_account: account,
+                    served_model: model,
+                    response_usage: None,
+                },
+                "openai",
+                &Default::default(),
+                None,
+            )
+            .await;
+            drop(tx);
+            for round in 0..2 {
+                if rollback && round == 1 {
+                    assert!(matches!(
+                        stream.next().await.unwrap()?,
+                        S::RetryRollback { .. }
+                    ));
+                    assert_eq!(provider.active_resolved_credential(), None);
+                    assert_eq!(provider.serving_model(), None);
+                }
+                assert!(
+                    matches!(stream.next().await.unwrap()?, S::ServingAccount {account_key} if account_key == "openai-api")
+                );
+                assert_eq!(provider.active_resolved_credential(), Some(ApiKey));
+                assert!(
+                    matches!(stream.next().await.unwrap()?, S::ResolvedModel {model} if model == "gpt-5.4")
+                );
+            }
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::MessageEnd { .. }
+            ));
+            assert!(stream.next().await.is_none());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_receipt_without_account_clears_pin_and_same_model_progress() -> Result<()> {
+        use super::super::{handoff::FinishedTurn, live_relay};
+        use crate::message::StreamEvent as S;
+        use futures::StreamExt;
+        let provider = gateway();
+        provider.set_model("openai-oauth@work:gpt-5.4")?;
+        for progress in [false, true] {
+            provider.lock_serving().account = Some("openai-api".into());
+            let (tx, rx) = tokio::sync::mpsc::channel(12);
+            let mut stream = live_relay::serving_stream(&provider, "openai", rx);
+            let model = Some("gpt-5.4".to_owned());
+            if progress {
+                for e in live_relay::identity_events(Some("openai-api".into()), model.clone()) {
+                    tx.try_send(Event(Ok(e))).unwrap();
+                }
+                assert!(matches!(
+                    stream.next().await.unwrap()?,
+                    S::ServingAccount { .. }
+                ));
+                assert!(matches!(
+                    stream.next().await.unwrap()?,
+                    S::ResolvedModel { .. }
+                ));
+                assert!(provider.active_resolved_credential().is_some());
+            }
+            live_relay::finish(
+                &tx,
+                FinishedTurn {
+                    response: String::new(),
+                    served_account: None,
+                    served_model: model,
+                    response_usage: Some(jcode_serverless::gateway::ResponseUsage {
+                        input_tokens: Some(1000),
+                        output_tokens: Some(1000),
+                        ..Default::default()
+                    }),
+                },
+                "openai",
+                &Default::default(),
+                None,
+            )
+            .await;
+            drop(tx);
+            assert!(
+                matches!(stream.next().await.unwrap()?, S::ResolvedModel { model } if model == "gpt-5.4")
+            );
+            assert_eq!(provider.serving_account_key(), None);
+            assert_eq!(provider.serving_oauth_account_label(), None);
+            assert_eq!(provider.active_resolved_credential(), None);
+            assert_eq!(provider.oauth_account_label().as_deref(), Some("work"));
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::InputIncludesCache(true)
+            ));
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::TokenUsage {
+                    input_tokens: Some(1000),
+                    output_tokens: Some(1000),
+                    ..
+                }
+            ));
+            assert!(matches!(
+                stream.next().await.unwrap()?,
+                S::MessageEnd { .. }
+            ));
+            assert!(stream.next().await.is_none());
+        }
+        Ok(())
     }
 
     #[tokio::test]
@@ -659,17 +796,17 @@ mod tests {
             Some("configured")
         );
         provider.lock_serving().account = Some("openai-api".into());
-        tx.send(Ok(StreamEvent::ServingAccount {
+        tx.send(Event(Ok(StreamEvent::ServingAccount {
             account_key: "openai:old".into(),
-        }))
+        })))
         .await
         .unwrap();
-        tx.send(Ok(StreamEvent::ResolvedModel {
+        tx.send(Event(Ok(StreamEvent::ResolvedModel {
             model: "gpt-old".into(),
-        }))
+        })))
         .await
         .unwrap();
-        tx.send(Ok(StreamEvent::MessageEnd { stop_reason: None }))
+        tx.send(Event(Ok(StreamEvent::MessageEnd { stop_reason: None })))
             .await
             .unwrap();
         drop(tx);

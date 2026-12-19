@@ -286,9 +286,7 @@ fn incomplete_failed_or_cancelled_calls_never_commit_usage() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn delegated_model_requires_a_current_local_coordinator_observation() -> Result<()> {
-    let local = local_provider("callback-test");
+fn bound_worker(local: &Arc<dyn Provider>) -> ServerlessGatewayProvider {
     let provider = ServerlessGatewayProvider {
         inference: Some(local.clone()),
         gateway_url: String::new(),
@@ -300,6 +298,214 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
         interrupts: Default::default(),
     };
     provider.set_session_id("bound");
+    provider
+}
+
+#[tokio::test]
+async fn worker_receipts_follow_only_the_current_root_and_survive_delayed_rollback() -> Result<()> {
+    use jcode_provider_core::ServingAuth::ApiKey;
+    use live_relay::RelayItem::Event;
+    let local = local_provider("openai");
+    let provider = bound_worker(&local);
+    let route = || StreamEvent::ServingRoute {
+        model: "gpt-5.4".into(),
+        auth_method: ApiKey,
+    };
+    for receipts in [
+        vec![],
+        vec![Some(0)],
+        vec![Some(17)],
+        vec![None],
+        vec![Some(1), Some(1)],
+        vec![None, Some(2), Some(3)],
+    ] {
+        let (tx, rx) = mpsc::channel(8);
+        let (mut stream, routes, measured) = live_relay::worker_stream(&provider, rx);
+        let binding = Binding::new("bound", &local, routes);
+        let stale = stage_call(
+            &binding,
+            true,
+            [
+                route(),
+                usage(Some(100), Some(10), None, None),
+                StreamEvent::MeteredCost(Some(88)),
+                end(),
+            ],
+        )?;
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::ServingRoute { .. }
+        ));
+        let rollback = StreamEvent::RetryRollback { attempt: 1, max: 2 };
+        let root = stage_call(
+            &binding,
+            true,
+            [
+                route(),
+                StreamEvent::MeteredCost(Some(77)),
+                rollback.clone(),
+                route(),
+                usage(Some(200), Some(20), None, None),
+                end(),
+            ]
+            .into_iter()
+            .chain(receipts.iter().copied().map(StreamEvent::MeteredCost)),
+        )?;
+        assert!(root.finish(|| true));
+        assert!(stale.finish(|| true));
+        assert!(
+            stage_call(
+                &binding,
+                false,
+                [
+                    StreamEvent::MeteredCost(Some(44)),
+                    usage(Some(9), Some(9), None, None),
+                    end()
+                ]
+            )?
+            .finish(|| true)
+        );
+        // The watch wins before a delayed gateway rollback. Finish also closes
+        // the watch sender. Replaying the latest route must not require a wake.
+        tx.try_send(Event(Ok(rollback))).unwrap();
+        tx.try_send(Event(Ok(StreamEvent::MeteredCost(Some(999)))))
+            .unwrap();
+        let key = binding.0.clone();
+        live_relay::finish(
+            &tx,
+            handoff::FinishedTurn {
+                response: String::new(),
+                served_account: Some("openai-api".into()),
+                served_model: Some("gpt-stale".into()),
+                response_usage: Some(ResponseUsage {
+                    input_tokens: Some(999),
+                    ..Default::default()
+                }),
+            },
+            "worker",
+            &Default::default(),
+            Some((binding, measured)),
+        )
+        .await;
+        drop(tx);
+        assert!(bound_inference_provider(&key, "bound", true).is_err());
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::ServingRoute { .. }
+        ));
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::RetryRollback { .. }
+        ));
+        assert_eq!(provider.serving_auth_method(), None);
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::ServingRoute { .. }
+        ));
+        for expected in receipts.into_iter().take(2) {
+            assert!(
+                matches!(stream.next().await.unwrap()?, StreamEvent::MeteredCost(value) if value == expected)
+            );
+        }
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::InputIncludesCache(true)
+        ));
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::TokenUsage {
+                input_tokens: Some(200),
+                output_tokens: Some(20),
+                ..
+            }
+        ));
+        assert!(matches!(
+            stream.next().await.unwrap()?,
+            StreamEvent::MessageEnd { .. }
+        ));
+        assert!(stream.next().await.is_none());
+        assert_eq!(provider.serving_model().as_deref(), Some("gpt-5.4"));
+        assert_eq!(provider.serving_auth_method(), Some(ApiKey));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_new_model_less_root_cannot_inherit_or_revive_old_route() -> Result<()> {
+    let local = local_provider("openai");
+    let provider = bound_worker(&local);
+    let (tx, rx) = mpsc::channel(3);
+    let (mut stream, routes, measured) = live_relay::worker_stream(&provider, rx);
+    let binding = Binding::new("bound", &local, routes);
+    let previous = stage_call(
+        &binding,
+        true,
+        [
+            StreamEvent::ServingRoute {
+                model: "gpt-old".into(),
+                auth_method: jcode_provider_core::ServingAuth::ApiKey,
+            },
+            usage(Some(1), Some(2), None, None),
+            StreamEvent::MeteredCost(Some(98)),
+            end(),
+        ],
+    )?;
+    assert!(matches!(
+        stream.next().await.unwrap()?,
+        StreamEvent::ServingRoute { .. }
+    ));
+    assert!(
+        stage_call(
+            &binding,
+            true,
+            [usage(Some(200), Some(20), None, None), end()]
+        )?
+        .finish(|| true)
+    );
+    previous.observe(local.as_ref())(&Ok(StreamEvent::ResolvedModel {
+        model: "old-late".into(),
+    }));
+    assert!(previous.finish(|| true));
+    live_relay::finish(
+        &tx,
+        handoff::FinishedTurn {
+            response: String::new(),
+            served_account: None,
+            served_model: None,
+            response_usage: None,
+        },
+        "worker",
+        &Default::default(),
+        Some((binding, measured)),
+    )
+    .await;
+    drop(tx);
+    assert!(matches!(
+        stream.next().await.unwrap()?,
+        StreamEvent::InputIncludesCache(true)
+    ));
+    assert_eq!(provider.serving_model(), None);
+    assert_eq!(provider.serving_auth_method(), None);
+    assert!(matches!(
+        stream.next().await.unwrap()?,
+        StreamEvent::TokenUsage {
+            input_tokens: Some(200),
+            output_tokens: Some(20),
+            ..
+        }
+    ));
+    assert!(matches!(
+        stream.next().await.unwrap()?,
+        StreamEvent::MessageEnd { .. }
+    ));
+    assert!(stream.next().await.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn delegated_model_requires_a_current_local_coordinator_observation() -> Result<()> {
+    let local = local_provider("callback-test");
+    let provider = bound_worker(&local);
     let (gateway, rx) = mpsc::channel(5);
     let (mut stream, models, _) = live_relay::worker_stream(&provider, rx);
     let binding = Binding::new("bound", &local, models);
@@ -324,7 +530,9 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
             StreamEvent::MeteredCost(Some(123)),
         ])
     {
-        gateway.try_send(Ok(event)).unwrap();
+        gateway
+            .try_send(live_relay::RelayItem::Event(Ok(event)))
+            .unwrap();
     }
     drop(gateway);
     assert_eq!(provider.serving_model(), None);
@@ -352,6 +560,173 @@ async fn delegated_model_requires_a_current_local_coordinator_observation() -> R
     provider.set_working_dir(std::path::Path::new("elsewhere"));
     assert!(current.next().await.is_none());
     assert_eq!(provider.serving_model(), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_worker_rpcs_settle_once_at_provider_and_mirror_only_final_receipt() -> Result<()> {
+    use crate::provider_activity::{self, UsageDestination};
+    use crate::{
+        agent::Agent,
+        message::Role,
+        protocol::{ServerEvent, UsagePricingStatus},
+        tool::Registry,
+    };
+    const SOURCE: &str = "openai:api-key";
+    const MODEL: &str = "gpt-5.4";
+
+    #[derive(Clone, Default)]
+    struct TwoRounds(Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl Provider for TwoRounds {
+        fn name(&self) -> &str {
+            "openai"
+        }
+        fn model(&self) -> String {
+            MODEL.into()
+        }
+        fn fork(&self) -> Arc<dyn Provider> {
+            Arc::new(self.clone())
+        }
+        async fn complete(
+            &self,
+            _: &[Message],
+            _: &[ToolDefinition],
+            _: &str,
+            _: Option<&str>,
+        ) -> Result<EventStream> {
+            let round = self.0.fetch_add(1, Ordering::SeqCst);
+            anyhow::ensure!(round <= 1, "unexpected provider call");
+            let input = Some(if round == 0 { 100 } else { 200 });
+            let output = Some(if round == 0 { 10 } else { 20 });
+            let mut events = if round == 0 {
+                vec![
+                    StreamEvent::ServingRoute {
+                        model: "gpt-first".into(),
+                        auth_method: jcode_provider_core::ServingAuth::ApiKey,
+                    },
+                    StreamEvent::ToolUseStart {
+                        id: "tool-1".into(),
+                        name: "read".into(),
+                    },
+                    StreamEvent::ToolInputDelta(r#"{"file_path":"probe.txt"}"#.into()),
+                    StreamEvent::ToolUseEnd,
+                ]
+            } else {
+                vec![StreamEvent::TextDelta("read complete".into())]
+            };
+            // Use the actual provider-owned write, including a late receipt.
+            let receipt = UsageDestination::ApiKey(SOURCE.into())
+                .record(
+                    MODEL,
+                    None,
+                    provider_activity::ResponseUsage {
+                        input,
+                        output,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .context("missing provider receipt")?;
+            events.extend([
+                usage(input, output, None, None),
+                StreamEvent::MessageEnd {
+                    stop_reason: Some(if round == 0 { "tool_use" } else { "end_turn" }.into()),
+                },
+                receipt,
+            ]);
+            Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
+        }
+    }
+
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new()?;
+    let storage = tempfile::tempdir()?;
+    let directory = tempfile::tempdir()?;
+    std::fs::write(directory.path().join("probe.txt"), "ok")?;
+    let signer = TenantGrantSigner::new(SecretString::new("worker-usage-test-signing-key"));
+    let tenant = TenantId::remote("worker-usage-test")?;
+    let grant = signer.issue(&tenant, "worker", 60);
+    let gateway = crate::serverless_runtime::start_agent_gateway(
+        "127.0.0.1:0".parse()?,
+        storage.path().to_owned(),
+        "http://127.0.0.1:1".into(),
+        signer,
+        Arc::new(|_, _| anyhow::bail!("unexpected hosted inference")),
+    )
+    .await?;
+    let local = TwoRounds::default();
+    let provider = Arc::new(ServerlessGatewayProvider {
+        inference: Some(Arc::new(local.clone())),
+        gateway_url: format!("http://{}", gateway.addr()),
+        grant: grant.expose().to_owned(),
+        grant_lifecycle: None,
+        selection: Mutex::new(exact_route::Selection::new("worker".into())),
+        execution: exec_worker::ExecutionWorker::new(directory.path().to_owned()),
+        serving: Default::default(),
+        interrupts: Default::default(),
+    });
+    let mut agent = Agent::new(provider.clone(), Registry::empty());
+    agent.add_message(Role::User, Message::user("read probe.txt").content);
+    let session = agent.session_id().to_owned();
+    let lease = agent.claim_server_turn()?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        agent.continue_turn_after_failover(&lease, None, tx),
+    )
+    .await??;
+    assert_eq!(local.0.load(Ordering::SeqCst), 2);
+    let mut reports = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let ServerEvent::TokenUsage {
+            response_only,
+            input,
+            output,
+            pricing,
+            ..
+        } = event
+        {
+            reports.push((response_only, input, output, pricing));
+        }
+    }
+    assert_eq!(
+        reports,
+        [(
+            true,
+            200,
+            20,
+            Some(UsagePricingStatus::Metered { nanos: 800_000 })
+        )]
+    );
+    let stored = crate::session::Session::load(&session)?;
+    let receipt = stored
+        .messages
+        .last()
+        .and_then(|m| m.token_usage.as_ref())
+        .context("missing local receipt")?;
+    assert!(receipt.response_only && !receipt.partial);
+    assert_eq!(receipt.response_cost_nanos(), Some(800_000));
+    let totals = stored.token_usage_totals();
+    assert!(totals.partial);
+    assert_eq!(totals.complete_cost_nanos(), None);
+    assert_eq!(totals.prompt_tokens(), None);
+    assert_eq!(totals.observed_prompt_tokens(), Some(200));
+    assert!(
+        agent
+            .get_history()
+            .iter()
+            .all(|row| row.response_stats.is_none())
+    );
+    assert_eq!(provider.serving_model(), None);
+    assert_eq!(provider.serving_auth_method(), None);
+    let spend = provider_activity::spend_snapshot(SOURCE).context("missing provider ledger")?;
+    assert!((spend.all_time_usd - 0.0012).abs() < 1e-12, "{spend:?}");
+    assert_eq!(spend.all_time_unpriced_requests, 0);
+    assert!(provider_activity::spend_snapshot("serverless").is_none());
+    crate::tool::remote_exec::unregister_session_worker(
+        &crate::serverless_runtime::scoped_session_id(&tenant, &session),
+    )
+    .await;
     Ok(())
 }
 
@@ -433,8 +808,10 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
                         );
                         measurements.push("usage");
                     }
-                    StreamEvent::MeteredCost(_) => {
-                        anyhow::bail!("worker charge leaked into client loop")
+                    StreamEvent::MeteredCost(nanos) => {
+                        assert_eq!(nanos, Some(123));
+                        assert!(serde_json::to_vec(&StreamEvent::MeteredCost(nanos)).is_err());
+                        measurements.push("local receipt");
                     }
                     StreamEvent::MessageEnd { .. } => measurements.push("end"),
                     StreamEvent::Error { message, .. } => anyhow::bail!(message),
@@ -456,7 +833,7 @@ async fn reverse_worker_delivers_both_result_kinds_and_rejects_duplicate_callbac
             );
         } else {
             assert_eq!(result?, "both receipts verified");
-            assert_eq!(measurements, ["layout", "usage", "end"]);
+            assert_eq!(measurements, ["local receipt", "layout", "usage", "end"]);
             assert_eq!(observed, ["sdk-actual"]);
             assert_eq!(upstream.as_deref(), Some("Compute"));
             assert_eq!(provider.fork().serving_auth_method(), None);

@@ -23,13 +23,17 @@ struct ActiveBinding {
     provider: Weak<dyn Provider>,
     route: watch::Sender<WorkerRoute>,
     call: u64,
-    response_usage: Option<ResponseUsage>,
+    response: Option<LocalResponse>,
 }
 
 impl ActiveBinding {
     fn advance(&mut self) {
         self.call = self.call.wrapping_add(1);
-        self.response_usage = None;
+        self.response = None;
+        self.route.send_replace(WorkerRoute {
+            call: self.call,
+            ..Default::default()
+        });
     }
 }
 
@@ -49,7 +53,7 @@ impl Binding {
             provider: Arc::downgrade(provider),
             route,
             call: 0,
-            response_usage: None,
+            response: None,
         };
         ACTIVE
             .lock()
@@ -58,12 +62,22 @@ impl Binding {
         Self(key)
     }
 
-    pub(super) fn response_usage(&self) -> Option<ResponseUsage> {
+    /// Retire the capability under the same lock that commits a successful
+    /// final RPC. No new or stale root can race the terminal snapshot.
+    pub(super) fn take_response(self) -> Option<LocalResponse> {
+        let mut bindings = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        bindings.remove(&self.0)?.response
+    }
+
+    #[cfg(test)]
+    fn response_usage(&self) -> Option<ResponseUsage> {
         ACTIVE
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&self.0)?
-            .response_usage
+            .response
+            .as_ref()
+            .map(|response| response.counters)
     }
 }
 impl Drop for Binding {
@@ -91,15 +105,24 @@ struct Coordinator {
     draft: Mutex<Measurement>,
 }
 
+/// Process-local evidence from the already settled provider. No serialization
+/// and no path through the gateway or the reverse-worker protocol. Keeping at
+/// most two actual receipts preserves duplicate ambiguity without adding them.
+pub(super) struct LocalResponse {
+    pub counters: ResponseUsage,
+    pub receipts: Vec<Option<u64>>,
+}
+
 #[derive(Default)]
 struct Measurement {
     usage: SimpleCompletionUsage,
+    receipts: Vec<Option<u64>>,
     ended: bool,
     failed: bool,
 }
 
 impl Measurement {
-    fn completed(&self) -> Option<ResponseUsage> {
+    fn completed(&mut self) -> Option<LocalResponse> {
         if !self.ended || self.failed || self.usage.is_empty() {
             return None;
         }
@@ -109,12 +132,16 @@ impl Measurement {
             cache_read_input_tokens,
             cache_creation_input_tokens,
         ] = self.usage.counters();
-        Some(ResponseUsage {
+        let counters = ResponseUsage {
             input_tokens,
             output_tokens,
             cache_read_input_tokens,
             cache_creation_input_tokens,
             input_includes_cache: self.usage.input_includes_cache,
+        };
+        Some(LocalResponse {
+            counters,
+            receipts: std::mem::take(&mut self.receipts),
         })
     }
 }
@@ -153,6 +180,12 @@ impl InferenceObserver {
             let Some(root) = &observer else { return };
             match item {
                 Err(_) | Ok(StreamEvent::Error { .. }) => root.draft().failed = true,
+                Ok(StreamEvent::MeteredCost(nanos)) => {
+                    let mut draft = root.draft();
+                    if draft.receipts.len() < 2 {
+                        draft.receipts.push(*nanos);
+                    }
+                }
                 Ok(StreamEvent::MessageEnd { stop_reason }) => {
                     let mut draft = root.draft();
                     draft.ended = true;
@@ -204,7 +237,7 @@ impl InferenceObserver {
                 .get_mut(&root.binding)
                 .filter(|a| a.call == root.call)
         {
-            active.response_usage = Some(usage);
+            active.response = Some(usage);
         }
         sent
     }
@@ -217,6 +250,7 @@ impl Coordinator {
 
     fn observe_route(&self, event: &StreamEvent) {
         match event {
+            StreamEvent::RetryRollback { .. } => {}
             StreamEvent::ServingRoute { model, .. } | StreamEvent::ResolvedModel { model }
                 if jcode_serverless::gateway::valid_served_model(model) => {}
             StreamEvent::UpstreamProvider { provider }
@@ -230,13 +264,19 @@ impl Coordinator {
             return;
         };
         active.route.send_modify(|route| {
-            if route.call != self.call || matches!(event, StreamEvent::ServingRoute { .. }) {
+            if route.call != self.call
+                || matches!(
+                    event,
+                    StreamEvent::ServingRoute { .. } | StreamEvent::RetryRollback { .. }
+                )
+            {
                 *route = WorkerRoute {
                     call: self.call,
                     ..Default::default()
                 };
             }
             match event {
+                StreamEvent::RetryRollback { .. } => {}
                 StreamEvent::ServingRoute { model, auth_method } => {
                     route.accepted = Some((model.clone(), *auth_method))
                 }
