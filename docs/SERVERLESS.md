@@ -199,6 +199,29 @@ has never failed. Older gateways do not report these errors. The gateway keeps
 only the latest error per tracked session and includes it only in authenticated
 admin status.
 
+### Onboarding dashboard and read-only replay (`client_view.v1`)
+
+Run `jcode-onboarding-tui` and press Enter on a person. Replay prefers their
+latest foreground session and can open before the first prompt. See the
+[dashboard guide](../crates/jcode-serverless-tui/README.md#onboarding-dashboard)
+to select a specific timeline event instead.
+
+The hosted TUI sends display reports only when telemetry and **Feature usage**
+are enabled. It rechecks consent before each send. Reports are separate from
+chat: an older gateway can reject them without interrupting turns. The gateway
+keeps the last reported frame and up to 128 actions per session for the 48 most
+recently updated sessions per tenant. Actions include registered command names,
+setup choices and markers for model selection or shell use. Reports exclude
+keystrokes, arguments, shell text and screen contents. Saved chat can still
+contain prompts.
+
+**Client** and **Header** describe the last reported frame, not the screen at
+each turn or a live connection. **Ever seen** means the client displayed the
+header at least once, not that the person read it. Missing or incompatible
+reports mean **unknown**, not hidden. In **Background · reconstructed**, any
+recovered chat comes from a memory worker's input, not a second conversation
+with the user.
+
 ### Interpreting the shared-runtime hardware estimate
 
 Authenticated admin status may include `tenant_hardware`. On Linux the gateway
