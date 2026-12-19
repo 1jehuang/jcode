@@ -184,28 +184,7 @@ pub(crate) fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
 }
 
 pub(crate) fn dump(view: &View, state: &DashboardState, width: u16, height: u16) -> Result<String> {
-    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
-    terminal.draw(|f| draw(f, view, state))?;
-    let buf = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..height {
-        for x in 0..width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    Ok(out)
-}
-
-fn card(title: Spans, focused: bool) -> Block<'static> {
-    let mut spans = vec![s(" ", BORDER)];
-    spans.extend(title);
-    spans.push(s(" ", BORDER));
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(if focused { ACCENT } else { BORDER }))
-        .title(Line::from(spans))
+    dump_frame(width, height, |f| draw(f, view, state))
 }
 
 fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {

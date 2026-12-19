@@ -11,6 +11,7 @@ mod onboarding;
 mod onboarding_dash;
 use onboarding::onboarding_lines;
 mod runtime;
+mod sandbox;
 mod session_columns;
 mod transcript;
 #[cfg(test)]
@@ -44,6 +45,7 @@ const HELP: &str = "Jcode Serverless Runtime Dashboard (jcode-serverless-tui)
 
   jcode-serverless-tui [--gateway URL]   live dashboard (default http://127.0.0.1:8788)
   jcode-serverless-tui --logs [-f]      print gateway logs via the admin API (no AWS login)
+  jcode-serverless-tui --sandbox        read-only sandbox dashboard (jcode-sandbox-tui)
   jcode-serverless-tui --demo            run with realistic demo telemetry
   jcode-serverless-tui --dump [WxH]      print one frame as plain text and exit (default 120x34)
 
@@ -589,7 +591,7 @@ pub fn admin_get(
 fn panel_block(panel: Panel, view: &View) -> Block<'static> {
     let focused = view.focus == panel;
     let active_tab = view.tabs[panel as usize];
-    let mut title_spans: Spans = vec![s(" ", BORDER)];
+    let mut title_spans = Vec::new();
     for (idx, label) in panel.tabs().iter().enumerate() {
         if idx > 0 {
             title_spans.push(s(" · ", FAINT));
@@ -600,6 +602,12 @@ fn panel_block(panel: Panel, view: &View) -> Block<'static> {
             title_spans.push(s(*label, MUTED));
         }
     }
+    card(title_spans, focused)
+}
+
+fn card(title: Spans, focused: bool) -> Block<'static> {
+    let mut title_spans = vec![s(" ", BORDER)];
+    title_spans.extend(title);
     title_spans.push(s(" ", BORDER));
     Block::default()
         .borders(Borders::ALL)
@@ -1204,9 +1212,13 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) {
 }
 
 pub fn dump(view: &View, state: &DashboardState, width: u16, height: u16) -> Result<String> {
+    dump_frame(width, height, |f| draw(f, view, state))
+}
+
+fn dump_frame(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Result<String> {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend)?;
-    terminal.draw(|f| draw(f, view, state))?;
+    terminal.draw(draw)?;
     let buf = terminal.backend().buffer();
     let mut out = String::new();
     for y in 0..height {
