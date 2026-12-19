@@ -16,6 +16,7 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 mod cancellation;
+pub mod client_view;
 pub mod conversation;
 mod credential_lifecycle;
 use credential_lifecycle::reupload_local_vault;
