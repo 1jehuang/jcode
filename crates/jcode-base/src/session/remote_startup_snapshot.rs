@@ -4,6 +4,8 @@ use super::*;
 pub(super) struct RemoteStartupSessionSnapshot {
     pub(super) id: String,
     #[serde(default)]
+    pub(super) created_from_phone: bool,
+    #[serde(default)]
     pub(super) parent_id: Option<String>,
     #[serde(default)]
     pub(super) title: Option<String>,
