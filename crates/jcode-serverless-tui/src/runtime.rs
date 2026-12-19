@@ -199,14 +199,15 @@ pub(super) fn run() -> Result<()> {
                         let title = format!("{email} · {session}");
                         let mut source = transcript::ReplaySource::new(tenant, session);
                         move || -> Result<_> {
-                            let saved = source.fetch(&gateway_url, admin_token.as_deref())?;
                             let info = source.info(dashboard_lock(&shared).snapshot.as_ref());
+                            let saved =
+                                source.fetch(&gateway_url, admin_token.as_deref(), &info)?;
                             source.to_session(&saved, &title, &info)
                         }
                     };
                     let result = refresh().and_then(|file| {
                         terminal_mode.restore()?;
-                        let shown = transcript::replay(&file, &session, refresh);
+                        let shown = transcript::replay(file, &session, refresh);
                         enable_raw_mode()?;
                         terminal_mode.0 = true;
                         execute!(terminal.backend_mut(), EnterAlternateScreen)?;

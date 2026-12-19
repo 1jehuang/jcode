@@ -7,9 +7,11 @@ use jcode_serverless::gateway::{
     GatewayStatusSnapshot, OnboardingEvent, SessionUsageSnapshot, TurnLogEntry,
 };
 use serde_json::{Value, json};
+use std::time::{Duration, Instant};
 
 mod attempts;
 mod display;
+mod follow;
 mod history;
 pub(crate) use history::is_auxiliary_preview;
 
@@ -19,7 +21,7 @@ pub(super) struct ReplaySource {
     tenant: String,
     session: String,
     opened_at: DateTime<Utc>,
-    live_start: Option<u64>,
+    ledger: Option<(follow::LedgerMark, Instant)>,
     turns: Vec<TurnLogEntry>,
 }
 
@@ -38,7 +40,7 @@ impl ReplaySource {
             tenant,
             session,
             opened_at: Utc::now(),
-            live_start: None,
+            ledger: None,
             turns: vec![],
         }
     }
@@ -78,7 +80,12 @@ impl ReplaySource {
         }
     }
 
-    pub(super) fn fetch(&mut self, gateway_url: &str, admin_token: Option<&str>) -> Result<Value> {
+    pub(super) fn fetch(
+        &mut self,
+        gateway_url: &str,
+        admin_token: Option<&str>,
+        info: &SessionInfo,
+    ) -> Result<Value> {
         let (tenant, session) = (&self.tenant, &self.session);
         let saved: Value = match super::admin_get(
             gateway_url,
@@ -100,10 +107,8 @@ impl ReplaySource {
             }
             Err(e) => return Err(e.context("fetch transcript")),
         };
-        let start = saved["turn_started_at"]
-            .as_u64()
-            .filter(|_| saved["live_progress"].is_object());
-        if start.is_none() || self.live_start != start {
+        let mark = follow::LedgerMark::new(&saved, info);
+        if mark.needs_refresh(self.ledger.as_ref()) {
             // Older gateways don't have /turns. Their status and onboarding
             // snapshots can still identify the most recent error.
             if let Ok(raw) = super::admin_get(
@@ -115,7 +120,7 @@ impl ReplaySource {
             {
                 self.turns = turns;
             }
-            self.live_start = start;
+            self.ledger = Some((mark, Instant::now()));
         }
         Ok(saved)
     }
@@ -274,11 +279,11 @@ fn merge_deltas(events: &mut Vec<Value>) {
 }
 
 /// Keep the admin credential in the dashboard. The child only sees redacted
-/// snapshots, atomically replaced while the selected turn is running.
+/// snapshots, atomically replaced until the operator closes the viewer.
 pub(super) fn replay(
-    session: &Value,
+    session: Value,
     session_id: &str,
-    mut refresh: impl FnMut() -> Result<Value> + Send + 'static,
+    refresh: impl FnMut() -> Result<Value> + Send + 'static,
 ) -> Result<()> {
     let dir = std::env::temp_dir().join(format!(
         "jcode-serverless-tui-{}-{}",
@@ -294,47 +299,16 @@ pub(super) fn replay(
     builder.create(&dir)?;
     let path = dir.join(format!("{session_id}.json"));
     let result = (|| -> Result<()> {
-        std::fs::write(&path, serde_json::to_vec(session)?)?;
+        std::fs::write(&path, serde_json::to_vec(&session)?)?;
         let mut cmd = jcode_env::command("jcode");
         cmd.env_remove("JCODE_ADMIN_TOKEN");
         cmd.args(["replay", "--speed", "1000000"]).arg(&path);
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        if session["replay_facts"]["live_progress"].is_object() {
-            let update = dir.join("latest.json");
-            cmd.env("JCODE_REPLAY_UPDATE_FILE", &update);
-            let mut previous = Some((
-                session["replay_facts"]["turn_started_at"].as_u64(),
-                session["replay_facts"]["live_progress"]["seq"].as_u64(),
-            ));
-            std::thread::spawn(move || {
-                let tmp = update.with_extension("tmp");
-                while matches!(
-                    stopped.recv_timeout(std::time::Duration::from_secs(2)),
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-                ) {
-                    let Ok(next) = refresh() else { continue };
-                    let live = &next["replay_facts"]["live_progress"];
-                    let key = (
-                        next["replay_facts"]["turn_started_at"].as_u64(),
-                        live["seq"].as_u64(),
-                    );
-                    if live.is_object() && previous == Some(key) {
-                        continue;
-                    }
-                    let Ok(bytes) = serde_json::to_vec(&next) else {
-                        continue;
-                    };
-                    if std::fs::write(&tmp, bytes)
-                        .and_then(|_| std::fs::rename(&tmp, &update))
-                        .is_err()
-                        || !live.is_object()
-                    {
-                        break;
-                    }
-                    previous = Some(key);
-                }
-            });
-        }
+        let update = dir.join("latest.json");
+        cmd.env("JCODE_REPLAY_UPDATE_FILE", &update);
+        std::thread::spawn(move || {
+            follow::watch(&update, session, stopped, Duration::from_secs(2), refresh);
+        });
         let status = cmd.status().context("launch `jcode replay`")?;
         drop(stop);
         anyhow::ensure!(status.success(), "`jcode replay` exited with {status}");
