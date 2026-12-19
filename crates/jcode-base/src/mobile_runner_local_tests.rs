@@ -77,9 +77,28 @@ struct FakeHost {
     usage_reads: AtomicUsize,
     fail: Option<&'static str>,
     delivered: Mutex<Vec<(String, String)>>,
+    result_id: Option<&'static str>,
+    created: Mutex<Vec<(String, LocalSessionAction)>>,
+}
+
+impl LocalSessionActions for FakeHost {
+    fn create<'a>(
+        &'a self,
+        source: &'a str,
+        action: LocalSessionAction,
+    ) -> BoxFuture<'a, Result<String>> {
+        Box::pin(async move {
+            self.created.lock().unwrap().push((source.into(), action));
+            Ok(self.result_id.unwrap().to_owned())
+        })
+    }
 }
 
 impl LocalSessionHost for FakeHost {
+    fn session_actions(&self) -> Option<&dyn LocalSessionActions> {
+        self.result_id.map(|_| self as &dyn LocalSessionActions)
+    }
+
     fn live_sessions(&self) -> BoxFuture<'_, Vec<LiveSession>> {
         Box::pin(async { self.live.clone() })
     }
@@ -138,7 +157,8 @@ async fn assert_legacy_claim_bytes(machine: &str, sessions: &[LiveSession]) {
             "k",
             machine,
             sessions,
-            &HashMap::new()
+            &HashMap::new(),
+            false,
         )
         .await
         .unwrap()
@@ -160,6 +180,7 @@ async fn claim_bytes_match_legacy_empty_sessions() {
                 contexts: &HashMap::new()
             },
             supports_images: true,
+            supports_session_actions: false,
         })
         .unwrap(),
         br#"{"machine":"laptop","sessions":[],"supports_images":true}"#
@@ -419,6 +440,91 @@ async fn reports_live_sessions_and_delivers_the_claimed_message_once() {
         requests[1].body,
         serde_json::json!({"status": "done", "session_id": "session_b"})
     );
+}
+
+#[tokio::test]
+async fn opted_in_actions_complete_with_the_new_session_and_never_deliver_a_prompt() {
+    use serde_json::json;
+    for (kind, expected) in [
+        ("local_repo", LocalSessionAction::Repo),
+        ("local_home", LocalSessionAction::Home),
+        ("local_fork", LocalSessionAction::Fork),
+    ] {
+        let command = json!({"command": {
+            "command_id":"cmd-1", "kind":kind, "session_id":"source", "text":"", "images":[],
+            "target":"local", "status":"running", "result_session_id":null, "error":null,
+            "created_at":"2026-12-19T00:00:00Z", "claimed_at":"2026-12-19T00:00:01Z", "finished_at":null
+        }});
+        let (base, server) = api(vec![(200, command), (200, json!({}))]).await;
+        let host = FakeHost {
+            live: vec![live("source", true)],
+            result_id: Some("new-session"),
+            ..Default::default()
+        };
+        assert!(
+            run_local_once(&reqwest::Client::new(), &base, "k", "desk", &host)
+                .await
+                .unwrap()
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(requests[0].body["supports_session_actions"], true);
+        assert_eq!(
+            requests[1].body,
+            json!({"status":"done", "session_id":"new-session"})
+        );
+        assert_eq!(
+            *host.created.lock().unwrap(),
+            vec![("source".into(), expected)]
+        );
+        assert!(host.delivered.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn session_actions_reject_payloads_unreported_sources_unknown_kinds_and_reused_ids() {
+    use serde_json::json;
+    let client = reqwest::Client::new();
+    for (patch, result_id, invoked) in [
+        (json!({}), None, false),
+        (json!({"text":" "}), Some("new"), false),
+        (json!({"text":"private"}), Some("new"), false),
+        (json!({"images":[{"data":"private"}]}), Some("new"), false),
+        (json!({"cwd":"/private"}), Some("new"), false),
+        (json!({"target":"cloud"}), Some("new"), false),
+        (json!({"kind":"create"}), Some("new"), false),
+        (json!({"session_id":"session_090"}), Some("new"), false),
+        (json!({"session_id":null}), Some("new"), false),
+        (json!({}), Some("session_000"), true),
+        (json!({}), Some("bad/id"), true),
+    ] {
+        let mut command = json!({"command_id":"cmd-1", "kind":"local_repo", "session_id":"session_000", "text":"", "images":[]});
+        command
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let (base, server) = api(vec![(200, json!({"command":command})), (200, json!({}))]).await;
+        let host = FakeHost {
+            live: (0..=MAX_REPORTED_SESSIONS)
+                .map(|i| live(&format!("session_{i:03}"), false))
+                .collect(),
+            result_id,
+            ..Default::default()
+        };
+        assert!(
+            run_local_once(&client, &base, "k", "desk", &host)
+                .await
+                .unwrap()
+        );
+        let requests = server.await.unwrap();
+        assert_eq!(
+            requests[0].body.get("supports_session_actions").is_some(),
+            result_id.is_some()
+        );
+        assert_eq!(requests[1].body["status"], "failed");
+        assert!(!requests[1].body.to_string().contains("private"));
+        assert_eq!(!host.created.lock().unwrap().is_empty(), invoked);
+        assert!(host.delivered.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
