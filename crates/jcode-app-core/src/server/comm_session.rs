@@ -927,6 +927,56 @@ pub(super) async fn handle_comm_stop(
         return;
     };
 
+    let (removed_live_agent, removed_swarm_id) = stop_session(
+        &target_session,
+        sessions,
+        swarm_members,
+        swarms_by_id,
+        swarm_coordinators,
+        swarm_plans,
+        channel_subscriptions,
+        channel_subscriptions_by_session,
+        event_history,
+        event_counter,
+        swarm_event_tx,
+        soft_interrupt_queues,
+    )
+    .await;
+
+    let response = if removed_live_agent || removed_swarm_id.is_some() {
+        PersistedSwarmMutationResponse::Done
+    } else {
+        PersistedSwarmMutationResponse::Error {
+            message: format!("Unknown session '{target_session}'"),
+            retry_after_secs: None,
+        }
+    };
+    finish_request(swarm_mutation_runtime, &mutation_state, response).await;
+}
+
+/// Stop one session: cancel its turn, drop its live agent (marked closed), and
+/// remove it from its swarm and channels. Shared by `swarm stop` and the
+/// quit cleanup that stops a closed session's sub-agents.
+/// Returns whether a live agent was removed and the swarm it left, if any.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "stopping a session updates sessions, swarms, channels and events together"
+)]
+pub(super) async fn stop_session(
+    target_session: &str,
+    sessions: &SessionAgents,
+    swarm_members: &Arc<RwLock<HashMap<String, SwarmMember>>>,
+    swarms_by_id: &Arc<RwLock<HashMap<String, HashSet<String>>>>,
+    swarm_coordinators: &Arc<RwLock<HashMap<String, String>>>,
+    swarm_plans: &Arc<RwLock<HashMap<String, VersionedPlan>>>,
+    channel_subscriptions: &ChannelSubscriptions,
+    channel_subscriptions_by_session: &ChannelSubscriptions,
+    event_history: &Arc<RwLock<std::collections::VecDeque<SwarmEvent>>>,
+    event_counter: &Arc<std::sync::atomic::AtomicU64>,
+    swarm_event_tx: &broadcast::Sender<SwarmEvent>,
+    soft_interrupt_queues: &SessionInterruptQueues,
+) -> (bool, Option<String>) {
+    let target_session = target_session.to_string();
     // Cancel the worker's in-flight turn before its handles are removed, or it
     // keeps generating and editing files with nothing left to stop it by.
     super::swarm::cancel_active_turns(&target_session);
@@ -1016,15 +1066,7 @@ pub(super) async fn handle_comm_stop(
     )
     .await;
 
-    let response = if removed_live_agent || removed_swarm_id.is_some() {
-        PersistedSwarmMutationResponse::Done
-    } else {
-        PersistedSwarmMutationResponse::Error {
-            message: format!("Unknown session '{target_session}'"),
-            retry_after_secs: None,
-        }
-    };
-    finish_request(swarm_mutation_runtime, &mutation_state, response).await;
+    (removed_live_agent, removed_swarm_id)
 }
 
 #[path = "swarm_stop_target.rs"]
