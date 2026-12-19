@@ -6,6 +6,8 @@
 
 use super::*;
 use jcode_serverless::gateway::session_index::SavedSessionSummary;
+use runtime::Job;
+use std::task::Waker;
 
 #[derive(Default)]
 pub(super) struct Saved {
@@ -50,13 +52,25 @@ pub(super) fn selected_session(saved: &Saved, cursor: usize) -> Option<(String, 
 
 /// The UI owns the schedule. There is at most one read in flight, including
 /// when the operator repeatedly switches tabs or requests a manual refresh.
-#[derive(Default)]
 pub(super) struct Poller {
-    pending: Option<std::thread::JoinHandle<Result<Saved>>>,
+    pending: Option<Job<Result<Saved>>>,
     next: Option<Instant>,
+    waker: Waker,
 }
 
 impl Poller {
+    pub fn new(waker: Waker) -> Self {
+        Self {
+            pending: None,
+            next: None,
+            waker,
+        }
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        self.next
+    }
+
     pub fn update(
         &mut self,
         displayed: &mut DashboardState,
@@ -88,12 +102,11 @@ impl Poller {
         url: &str,
         token: Option<&str>,
     ) -> Option<Result<Saved>> {
-        if let Some(job) = self.pending.take_if(|j| j.is_finished()) {
+        if let Some(result) = Job::take(&mut self.pending, || {
+            Err(anyhow::anyhow!("History reader stopped"))
+        }) {
             self.next = Some(Instant::now() + Duration::from_secs(5));
-            return Some(
-                job.join()
-                    .unwrap_or_else(|_| Err(anyhow::anyhow!("History reader stopped"))),
-            );
+            return Some(result);
         }
         if visible
             && self.pending.is_none()
@@ -101,7 +114,8 @@ impl Poller {
         {
             let url = url.to_owned();
             let token = token.map(str::to_owned);
-            self.pending = Some(std::thread::spawn(move || {
+            self.next = None;
+            self.pending = Some(Job::spawn(&self.waker, move || {
                 let body = admin_get(&url, token.as_deref(), "/v1/admin/sessions", 10)
                     .map_err(|_| anyhow::anyhow!("could not load saved sessions from gateway"))?;
                 Ok(Saved::new(serde_json::from_slice(&body)?))
@@ -305,7 +319,7 @@ mod tests {
 
     #[test]
     fn hidden_or_fresh_history_does_not_start_a_read() {
-        let mut poller = Poller::default();
+        let mut poller = Poller::new(Waker::noop().clone());
         let mut displayed = DashboardState::default();
         for refresh in [false, true] {
             assert!(!poller.update(&mut displayed, false, refresh, None));

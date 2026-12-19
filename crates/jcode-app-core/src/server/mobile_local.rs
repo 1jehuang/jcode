@@ -82,6 +82,7 @@ impl DaemonSessions {
         session_id: &str,
         text: &str,
         images: Vec<(String, String)>,
+        inline_html: bool,
     ) -> Result<()> {
         if !self.sessions.read().await.contains_key(session_id) {
             anyhow::bail!("that session is no longer running on this computer");
@@ -97,6 +98,7 @@ impl DaemonSessions {
                     LiveTurnInput {
                         message: text.to_string(),
                         images: images.clone(),
+                        inline_html,
                         system_reminder: None,
                         display_role: None,
                         status_detail: None,
@@ -133,6 +135,8 @@ impl DaemonSessions {
         if self.member_state(session_id).await != Some(true) {
             anyhow::bail!("that session cannot take a message right now; try again in a moment");
         }
+        // A soft interrupt joins an already issued turn. Never change the
+        // active issuer or leak this phone's opt-in to a later turn.
         if queue_soft_interrupt_with_images_for_session(
             session_id,
             text.to_string(),
@@ -175,7 +179,17 @@ impl LocalSessionHost for DaemonSessions {
     }
 
     fn deliver<'a>(&'a self, session_id: &'a str, text: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, Vec::new()))
+        Box::pin(self.deliver_message(session_id, text, Vec::new(), false))
+    }
+
+    fn deliver_prompt<'a>(
+        &'a self,
+        session_id: &'a str,
+        text: &'a str,
+        images: Vec<(String, String)>,
+        inline_html: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(self.deliver_message(session_id, text, images, inline_html))
     }
 
     fn deliver_images<'a>(
@@ -184,7 +198,7 @@ impl LocalSessionHost for DaemonSessions {
         text: &'a str,
         images: Vec<(String, String)>,
     ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(self.deliver_message(session_id, text, images))
+        Box::pin(self.deliver_message(session_id, text, images, false))
     }
 }
 

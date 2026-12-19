@@ -108,3 +108,19 @@ to the full release. The full changelog belongs on GitHub.
 - `title` is optional. Use it only when a release has an obvious theme.
 - Keep the full commit log as the source of truth; the changelog is a
   user-facing layer over it, never a replacement.
+
+## Discord after website review
+
+New public stable posts also embed every reviewed `jcode` comparison for the
+exact tag from `https://jcode.sh/release-visuals/discord.json`. This does not
+replace the pre-tag attachments. A missing or unavailable gallery never blocks
+posting. Only new deliveries receive a `jcode-discord-gallery` receipt alongside
+the existing single-message acknowledgement.
+
+Every six hours `discord-gallery.yml` checks up to five matching opted-in stable
+releases on the most recent GitHub releases page. For faster review or a tag
+outside that page, dispatch **Refresh stable CLI Discord comparisons** on
+`master` with `tag=vX.Y.Z`. It can only edit the acknowledged message's embeds,
+not create a post, rewrite its text or replace files. It skips unchanged cards
+and refuses mismatched receipts, webhooks or changed text. Never add a receipt
+to a historical post or rerun the announcement workflow to attach late images.

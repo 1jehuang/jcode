@@ -2,7 +2,6 @@
 //! the UI thread until the first redacted session is ready for the viewer.
 use super::*;
 use serde_json::Value;
-use std::thread::JoinHandle;
 
 type Refresh = Box<dyn FnMut() -> Result<Value> + Send>;
 
@@ -12,8 +11,8 @@ struct Request {
 }
 
 impl Request {
-    fn start(mut self) -> JoinHandle<Result<Ready>> {
-        std::thread::spawn(move || {
+    fn start(mut self, waker: &Waker) -> Job<Result<Ready>> {
+        Job::spawn(waker, move || {
             let file =
                 (self.refresh)().with_context(|| format!("View session {}", self.session))?;
             Ok(Ready {
@@ -38,14 +37,23 @@ impl Ready {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Loader {
-    running: Option<JoinHandle<Result<Ready>>>,
+    running: Option<Job<Result<Ready>>>,
     cancelled: bool,
     queued: Option<Request>,
+    waker: Waker,
 }
 
 impl Loader {
+    pub fn new(waker: Waker) -> Self {
+        Self {
+            running: None,
+            cancelled: false,
+            queued: None,
+            waker,
+        }
+    }
+
     pub fn pending(&self) -> bool {
         self.queued.is_some() || (self.running.is_some() && !self.cancelled)
     }
@@ -97,18 +105,17 @@ impl Loader {
         if self.running.is_some() {
             self.queued = Some(request);
         } else {
-            self.running = Some(request.start());
+            self.running = Some(request.start(&self.waker));
         }
         Some(notice)
     }
 
     pub fn poll(&mut self) -> Option<Result<Ready>> {
-        let job = self.running.take_if(|j| j.is_finished())?;
-        let result = job
-            .join()
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("Replay reader stopped")));
+        let result = Job::take(&mut self.running, || {
+            Err(anyhow::anyhow!("Replay reader stopped"))
+        })?;
         if std::mem::take(&mut self.cancelled) {
-            self.running = self.queued.take().map(Request::start);
+            self.running = self.queued.take().map(|request| request.start(&self.waker));
             return None;
         }
         Some(result)

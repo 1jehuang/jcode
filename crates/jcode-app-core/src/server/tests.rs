@@ -302,6 +302,7 @@ fn configure_test_env(root: &tempfile::TempDir) -> EnvGuard {
 
 #[derive(Default, Clone)]
 struct StreamingMockProvider {
+    html_offers: Arc<StdMutex<Vec<bool>>>,
     responses: Arc<StdMutex<Vec<Vec<StreamEvent>>>>,
 }
 
@@ -323,6 +324,10 @@ impl Provider for StreamingMockProvider {
         _system: &str,
         _resume_session_id: Option<&str>,
     ) -> Result<EventStream> {
+        self.html_offers
+            .lock()
+            .unwrap()
+            .push(_tools.iter().any(|t| t.name == "inline_html"));
         let response = self
             .responses
             .lock()

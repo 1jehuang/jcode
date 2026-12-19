@@ -4,6 +4,8 @@
 //! rounded panels, tabbed titles, and `jcode-tui-style` palette.
 #![deny(unsafe_code)]
 
+mod admin;
+use admin::admin_get;
 mod aws;
 use aws::AwsHostStatus;
 mod billing;
@@ -39,8 +41,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::{Frame, Terminal};
-use std::io::{IsTerminal, Read, Write};
-use std::net::TcpStream;
+use std::io::IsTerminal;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use widgets::*;
@@ -377,85 +378,6 @@ pub fn load_admin_token() -> Result<Option<String>> {
     Ok(None)
 }
 
-pub fn fetch_status(gateway_url: &str, admin_token: Option<&str>) -> Result<GatewayStatusSnapshot> {
-    let body = admin_get(gateway_url, admin_token, "/v1/admin/status", 2)?;
-    Ok(serde_json::from_slice(&body)?)
-}
-
-/// GET an admin endpoint over https (via curl) or plain http (local gateway).
-pub fn admin_get(
-    gateway_url: &str,
-    admin_token: Option<&str>,
-    path: &str,
-    timeout_s: u64,
-) -> Result<Vec<u8>> {
-    if gateway_url.starts_with("https://") {
-        let url = format!("{}{path}", gateway_url.trim_end_matches('/'));
-        let mut cmd = jcode_env::command("curl");
-        cmd.args([
-            "-sksS",
-            "--fail-with-body",
-            "--max-time",
-            &timeout_s.to_string(),
-        ]);
-        if let Some(tok) = admin_token {
-            cmd.args([
-                "-H",
-                &format!("{}: {tok}", jcode_serverless::gateway::ADMIN_TOKEN_HEADER),
-            ]);
-        }
-        cmd.arg(&url);
-        let out = cmd.output()?;
-        if !out.status.success() {
-            let mut err = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if err.is_empty() {
-                err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            }
-            anyhow::bail!(
-                "{}",
-                if err.is_empty() {
-                    "https request failed".to_string()
-                } else {
-                    err
-                }
-            );
-        }
-        return Ok(out.stdout);
-    }
-
-    let addr = gateway_url
-        .strip_prefix("http://")
-        .unwrap_or(gateway_url)
-        .trim_end_matches('/');
-    let mut stream = TcpStream::connect(addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(timeout_s)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(timeout_s)))?;
-    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n");
-    if let Some(tok) = admin_token {
-        req.push_str(&format!(
-            "{}: {tok}\r\n",
-            jcode_serverless::gateway::ADMIN_TOKEN_HEADER
-        ));
-    }
-    req.push_str("Connection: close\r\n\r\n");
-    stream.write_all(req.as_bytes())?;
-    stream.flush()?;
-    let mut raw = Vec::new();
-    stream.read_to_end(&mut raw)?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow::anyhow!("malformed HTTP response"))?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    if !head.starts_with("HTTP/1.1 200") {
-        let status = head.lines().next().unwrap_or("error");
-        let detail = String::from_utf8_lossy(&raw[split + 4..]);
-        anyhow::bail!("gateway returned {status} {}", detail.trim());
-    }
-    raw.drain(..split + 4);
-    Ok(raw)
-}
-
 fn panel_block(panel: Panel, view: &View) -> Block<'static> {
     let focused = view.focus == panel;
     let active_tab = view.tabs[panel as usize];
@@ -558,11 +480,8 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     if let Some(note) = &state.notice {
         row2.push(s(note.clone(), WARN));
     } else if let Some(snap) = &state.snapshot {
-        let ok_pct = if snap.total_turns == 0 {
-            100
-        } else {
-            (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
-        };
+        let ok = snap.total_turns.saturating_sub(snap.failed_turns);
+        let ok_pct = percentage(ok, snap.total_turns).unwrap_or(100);
         let active_sessions = snap.live_count;
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
@@ -616,7 +535,13 @@ fn live_sessions(snap: &GatewayStatusSnapshot) -> std::collections::BTreeSet<(&s
 }
 
 /// Report visible spinners so static tables can sleep between data updates.
-fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) -> bool {
+fn render_workers(
+    frame: &mut Frame,
+    area: Rect,
+    view: &View,
+    state: &DashboardState,
+    viewport: &mut session_columns::Viewport,
+) -> bool {
     let block = panel_block(Panel::Workers, view);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -637,7 +562,6 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         history::render(frame, inner, snap, &state.history, cursor, focused);
         return false;
     }
-    let mut animated = false;
     if matches!(tab, 0 | 4 | 5) {
         use session_columns::SessionPage;
         let page = match tab {
@@ -645,14 +569,11 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             5 => SessionPage::Environments,
             _ => SessionPage::Activity,
         };
-        (lines, animated) = session_columns::render_session_rows(
+        return viewport.render(
+            frame.buffer_mut(),
+            inner,
             snap,
-            w,
-            height,
-            cursor,
-            focused,
-            now_unix_s(),
-            page,
+            page.view(cursor, focused, now_unix_s()),
             state.aws_host.as_ref(),
         );
     } else if tab == 1 {
@@ -770,7 +691,7 @@ fn render_workers(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
         ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
-    animated
+    false
 }
 
 fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardState) {
@@ -843,11 +764,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             && let Some(res) = &snap.host
         {
             let cpu_left = 100u8.saturating_sub(res.cpu_pct);
-            let mem_used_pct = if res.mem_total_mb == 0 {
-                0
-            } else {
-                ((res.mem_used_mb * 100) / res.mem_total_mb).min(100) as u8
-            };
+            let mem_used_pct = percentage(res.mem_used_mb, res.mem_total_mb).unwrap_or(0);
             let mem_left = 100u8.saturating_sub(mem_used_pct);
             let disk_used_pct = if res.disk_total_gb <= 0.01 {
                 0
@@ -1084,6 +1001,16 @@ fn tenant_age(snapshot: &Snapshot, tenant: &str) -> String {
 
 /// Returns whether a visible working-session animation needs another frame.
 pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) -> bool {
+    let mut viewport = session_columns::Viewport::default();
+    draw_cached(frame, view, state, &mut viewport)
+}
+
+fn draw_cached(
+    frame: &mut Frame,
+    view: &View,
+    state: &DashboardState,
+    viewport: &mut session_columns::Viewport,
+) -> bool {
     let root = Layout::vertical([
         Constraint::Length(4),
         Constraint::Min(8),
@@ -1096,7 +1023,7 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) -> bool {
     let mut animated = false;
     if view.zoom {
         match view.focus {
-            Panel::Workers => animated = render_workers(frame, root[1], view, state),
+            Panel::Workers => animated = render_workers(frame, root[1], view, state, viewport),
             Panel::Runtime => render_runtime(frame, root[1], view, state),
         }
     } else {
@@ -1107,7 +1034,7 @@ pub fn draw(frame: &mut Frame, view: &View, state: &DashboardState) -> bool {
             Constraint::Percentage(40)
         };
         let body = Layout::vertical([Constraint::Min(0), runtime]).split(root[1]);
-        animated = render_workers(frame, body[0], view, state);
+        animated = render_workers(frame, body[0], view, state, viewport);
         render_runtime(frame, body[1], view, state);
     }
 

@@ -1,5 +1,70 @@
 //! Drain a bounded burst before drawing, without polling delays between keys.
 use super::*;
+use futures_core::Stream;
+use std::pin::Pin;
+use std::task::{Context, Poll, Wake, Waker};
+
+/// Notifications are hints, not data. A single queued wake covers every
+/// published result and every buffered key until the next pass of the UI.
+struct Notify(mpsc::SyncSender<()>);
+
+impl Wake for Notify {
+    fn wake(self: Arc<Self>) {
+        // Full means the UI is already notified. Disconnected means it quit.
+        match self.0.try_send(()) {
+            Ok(()) | Err(mpsc::TrySendError::Full(()) | mpsc::TrySendError::Disconnected(())) => {}
+        }
+    }
+}
+
+pub(crate) struct Events {
+    stream: Option<event::EventStream>,
+    pub waker: Waker,
+    ready: mpsc::Receiver<()>,
+}
+
+impl Events {
+    pub fn new() -> Self {
+        let (tx, ready) = mpsc::sync_channel(1);
+        Self {
+            stream: None,
+            waker: Waker::from(Arc::new(Notify(tx))),
+            ready,
+        }
+    }
+
+    /// Stop the terminal reader before another program takes over stdin.
+    /// The next wait recreates it after the dashboard resumes in raw mode.
+    pub fn suspend(&mut self) {
+        self.stream = None;
+    }
+
+    pub fn read(&mut self, timeout: Duration) -> Result<Input> {
+        let mut stream = Pin::new(self.stream.get_or_insert_with(event::EventStream::new));
+        let mut cx = Context::from_waker(&self.waker);
+        let mut input = Input::default();
+        // Arm the reader before sleeping. Recheck queued keys on any wake so
+        // Enter acts on the displayed generation even when a poll also lands.
+        for i in 0..128 {
+            let mut next = stream.as_mut().poll_next(&mut cx);
+            if i == 0 && next.is_pending() {
+                match self.ready.recv_timeout(timeout) {
+                    Ok(()) => next = stream.as_mut().poll_next(&mut cx),
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        anyhow::bail!("event loop stopped")
+                    }
+                }
+            }
+            match next {
+                Poll::Ready(Some(event)) => input.push(event?),
+                Poll::Ready(None) => anyhow::bail!("terminal reader stopped"),
+                Poll::Pending => break,
+            }
+        }
+        Ok(input)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Input {
@@ -8,18 +73,6 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    pub fn read(timeout: Duration) -> Result<Self> {
-        let mut input = Self::default();
-        // Bound even ignored events so sustained input cannot starve redraws.
-        for i in 0..128 {
-            if !event::poll(if i == 0 { timeout } else { Duration::ZERO })? {
-                break;
-            }
-            input.push(event::read()?);
-        }
-        Ok(input)
-    }
-
     fn push(&mut self, event: Event) {
         match event {
             Event::Key(k) if matches!(k.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
@@ -76,6 +129,21 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wakeups_coalesce_and_the_job_result_is_ready_before_its_wake() {
+        let events = Events::new();
+        for _ in 0..100 {
+            events.waker.wake_by_ref();
+        }
+        assert_eq!(events.ready.try_recv(), Ok(()));
+        assert_eq!(events.ready.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+        let mut job = Some(Job::spawn(&events.waker, || 42));
+        events.ready.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(Job::take(&mut job, || 0), Some(42));
+        assert!(job.is_none());
+    }
 
     #[test]
     fn resize_and_repeat_are_kept_in_a_batch_but_release_is_not_a_move() {

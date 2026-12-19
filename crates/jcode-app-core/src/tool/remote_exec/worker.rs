@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 pub(crate) struct WorkerLifecycle {
     pub(crate) ready: Option<oneshot::Sender<()>>,
     pub(crate) retire: CancellationToken,
+    pub(crate) images: Option<Arc<ReceiptImages>>,
 }
 
 /// Serve tool calls from `reader`, answering on `writer`, until EOF.
@@ -197,6 +198,20 @@ where
                     && binding
                         .as_ref()
                         .is_some_and(|(bound, _)| bound == &session_id);
+                // Swarm children share this socket, not their parent's transcript.
+                let images = lifecycle
+                    .images
+                    .as_ref()
+                    .filter(|_| {
+                        name == "read"
+                            && binding.as_ref().is_some_and(|(bound, _)| {
+                                bound == &session_id
+                                    || session_id
+                                        .split_once("::")
+                                        .is_some_and(|(_, sid)| sid == bound)
+                            })
+                    })
+                    .cloned();
                 let (session_id, working_dir) =
                     binding.clone().unwrap_or((session_id, working_dir));
                 let results = results.clone();
@@ -216,7 +231,13 @@ where
                             graceful_shutdown_signal: None,
                             execution_mode: ToolExecutionMode::AgentTurn,
                         };
-                        execute_backgroundable(&registry, name.clone(), input, ctx).await
+                        let call_id = images.as_ref().map(|_| ctx.tool_call_id.clone());
+                        let result =
+                            execute_backgroundable(&registry, name.clone(), input, ctx).await;
+                        if let (Some(images), Some(id), Ok(output)) = (images, call_id, &result) {
+                            images.remember(id, output);
+                        }
+                        result
                     } else {
                         Err(anyhow::anyhow!(
                             "tool `{name}` does not run in the execution environment"

@@ -82,11 +82,7 @@ impl Agent {
             }
             self.bind_provider_workspace();
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
-                (
-                    Vec::new(),
-                    self.native_agent_system_prompt(),
-                    self.native_agent_messages(),
-                )
+                self.native_agent_request()
             } else {
                 // Start provider transport setup before deriving and potentially
                 // compacting the request history. This is the first point where the
@@ -333,6 +329,7 @@ impl Agent {
                     &mut text_content,
                     &mut tool_calls,
                     &mut sdk_tool_results,
+                    None,
                 ) {
                     Ok(event) => event,
                     Err(e) if self.provider.owns_agent_loop() => {
@@ -574,6 +571,7 @@ impl Agent {
                             &mut text_content,
                             &mut tool_calls,
                             &mut sdk_tool_results,
+                            None,
                         )?;
                     }
                     StreamEvent::GeneratedImage {
@@ -896,7 +894,12 @@ impl Agent {
                 );
                 continue 'turn_loop;
             }
-            self.checkpoint_receipts(&mut text_content, &mut tool_calls, &mut sdk_tool_results)?;
+            self.checkpoint_receipts(
+                &mut text_content,
+                &mut tool_calls,
+                &mut sdk_tool_results,
+                None,
+            )?;
             if self.is_graceful_shutdown() {
                 break 'turn_loop;
             }

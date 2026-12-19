@@ -47,6 +47,7 @@ impl Pending {
         let mut submitted: TurnRequest = serde_json::from_slice(body)?;
         if let (Some(saved), Some(incoming)) = (&self.request.context, &mut submitted.context) {
             incoming.feedback_enabled &= saved.feedback_enabled;
+            incoming.supports_inline_html &= saved.supports_inline_html;
             incoming.retry_recoverable_rate_limits &= saved.retry_recoverable_rate_limits;
         }
         Ok(self.request.provider == submitted.provider

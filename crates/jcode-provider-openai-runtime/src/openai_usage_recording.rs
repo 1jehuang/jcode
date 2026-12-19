@@ -135,7 +135,7 @@ mod tests {
         let mut pending = VecDeque::new();
         let first = parse_openai_response_event(
             frame,
-            &mut false,
+            &mut Default::default(),
             &mut false,
             &mut HashMap::new(),
             &mut HashSet::new(),

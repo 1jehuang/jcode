@@ -76,6 +76,21 @@ pub fn provider_color(provider: &str) -> Color {
     }
 }
 
+/// A counter may reach u64::MAX or briefly exceed its sampled total.
+pub fn percentage(part: u64, total: u64) -> Option<u8> {
+    (100 * u128::from(part.min(total)))
+        .checked_div(u128::from(total))
+        .map(|pct| pct as u8)
+}
+
+#[test]
+fn percentages_are_bounded_even_for_large_or_missing_totals() {
+    assert_eq!(percentage(0, 0), None);
+    assert_eq!(percentage(9, 8), Some(100));
+    assert_eq!(percentage(1, 3), Some(33));
+    assert_eq!(percentage(u64::MAX, u64::MAX), Some(100));
+}
+
 pub fn health_color(pct: u8) -> Color {
     match pct {
         0..=20 => BAD,

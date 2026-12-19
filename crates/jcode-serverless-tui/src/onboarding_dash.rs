@@ -180,11 +180,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     } else if let Some(snap) = &state.snapshot {
         let done = snap.completed;
         let total = snap.onboarding.len();
-        let pct = if total == 0 {
-            100
-        } else {
-            (done * 100 / total) as u8
-        };
+        let pct = percentage(done as u64, total as u64).unwrap_or(100);
         let mut row = vec![
             bold(snap.stuck.to_string(), BAD),
             s(" stuck  ·  ", MUTED),

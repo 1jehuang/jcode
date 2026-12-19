@@ -133,6 +133,21 @@ class RefreshTest(unittest.TestCase):
                     refresh.refresh(**self.args)
                 self.assertEqual(self.methods(), ['GET'])
 
+    def test_stable_text_refresh_does_not_hide_reviewed_gallery(self):
+        tag = 'v87.6.5'
+        content = f'## {tag}\nA change'
+        self.message['content'] = content
+        self.fetch.return_value = dict(
+            tag_name=tag, draft=False, prerelease=False,
+            html_url=f'https://github.com/1jehuang/jcode/releases/tag/{tag}',
+            body=refresh.announcements.announcement_marker(tag) + '\n' +
+            refresh.announcements.gallery.receipt('jcode', tag, self.mid, content))
+        refresh.refresh(**{**self.args, 'tag': tag})
+        self.assertEqual(self.methods(), ['GET', 'PATCH'])
+        payload = json.loads(self.http.call_args.args[0].data)
+        self.assertNotIn('flags', payload)
+        self.assertNotIn('embeds', payload)
+
     def test_failed_edit_never_posts(self):
         self.http.side_effect = [io.BytesIO(json.dumps(self.message).encode()), TimeoutError()]
         with self.assertRaises(TimeoutError):

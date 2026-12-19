@@ -383,6 +383,7 @@ pub fn render_messages_and_images_with_compacted_history(
     let mut rendered: Vec<RenderedMessage> = Vec::new();
     let mut images: Vec<RenderedImage> = Vec::new();
     let mut tool_map: HashMap<String, ToolCall> = HashMap::new();
+    let mut native_tools = jcode_message_types::provider_native::ProviderNativeTracker::default();
     // 0-based ordinal of the next rendered user prompt, used to anchor pasted
     // user images to their prompt in the transcript.
     let mut user_prompt_count = 0usize;
@@ -642,23 +643,15 @@ pub fn render_messages_and_images_with_compacted_history(
                     }
                 }
                 ContentBlock::ProviderNative { provider, item } => {
-                    use jcode_message_types::provider_native::provider_native_display;
-                    let Some(display) = provider_native_display(provider, item) else {
-                        continue;
-                    };
-                    let Some(output) = display.output else {
-                        // Call start: remember the input for the result row.
-                        let input = display.input.unwrap_or(serde_json::Value::Null);
-                        tool_map.insert(
-                            display.id.clone(),
-                            ToolCall {
-                                intent: ToolCall::intent_from_input(&input),
-                                id: display.id,
-                                name: display.name,
-                                input,
-                                thought_signature: None,
-                            },
-                        );
+                    use jcode_message_types::provider_native::ProviderNativeToolEvent;
+                    let Some(ProviderNativeToolEvent::Completed {
+                        id,
+                        name,
+                        input,
+                        output,
+                        ..
+                    }) = native_tools.observe(provider, item)
+                    else {
                         continue;
                     };
                     // Flush text streamed before the search so order matches live.
@@ -676,16 +669,13 @@ pub fn render_messages_and_images_with_compacted_history(
                             stored_index: Some(stored_index),
                         });
                     }
-                    let tool_data = tool_map.get(&display.id).cloned().unwrap_or_else(|| {
-                        let input = display.input.clone().unwrap_or(serde_json::Value::Null);
-                        ToolCall {
-                            intent: ToolCall::intent_from_input(&input),
-                            id: display.id.clone(),
-                            name: display.name.clone(),
-                            input,
-                            thought_signature: None,
-                        }
-                    });
+                    let tool_data = ToolCall {
+                        intent: ToolCall::intent_from_input(&input),
+                        id,
+                        name,
+                        input,
+                        thought_signature: None,
+                    };
                     rendered.push(RenderedMessage {
                         response_stats: None,
                         tool_duration_ms: None,

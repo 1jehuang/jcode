@@ -105,6 +105,7 @@ pub(super) async fn idle_live_agent(
 pub(super) struct LiveTurnInput {
     pub message: String,
     pub images: Vec<(String, String)>,
+    pub inline_html: bool,
     pub system_reminder: Option<String>,
     /// None is a peer user prompt, with or without attachments.
     pub display_role: Option<crate::session::StoredDisplayRole>,
@@ -133,6 +134,7 @@ pub(super) async fn spawn_tracked_live_turn(
         LiveTurnInput {
             message,
             images: Vec::new(),
+            inline_html: false,
             system_reminder,
             // Only server wakes default to a system notice. Mobile sends
             // bypass this wrapper and already fan out a PeerUserMessage.
@@ -153,6 +155,7 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
     let LiveTurnInput {
         message,
         images,
+        inline_html,
         system_reminder,
         display_role,
         status_detail,
@@ -198,15 +201,19 @@ pub(super) async fn spawn_tracked_live_turn_with_images(
         let pending_queue = agent.soft_interrupt_queue();
         let (result, stop_reason) = catch_live_turn_panic(async {
             let Some(display_role) = display_role else {
-                return super::turn_failover::process_reserved_locked_message_with_server_failover(
-                    &mut agent,
-                    &turn_lease,
-                    &message,
-                    images,
-                    system_reminder,
-                    event_tx.clone(),
-                )
-                .await;
+                return crate::tool::inline_html::ISSUER
+                    .scope(
+                        inline_html.then(|| session_id.clone()),
+                        super::turn_failover::process_reserved_locked_message_with_server_failover(
+                            &mut agent,
+                            &turn_lease,
+                            &message,
+                            images,
+                            system_reminder,
+                            event_tx.clone(),
+                        ),
+                    )
+                    .await;
             };
             process_reserved_locked_context_with_server_failover(
                 &mut agent,

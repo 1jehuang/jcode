@@ -1,5 +1,7 @@
 //! Owns a reverse execution connection for exactly one application session/workspace.
-use crate::tool::remote_exec::{WorkerLifecycle, connect_worker_to_gateway_controlled};
+use crate::tool::remote_exec::{
+    ReceiptImages, WorkerLifecycle, connect_worker_to_gateway_controlled,
+};
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,6 +15,7 @@ const MAX_DRAINING_WORKERS: usize = 32;
 struct Worker {
     task: AbortOnDropHandle<Result<()>>,
     retire: CancellationToken,
+    images: Arc<ReceiptImages>,
     // Progress polling may have overtaken a buffered SSE update. Keep the
     // sequence and display name tied to this attachment, never a fork or reload.
     machine: Option<(u64, String)>,
@@ -80,6 +83,18 @@ impl ExecutionWorker {
         let worker = state.worker.as_ref()?;
         let (_, name) = worker.machine.as_ref()?;
         (!worker.task.is_finished() && !name.is_empty()).then(|| name.clone())
+    }
+
+    pub(super) fn take_images(
+        &self,
+        call: &crate::message::ToolCall,
+        receipt: &str,
+    ) -> Vec<crate::tool::ToolImage> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .worker
+            .as_ref()
+            .map_or_else(Vec::new, |w| w.images.take(call, receipt))
     }
 
     pub(super) fn observe_execution(&self, generation: u64, progress: &super::Progress) {
@@ -241,9 +256,11 @@ impl ExecutionWorker {
         let dir = working_dir.clone();
         let client_env = self.client_env;
         let retire = CancellationToken::new();
+        let images = Arc::new(ReceiptImages::default());
         let lifecycle = WorkerLifecycle {
             ready: Some(ready_tx),
             retire: retire.clone(),
+            images: Some(images.clone()),
         };
         let mut task = AbortOnDropHandle::new(tokio::spawn(async move {
             connect_worker_to_gateway_controlled(
@@ -285,6 +302,7 @@ impl ExecutionWorker {
         state.worker = Some(Worker {
             task,
             retire,
+            images,
             machine: None,
         });
         state.attachment = Some(attachment);
@@ -309,6 +327,7 @@ mod tests {
             execution.state.lock().unwrap().worker = Some(Worker {
                 task: AbortOnDropHandle::new(tokio::spawn(std::future::pending())),
                 retire: CancellationToken::new(),
+                images: Default::default(),
                 machine: None,
             });
         };

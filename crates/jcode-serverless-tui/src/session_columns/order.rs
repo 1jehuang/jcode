@@ -1,6 +1,6 @@
 //! Rendering, row details and Enter must agree, including before a first turn.
 use super::*;
-use std::{cmp::Reverse, collections::BTreeMap};
+use std::{cmp::Reverse, collections::HashMap};
 
 /// Strongest to weakest evidence. A historical display is neither a live
 /// connection nor a recorded disconnect. A recent turn alone has no close time.
@@ -27,41 +27,68 @@ pub(crate) struct Row {
     state: State,
 }
 
+// Keep only borrowed keys and offsets in the temporary join table. Build
+// the output vector directly, then sort it once all joins are complete.
+struct RowIndex<'a> {
+    positions: HashMap<(&'a str, &'a str), usize>,
+    rows: Vec<Row>,
+}
+
+impl<'a> RowIndex<'a> {
+    fn record(&mut self, key: (&'a str, &'a str), state: State) -> &mut Row {
+        let i = *self.positions.entry(key).or_insert_with(|| {
+            let i = self.rows.len();
+            self.rows.push(Row {
+                tenant: key.0.to_owned(),
+                session: key.1.to_owned(),
+                background: false,
+                onboarding: false,
+                usage: None,
+                worker: None,
+                turn: None,
+                clock: idle::Clock::default(),
+                state,
+            });
+            i
+        });
+        let row = &mut self.rows[i];
+        row.state = row.state.min(state);
+        row
+    }
+
+    fn get_mut(&mut self, key: (&str, &str)) -> Option<&mut Row> {
+        let &i = self.positions.get(&key)?;
+        Some(&mut self.rows[i])
+    }
+}
+
 pub(crate) fn rows(
     snap: &GatewayStatusSnapshot,
     background: &std::collections::BTreeSet<(&str, &str)>,
 ) -> Vec<Row> {
-    // The ordered map preserves the tenant/session tie-breaker on equal states.
-    let mut states: BTreeMap<(&str, &str), Row> = BTreeMap::new();
-    let mut record = |key, state: State| {
-        let row = states.entry(key).or_insert_with(|| Row {
-            tenant: key.0.to_owned(),
-            session: key.1.to_owned(),
-            background: background.contains(&key),
-            onboarding: false,
-            usage: None,
-            worker: None,
-            turn: None,
-            clock: idle::Clock::default(),
-            state,
-        });
-        row.state = row.state.min(state);
+    let capacity = snap.closed_sessions.len() + snap.active_workers.len();
+    let mut index = RowIndex {
+        positions: HashMap::with_capacity(capacity),
+        rows: Vec::with_capacity(capacity),
     };
     for key in live_session_keys(snap) {
-        record(key, State::Attached);
+        index.record(key, State::Attached);
     }
     for (tenant, session) in snap.working_sessions.iter().flatten() {
-        record((tenant.as_str(), session.as_str()), State::Working);
+        index.record((tenant, session), State::Working);
     }
-    for turn in &snap.recent_turns {
-        record(
-            (turn.tenant_id.as_str(), turn.session_id.as_str()),
-            State::Offline,
-        );
+    for (i, turn) in snap.recent_turns.iter().enumerate() {
+        let row = index.record((&turn.tenant_id, &turn.session_id), State::Offline);
+        if row
+            .turn
+            .is_none_or(|j| snap.recent_turns[j].at_unix_s <= turn.at_unix_s)
+        {
+            row.turn = Some(i);
+        }
     }
     for closed in &snap.closed_sessions {
-        record(
-            (closed.tenant_id.as_str(), closed.session_id.as_str()),
+        index.record(
+            (&closed.tenant_id, &closed.session_id),
             closed
                 .closed_at_unix_s
                 .map_or(State::Offline, |at| State::Closed(Reverse(at))),
@@ -72,29 +99,33 @@ pub(crate) fn rows(
             if event.kind == "client_view"
                 && let Some(id) = event.session_id.as_deref().filter(|s| !s.is_empty())
             {
-                record(
-                    (tenant.tenant_id.as_str(), id),
+                index.record(
+                    (&tenant.tenant_id, id),
                     State::Observed(Reverse(event.at_unix_s)),
                 );
             }
         }
     }
     // Metadata annotates existing rows, but never creates a session.
+    for &key in background {
+        if let Some(row) = index.get_mut(key) {
+            row.background = true;
+        }
+    }
     for (i, u) in snap.session_usage.iter().enumerate() {
-        if let Some(row) = states.get_mut(&(u.tenant_id.as_str(), u.session_id.as_str())) {
+        if let Some(row) = index.get_mut((&u.tenant_id, &u.session_id)) {
             row.usage.get_or_insert(i);
         }
     }
     for o in &snap.onboarding {
         for id in &o.onboarding_sessions {
-            if let Some(row) = states.get_mut(&(o.tenant_id.as_str(), id.as_str())) {
+            if let Some(row) = index.get_mut((&o.tenant_id, id)) {
                 row.onboarding = true;
             }
         }
     }
     for (i, worker) in snap.active_workers.iter().enumerate() {
-        if let Some(row) = states.get_mut(&(worker.tenant_id.as_str(), worker.session_id.as_str()))
-        {
+        if let Some(row) = index.get_mut((&worker.tenant_id, &worker.session_id)) {
             row.clock.observe(worker);
             if row.worker.is_none_or(|j| {
                 snap.active_workers[j].connected_at_unix_s <= worker.connected_at_unix_s
@@ -103,21 +134,24 @@ pub(crate) fn rows(
             }
         }
     }
-    for (i, turn) in snap.recent_turns.iter().enumerate() {
-        if let Some(row) = states.get_mut(&(turn.tenant_id.as_str(), turn.session_id.as_str()))
-            && row
-                .turn
-                .is_none_or(|j| snap.recent_turns[j].at_unix_s <= turn.at_unix_s)
-        {
-            row.turn = Some(i);
-        }
-    }
-    let mut rows: Vec<_> = states.into_values().collect();
-    rows.sort_by_key(|row| (row.background, row.state));
+    let mut rows = index.rows;
+    rows.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     rows
 }
 
+pub(super) fn spinner() -> &'static str {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let frame = (START.get_or_init(Instant::now).elapsed().as_millis() / SPINNER_TICK.as_millis())
+        % frames.len() as u128;
+    frames[frame as usize]
+}
+
 impl Row {
+    fn sort_key(&self) -> (bool, State, &str, &str) {
+        (self.background, self.state, &self.tenant, &self.session)
+    }
+
     pub(super) fn animated(&self) -> bool {
         self.state == State::Working && !self.background
     }
@@ -135,14 +169,7 @@ impl Row {
         let age = |ts| fmt_uptime(now.saturating_sub(ts));
         let (label, color) = match self.state {
             State::Working if self.background => ("Working".into(), GOOD),
-            State::Working => {
-                static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-                let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = (START.get_or_init(Instant::now).elapsed().as_millis()
-                    / SPINNER_TICK.as_millis())
-                    % frames.len() as u128;
-                (format!("{} Working", frames[frame as usize]), GOOD)
-            }
+            State::Working => (format!("{} Working", spinner()), GOOD),
             State::Attached if snap.working_sessions.is_some() || snap.active_turns == 0 => {
                 (self.clock.label(snap, self.turn, now), WARN)
             }
@@ -167,7 +194,88 @@ impl Row {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jcode_serverless::gateway::{OnboardingEvent, SessionUsageSnapshot};
+    use jcode_serverless::gateway::{ClosedSessionSnapshot, OnboardingEvent, SessionUsageSnapshot};
+
+    #[test]
+    fn tied_close_times_sort_by_tenant_then_session_regardless_of_input_order() {
+        let mut raw = demo_snapshot();
+        raw.active_workers.clear();
+        raw.working_sessions = None;
+        raw.connected_clients.clear();
+        raw.recent_turns.clear();
+        raw.closed_sessions = [
+            ("b", "shared", Some(20)),
+            ("a", "z", Some(20)),
+            ("a", "shared", Some(10)),
+            ("a", "shared", Some(20)),
+            ("a", "shared", None),
+            ("z", "newest", Some(30)),
+        ]
+        .map(
+            |(tenant, session, closed_at_unix_s)| ClosedSessionSnapshot {
+                tenant_id: tenant.into(),
+                session_id: session.into(),
+                closed_at_unix_s,
+            },
+        )
+        .into();
+        for _ in 0..2 {
+            let snap = Snapshot::prepare(raw.clone());
+            let keys: Vec<_> = snap
+                .rows
+                .iter()
+                .map(|r| (r.tenant.as_str(), r.session.as_str()))
+                .collect();
+            assert_eq!(
+                keys,
+                [
+                    ("z", "newest"),
+                    ("a", "shared"),
+                    ("a", "z"),
+                    ("b", "shared")
+                ]
+            );
+            raw.closed_sessions.reverse();
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_keep_first_usage_and_last_newest_worker_and_turn_per_tenant() {
+        let mut raw = demo_snapshot();
+        let id = raw.active_workers[0].session_id.clone();
+        raw.working_sessions
+            .as_mut()
+            .unwrap()
+            .push(("another".into(), id.clone()));
+        raw.closed_sessions[0].session_id = id.clone();
+        raw.onboarding[0].onboarding_sessions.push(id);
+        raw.session_usage.push(raw.session_usage[0].clone());
+        raw.active_workers = [100, 100, 99]
+            .map(|connected_at_unix_s| WorkerSnapshot {
+                connected_at_unix_s,
+                ..raw.active_workers[0].clone()
+            })
+            .into();
+        raw.recent_turns = [100, 100, 99]
+            .map(|at_unix_s| TurnSnapshot {
+                at_unix_s,
+                ..raw.recent_turns[0].clone()
+            })
+            .into();
+        let snap = Snapshot::prepare(raw);
+        assert_eq!(snap.live_count, 2);
+        assert_eq!(snap.rows.len(), 2);
+        let other = &snap.rows[0];
+        assert_eq!(other.tenant, "another");
+        assert!(!other.onboarding);
+        assert_eq!((other.usage, other.worker, other.turn), (None, None, None));
+        let row = &snap.rows[1];
+        assert!(row.onboarding && row.state == State::Working);
+        assert_eq!(
+            (row.usage, row.worker, row.turn),
+            (Some(0), Some(1), Some(1))
+        );
+    }
 
     #[test]
     fn legacy_timer_honors_reconnect_and_truncated_history() {

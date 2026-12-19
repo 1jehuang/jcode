@@ -12,6 +12,9 @@ mod background_receipts;
 #[path = "worker_live_tests/jarvis.rs"]
 mod jarvis;
 
+#[path = "worker_live_tests/tool_images.rs"]
+mod tool_images;
+
 struct LaneProvider {
     child: bool,
     release: tokio::sync::watch::Receiver<u8>,

@@ -4,8 +4,8 @@ use crate::session_columns::closed_status_color;
 #[test]
 fn only_a_visible_foreground_spinner_requests_fast_ticks() {
     let snap = Snapshot::prepare(demo_snapshot());
-    let table = |page, width, cursor| {
-        session_columns::render_session_rows(&snap, width, 1, cursor, true, 100, page, None).1
+    let table = |page: session_columns::SessionPage, width, cursor| {
+        session_columns::render_session_rows(&snap, width, 1, page.view(cursor, true, 100), None).1
     };
     use session_columns::SessionPage::*;
     assert!(table(Activity, 120, 0));
@@ -97,11 +97,8 @@ fn offscreen_clients_and_workers_scroll_and_timeline_stops_at_the_viewport() {
     }
 }
 
-/// Time the same snapshot handoff and draw as the interactive loop. Include
-/// sessions with no version baseline, duplicate tenants and long event lists.
-#[test]
-#[ignore = "manual dashboard latency benchmark"]
-fn large_dashboard_frames() {
+/// Include sessions with no version baseline, duplicate tenants and long event lists.
+fn large_fleet() -> GatewayStatusSnapshot {
     let mut snap = demo_snapshot();
     for i in 0..500 {
         let tenant = format!("tenant-{i:04}");
@@ -135,21 +132,71 @@ fn large_dashboard_frames() {
             snap.session_usage.push(usage);
         }
     }
+    snap
+}
+
+fn report(label: &str, mut samples: Vec<Duration>) {
+    samples.sort_unstable();
+    eprintln!("{label}: p50 {:?} p95 {:?}", samples[9], samples[18]);
+}
+
+/// The old generation can be expensive to release even after publication.
+/// Measure all three stages separately from network or terminal latency.
+#[test]
+#[ignore = "manual dashboard latency benchmark"]
+fn large_dashboard_refresh() {
+    let body = serde_json::to_vec(&large_fleet()).unwrap();
+    eprintln!("status: {} bytes", body.len());
+    let (mut decode, mut index, mut retire) = (vec![], vec![], vec![]);
+    for n in 0..21 {
+        let start = Instant::now();
+        let raw = admin::decode_status(&body).unwrap();
+        let decoded = Instant::now();
+        let snap = Snapshot::prepare(raw);
+        let indexed = Instant::now();
+        drop(std::hint::black_box(snap));
+        if n > 0 {
+            retire.push(indexed.elapsed());
+            index.push(indexed - decoded);
+            decode.push(decoded - start);
+        }
+    }
+    report("decode", decode);
+    report("index", index);
+    report("retire", retire);
+}
+
+/// Time the same snapshot handoff and draw as the interactive loop.
+#[test]
+#[ignore = "manual dashboard latency benchmark"]
+fn large_dashboard_frames() {
     let state = DashboardState {
-        snapshot: Some(Snapshot::prepare(snap)),
+        snapshot: Some(Snapshot::prepare(large_fleet())),
         gateway_url: "demo".into(),
         demo: true,
         poll_count: 1,
         ..Default::default()
     };
     let mut terminal = Terminal::new(TestBackend::new(220, 60)).unwrap();
-    for (label, tabs) in [
-        ("sessions", [0, 0]),
-        ("accounts", [4, 0]),
-        ("environments", [5, 0]),
-        ("clients", [1, 0]),
-        ("workers", [2, 0]),
-        ("onboarding", [3, 5]),
+    let mut viewport = session_columns::Viewport::default();
+    enum Scenario {
+        Cold,
+        Scroll,
+        Cursor,
+        Spinner,
+    }
+    use Scenario::*;
+    for (label, tabs, scenario) in [
+        ("sessions cold", [0, 0], Cold),
+        ("sessions", [0, 0], Scroll),
+        ("sessions cursor", [0, 0], Cursor),
+        ("sessions spinner", [0, 0], Spinner),
+        ("accounts cold", [4, 0], Cold),
+        ("accounts", [4, 0], Scroll),
+        ("environments", [5, 0], Scroll),
+        ("clients", [1, 0], Scroll),
+        ("workers", [2, 0], Scroll),
+        ("onboarding", [3, 5], Scroll),
     ] {
         let mut view = View {
             tabs,
@@ -157,12 +204,20 @@ fn large_dashboard_frames() {
         };
         let mut samples = Vec::new();
         for n in 0..21 {
-            view.cursor[0] = 400 + n;
+            view.cursor[0] = match scenario {
+                Cold => {
+                    viewport = session_columns::Viewport::default();
+                    400 + n
+                }
+                Scroll => 400 + n,
+                Cursor => 1 + n,
+                Spinner => 0,
+            };
             let start = Instant::now();
             let frame = state.clone();
             terminal
                 .draw(|f| {
-                    draw(f, &view, &frame);
+                    draw_cached(f, &view, &frame, &mut viewport);
                 })
                 .unwrap();
             drop(frame);
@@ -170,8 +225,7 @@ fn large_dashboard_frames() {
                 samples.push(start.elapsed());
             }
         }
-        samples.sort_unstable();
-        eprintln!("{label}: p50 {:?} p95 {:?}", samples[9], samples[18]);
+        report(label, samples);
     }
 }
 
@@ -540,10 +594,7 @@ fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_wid
         &Snapshot::prepare(snap),
         58,
         20,
-        0,
-        true,
-        now_unix_s(),
-        session_columns::SessionPage::Environments,
+        session_columns::SessionPage::Environments.view(0, true, now_unix_s()),
         None,
     );
     assert!(rows[0].to_string().contains("EXEC ENV"));
@@ -567,10 +618,7 @@ fn execution_env_tags_follow_reported_locality_not_the_worker_name() {
             &Snapshot::prepare(snap.clone()),
             130,
             20,
-            0,
-            true,
-            now_unix_s(),
-            session_columns::SessionPage::Environments,
+            session_columns::SessionPage::Environments.view(0, true, now_unix_s()),
             None,
         );
         assert!(
