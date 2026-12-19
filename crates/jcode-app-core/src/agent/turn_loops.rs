@@ -82,11 +82,7 @@ impl Agent {
             }
             self.bind_provider_workspace();
             let (tools, split_prompt, messages) = if self.provider.owns_agent_loop() {
-                (
-                    Vec::new(),
-                    self.native_agent_system_prompt(),
-                    self.native_agent_messages(),
-                )
+                self.native_agent_request()
             } else {
                 // Start provider transport setup before deriving and potentially
                 // compacting the request history. This is the first point where the

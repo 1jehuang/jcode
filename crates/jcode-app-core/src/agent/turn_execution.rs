@@ -584,18 +584,22 @@ impl Agent {
         self.provider.prewarm(&tools, &prompt.static_part).await;
     }
 
-    pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
-        use crate::tool::Tool;
-        let mut tools = self.cached_tool_definitions().await;
-        // Apply after the locked snapshot so another client resuming this
-        // session neither inherits nor misses the issuing client's renderer.
-        use crate::tool::inline_html;
+    pub(in crate::agent) fn add_inline_html(&self, tools: &mut Vec<ToolDefinition>) {
+        use crate::tool::{Tool, inline_html};
         if inline_html::enabled(&self.session.id)
             && self.validate_tool_allowed(inline_html::NAME).is_ok()
             && !tools.iter().any(|tool| tool.name == inline_html::NAME)
         {
             tools.push(inline_html::InlineHtml.to_definition());
         }
+    }
+
+    pub(super) async fn tool_definitions(&mut self) -> Vec<ToolDefinition> {
+        use crate::tool::Tool;
+        let mut tools = self.cached_tool_definitions().await;
+        // Apply after the locked snapshot so another client resuming this
+        // session neither inherits nor misses the issuing client's renderer.
+        self.add_inline_html(&mut tools);
         // Offer the client clock for Persistent, including API sessions that
         // can no longer add hosted tools after compaction. The provider drops
         // the function whenever it can use a native clock instead.
