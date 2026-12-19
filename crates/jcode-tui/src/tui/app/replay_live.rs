@@ -143,25 +143,10 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
         };
         apply(app, ReplayEvent::Server(event));
     }
-    if progress.input_tokens.is_some() || progress.output_tokens.is_some() {
-        // Progress is cumulative for the current request, not a new historical
-        // receipt. The wire requires both counters, so flag any placeholder.
-        let partial = progress.input_tokens.is_none() || progress.output_tokens.is_none();
-        app.handle_server_event(
-            E::TokenUsage {
-                input: progress.input_tokens.unwrap_or(0),
-                output: progress.output_tokens.unwrap_or(0),
-                // The gateway's live input already includes cache reads/writes.
-                prompt_tokens: progress.input_tokens,
-                cache_read_input: None,
-                cache_creation_input: None,
-                pricing: partial.then_some(crate::protocol::UsagePricingStatus::Partial),
-                cache_write_ttls: None,
-                effective_budget: None,
-            },
-            &mut remote,
-        );
-    }
+    // The gateway may be showing byte-derived output for a different tool
+    // round. Render it without creating a usage report or a synthetic zero.
+    app.streaming.response_output.replay_preview =
+        Some((progress.input_tokens, progress.output_tokens));
 }
 
 /// Consume only complete atomic replacements. Rebuild from the authoritative

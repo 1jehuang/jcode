@@ -781,10 +781,7 @@ impl crate::tui::TuiState for App {
     }
 
     fn streaming_tokens(&self) -> (u64, u64) {
-        (
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_output_tokens,
-        )
+        App::streaming_tokens(self)
     }
 
     fn streaming_cache_tokens(&self) -> (Option<u64>, Option<u64>) {

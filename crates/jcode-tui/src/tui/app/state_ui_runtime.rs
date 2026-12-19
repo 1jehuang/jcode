@@ -96,6 +96,9 @@ impl App {
     }
 
     pub fn streaming_tokens(&self) -> (u64, u64) {
+        if let Some((input, output)) = self.streaming.response_output.replay_preview {
+            return (input.unwrap_or(0), output.unwrap_or(0));
+        }
         (
             self.streaming.streaming_input_tokens,
             self.streaming.streaming_output_tokens,

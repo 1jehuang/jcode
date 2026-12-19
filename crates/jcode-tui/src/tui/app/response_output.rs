@@ -11,6 +11,9 @@ pub(super) struct ResponseOutput {
     pub(super) output_price: Option<f32>,
     /// Inline usage preview. Remote snapshots live in `CostState` instead.
     pub(super) pending_cost: f32,
+    /// Gateway context and output estimate for an in-progress dashboard
+    /// snapshot. Not an input to settlement, compaction or cache diagnostics.
+    pub(super) replay_preview: Option<(Option<u64>, Option<u64>)>,
 }
 
 impl ResponseOutput {
