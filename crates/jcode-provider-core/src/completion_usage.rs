@@ -8,6 +8,8 @@ pub struct SimpleCompletionUsage {
     /// Request API transport, not the upstream compute vendor. Determines
     /// whether input already includes cache reads and writes.
     pub request_provider: Option<String>,
+    /// Bound transport's counter convention, independent of relay identity.
+    pub input_includes_cache: Option<bool>,
     /// Model requested before the call, including private routing aliases.
     pub requested_model: Option<String>,
     /// Actual model explicitly reported by this response, never inferred.
@@ -35,6 +37,26 @@ pub fn display_response_model(model: &str) -> Option<&str> {
 }
 
 impl SimpleCompletionUsage {
+    pub fn counters(&self) -> [Option<u64>; 4] {
+        [
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_input_tokens,
+            self.cache_creation_input_tokens,
+        ]
+    }
+
+    pub fn prompt(&self, provider: &str) -> Option<jcode_message_types::cache::PromptUsage> {
+        Some(jcode_message_types::cache::PromptUsage {
+            input: self.input_tokens?,
+            read: self.cache_read_input_tokens.unwrap_or(0),
+            write: self.cache_creation_input_tokens.unwrap_or(0),
+            inclusive: self.input_includes_cache.or_else(|| {
+                crate::input_includes_cache(self.request_provider.as_deref().unwrap_or(provider))
+            }),
+        })
+    }
+
     /// Discard response metadata and counters, but not usage already incurred.
     pub fn rollback_attempt(&mut self) {
         let mut previous = std::mem::take(self);

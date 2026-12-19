@@ -2217,6 +2217,28 @@ pub fn record_provider_usage_with_model_attribution(
     source: UsageSource,
     usage: ProviderUsage,
 ) {
+    record_response_usage(
+        session_id,
+        provider,
+        requested_model,
+        resolved_model,
+        source,
+        usage,
+        None,
+    );
+}
+
+/// The request identity stays `worker` on reverse inference. Only the native
+/// layout travels with its counters, not the endpoint or billing credential.
+pub fn record_response_usage(
+    session_id: Option<&str>,
+    provider: &str,
+    requested_model: &str,
+    resolved_model: Option<&str>,
+    source: UsageSource,
+    usage: ProviderUsage,
+    includes_cache: Option<bool>,
+) {
     if !is_enabled() || usage.is_zero() {
         return;
     }
@@ -2233,7 +2255,7 @@ pub fn record_provider_usage_with_model_attribution(
                 .and_then(|guard| guard.as_ref().map(|state| state.session_id.clone()))
         })
         .unwrap_or_default();
-    let usage = usage.normalized(provider);
+    let usage = usage.normalized(provider, includes_cache);
     let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
     let cache_creation = usage.cache_creation_input_tokens.unwrap_or(0);
     let requested_model = sanitize_telemetry_label(requested_model);
@@ -2299,18 +2321,25 @@ fn record_simple_completion_attempts(
     usage: &jcode_provider_core::SimpleCompletionUsage,
 ) {
     for attempt in usage.measured_attempts() {
-        record_provider_usage_with_model_attribution(
+        let provider = attempt.request_provider.as_deref().unwrap_or(provider);
+        let counts = ProviderUsage::from(attempt.counters());
+        // The inline TUI owns its agent stream. Sidecar and compaction
+        // reports are independent and must not become foreground turns.
+        if source == UsageSource::Agent {
+            counts.record_session(provider, attempt.input_includes_cache);
+        }
+        // The gateway agent already emitted each real provider response.
+        if provider == "serverless" {
+            continue;
+        }
+        record_response_usage(
             session_id,
-            attempt.request_provider.as_deref().unwrap_or(provider),
+            provider,
             attempt.requested_model.as_deref().unwrap_or(model),
             attempt.resolved_model.as_deref(),
             source,
-            ProviderUsage {
-                input_tokens: attempt.input_tokens.unwrap_or(0),
-                output_tokens: attempt.output_tokens.unwrap_or(0),
-                cache_read_input_tokens: attempt.cache_read_input_tokens,
-                cache_creation_input_tokens: attempt.cache_creation_input_tokens,
-            },
+            counts,
+            attempt.input_includes_cache,
         );
     }
 }

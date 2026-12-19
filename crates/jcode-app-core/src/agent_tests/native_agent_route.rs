@@ -263,7 +263,7 @@ async fn serverless_relay_checkpoints_usage_and_rejections_without_replay() {
                     .write()
                     .await
                     .set_budget(1_000_000);
-                agent.update_compaction_usage_from_stream(usage, None, None);
+                agent.update_compaction_usage_from_stream(usage);
             }
             let result = if streaming {
                 let (tx, _rx) = tokio_mpsc::unbounded_channel();

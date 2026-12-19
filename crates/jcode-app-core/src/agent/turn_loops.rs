@@ -300,7 +300,7 @@ impl Agent {
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
-            let mut usage = AttemptUsage::default();
+            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
             let mut saw_message_end = false;
             let mut stop_reason: Option<String> = None;
@@ -621,6 +621,7 @@ impl Agent {
                             }
                         }
                     }
+                    StreamEvent::InputIncludesCache(inclusive) => usage.observe_layout(inclusive),
                     StreamEvent::MeteredCost(nanos) => usage.observe_cost(nanos),
                     StreamEvent::TokenUsage {
                         input_tokens,
@@ -709,7 +710,7 @@ impl Agent {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model, counters or cost bleed into the retry.
                         usage_recorder.finish();
-                        usage = AttemptUsage::default();
+                        usage = AttemptUsage::for_provider(self.provider.as_ref());
                         // Transient transport fault mid-stream; the provider is
                         // replaying the request. Discard this attempt's partial
                         // output so the replay doesn't duplicate it in history.
@@ -935,32 +936,7 @@ impl Agent {
             );
 
             if !usage.is_empty() {
-                crate::telemetry::record_token_usage_for_provider(
-                    self.provider.name(),
-                    usage_input.unwrap_or(0),
-                    usage_output.unwrap_or(0),
-                    usage_cache_read,
-                    usage_cache_creation,
-                );
-                let output = usage_output.unwrap_or(0);
-                let total = self
-                    .effective_context_tokens_from_usage(
-                        usage_input.unwrap_or(0),
-                        usage_cache_read,
-                        usage_cache_creation,
-                    )
-                    .saturating_add(output);
-                crate::session_metrics::record_token_usage(&self.session.id, total, output);
-                if usage_input.is_some() {
-                    crate::session_telemetry::save_context(
-                        &self.session,
-                        total.saturating_sub(output),
-                        Some(self.effective_context_budget().await),
-                        self.provider.name(),
-                        self.provider.active_resolved_credential(),
-                        self.provider.serving_oauth_account_label(),
-                    );
-                }
+                self.record_attempt_metrics(&usage).await;
             }
 
             if print_output && !usage.is_empty() {

@@ -21,6 +21,19 @@ pub(super) struct AttemptUsage {
 }
 
 impl AttemptUsage {
+    pub(super) fn for_provider(provider: &dyn crate::provider::Provider) -> Self {
+        let mut usage = Self::default();
+        usage.counters.request_provider = Some(provider.name().to_owned());
+        usage.counters.requested_model = Some(provider.model());
+        usage
+    }
+
+    fn provider(&self) -> &str {
+        self.counters
+            .request_provider
+            .as_deref()
+            .unwrap_or_default()
+    }
     pub(super) fn observe(
         &mut self,
         agent: &mut Agent,
@@ -33,23 +46,41 @@ impl AttemptUsage {
         if !self.counters.observe_cumulative(input, output, read, write) {
             return false;
         }
-        let counts = self.counters();
-        recorder.observe(agent.provider.name(), &agent.provider.model(), counts);
-        if let [Some(input), _, read, write] = counts {
-            self.prompt_tokens =
-                crate::compaction::checked_prompt_tokens(agent.provider.name(), input, read, write);
-            agent.update_compaction_usage_from_stream(input, read, write);
+        let provider = self.provider();
+        // A hosted client's mirror isn't another provider response. The
+        // gateway agent already observes each underlying attempt separately.
+        if !agent.provider.relays_remote_agent_activity() {
+            recorder.observe(
+                provider,
+                self.counters.requested_model.as_deref().unwrap_or_default(),
+                self.counters(),
+                self.counters.input_includes_cache,
+            );
+        }
+        if let Some(prompt) = self.counters.prompt(provider) {
+            self.prompt_tokens = prompt.checked_tokens();
+            agent.update_compaction_usage_from_stream(prompt.context());
         }
         true
     }
 
+    pub(super) fn observe_layout(&mut self, inclusive: bool) {
+        self.counters.input_includes_cache.get_or_insert(inclusive);
+    }
+
+    pub(super) fn reusable_tokens(&self, provider: &str) -> u64 {
+        if let Some(prompt) = self.counters.prompt(provider) {
+            prompt.reusable()
+        } else {
+            self.counters
+                .cache_read_input_tokens
+                .unwrap_or(0)
+                .saturating_add(self.counters.cache_creation_input_tokens.unwrap_or(0))
+        }
+    }
+
     pub(super) fn counters(&self) -> [Option<u64>; 4] {
-        [
-            self.counters.input_tokens,
-            self.counters.output_tokens,
-            self.counters.cache_read_input_tokens,
-            self.counters.cache_creation_input_tokens,
-        ]
+        self.counters.counters()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -109,6 +140,31 @@ impl AttemptUsage {
 }
 
 impl Agent {
+    /// Keep native counters for session statistics and count each cache token
+    /// only once in the context gauge and total, including on delegated calls.
+    pub(super) async fn record_attempt_metrics(&self, usage: &AttemptUsage) {
+        let counts = crate::telemetry::ProviderUsage::from(usage.counters());
+        let provider = usage.provider();
+        if self.provider.relays_remote_agent_activity() {
+            counts.record_session(provider, usage.counters.input_includes_cache);
+        }
+        let context = usage.counters.prompt(provider).map(|p| p.context());
+        let total = context
+            .unwrap_or_else(|| usage.reusable_tokens(provider))
+            .saturating_add(counts.output_tokens);
+        crate::session_metrics::record_token_usage(&self.session.id, total, counts.output_tokens);
+        if let Some(context) = context {
+            crate::session_telemetry::save_context(
+                &self.session,
+                context,
+                Some(self.effective_context_budget().await),
+                provider,
+                self.provider.active_resolved_credential(),
+                self.provider.serving_oauth_account_label(),
+            );
+        }
+    }
+
     /// Called by the continuation owner, not by individual model retries.
     pub fn start_auto_poke_tracking(&mut self, automatic: bool) {
         if automatic {

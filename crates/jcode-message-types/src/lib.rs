@@ -902,6 +902,10 @@ pub enum StreamEvent {
     /// unpriced. Never trust or relay a worker's claim about a local charge.
     #[serde(skip)]
     MeteredCost(Option<u64>),
+    /// The bound transport's convention for the next usage snapshot. A relay
+    /// keeps its own identity. Only the reverse RPC frame carries the bit.
+    #[serde(skip)]
+    InputIncludesCache(bool),
     /// Token usage update
     TokenUsage {
         input_tokens: Option<u64>,

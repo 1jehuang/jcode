@@ -394,7 +394,7 @@ impl Agent {
             let mut current_tool: Option<String> = None;
             let mut streaming_tools: HashMap<String, (ToolCall, String)> = HashMap::new();
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
-            let mut usage = AttemptUsage::default();
+            let mut usage = AttemptUsage::for_provider(self.provider.as_ref());
             let mut last_published_usage = None;
             let mut cache_write_ttls = None;
             let mut usage_recorder = StreamUsageRecorder::new(&self.session.id);
@@ -960,6 +960,7 @@ impl Agent {
                         }
                     }
                     StreamEvent::CacheWriteTtls(ttls) => cache_write_ttls = Some(ttls),
+                    StreamEvent::InputIncludesCache(inclusive) => usage.observe_layout(inclusive),
                     StreamEvent::MeteredCost(nanos) => usage.observe_cost(nanos),
                     StreamEvent::TokenUsage {
                         input_tokens,
@@ -1062,7 +1063,7 @@ impl Agent {
                         // Preserve reported usage from the failed attempt, but
                         // never let its model, counters or cost bleed into the retry.
                         usage_recorder.finish();
-                        usage = AttemptUsage::default();
+                        usage = AttemptUsage::for_provider(self.provider.as_ref());
                         last_published_usage = None;
                         cache_write_ttls = None;
                         // A transient transport fault hit mid-stream after partial
@@ -1317,34 +1318,7 @@ impl Agent {
                 let _ = event_tx.send(event);
             }
             if !usage.is_empty() {
-                crate::telemetry::record_token_usage_for_provider(
-                    provider.name(),
-                    usage_input.unwrap_or(0),
-                    usage_output.unwrap_or(0),
-                    usage_cache_read,
-                    usage_cache_creation,
-                );
-
-                let input = usage_input.unwrap_or(0);
-                let output = usage_output.unwrap_or(0);
-                let total = self
-                    .effective_context_tokens_from_usage(
-                        input,
-                        usage_cache_read,
-                        usage_cache_creation,
-                    )
-                    .saturating_add(output);
-                crate::session_metrics::record_token_usage(&self.session.id, total, output);
-                if usage_input.is_some() {
-                    crate::session_telemetry::save_context(
-                        &self.session,
-                        total.saturating_sub(output),
-                        Some(self.effective_context_budget().await),
-                        self.provider.name(),
-                        self.provider.active_resolved_credential(),
-                        self.provider.serving_oauth_account_label(),
-                    );
-                }
+                self.record_attempt_metrics(&usage).await;
 
                 // Native compaction is applied and announced below, after
                 // usage. Attribute this response's cache refresh now using
@@ -1354,11 +1328,7 @@ impl Agent {
                 if openai_native_compaction.is_some() {
                     self.kv_cache_monitor.note_provider_compaction();
                 }
-                if let Some(miss) = self.finish_kv_cache_monitor_request(
-                    usage_input.unwrap_or(0),
-                    usage_cache_read,
-                    usage_cache_creation,
-                ) {
+                if let Some(miss) = self.finish_kv_cache_monitor_request(&usage) {
                     let _ = event_tx.send(miss);
                 }
             }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::message::StreamEvent;
-use crate::provider::NativeToolResult;
-use futures::StreamExt;
+use crate::provider::{EventStream, NativeToolResult, Provider};
+use futures::{StreamExt, TryStreamExt};
 use tokio::io::{DuplexStream, duplex, split};
 use tokio::time::{Duration, timeout};
 
@@ -207,11 +207,7 @@ fn callback(id: u64) -> Frame {
     }
 }
 
-async fn open(
-    session: &str,
-    peer: &mut Peer,
-    slot: &Callbacks,
-) -> (u64, crate::provider::EventStream) {
+async fn open(session: &str, peer: &mut Peer, slot: &Callbacks) -> (u64, EventStream) {
     let stream = infer(session, "submitter", "binding", &[], &[], "", slot)
         .await
         .unwrap();
@@ -224,6 +220,149 @@ async fn open(
         panic!()
     };
     (id, stream)
+}
+
+async fn finish_inference(peer: &mut Peer, id: u64, stream: EventStream) -> Vec<StreamEvent> {
+    send(peer, Frame::InferEnd { id, error: None }).await;
+    timeout(LIMIT, stream.try_collect()).await.unwrap().unwrap()
+}
+
+fn usage(input: u64) -> StreamEvent {
+    StreamEvent::TokenUsage {
+        input_tokens: Some(input),
+        output_tokens: Some(2),
+        cache_read_input_tokens: Some(30),
+        cache_creation_input_tokens: Some(5),
+    }
+}
+
+#[derive(Clone)]
+struct UsageTransport(Arc<StdMutex<&'static str>>);
+
+#[async_trait::async_trait]
+impl Provider for UsageTransport {
+    fn name(&self) -> &str {
+        *self.0.lock().unwrap()
+    }
+    fn fork(&self) -> Arc<dyn Provider> {
+        Arc::new(self.clone())
+    }
+    async fn complete(
+        &self,
+        _: &[crate::message::Message],
+        _: &[crate::message::ToolDefinition],
+        _: &str,
+        _: Option<&str>,
+    ) -> Result<EventStream> {
+        let selection = self.0.clone();
+        Ok(Box::pin(async_stream::stream! {
+            yield Ok(StreamEvent::ServingRoute {
+                model: "local-only".into(),
+                auth_method: jcode_provider_core::ServingAuth::ApiKey,
+            });
+            yield Ok(StreamEvent::InputIncludesCache(false));
+            yield Ok(usage(90));
+            yield Ok(StreamEvent::MeteredCost(Some(123_456)));
+            // A different fork changes the selection, not this RPC's transport.
+            *selection.lock().unwrap() = "other";
+            yield Ok(StreamEvent::RetryRollback { attempt: 1, max: 2 });
+            yield Ok(StreamEvent::InputIncludesCache(true));
+            yield Ok(usage(100));
+            yield Ok(StreamEvent::MeteredCost(None));
+        }))
+    }
+}
+
+#[tokio::test]
+async fn reverse_usage_round_trip_keeps_transport_layout_but_not_prices_across_retry() {
+    let session = "transport::usage-layout";
+    let (_, mut peer) = attach(session).await;
+    for (name, layout) in [
+        ("OpenRouter", Some(true)),
+        ("Claude", Some(false)),
+        ("unknown", None),
+    ] {
+        let (id, stream) = open(session, &mut peer, &Callbacks::default()).await;
+        let provider = UsageTransport(Arc::new(StdMutex::new(name)));
+        let local = provider.complete(&[], &[], "", None).await.unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        worker_callbacks::ReturnPaths::default()
+            .forward(id, &provider, Some(inference::Mode::default()), local, &tx)
+            .await
+            .unwrap();
+        drop(tx);
+
+        // Inspect the actual worker bytes, including fields the gateway might ignore.
+        let mut bytes = Vec::new();
+        transport::write_frames(&mut bytes, rx).await.unwrap();
+        peer.get_mut().write_all(&bytes).await.unwrap();
+        let mut frames = serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>();
+        let mut events = finish_inference(&mut peer, id, stream).await.into_iter();
+
+        for (event, bit) in [
+            (usage(90), layout),
+            (StreamEvent::RetryRollback { attempt: 1, max: 2 }, None),
+            (usage(100), layout),
+        ] {
+            let mut wire = serde_json::json!({"type": "infer_event", "id": id, "event": event});
+            if let Some(bit) = bit {
+                wire["input_includes_cache"] = Value::Bool(bit);
+                assert!(matches!(
+                    events.next(), Some(StreamEvent::InputIncludesCache(actual)) if actual == bit
+                ));
+            }
+            assert_eq!(frames.next().unwrap().unwrap(), wire, "{name}");
+            assert_eq!(
+                serde_json::to_value(events.next().unwrap()).unwrap(),
+                wire["event"],
+                "{name}"
+            );
+        }
+        assert!(
+            frames.next().is_none(),
+            "unexpected worker frame for {name}"
+        );
+        assert!(
+            events.next().is_none(),
+            "unexpected gateway event for {name}"
+        );
+    }
+    unregister_session_worker(session).await;
+}
+
+#[tokio::test]
+async fn reverse_usage_legacy_frame_does_not_inherit_layout_from_a_non_usage_frame() {
+    let session = "transport::legacy-usage";
+    let (_, mut peer) = attach(session).await;
+    let (id, stream) = open(session, &mut peer, &Callbacks::default()).await;
+    for wire in [
+        serde_json::json!({
+            "type": "infer_event", "id": id, "input_includes_cache": true,
+            "event": {"RetryRollback": {"attempt": 1, "max": 2}}
+        }),
+        serde_json::json!({
+            "type": "infer_event", "id": id,
+            "event": {"TokenUsage": {"input_tokens": 60, "cache_read_input_tokens": 20}}
+        }),
+    ] {
+        peer.get_mut()
+            .write_all(format!("{wire}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+    let events = finish_inference(&mut peer, id, stream).await;
+    assert!(matches!(
+        events.as_slice(),
+        [
+            StreamEvent::RetryRollback { .. },
+            StreamEvent::TokenUsage {
+                input_tokens: Some(60),
+                cache_read_input_tokens: Some(20),
+                ..
+            }
+        ]
+    ));
+    unregister_session_worker(session).await;
 }
 
 #[tokio::test]
@@ -331,6 +470,7 @@ async fn legacy_callback_and_mismatched_receipt_never_get_forwarded() {
                 &mut peer,
                 Frame::InferEvent {
                     id,
+                    input_includes_cache: None,
                     event: Box::new(event),
                 },
             )

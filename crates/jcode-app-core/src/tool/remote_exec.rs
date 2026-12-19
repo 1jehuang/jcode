@@ -145,6 +145,9 @@ enum Frame {
     InferEvent {
         id: u64,
         event: Box<crate::message::StreamEvent>,
+        /// Token counter layout only, never an account, provider or price.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_includes_cache: Option<bool>,
     },
     InferEnd {
         id: u64,

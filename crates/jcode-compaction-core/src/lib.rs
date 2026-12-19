@@ -412,13 +412,13 @@ pub fn effective_context_tokens_from_usage(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) -> u64 {
-    prompt_size(
+    jcode_message_types::cache::PromptUsage::new(
         provider_name,
         input_tokens,
-        cache_read_input_tokens.unwrap_or(0),
-        cache_creation_input_tokens.unwrap_or(0),
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
     )
-    .unwrap_or(u64::MAX)
+    .context()
 }
 
 /// Accounting needs a valid full prompt, not the saturated context gauge.
@@ -429,31 +429,13 @@ pub fn checked_prompt_tokens(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) -> Option<u64> {
-    let cache_read = cache_read_input_tokens.unwrap_or(0);
-    let cache_creation = cache_creation_input_tokens.unwrap_or(0);
-    let size = prompt_size(provider_name, input_tokens, cache_read, cache_creation)?;
-    (cache_read.checked_add(cache_creation)? <= size).then_some(size)
-}
-
-fn prompt_size(
-    provider_name: &str,
-    input_tokens: u64,
-    cache_read: u64,
-    cache_creation: u64,
-) -> Option<u64> {
-    let split_cache_accounting =
-        match jcode_message_types::cache::input_includes_cache(provider_name) {
-            Some(inclusive) => !inclusive,
-            None => cache_creation > 0 || cache_read > input_tokens,
-        };
-
-    if split_cache_accounting {
-        input_tokens
-            .checked_add(cache_read)?
-            .checked_add(cache_creation)
-    } else {
-        Some(input_tokens)
-    }
+    jcode_message_types::cache::PromptUsage::new(
+        provider_name,
+        input_tokens,
+        cache_read_input_tokens,
+        cache_creation_input_tokens,
+    )
+    .checked_tokens()
 }
 
 /// Previously reusable cache boundary, not the full context size. With split
@@ -465,21 +447,13 @@ pub fn reusable_cache_tokens_from_usage(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) -> u64 {
-    let effective = effective_context_tokens_from_usage(
+    jcode_message_types::cache::PromptUsage::new(
         provider_name,
         input_tokens,
         cache_read_input_tokens,
         cache_creation_input_tokens,
-    );
-    if jcode_message_types::cache::input_includes_cache(provider_name) == Some(false)
-        || effective > input_tokens
-    {
-        cache_read_input_tokens
-            .unwrap_or(0)
-            .saturating_add(cache_creation_input_tokens.unwrap_or(0))
-    } else {
-        input_tokens
-    }
+    )
+    .reusable()
 }
 
 pub fn estimate_compaction_tokens_from_chars(total_chars: usize, token_budget: usize) -> usize {

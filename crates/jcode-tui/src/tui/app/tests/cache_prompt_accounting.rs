@@ -10,6 +10,49 @@ fn record_reported_test_cache_usage(app: &mut App) -> bool {
 }
 
 #[test]
+fn cache_accounting_new_sparse_report_forgets_only_the_previous_request() {
+    let mut app = create_named_provider_test_app("anthropic", "alias");
+    for (input, read) in [(Some(100), 10), (None, 20)] {
+        app.begin_kv_cache_request(&[Message::user("test")], &[], "system", "");
+        assert!(!app.apply_stream_usage_input_report(None, None, None));
+        let mut usage = jcode_provider_core::SimpleCompletionUsage::default();
+        usage.observe(input, Some(1), Some(read), None);
+        app.preview_local_usage(&usage);
+        assert!(app.apply_stream_usage_input_report(input, Some(read), None));
+        assert_eq!(
+            app.streaming.streaming_input_tokens,
+            input.unwrap_or_default()
+        );
+        app.settle_local_call(&usage);
+    }
+    assert_eq!(app.observed_session_tokens(), (130, 2));
+    assert!(app.cost.tokens_partial());
+    assert_eq!(app.total_session_tokens(), None);
+}
+
+#[test]
+fn cache_accounting_inline_transport_bit_also_applies_before_settlement() {
+    let mut app = create_named_provider_test_app("worker", "alias");
+    for (inclusive, prompt, reusable) in [(true, 100, 100), (false, 185, 85)] {
+        app.begin_kv_cache_request(&[Message::user("test")], &[], "system", "");
+        let mut usage = jcode_provider_core::SimpleCompletionUsage {
+            input_includes_cache: Some(inclusive),
+            ..Default::default()
+        };
+        usage.observe(Some(100), Some(7), Some(80), Some(5));
+        app.preview_local_usage(&usage);
+        app.apply_stream_usage_input_report(Some(100), Some(80), Some(5));
+        assert_eq!(app.current_stream_context_tokens(), Some(prompt));
+        app.settle_local_call(&usage);
+        assert_eq!(
+            app.token_accounting.cache_next_optimal_input_tokens,
+            Some(reusable)
+        );
+    }
+    assert_eq!(app.observed_session_tokens(), (285, 14));
+}
+
+#[test]
 fn cache_accounting_cancelled_request_without_usage_keeps_previous_cache_state() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let _guard = rt.enter();

@@ -6,6 +6,7 @@ struct SimpleFailureProvider {
     fail: bool,
     resolved_model: Option<String>,
     retry: bool,
+    refusal: bool,
     model_reads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -23,6 +24,7 @@ impl Provider for SimpleFailureProvider {
                 provider: "upstream".into(),
             }),
             Ok(StreamEvent::TextDelta("partial".into())),
+            Ok(StreamEvent::InputIncludesCache(true)),
             Ok(StreamEvent::TokenUsage {
                 input_tokens: Some(42),
                 output_tokens: None,
@@ -30,6 +32,14 @@ impl Provider for SimpleFailureProvider {
                 cache_creation_input_tokens: None,
             }),
         ];
+        if self.refusal {
+            events.insert(
+                2,
+                Ok(StreamEvent::MessageEnd {
+                    stop_reason: Some("refusal".into()),
+                }),
+            );
+        }
         if self.retry {
             // A delayed older snapshot must not reclassify the cache or
             // rewind the input count before this attempt is archived.
@@ -100,6 +110,43 @@ impl Provider for SimpleFailureProvider {
     }
     fn fork(&self) -> Arc<dyn Provider> {
         Arc::new(self.clone())
+    }
+}
+
+#[tokio::test]
+async fn simple_completion_refusal_drains_late_counts_but_does_not_poison_a_retry() {
+    for retry in [false, true] {
+        let provider = SimpleFailureProvider {
+            refusal: true,
+            retry,
+            resolved_model: Some("actual".into()),
+            ..Default::default()
+        };
+        let result = provider
+            .complete_simple_with_usage("prompt", "system")
+            .await;
+        if retry {
+            let (text, usage) = result.unwrap();
+            assert_eq!(text, "retried");
+            assert_eq!(usage.rolled_back_attempts[0].input_tokens, Some(42));
+            assert_eq!(usage.input_includes_cache, None);
+        } else {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("guardrail (stop_reason=refusal)")
+            );
+            let failure = error.downcast_ref::<SimpleCompletionError>().unwrap();
+            let usage = &failure.usage;
+            assert_eq!(usage.request_provider.as_deref(), Some("route"));
+            assert_eq!(usage.resolved_model.as_deref(), Some("actual"));
+            assert_eq!(usage.input_includes_cache, Some(true));
+            assert_eq!(
+                (usage.input_tokens, usage.output_tokens),
+                (Some(42), Some(7))
+            );
+        }
     }
 }
 
@@ -232,6 +279,7 @@ async fn simple_completion_retry_keeps_measured_attempts_separate_on_success_and
         assert_eq!(usage.cache_read_input_tokens, None);
         assert_eq!(usage.cache_creation_input_tokens, Some(2));
         assert_eq!(usage.request_provider.as_deref(), Some("route"));
+        assert_eq!(usage.input_includes_cache, None);
         assert_eq!(usage.requested_model.as_deref(), Some("requested-alias"));
         assert_eq!(usage.resolved_model.as_deref(), resolved);
 
@@ -242,6 +290,7 @@ async fn simple_completion_retry_keeps_measured_attempts_separate_on_success_and
         assert_eq!(first.cache_read_input_tokens, Some(12));
         assert_eq!(first.cache_creation_input_tokens, None);
         assert_eq!(first.request_provider.as_deref(), Some("route"));
+        assert_eq!(first.input_includes_cache, Some(true));
         assert_eq!(first.requested_model.as_deref(), Some("requested-alias"));
         assert_eq!(first.resolved_model.as_deref(), Some("discarded-model"));
         assert_eq!(attempts.next(), Some(&usage));

@@ -242,6 +242,9 @@ impl App {
         &mut self,
         usage: &jcode_provider_core::SimpleCompletionUsage,
     ) {
+        self.cost.remote_call.prompt_tokens = usage
+            .prompt(self.provider.name())
+            .and_then(|p| p.checked_tokens());
         let amount = self.local_call_value(usage);
         self.cost.remote_call.unpriced = amount.is_none();
         self.streaming.response_output.pending_cost = amount.unwrap_or(0.0) as f32;
@@ -259,14 +262,9 @@ impl App {
             usage.input_tokens.unwrap_or(0),
             usage.output_tokens.unwrap_or(0),
         );
-        self.cost.remote_call.prompt_tokens = usage.input_tokens.and_then(|input| {
-            crate::compaction::checked_prompt_tokens(
-                self.provider.name(),
-                input,
-                usage.cache_read_input_tokens,
-                usage.cache_creation_input_tokens,
-            )
-        });
+        self.cost.remote_call.prompt_tokens = usage
+            .prompt(self.provider.name())
+            .and_then(|p| p.checked_tokens());
         if self.cost.remote_call.prompt_tokens.is_none() || usage.output_tokens.is_none() {
             self.cost.remote_call.pricing = Some(UsagePricingStatus::Partial);
         }

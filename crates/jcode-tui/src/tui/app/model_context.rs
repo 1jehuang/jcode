@@ -1082,6 +1082,7 @@ impl App {
             || cache_creation_input_tokens.is_some();
         if self.streaming.streaming_usage_call_reset_pending && has_any_report {
             self.streaming.streaming_usage_call_reset_pending = false;
+            self.streaming.streaming_input_tokens = 0;
             self.streaming.streaming_cache_read_tokens = None;
             self.streaming.streaming_cache_creation_tokens = None;
             usage_changed = true;

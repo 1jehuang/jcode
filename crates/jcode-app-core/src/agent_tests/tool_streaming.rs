@@ -366,6 +366,39 @@ async fn both_agent_loops_price_only_complete_single_receipts() {
 }
 
 #[tokio::test]
+async fn both_agent_loops_use_only_the_current_worker_counter_layout() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    for streaming in [false, true] {
+        for (inclusive, expected) in [(Some(true), 100), (Some(false), 185), (None, 185)] {
+            let events = [
+                StreamEvent::InputIncludesCache(true),
+                token_report(Some(500), Some(80), None, None),
+                StreamEvent::RetryRollback { attempt: 1, max: 2 },
+                StreamEvent::UpstreamProvider {
+                    provider: "openai".into(),
+                },
+            ]
+            .into_iter()
+            .chain(inclusive.map(StreamEvent::InputIncludesCache))
+            .chain([
+                token_report(Some(100), None, Some(80), Some(5)),
+                token_report(None, Some(7), None, None),
+            ]);
+            let (row, reports) = usage_round(streaming, events, &[]).await;
+            let usage = row.unwrap();
+            assert_eq!(usage.prompt_tokens, Some(expected));
+            assert_eq!((usage.input_tokens, usage.output_tokens), (100, 7));
+            assert_eq!(usage.cache_read_input_tokens, Some(80));
+            assert_eq!(usage.cache_creation_input_tokens, Some(5));
+            assert_eq!(usage.metered_cost_nanos, None);
+            if streaming {
+                assert_eq!(reports.last().unwrap().prompt_tokens, Some(expected));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn both_agent_loops_clear_receipts_and_counters_on_retry() {
     let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
     for streaming in [false, true] {

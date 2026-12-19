@@ -48,6 +48,57 @@ pub fn input_includes_cache(transport: &str) -> Option<bool> {
     }
 }
 
+/// Request-local prompt counters. Relays can describe the native input layout
+/// without changing the request identity or disclosing the serving credential.
+#[derive(Clone, Copy, Debug)]
+pub struct PromptUsage {
+    pub input: u64,
+    pub read: u64,
+    pub write: u64,
+    pub inclusive: Option<bool>,
+}
+
+impl PromptUsage {
+    pub fn new(transport: &str, input: u64, read: Option<u64>, write: Option<u64>) -> Self {
+        Self {
+            input,
+            read: read.unwrap_or(0),
+            write: write.unwrap_or(0),
+            inclusive: input_includes_cache(transport),
+        }
+    }
+
+    fn size(self) -> Option<u64> {
+        // Old transports without a declaration retain the context heuristic.
+        if self
+            .inclusive
+            .unwrap_or(self.write == 0 && self.read <= self.input)
+        {
+            Some(self.input)
+        } else {
+            self.input.checked_add(self.read)?.checked_add(self.write)
+        }
+    }
+
+    /// Only the live context gauge may saturate on overflow.
+    pub fn context(self) -> u64 {
+        self.size().unwrap_or(u64::MAX)
+    }
+
+    pub fn checked_tokens(self) -> Option<u64> {
+        let size = self.size()?;
+        (self.read.checked_add(self.write)? <= size).then_some(size)
+    }
+
+    pub fn reusable(self) -> u64 {
+        if self.inclusive == Some(false) || self.context() > self.input {
+            self.read.saturating_add(self.write)
+        } else {
+            self.input
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireInput {
     pub system: Option<u64>,
@@ -110,4 +161,11 @@ fn local_metered_cost_cannot_be_serialized_or_injected() {
         let value = serde_json::json!({"MeteredCost":nanos});
         assert!(serde_json::from_value::<crate::StreamEvent>(value).is_err());
     }
+}
+
+#[test]
+fn cache_layout_is_frame_metadata_not_a_serializable_event() {
+    assert!(serde_json::to_vec(&crate::StreamEvent::InputIncludesCache(true)).is_err());
+    let injected = serde_json::json!({"InputIncludesCache":true});
+    assert!(serde_json::from_value::<crate::StreamEvent>(injected).is_err());
 }

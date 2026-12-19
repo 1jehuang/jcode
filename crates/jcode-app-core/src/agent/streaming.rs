@@ -277,9 +277,10 @@ pub(super) fn send_stream_keepalive_mpsc(event_tx: &mpsc::UnboundedSender<Server
     });
 }
 
-type StreamUsageSink = fn(&str, &str, &str, Option<&str>, [Option<u64>; 4]);
+type StreamUsageSink = fn(&str, ObservedStreamUsage, Option<&str>);
 
-struct ObservedStreamUsage {
+pub(super) struct ObservedStreamUsage {
+    input_includes_cache: Option<bool>,
     provider: String,
     model: String,
     counters: [Option<u64>; 4],
@@ -291,7 +292,7 @@ struct ObservedStreamUsage {
 /// Capture routing identity when usage arrives, rather than using the requested
 /// model or consulting mutable routing state after compaction/tool execution.
 pub(super) struct StreamUsageRecorder<
-    F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4]) = StreamUsageSink,
+    F: FnMut(&str, ObservedStreamUsage, Option<&str>) = StreamUsageSink,
 > {
     session_id: String,
     observed: Option<ObservedStreamUsage>,
@@ -310,13 +311,20 @@ impl StreamUsageRecorder {
     }
 }
 
-impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageRecorder<F> {
-    pub(super) fn observe(&mut self, provider: &str, model: &str, counters: [Option<u64>; 4]) {
+impl<F: FnMut(&str, ObservedStreamUsage, Option<&str>)> StreamUsageRecorder<F> {
+    pub(super) fn observe(
+        &mut self,
+        provider: &str,
+        model: &str,
+        counters: [Option<u64>; 4],
+        input_includes_cache: Option<bool>,
+    ) {
         if counters.iter().any(Option::is_some) {
             self.observed = Some(ObservedStreamUsage {
                 provider: provider.to_string(),
                 model: model.to_string(),
                 counters,
+                input_includes_cache,
             });
         }
     }
@@ -333,51 +341,34 @@ impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> StreamUsageReco
     pub(super) fn finish(&mut self) {
         let resolved_model = self.resolved_model.take();
         if let Some(usage) = self.observed.take() {
-            (self.emit)(
-                &self.session_id,
-                &usage.provider,
-                &usage.model,
-                resolved_model.as_deref(),
-                usage.counters,
-            );
+            (self.emit)(&self.session_id, usage, resolved_model.as_deref());
         }
     }
 }
 
-impl<F: FnMut(&str, &str, &str, Option<&str>, [Option<u64>; 4])> Drop for StreamUsageRecorder<F> {
+impl<F: FnMut(&str, ObservedStreamUsage, Option<&str>)> Drop for StreamUsageRecorder<F> {
     fn drop(&mut self) {
         self.finish();
     }
 }
 
-/// Report whatever usage a provider stream reported before it failed.
-///
-/// The normal `usage_report` is emitted after the stream completes. A stream
-/// that errors (or is retried after compaction) still consumed the tokens the
-/// provider already reported, so count them. `[input, output, cache_read,
-/// cache_creation]`; a no-op when nothing was reported.
-pub(super) fn record_partial_stream_usage(
+/// A failed stream still consumed what the provider reported. No callback
+/// occurs if the attempt had no counters, even on cancellation.
+fn record_partial_stream_usage(
     session_id: &str,
-    provider: &str,
-    model: &str,
+    usage: ObservedStreamUsage,
     resolved_model: Option<&str>,
-    [input, output, cache_read, cache_creation]: [Option<u64>; 4],
 ) {
-    if input.is_none() && output.is_none() && cache_read.is_none() && cache_creation.is_none() {
-        return;
-    }
-    crate::telemetry::record_provider_usage_with_model_attribution(
+    let counts = crate::telemetry::ProviderUsage::from(usage.counters);
+    counts.record_session(&usage.provider, usage.input_includes_cache);
+    crate::telemetry::record_response_usage(
         Some(session_id),
-        provider,
-        model,
+        &usage.provider,
+        &usage.model,
         resolved_model,
         crate::telemetry::UsageSource::Agent,
-        crate::telemetry::ProviderUsage {
-            input_tokens: input.unwrap_or(0),
-            output_tokens: output.unwrap_or(0),
-            cache_read_input_tokens: cache_read,
-            cache_creation_input_tokens: cache_creation,
-        },
+        counts,
+        usage.input_includes_cache,
     );
 }
 
@@ -393,20 +384,20 @@ mod usage_capture_tests {
                 session_id: "session".into(),
                 observed: None,
                 resolved_model: None,
-                emit: |_: &str, _: &str, requested: &str, resolved: Option<&str>, counts| {
-                    reports.push((requested.to_string(), resolved.map(str::to_string), counts));
+                emit: |_: &str, usage: ObservedStreamUsage, resolved: Option<&str>| {
+                    reports.push((usage.model, resolved.map(str::to_string), usage.counters));
                 },
             };
-            recorder.observe("openrouter", "high", [Some(20), Some(2), None, None]);
+            recorder.observe("openrouter", "high", [Some(20), Some(2), None, None], None);
             recorder.resolve_model("anthropic/claude-future-99".into());
             recorder.finish();
             // No metadata on the fallback attempt must not reuse the old ID.
-            recorder.observe("openrouter", "high", [Some(30), Some(3), None, None]);
+            recorder.observe("openrouter", "high", [Some(30), Some(3), None, None], None);
             recorder.finish();
             // Nor can a metadata-only attempt leak into the next response.
             recorder.resolve_model("failed-metadata-only".into());
             recorder.finish();
-            recorder.observe("openrouter", "coder", [Some(40), Some(4), None, None]);
+            recorder.observe("openrouter", "coder", [Some(40), Some(4), None, None], None);
             recorder.resolve_model("actual-coder".into());
             recorder.resolve_model("\n\0".into());
             recorder.resolve_model("x".repeat(257));
@@ -427,7 +418,9 @@ mod usage_capture_tests {
             session_id: "session".into(),
             observed: None,
             resolved_model: None,
-            emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| panic!("metadata is not usage"),
+            emit: |_: &str, _: ObservedStreamUsage, _: Option<&str>| {
+                panic!("metadata is not usage")
+            },
         };
         recorder.resolve_model("actual-model".into());
     }
@@ -440,20 +433,27 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
-                emit: |session: &str, provider: &str, model: &str, _: Option<&str>, counts| {
+                emit: |session: &str, usage: ObservedStreamUsage, _: Option<&str>| {
                     reports.push((
                         session.to_string(),
-                        provider.to_string(),
-                        model.to_string(),
-                        counts,
+                        usage.provider,
+                        usage.model,
+                        usage.counters,
+                        usage.input_includes_cache,
                     ));
                 },
             };
-            recorder.observe("anthropic", "requested", [Some(10), Some(1), None, None]);
+            recorder.observe(
+                "anthropic",
+                "requested",
+                [Some(10), Some(1), None, None],
+                None,
+            );
             recorder.observe(
                 "anthropic",
                 "served-fallback",
                 [Some(10), Some(5), Some(100), None],
+                Some(false),
             );
             recorder.finish();
             recorder.finish();
@@ -461,6 +461,7 @@ mod usage_capture_tests {
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].0, "worker-session");
         assert_eq!(reports[0].2, "served-fallback");
+        assert_eq!(reports[0].4, Some(false));
         assert_eq!(reports[0].3, [Some(10), Some(5), Some(100), None]);
     }
 
@@ -472,9 +473,11 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
-                emit: |_: &str, _: &str, _: &str, _: Option<&str>, counts| reports.push(counts),
+                emit: |_: &str, usage: ObservedStreamUsage, _: Option<&str>| {
+                    reports.push(usage.counters)
+                },
             };
-            recorder.observe("anthropic", "model", [None, None, None, Some(20)]);
+            recorder.observe("anthropic", "model", [None, None, None, Some(20)], None);
             Err(())
         };
         assert!(result.is_err());
@@ -484,7 +487,7 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
-                emit: |_: &str, _: &str, _: &str, _: Option<&str>, _| {
+                emit: |_: &str, _: ObservedStreamUsage, _: Option<&str>| {
                     panic!("invented unreported usage")
                 },
             };
@@ -501,14 +504,18 @@ mod usage_capture_tests {
                 session_id: "worker-session".to_string(),
                 observed: None,
                 resolved_model: None,
-                emit: move |_: &str, _: &str, _: &str, _: Option<&str>, counts| {
-                    captured.lock().unwrap().push(counts)
+                emit: move |_: &str, usage: ObservedStreamUsage, _: Option<&str>| {
+                    captured
+                        .lock()
+                        .unwrap()
+                        .push((usage.counters, usage.input_includes_cache))
                 },
             };
             recorder.observe(
-                "openai",
+                "worker",
                 "served-model",
                 [Some(100), Some(7), Some(90), None],
+                Some(true),
             );
             ready.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -519,7 +526,7 @@ mod usage_capture_tests {
         assert!(task.await.unwrap_err().is_cancelled());
         assert_eq!(
             *reports.lock().unwrap(),
-            vec![[Some(100), Some(7), Some(90), None]]
+            vec![([Some(100), Some(7), Some(90), None], Some(true))]
         );
     }
 }

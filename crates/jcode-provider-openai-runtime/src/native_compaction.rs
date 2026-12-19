@@ -13,7 +13,8 @@ fn compaction_usage(body: &Value) -> Option<jcode_provider_core::SimpleCompletio
         return None;
     };
     Some(jcode_provider_core::SimpleCompletionUsage {
-        requested_model: None,
+        // Background compaction can outlive the active MultiProvider route.
+        request_provider: Some("openai".into()),
         resolved_model: jcode_provider_core::nonempty_response_model(
             body.get("model").and_then(Value::as_str),
         )
@@ -223,6 +224,11 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(8));
         assert_eq!(usage.cache_read_input_tokens, Some(100));
         assert_eq!(usage.cache_creation_input_tokens, Some(5));
+        assert_eq!(usage.request_provider.as_deref(), Some("openai"));
+        assert_eq!(
+            usage.prompt("anthropic").unwrap().checked_tokens(),
+            Some(120)
+        );
         let sparse = compaction_usage(&serde_json::json!({"usage": {
             "input_tokens_details": {"cached_tokens": 0}
         }}))

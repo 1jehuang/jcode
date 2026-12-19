@@ -115,9 +115,12 @@ pub(crate) async fn infer(
             let frame = request.recv(CALLBACK_LIMIT).await
                 .context("hosted turn outcome unknown: inference worker disconnected or silent")?;
             match frame {
-                Frame::InferEvent { event, .. } => {
+                Frame::InferEvent { event, input_includes_cache, .. } => {
                     if matches!(*event, StreamEvent::NativeToolCall { .. }) {
                         Err(anyhow::anyhow!("hosted turn outcome unknown: legacy worker cannot return native receipts"))?;
+                    }
+                    if let (StreamEvent::TokenUsage { .. }, Some(inclusive)) = (&*event, input_includes_cache) {
+                        yield StreamEvent::InputIncludesCache(inclusive);
                     }
                     yield *event;
                 }
@@ -270,6 +273,7 @@ mod tests {
             &mut peer,
             Frame::InferEvent {
                 id,
+                input_includes_cache: None,
                 event: Box::new(StreamEvent::TextDelta("hi".into())),
             },
         )

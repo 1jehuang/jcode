@@ -11,13 +11,26 @@ pub struct ProviderUsage {
     pub cache_creation_input_tokens: Option<u64>,
 }
 
+impl From<[Option<u64>; 4]> for ProviderUsage {
+    fn from([input, output, read, write]: [Option<u64>; 4]) -> Self {
+        Self {
+            input_tokens: input.unwrap_or(0),
+            output_tokens: output.unwrap_or(0),
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: write,
+        }
+    }
+}
+
 impl ProviderUsage {
     /// Convert provider-native counters to non-overlapping spend buckets.
     /// OpenAI-compatible and Gemini inputs contain their cache subsets, while
     /// Anthropic and Bedrock report uncached input separately. Key on transport,
     /// not model name: OpenRouter can serve Anthropic with inclusive counters.
-    pub(super) fn normalized(self, provider: &str) -> Self {
-        if jcode_provider_core::input_includes_cache(provider) == Some(true) {
+    pub(super) fn normalized(self, provider: &str, includes_cache: Option<bool>) -> Self {
+        if includes_cache.or_else(|| jcode_provider_core::input_includes_cache(provider))
+            == Some(true)
+        {
             Self {
                 input_tokens: self
                     .input_tokens
@@ -44,6 +57,12 @@ impl ProviderUsage {
             && self.cache_read_input_tokens.unwrap_or(0) == 0
             && self.cache_creation_input_tokens.unwrap_or(0) == 0
     }
+
+    /// Preserve native input on the session and turn, but count cache subsets
+    /// only once in their totals, including for a delegated transport.
+    pub fn record_session(self, provider: &str, includes_cache: Option<bool>) {
+        record_usage(Some(provider), includes_cache, self);
+    }
 }
 
 /// Session and turn input fields retain their provider-native legacy shape.
@@ -56,42 +75,41 @@ pub fn record_token_usage_for_provider(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) {
-    record_usage(
-        Some(provider),
+    ProviderUsage {
         input_tokens,
         output_tokens,
         cache_read_input_tokens,
         cache_creation_input_tokens,
-    );
+    }
+    .record_session(provider, None);
 }
 
 /// Compatibility entry point for callers without per-response transport metadata.
 pub fn record_token_usage(input: u64, output: u64, read: Option<u64>, write: Option<u64>) {
-    record_usage(None, input, output, read, write);
+    record_usage(
+        None,
+        None,
+        ProviderUsage {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: write,
+        },
+    );
 }
 
-fn record_usage(
-    provider: Option<&str>,
-    input_tokens: u64,
-    output_tokens: u64,
-    cache_read_input_tokens: Option<u64>,
-    cache_creation_input_tokens: Option<u64>,
-) {
+fn record_usage(provider: Option<&str>, includes_cache: Option<bool>, usage: ProviderUsage) {
     if let Ok(mut guard) = SESSION_STATE.lock()
         && let Some(ref mut state) = *guard
     {
-        let cache_read = cache_read_input_tokens.unwrap_or(0);
-        let cache_creation = cache_creation_input_tokens.unwrap_or(0);
-        let usage = ProviderUsage {
-            input_tokens,
-            output_tokens,
-            cache_read_input_tokens,
-            cache_creation_input_tokens,
-        };
+        let input_tokens = usage.input_tokens;
+        let output_tokens = usage.output_tokens;
+        let cache_read = usage.cache_read_input_tokens.unwrap_or(0);
+        let cache_creation = usage.cache_creation_input_tokens.unwrap_or(0);
         // Resolve the fallback under the same lock as the update. The global
         // session can change between calls in a multi-agent server.
         let provider = provider.unwrap_or(&state.provider_start);
-        let total = usage.normalized(provider).total_tokens();
+        let total = usage.normalized(provider, includes_cache).total_tokens();
 
         state.input_tokens = state.input_tokens.saturating_add(input_tokens);
         state.output_tokens = state.output_tokens.saturating_add(output_tokens);

@@ -208,11 +208,16 @@ impl App {
             let mut generated_image_contexts: Vec<Vec<ContentBlock>> = Vec::new();
             let mut call_output_tokens_seen: u64 = 0;
             // Latest provider-reported usage for this API call, for usage_report.
-            let mut call_usage = jcode_provider_core::SimpleCompletionUsage::default();
             let mut serving_auth = None;
             let model_at_request_start = provider.model();
             let mut sdk_tool_results = receipts::Receipts::new();
             let provider_name = provider.name().to_string();
+            let new_usage = || jcode_provider_core::SimpleCompletionUsage {
+                request_provider: Some(provider_name.clone()),
+                requested_model: Some(model_at_request_start.clone()),
+                ..Default::default()
+            };
+            let mut call_usage = new_usage();
             let store_reasoning_content =
                 crate::provider::stores_reasoning_content_for_context(&provider_name);
             let mut reasoning_content = String::new();
@@ -479,6 +484,7 @@ impl App {
                                     }
                                 }
                             }
+                            StreamEvent::InputIncludesCache(inclusive) => { call_usage.input_includes_cache.get_or_insert(inclusive); }
                             StreamEvent::MeteredCost(nanos) => self.observe_local_receipt(nanos),
                             StreamEvent::CacheWriteTtls(ttls) => {
                                 self.cost.remote_call.cache_write_ttls = Some(ttls);
@@ -614,7 +620,7 @@ impl App {
                                 crate::telemetry::record_simple_completion_usage(
                                     Some(&self.session.id), &provider_name, &model_at_request_start,
                                     crate::telemetry::UsageSource::Agent,
-                                    std::mem::take(&mut call_usage),
+                                    std::mem::replace(&mut call_usage, new_usage()),
                                 );
                                 // Transient transport fault mid-stream; the provider is
                                 // replaying the request from the top. Discard the partial
