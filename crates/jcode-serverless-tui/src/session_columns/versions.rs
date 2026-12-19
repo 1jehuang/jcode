@@ -7,7 +7,11 @@ use semver::Version;
 fn parse(raw: &str) -> Option<(&str, Version)> {
     let raw = raw.trim();
     let value = raw.strip_prefix('v').unwrap_or(raw);
-    let mut version = Version::parse(value).ok()?;
+    let Ok(mut version) = Version::parse(value) else {
+        // Legacy gateways send a revision hash here, not a release number.
+        // Treat it as unknown, never as evidence that a client is behind.
+        return None;
+    };
     version.build = semver::BuildMetadata::EMPTY;
     Some((
         value.split_once('+').map_or(value, |(core, _)| core),

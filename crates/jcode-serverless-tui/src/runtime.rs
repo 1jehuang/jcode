@@ -388,6 +388,46 @@ impl Drop for TerminalMode {
     }
 }
 
+fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
+    let (width, height) = size
+        .split_once('x')
+        .context("--dump size must be WIDTHxHEIGHT")?;
+    let size = (width.parse()?, height.parse()?);
+    anyhow::ensure!(
+        size.0 > 0 && size.1 > 0,
+        "--dump dimensions must be positive"
+    );
+    Ok(size)
+}
+
+/// `--logs [--follow]`: print the gateway's operator log via the admin API.
+fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Result<()> {
+    let mut after = 0;
+    loop {
+        let body = admin_get(
+            gateway_url,
+            admin_token,
+            &format!("/v1/admin/logs?after={after}&limit=2000"),
+            10,
+        )?;
+        for l in serde_json::from_slice::<Vec<jcode_serverless::gateway::oplog::LogLine>>(&body)? {
+            let at = chrono::DateTime::from_timestamp(l.at_unix_s as i64, 0)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            println!("{at}  {}", l.line);
+            after = l.seq;
+        }
+        if !follow {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -454,45 +494,5 @@ mod tests {
         });
         assert_eq!(dashboard_lock(&shared).poll_count, 7);
         assert!(!shared.is_poisoned());
-    }
-}
-
-fn parse_dump_size(size: &str) -> Result<(u16, u16)> {
-    let (width, height) = size
-        .split_once('x')
-        .context("--dump size must be WIDTHxHEIGHT")?;
-    let size = (width.parse()?, height.parse()?);
-    anyhow::ensure!(
-        size.0 > 0 && size.1 > 0,
-        "--dump dimensions must be positive"
-    );
-    Ok(size)
-}
-
-/// `--logs [--follow]`: print the gateway's operator log via the admin API.
-fn print_logs(gateway_url: &str, admin_token: Option<&str>, follow: bool) -> Result<()> {
-    let mut after = 0;
-    loop {
-        let body = admin_get(
-            gateway_url,
-            admin_token,
-            &format!("/v1/admin/logs?after={after}&limit=2000"),
-            10,
-        )?;
-        for l in serde_json::from_slice::<Vec<jcode_serverless::gateway::oplog::LogLine>>(&body)? {
-            let at = chrono::DateTime::from_timestamp(l.at_unix_s as i64, 0)
-                .map(|t| {
-                    t.with_timezone(&chrono::Local)
-                        .format("%m-%d %H:%M:%S")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            println!("{at}  {}", l.line);
-            after = l.seq;
-        }
-        if !follow {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_secs(2));
     }
 }

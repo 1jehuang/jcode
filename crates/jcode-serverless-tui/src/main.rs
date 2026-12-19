@@ -480,11 +480,8 @@ fn render_header(frame: &mut Frame, area: Rect, state: &DashboardState) {
     if let Some(note) = &state.notice {
         row2.push(s(note.clone(), WARN));
     } else if let Some(snap) = &state.snapshot {
-        let ok_pct = if snap.total_turns == 0 {
-            100
-        } else {
-            (((snap.total_turns - snap.failed_turns) * 100) / snap.total_turns) as u8
-        };
+        let ok = snap.total_turns.saturating_sub(snap.failed_turns);
+        let ok_pct = percentage(ok, snap.total_turns).unwrap_or(100);
         let active_sessions = snap.live_count;
         row2.push(s("uptime ", MUTED));
         row2.push(bold(fmt_uptime(snap.uptime_secs), INK));
@@ -767,11 +764,7 @@ fn render_runtime(frame: &mut Frame, area: Rect, view: &View, state: &DashboardS
             && let Some(res) = &snap.host
         {
             let cpu_left = 100u8.saturating_sub(res.cpu_pct);
-            let mem_used_pct = if res.mem_total_mb == 0 {
-                0
-            } else {
-                ((res.mem_used_mb * 100) / res.mem_total_mb).min(100) as u8
-            };
+            let mem_used_pct = percentage(res.mem_used_mb, res.mem_total_mb).unwrap_or(0);
             let mem_left = 100u8.saturating_sub(mem_used_pct);
             let disk_used_pct = if res.disk_total_gb <= 0.01 {
                 0

@@ -30,7 +30,7 @@ impl Watch {
         let launcher = if arg.components().count() > 1 || arg.is_absolute() {
             Some(arg)
         } else {
-            env::var_os("PATH").as_ref().and_then(|path| {
+            jcode_env::var_os("PATH").as_ref().and_then(|path| {
                 env::split_paths(path)
                     .map(|d| d.join(&arg))
                     .find(|p| identity(p) == Some(running))
@@ -106,7 +106,7 @@ fn decode(s: &str) -> Option<View> {
     })
 }
 pub(super) fn saved_view() -> View {
-    let Some(saved) = env::var_os(VIEW) else {
+    let Some(saved) = jcode_env::var_os(VIEW) else {
         return View::default();
     };
     match saved.to_str().and_then(decode) {

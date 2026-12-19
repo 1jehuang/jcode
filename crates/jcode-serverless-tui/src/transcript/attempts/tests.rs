@@ -541,7 +541,7 @@ fn ordinary_markdown_and_unverified_worker_lookalikes_are_not_split() {
         json!({"context":{"history":[quoted],"system":"Review this Markdown for errors."}});
     assert_eq!(
         history::for_replay(&ordinary, WORKER).messages,
-        [quoted.clone()]
+        std::slice::from_ref(&quoted)
     );
     let conversation = vec![user("start"), answer("ok"), quoted];
     let restored = history::for_replay(&json!({"context":{"history":conversation}}), WORKER);
