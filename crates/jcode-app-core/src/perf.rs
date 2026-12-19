@@ -438,15 +438,19 @@ fn detect_wsl() -> bool {
     if jcode_env::var("WSL_DISTRO_NAME").is_ok() || jcode_env::var("WSLENV").is_ok() {
         return true;
     }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(v) = std::fs::read_to_string("/proc/version") {
-            let lower = v.to_ascii_lowercase();
-            if lower.contains("microsoft") || lower.contains("wsl") {
-                return true;
-            }
-        }
-    }
+    kernel_reports_wsl()
+}
+
+#[cfg(target_os = "linux")]
+fn kernel_reports_wsl() -> bool {
+    std::fs::read_to_string("/proc/version").is_ok_and(|version| {
+        let lower = version.to_ascii_lowercase();
+        lower.contains("microsoft") || lower.contains("wsl")
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn kernel_reports_wsl() -> bool {
     false
 }
 

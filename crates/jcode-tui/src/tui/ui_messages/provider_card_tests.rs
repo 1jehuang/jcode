@@ -91,11 +91,8 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
     // they are never clipped with an ellipsis.
     for width in 22..=80u16 {
         let lines = render_usage_message(&msg, width, crate::config::DiffDisplayMode::Off);
-        let body: String = lines[1..]
-            .iter()
-            .map(extract_line_text)
-            .collect::<Vec<_>>()
-            .join(" ");
+        let rows: Vec<String> = lines.iter().map(extract_line_text).collect();
+        let body = rows[1..].join(" ");
         let body = without_whitespace(&body).replace('│', "");
         for expected in ["5-hourwindow", "7-dayOpuswindow", "↻2h6m", "↻4d2h"] {
             assert!(
@@ -104,9 +101,21 @@ fn provider_card_stacks_labels_instead_of_clipping_when_narrow() {
             );
         }
         assert!(!body.contains('…'), "width {width}: {body}");
-        // The status pill stays visible, in the border or as the first row.
-        let header: String = lines[..2].iter().map(extract_line_text).collect();
-        assert!(header.contains('●'), "width {width}: {header}");
+        // The pill stays in the header: in the border when it fits, otherwise
+        // wrapped below the title rows but before the first gauge. Require the
+        // gauges to render so the check cannot pass vacuously, and require the
+        // pill to sit in the header rows rather than merely somewhere earlier
+        // than a gauge: a pill moved below the account details fails.
+        let first_gauge = rows.iter().position(|row| row.contains('▰'));
+        let first_gauge = first_gauge
+            .unwrap_or_else(|| panic!("width {width}: no gauge row rendered: {rows:#?}"));
+        let pill_row = rows.iter().position(|row| row.contains('●'));
+        let pill_row =
+            pill_row.unwrap_or_else(|| panic!("width {width}: status pill missing: {rows:#?}"));
+        assert!(
+            pill_row < first_gauge && pill_row <= 2,
+            "width {width}: pill on row {pill_row}, first gauge on row {first_gauge}: {rows:#?}"
+        );
     }
 }
 
