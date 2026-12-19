@@ -553,7 +553,7 @@ impl McpClient {
             #[cfg(unix)]
             Backend::Peer(_) => anyhow::bail!("Shared MCP transport is already initialized"),
             Backend::Remote(connection) if connection.is_legacy() => "2024-11-05",
-            Backend::Remote(_) => "2025-06-18",
+            Backend::Remote(_) => "2025-11-25",
         };
         let params = InitializeParams {
             protocol_version: protocol_version.to_string(),
@@ -577,7 +577,7 @@ impl McpClient {
             if let Backend::Remote(connection) = &self.backend {
                 if !matches!(
                     init_result.protocol_version.as_str(),
-                    "2024-11-05" | "2025-03-26" | "2025-06-18"
+                    "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25"
                 ) {
                     anyhow::bail!(
                         "MCP server negotiated unsupported protocol version: {}",
