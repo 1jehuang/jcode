@@ -412,8 +412,35 @@ pub fn effective_context_tokens_from_usage(
     cache_read_input_tokens: Option<u64>,
     cache_creation_input_tokens: Option<u64>,
 ) -> u64 {
+    prompt_size(
+        provider_name,
+        input_tokens,
+        cache_read_input_tokens.unwrap_or(0),
+        cache_creation_input_tokens.unwrap_or(0),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// Accounting needs a valid full prompt, not the saturated context gauge.
+/// In particular a cache subset larger than an inclusive prompt is invalid.
+pub fn checked_prompt_tokens(
+    provider_name: &str,
+    input_tokens: u64,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+) -> Option<u64> {
     let cache_read = cache_read_input_tokens.unwrap_or(0);
     let cache_creation = cache_creation_input_tokens.unwrap_or(0);
+    let size = prompt_size(provider_name, input_tokens, cache_read, cache_creation)?;
+    (cache_read.checked_add(cache_creation)? <= size).then_some(size)
+}
+
+fn prompt_size(
+    provider_name: &str,
+    input_tokens: u64,
+    cache_read: u64,
+    cache_creation: u64,
+) -> Option<u64> {
     let split_cache_accounting =
         match jcode_message_types::cache::input_includes_cache(provider_name) {
             Some(inclusive) => !inclusive,
@@ -422,10 +449,10 @@ pub fn effective_context_tokens_from_usage(
 
     if split_cache_accounting {
         input_tokens
-            .saturating_add(cache_read)
-            .saturating_add(cache_creation)
+            .checked_add(cache_read)?
+            .checked_add(cache_creation)
     } else {
-        input_tokens
+        Some(input_tokens)
     }
 }
 

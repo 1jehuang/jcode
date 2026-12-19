@@ -357,12 +357,7 @@ impl Agent {
             "features": {
                 "memory_enabled": self.memory_enabled,
             },
-            "token_usage": {
-                "input": self.last_usage.input_tokens,
-                "output": self.last_usage.output_tokens,
-                "cache_read": self.last_usage.cache_read_input_tokens,
-                "cache_write": self.last_usage.cache_creation_input_tokens,
-            },
+            "token_usage": self.last_usage.debug_json(),
         })
     }
 
@@ -396,12 +391,7 @@ impl Agent {
                 "disabled_tools_count": self.disabled_tools.len(),
                 "tool_call_ids": self.tool_call_ids.len(),
                 "tool_result_ids": self.tool_result_ids.len(),
-                "last_usage": {
-                    "input": self.last_usage.input_tokens,
-                    "output": self.last_usage.output_tokens,
-                    "cache_read": self.last_usage.cache_read_input_tokens,
-                    "cache_write": self.last_usage.cache_creation_input_tokens,
-                },
+                "last_usage": self.last_usage.debug_json(),
             }
         })
     }

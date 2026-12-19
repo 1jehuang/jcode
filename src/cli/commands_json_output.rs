@@ -124,17 +124,13 @@ pub(super) fn emit_ndjson_event(
         ServerEvent::TokenUsage {
             input,
             output,
+            prompt_tokens,
             cache_read_input,
             cache_creation_input,
             cache_write_ttls,
+            pricing,
             ..
         } => {
-            state.usage = crate::agent::TokenUsage {
-                input_tokens: input,
-                output_tokens: output,
-                cache_read_input_tokens: cache_read_input,
-                cache_creation_input_tokens: cache_creation_input,
-            };
             let mut snapshot = serde_json::json!({
                 "type": "tokens",
                 "input": input,
@@ -144,6 +140,12 @@ pub(super) fn emit_ndjson_event(
             });
             if let Some(ttls) = cache_write_ttls {
                 snapshot["cache_write_ttls"] = serde_json::json!(ttls);
+            }
+            if let Some(prompt) = prompt_tokens {
+                snapshot["prompt_tokens"] = prompt.into();
+            }
+            if let Some(pricing) = pricing {
+                snapshot["pricing"] = serde_json::to_value(pricing)?;
             }
             write_json_line(stdout, &snapshot)
         }
@@ -381,6 +383,7 @@ mod usage_tests {
                 &mut bytes,
                 &mut state,
                 crate::protocol::ServerEvent::TokenUsage {
+                    prompt_tokens: None,
                     input: 10,
                     output: 4,
                     cache_read_input: None,
@@ -401,7 +404,9 @@ mod usage_tests {
             json!({"five_minutes":2,"one_hour":3})
         );
         assert!(events[1].get("cache_write_ttls").is_none());
-        assert_eq!(state.usage.input_tokens, 10);
-        assert_eq!(state.usage.cache_creation_input_tokens, Some(5));
+        assert_eq!(events[1]["input"], 10);
+        assert_eq!(events[1]["cache_creation_input"], 5);
+        assert!(events[1].get("prompt_tokens").is_none());
+        assert!(events[1].get("pricing").is_none());
     }
 }

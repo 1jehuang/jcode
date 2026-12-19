@@ -185,6 +185,23 @@ fn compaction_text_keeps_native_search_query_and_urls() {
 }
 
 #[test]
+fn checked_prompt_tokens_reject_overflow_and_impossible_subsets() {
+    for (provider, input, read, write, expected) in [
+        ("anthropic", 0, 5, 2, Some(7)),
+        ("bedrock", u64::MAX, 1, 0, None),
+        ("openrouter", 100, 60, 40, Some(100)),
+        ("openai", 100, 60, 41, None),
+        ("gemini", 0, 0, 0, Some(0)),
+        ("openai", u64::MAX, u64::MAX, 1, None),
+    ] {
+        assert_eq!(
+            checked_prompt_tokens(provider, input, Some(read), Some(write)),
+            expected
+        );
+    }
+}
+
+#[test]
 fn effective_context_split_accounting_adds_cache_counters() {
     // Anthropic-style: input is the uncached remainder.
     assert_eq!(

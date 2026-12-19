@@ -283,6 +283,10 @@ pub enum ServerEvent {
     TokenUsage {
         input: u64,
         output: u64,
+        /// Full prompt including cache reads and writes exactly once, resolved
+        /// while the request's transport (not just its display name) is known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_tokens: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_read_input: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -964,32 +964,11 @@ impl Agent {
             }
 
             if print_output && !usage.is_empty() {
-                let input = usage_input.unwrap_or(0);
-                let output = usage_output.unwrap_or(0);
-                let cache_read = usage_cache_read.unwrap_or(0);
-                let cache_creation = usage_cache_creation.unwrap_or(0);
-                let cache_str = if usage_cache_read.is_some() || usage_cache_creation.is_some() {
-                    format!(
-                        " cache_read: {} cache_write: {}",
-                        cache_read, cache_creation
-                    )
-                } else {
-                    String::new()
-                };
-                print!(
-                    "\n[Tokens] upload: {} download: {}{}\n",
-                    input, output, cache_str
-                );
+                print!("\n{}\n", usage.token_summary());
                 io::stdout().flush()?;
             }
 
-            // Store usage for debug queries
-            self.last_usage = TokenUsage {
-                input_tokens: usage_input.unwrap_or(0),
-                output_tokens: usage_output.unwrap_or(0),
-                cache_read_input_tokens: usage_cache_read,
-                cache_creation_input_tokens: usage_cache_creation,
-            };
+            self.last_usage = usage.snapshot();
 
             let visible_text_is_empty = text_content.trim().is_empty();
 

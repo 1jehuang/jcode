@@ -154,6 +154,7 @@ fn token_report(
 struct LiveUsage {
     input: u64,
     output: u64,
+    prompt_tokens: Option<u64>,
     read: Option<u64>,
     write: Option<u64>,
     ttls: Option<CacheWriteTtls>,
@@ -188,6 +189,7 @@ async fn usage_round(
             if let ServerEvent::TokenUsage {
                 input,
                 output,
+                prompt_tokens,
                 cache_read_input,
                 cache_creation_input,
                 cache_write_ttls,
@@ -198,6 +200,7 @@ async fn usage_round(
                 reports.push(LiveUsage {
                     input,
                     output,
+                    prompt_tokens,
                     read: cache_read_input,
                     write: cache_creation_input,
                     ttls: cache_write_ttls,
@@ -215,6 +218,20 @@ async fn usage_round(
         .into_iter()
         .find(|m| m.role == Role::Assistant)
         .unwrap();
+    let latest = agent.last_usage();
+    let row = assistant.token_usage.as_ref();
+    assert_eq!(latest.prompt_tokens, row.and_then(|r| r.prompt_tokens));
+    assert_eq!(
+        latest.pricing == Some(UsagePricingStatus::Partial),
+        row.is_none_or(|r| r.partial)
+    );
+    if let Some(UsagePricingStatus::Metered { nanos }) = latest.pricing {
+        assert_eq!(row.and_then(|r| r.metered_cost_nanos), Some(nanos));
+    }
+    if let Some(last) = reports.last() {
+        assert_eq!(latest.pricing, last.pricing);
+        assert_eq!(latest.prompt_tokens, last.prompt_tokens);
+    }
     (assistant.token_usage, reports)
 }
 
@@ -266,6 +283,7 @@ async fn both_agent_loops_preserve_absent_partial_and_zero_usage() {
                 let last = reports.last().unwrap();
                 assert_eq!(last.input, input.unwrap_or(0));
                 assert_eq!(last.output, output.unwrap_or(0));
+                assert_eq!(last.prompt_tokens, usage.prompt_tokens);
                 assert_eq!(last.read, read);
                 assert_eq!(last.pricing, partial.then_some(UsagePricingStatus::Partial));
             }
@@ -329,6 +347,7 @@ async fn both_agent_loops_price_only_complete_single_receipts() {
                         LiveUsage {
                             input: 60,
                             output: 9,
+                            prompt_tokens: Some(87),
                             read: Some(20),
                             write: Some(7),
                             ttls: Some(ttls),

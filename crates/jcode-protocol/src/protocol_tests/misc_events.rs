@@ -732,6 +732,21 @@ fn tool_input_optional_id_preserves_legacy_wire_format() -> Result<()> {
     Ok(())
 }
 #[test]
+fn token_usage_retains_optional_normalized_prompt_and_zero_receipt() -> Result<()> {
+    for wire in [
+        serde_json::json!({"type":"tokens","input":10,"output":5}),
+        serde_json::json!({"type":"tokens","input":10,"output":5,"cache_read_input":20,
+            "prompt_tokens":30,"pricing":{"status":"metered","nanos":0}}),
+        serde_json::json!({"type":"tokens","input":0,"output":0,"prompt_tokens":0,
+            "pricing":{"status":"partial"}}),
+    ] {
+        let event: ServerEvent = serde_json::from_value(wire.clone())?;
+        assert_eq!(serde_json::to_value(event)?, wire);
+    }
+    Ok(())
+}
+
+#[test]
 fn context_cap_wire_roundtrip() -> Result<()> {
     for effective_budget in [None, Some(90_000)] {
         let mut wire = serde_json::json!({"type": "tokens", "input": 10, "output": 5});

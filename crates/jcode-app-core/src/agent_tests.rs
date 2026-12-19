@@ -1528,6 +1528,8 @@ fn seed_transient_session_state(agent: &mut Agent) {
         output_tokens: 17,
         cache_read_input_tokens: Some(3),
         cache_creation_input_tokens: Some(5),
+        prompt_tokens: Some(19),
+        pricing: Some(crate::protocol::UsagePricingStatus::Metered { nanos: 7 }),
     };
     agent.locked_tools = Some(vec![ToolDefinition {
         name: "test_tool".to_string(),

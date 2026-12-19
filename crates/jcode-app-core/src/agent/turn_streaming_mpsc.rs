@@ -31,6 +31,7 @@ impl AttemptUsage {
         ServerEvent::TokenUsage {
             input: input.unwrap_or(0),
             output: output.unwrap_or(0),
+            prompt_tokens: self.prompt_tokens,
             cache_read_input,
             cache_creation_input,
             cache_write_ttls,
@@ -1362,13 +1363,7 @@ impl Agent {
                 }
             }
 
-            // Store usage for debug queries
-            self.last_usage = TokenUsage {
-                input_tokens: usage_input.unwrap_or(0),
-                output_tokens: usage_output.unwrap_or(0),
-                cache_read_input_tokens: usage_cache_read,
-                cache_creation_input_tokens: usage_cache_creation,
-            };
+            self.last_usage = usage.snapshot();
 
             // Detect a transparent mid-request model switch (e.g. Anthropic's
             // retired `claude-fable-5` falling back to `claude-opus-4-8`). The

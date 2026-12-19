@@ -1,11 +1,22 @@
 use super::*;
 use crate::protocol::UsagePricingStatus;
 
+impl TokenUsage {
+    pub(crate) fn debug_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "input": self.input_tokens, "output": self.output_tokens,
+            "cache_read": self.cache_read_input_tokens, "cache_write": self.cache_creation_input_tokens,
+            "prompt_tokens": self.prompt_tokens, "pricing": self.pricing,
+        })
+    }
+}
+
 /// One provider attempt, not a whole turn. A terminal receipt can arrive on
 /// either side of the counters, so only assess coverage when taking a snapshot.
 #[derive(Default)]
 pub(super) struct AttemptUsage {
     counters: jcode_provider_core::SimpleCompletionUsage,
+    pub(super) prompt_tokens: Option<u64>,
     receipt: Option<UsagePricingStatus>,
 }
 
@@ -25,6 +36,8 @@ impl AttemptUsage {
         let counts = self.counters();
         recorder.observe(agent.provider.name(), &agent.provider.model(), counts);
         if let [Some(input), _, read, write] = counts {
+            self.prompt_tokens =
+                crate::compaction::checked_prompt_tokens(agent.provider.name(), input, read, write);
             agent.update_compaction_usage_from_stream(input, read, write);
         }
         true
@@ -52,11 +65,46 @@ impl AttemptUsage {
     }
 
     pub(super) fn pricing(&self) -> Option<UsagePricingStatus> {
-        if self.counters.input_tokens.is_none() || !self.has_output() {
+        if self.prompt_tokens.is_none() || !self.has_output() {
             Some(UsagePricingStatus::Partial)
         } else {
             self.receipt
         }
+    }
+
+    /// Keep legacy numeric counters for CLI/debug clients. Partial marks
+    /// placeholders even if this request never emitted a token event.
+    pub(super) fn snapshot(&self) -> TokenUsage {
+        let [input, output, read, write] = self.counters();
+        TokenUsage {
+            input_tokens: input.unwrap_or(0),
+            output_tokens: output.unwrap_or(0),
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: write,
+            prompt_tokens: self.prompt_tokens,
+            pricing: self.pricing(),
+        }
+    }
+
+    pub(super) fn token_summary(&self) -> String {
+        let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_string(), |n| n.to_string());
+        let [input, output, read, write] = self.counters();
+        let mut summary = format!(
+            "[Tokens] upload: {} download: {}",
+            count(input),
+            count(output)
+        );
+        if read.is_some() || write.is_some() {
+            summary.push_str(&format!(
+                " cache_read: {} cache_write: {}",
+                count(read),
+                count(write)
+            ));
+        }
+        if self.pricing() == Some(UsagePricingStatus::Partial) {
+            summary.push_str(" (partial)");
+        }
+        summary
     }
 }
 
@@ -139,16 +187,19 @@ impl Agent {
         id
     }
 
-    /// Persist only the final attempt's reported counters. `last_usage` is a
-    /// debug snapshot that cannot distinguish missing counts from real zeros.
+    /// Persist only the final attempt's reported counters, never the numeric
+    /// placeholders used for backwards-compatible debug snapshots.
     pub(super) fn stored_token_usage(
         &self,
         usage: &AttemptUsage,
         elapsed: Duration,
     ) -> Option<crate::session::StoredTokenUsage> {
-        let [input, _, read, write] = usage.counters();
-        let prompt = input.map(|n| self.effective_context_tokens_from_usage(n, read, write));
-        crate::session::stored_token_usage(&usage.counters, prompt, elapsed, usage.pricing())
+        crate::session::stored_token_usage(
+            &usage.counters,
+            usage.prompt_tokens,
+            elapsed,
+            usage.pricing(),
+        )
     }
 
     pub(crate) fn add_message_ext(

@@ -1823,7 +1823,6 @@ struct NdjsonRunState {
     status_detail: Option<String>,
     requested_service_tier: Option<String>,
     served_service_tier: Option<String>,
-    usage: crate::agent::TokenUsage,
 }
 
 impl NdjsonRunState {
@@ -3091,7 +3090,7 @@ async fn run_single_message_command_ndjson(
                     "provider": provider_name,
                     "model": provider.model(),
                     "text": state.text,
-                    "usage": state.usage,
+                    "usage": agent.last_usage(),
                     "run_usage": RunUsage::collect(agent, provider.as_ref(), run_start),
                     "upstream_provider": state.upstream_provider,
                     "connection_type": state.connection_type,

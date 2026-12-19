@@ -18,12 +18,7 @@ pub(super) fn session_row(
             Some(agent.provider_name()),
             Some(agent.provider_model()),
             agent.working_dir().map(|p| p.to_string()),
-            Some(serde_json::json!({
-                "input": usage.input_tokens,
-                "output": usage.output_tokens,
-                "cache_read": usage.cache_read_input_tokens,
-                "cache_write": usage.cache_creation_input_tokens,
-            })),
+            Some(usage.debug_json()),
         )
     } else {
         (None, None, None, None)
