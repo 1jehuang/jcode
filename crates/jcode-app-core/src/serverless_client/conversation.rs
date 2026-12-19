@@ -415,34 +415,43 @@ mod tests {
                 "native turn reached an old gateway"
             );
         });
-        let error = super::super::send_turn_with_context(
-            &gateway,
-            "native-session",
-            "grant",
-            if sdk { "worker" } else { "anthropic" },
-            "prompt",
-            Some(TurnContext {
-                jarvis: None,
-                worker_owns_loop: false,
-                worker_handles_tools: sdk,
-                inference_binding: None,
-                feedback_enabled: false,
-                submitting_client_env: None,
-                allow_account_failover: false,
-                allow_model_fallback: None,
-                retry_recoverable_rate_limits: false,
-                reasoning_effort: turn_controls.then(|| "high".into()),
-                route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
-                    model: "claude-opus-5-5".into(),
-                    api_method: Some("claude-oauth@claude-otter".into()),
-                }),
-                history: Vec::new(),
-                system: None,
-                current_message: None,
+        let context = TurnContext {
+            jarvis: None,
+            worker_owns_loop: false,
+            worker_handles_tools: sdk,
+            inference_binding: None,
+            feedback_enabled: false,
+            submitting_client_env: None,
+            allow_account_failover: false,
+            allow_model_fallback: None,
+            retry_recoverable_rate_limits: false,
+            reasoning_effort: turn_controls.then(|| "high".into()),
+            route: exact_route.then(|| jcode_serverless::gateway::TurnRoute {
+                model: "claude-opus-5-5".into(),
+                api_method: Some("claude-oauth@claude-otter".into()),
             }),
-        )
-        .await
-        .unwrap_err();
+            history: Vec::new(),
+            system: None,
+            current_message: None,
+        };
+        let error = if sdk {
+            // Only a native provider can own an SDK worker. The public raw
+            // turn helper correctly rejects it before doing any HTTP at all.
+            super::require_context_support(&gateway, Some(&context), true)
+                .await
+                .unwrap_err()
+        } else {
+            super::super::send_turn_with_context(
+                &gateway,
+                "native-session",
+                "grant",
+                "anthropic",
+                "prompt",
+                Some(context),
+            )
+            .await
+            .unwrap_err()
+        };
         assert!(error.to_string().contains(if sdk {
             "worker_callbacks.v1"
         } else if turn_controls {
