@@ -64,37 +64,45 @@ where
 }
 
 pub(super) fn set_remote_improve_mode(app: &mut App, mode: Option<ImproveMode>) {
-    let saved = mode.map(session_improve_mode_for);
     app.improve_mode = mode;
-    app.session.improve_mode = saved;
-    app.pending_improve_mode_session = None;
+    app.session.improve_mode = mode.map(session_improve_mode_for);
+    // The daemon may have just started writing the prompt. Even an existing
+    // transcript can be checkpointed by a metadata change, so wait for the
+    // turn boundary rather than racing that write. A draft that has not yet
+    // attached gets its actual server ID in bind_remote_session.
+    app.pending_improve_mode_session = Some(
+        app.reconnect_target_session_id()
+            .unwrap_or_else(|| app.session.id.clone()),
+    );
+}
+
+pub(super) fn flush_pending_improve_mode(app: &mut App) {
+    let Some(id) = app.pending_improve_mode_session.take() else {
+        return;
+    };
+    if app.remote_session_id.as_ref() != Some(&id) {
+        return;
+    }
+    let saved = app.improve_mode.map(session_improve_mode_for);
     let Err(error) = persist_remote_session_metadata(app, |session| session.improve_mode = saved)
     else {
         return;
     };
 
-    // Untouched sessions have no file. The command itself will start the
-    // first turn, so don't block it or write the client's shadow transcript.
+    // Interruption can precede the daemon's first save. Never create a
+    // transcript from the client's shadow copy.
     if error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
     {
-        if mode.is_some() {
-            app.pending_improve_mode_session = app.reconnect_target_session_id();
+        if saved.is_some() {
+            app.pending_improve_mode_session = Some(id);
         }
         return;
     }
     app.push_display_message(DisplayMessage::error(format!(
         "Could not save the loop mode. Resume may not work after reopening this session: {error}"
     )));
-}
-
-pub(super) fn flush_pending_improve_mode(app: &mut App) {
-    if let Some(id) = app.pending_improve_mode_session.take()
-        && app.remote_session_id.as_ref() == Some(&id)
-    {
-        set_remote_improve_mode(app, app.improve_mode);
-    }
 }
 
 pub(super) fn reload_marker_active() -> bool {

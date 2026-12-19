@@ -1546,7 +1546,7 @@ pub struct App {
     autojudge_enabled: bool,
     // Last requested `/improve` or `/refactor` mode for this session.
     improve_mode: Option<ImproveMode>,
-    // A first-turn loop can start before the daemon creates its session file.
+    // Persist a submitted loop-mode change at this session's turn boundary.
     pending_improve_mode_session: Option<String>,
     // Suppress duplicate memory injection messages for near-identical prompts.
     last_injected_memory_signature: Option<(String, Instant)>,
