@@ -995,8 +995,12 @@ pub(crate) async fn run_main(mut args: Args) -> Result<()> {
             RestartCommand::Status => commands::run_restart_status_command()?,
             RestartCommand::Clear => commands::run_restart_clear_command()?,
         },
-        Some(Command::Menubar { once, json }) => {
-            commands::run_menubar_command(once, json)?;
+        Some(Command::Menubar { ensure, once, json }) => {
+            if ensure {
+                commands::ensure_menubar_helper_running();
+            } else {
+                commands::run_menubar_command(once, json)?;
+            }
         }
         None => run_default_command(args).await?,
     }

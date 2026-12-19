@@ -683,6 +683,10 @@ pub(crate) enum Command {
     /// Show a live macOS menu bar indicator with running/streaming session counts
     #[command(alias = "menu-bar", alias = "statusbar")]
     Menubar {
+        /// Start the configured helper if missing, then exit (bundled Desktop).
+        #[arg(long, hide = true, conflicts_with_all = ["once", "json"])]
+        ensure: bool,
+
         /// Print the current counts once as text and exit (no menu bar item)
         #[arg(long)]
         once: bool,
