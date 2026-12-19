@@ -1208,7 +1208,8 @@ impl MultiProvider {
                 // legitimately: its model IDs are provider-local and must not
                 // be re-routed through OpenRouter (or fail outright because no
                 // OPENROUTER_API_KEY is configured).
-                let needs_rebind = match self.openrouter_provider().as_deref() {
+                let slot = self.openrouter_provider();
+                let needs_rebind = match slot.as_deref() {
                     None => true,
                     Some(provider) => {
                         provider.direct_openai_compatible_route_parts().is_some_and(
@@ -1233,31 +1234,38 @@ impl MultiProvider {
                                 .unwrap_or(false))
                     }
                 };
-                let (openrouter, install_openrouter) = if needs_rebind {
-                    let openrouter = external::instantiate_openrouter_runtime(
-                        external::OpenRouterRuntimeSpec::OpenRouterApiKey,
-                    )?;
-                    (openrouter, true)
-                } else {
-                    let Some(openrouter) = self.openrouter_provider() else {
-                        anyhow::bail!(
-                            "OpenRouter/OpenAI-compatible credentials not available. Set the configured API key or run `jcode login --provider openrouter` first."
-                        );
-                    };
-                    (openrouter, false)
-                };
-                openrouter.set_model(model)?;
-                if install_openrouter {
-                    *self
-                        .openrouter
-                        .write()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(openrouter);
-                }
-                self.clear_active_openai_compatible_profile();
-                self.set_active_provider(ActiveProvider::OpenRouter);
-                Ok(())
+                self.bind_openrouter_model(model, slot.filter(|_| !needs_rebind))
             }
         }
+    }
+
+    fn bind_openrouter_model(
+        &self,
+        model: &str,
+        existing: Option<Arc<dyn Provider>>,
+    ) -> Result<()> {
+        let model = model.trim();
+        if model.is_empty() {
+            anyhow::bail!("Model cannot be empty");
+        }
+        let needs_rebind = existing.is_none();
+        let openrouter = match existing {
+            Some(runtime) => runtime,
+            None => external::instantiate_openrouter_runtime(
+                external::OpenRouterRuntimeSpec::OpenRouterApiKey,
+            )?,
+        };
+        // Validate before replacing the previous session route.
+        openrouter.set_model(model)?;
+        if needs_rebind {
+            *self
+                .openrouter
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(openrouter);
+        }
+        self.clear_active_openai_compatible_profile();
+        self.set_active_provider(ActiveProvider::OpenRouter);
+        Ok(())
     }
 
     fn set_model_on_openai_compatible_profile(
@@ -2127,6 +2135,14 @@ impl Provider for MultiProvider {
         if let Some((target, prefix, target_model)) =
             explicit_model_provider_prefix(requested_model)
         {
+            // `openrouter:` selects the aggregator, even if a compatible
+            // gateway in the shared slot advertises the same model ID.
+            if prefix == "openrouter:" {
+                let existing = self
+                    .openrouter_provider()
+                    .filter(|runtime| runtime.is_openrouter_api_key_runtime());
+                return self.bind_openrouter_model(target_model, existing);
+            }
             // The single canonical parser decides whether this prefix pins a
             // dual-auth credential (and which provider/mode). Bare `claude:` /
             // `openai:` prefixes route without pinning a credential.
