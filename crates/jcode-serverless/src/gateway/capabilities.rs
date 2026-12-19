@@ -29,6 +29,7 @@ pub use jcode_provider_core::recovery::HOSTED_NO_REPLAY;
 
 pub const SERVER_SUPPORTED_CAPABILITIES: &[&str] = &[
     CAP_TURNS_V1,
+    "client_view.v1",
     "handoff.v1",
     "handoff.guarded.v1",
     "handoff.delivery.v1",

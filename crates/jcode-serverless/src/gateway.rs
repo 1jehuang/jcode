@@ -20,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 mod admin_session;
 mod cancellation;
 mod client_identity;
+pub mod client_view;
 mod disk;
 pub mod handoff;
 mod hardware;
@@ -87,6 +88,7 @@ fn admin_transcript_view(
     transcript: Option<Vec<u8>>,
     checkpoint: Option<Vec<u8>>,
     progress: Option<LiveTurnProgress>,
+    view: Option<client_view::ClientView>,
 ) -> Option<Vec<u8>> {
     let checkpoint: Option<serde_json::Value> =
         checkpoint.and_then(|b| serde_json::from_slice(&b).ok());
@@ -103,6 +105,11 @@ fn admin_transcript_view(
         None => serde_json::json!({ "turns": [] }),
     };
     if let Some(obj) = saved.as_object_mut() {
+        // A user-supplied session file cannot stand in for a client report.
+        obj.remove("client_view");
+        if let Some(view) = &view {
+            obj.insert("client_view".into(), serde_json::to_value(view).ok()?);
+        }
         let awaiting_admission =
             pending.is_some_and(|cp| admin_awaiting_admission(tenant, session, cp));
         // Saved transcripts can be uploaded by clients. Never trust queue fields there.
@@ -115,7 +122,9 @@ fn admin_transcript_view(
         serde_json::to_vec(&view).ok()
     };
     let Some(cp) = pending else {
-        return transcript.and_then(|_| encode(saved));
+        return (transcript.is_some() || view.is_some())
+            .then(|| encode(saved))
+            .flatten();
     };
     let prompt = cp["prompt"].as_str().unwrap_or_default();
     let mut history = cp["context"]["history"]
@@ -138,7 +147,9 @@ fn admin_transcript_view(
         message => history.push(message.clone()),
     }
     if history.is_empty() {
-        return transcript.and_then(|_| encode(saved));
+        return (transcript.is_some() || view.is_some())
+            .then(|| encode(saved))
+            .flatten();
     }
     // The viewer prefers `context.history`; drop the stale one so the merged
     // relay history (which includes the pending turn) is shown.
@@ -633,6 +644,16 @@ async fn handle_request(
             }
         }
     }
+    if path.starts_with("/v1/client-view/") && content_length > client_view::MAX_BYTES {
+        drop(reader);
+        return respond(
+            &mut stream,
+            "413 Payload Too Large",
+            "text/plain",
+            b"client view too large",
+        )
+        .await;
+    }
     if content_length > MAX_BODY_BYTES {
         drop(reader);
         return respond(
@@ -735,7 +756,19 @@ async fn handle_request(
             .await
             .ok();
         let transcript = tokio::fs::read(&file).await.ok();
-        return match admin_transcript_view((tenant, session), transcript, checkpoint, progress) {
+        let scope = (tenant.to_owned(), session.to_owned());
+        let view = tokio::task::spawn_blocking(move || {
+            client_view::load(&storage_root, &scope.0, &scope.1)
+        })
+        .await
+        .unwrap_or_default();
+        return match admin_transcript_view(
+            (tenant, session),
+            transcript,
+            checkpoint,
+            progress,
+            view,
+        ) {
             Some(body) => respond(&mut stream, "200 OK", "application/json", &body).await,
             None => {
                 respond(
@@ -1218,6 +1251,12 @@ async fn handle_request(
         )
         .await;
     };
+
+    if method == "POST"
+        && let Some(session) = path.strip_prefix("/v1/client-view/")
+    {
+        return client_view::receive(&mut stream, ctx.store(), session, &body, &metrics).await;
+    }
 
     if method == "POST"
         && let Some(session) = path.strip_prefix("/v1/feedback/invite/")
