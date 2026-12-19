@@ -69,6 +69,17 @@ fn client_frame_wire_shape() {
 }
 
 #[test]
+fn peer_user_message_is_a_session_stream_event() {
+    let frame = ServerFrame::event(ApiEvent::PeerUserMessage {
+        session_id: "s1".into(),
+        content: "hello\n世界".into(),
+    });
+    let wire = r#"{"v":1,"ev":"peer_user_message","session_id":"s1","content":"hello\n世界"}"#;
+    assert_eq!(serde_json::to_string(&frame).unwrap(), wire);
+    assert_eq!(serde_json::from_str::<ServerFrame>(wire).unwrap(), frame);
+}
+
+#[test]
 fn send_message_no_reply_wire_shape_and_legacy_default() {
     let frame = ClientFrame::new(
         8,

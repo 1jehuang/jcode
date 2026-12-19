@@ -321,6 +321,11 @@ pub enum ApiEvent {
     /// minutes away.
     MessageAccepted { session_id: String },
 
+    /// A prompt that started a turn from another client attached to this
+    /// session. The daemon excludes the sender, which gets `MessageAccepted`
+    /// instead. Display this as user input, not assistant output.
+    PeerUserMessage { session_id: String, content: String },
+
     /// The harness needs a permission decision from the user.
     PermissionRequest {
         session_id: String,

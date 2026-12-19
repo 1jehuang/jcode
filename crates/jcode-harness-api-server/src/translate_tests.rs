@@ -759,6 +759,52 @@ fn send_message_then_done_becomes_turn_done() {
     assert!(matches!(&done[0].event, ApiEvent::TextDone { .. }));
 }
 
+#[test]
+fn peer_user_message_streams_once_on_the_observing_attachment() {
+    let content = "  question from another window\n世界  ";
+    let peer = json!({"type":"peer_user_message", "content":content});
+    for scoped in [false, true] {
+        let mut state = state_with_session();
+        let identity = json!({"runtime_generation":"runtime", "turn_id":1});
+        if scoped {
+            state.legacy_event_to_api(&json!({"type":"turn_started", "identity":identity}));
+        }
+        // Broadcast lifecycle notifications do not identify this attachment.
+        state.legacy_event_to_api(&json!({"type":"session", "session_id":"elsewhere"}));
+        assert_eq!(
+            state.legacy_event_to_api(&peer),
+            [ServerFrame::event(ApiEvent::PeerUserMessage {
+                session_id: "s1".into(),
+                content: content.into(),
+            })]
+        );
+        // Even a peer turn with no model text can finish normally.
+        let mut done = json!({"type":"done", "id":42});
+        if scoped {
+            done = json!({"type":"turn_event", "identity":identity, "event":done});
+        }
+        assert!(matches!(
+            state.legacy_event_to_api(&done).as_slice(),
+            [ServerFrame { event: ApiEvent::TurnDone { session_id, .. }, .. }] if session_id == "s1"
+        ));
+        assert!(state.legacy_event_to_api(&done).is_empty());
+    }
+}
+
+#[test]
+fn peer_user_message_requires_content_and_an_unambiguous_attachment() {
+    let peer = json!({"type":"peer_user_message", "content":"hello"});
+    assert!(BridgeState::default().legacy_event_to_api(&peer).is_empty());
+    let mut state = state_with_session();
+    for content in [Value::Null, json!(42), json!(" \n")] {
+        let invalid = json!({"type":"peer_user_message", "content":content});
+        assert!(state.legacy_event_to_api(&invalid).is_empty());
+    }
+    state.api_request_to_legacy(&json!({"req":"attach_session", "session_id":"s2", "id":3}));
+    assert!(state.legacy_event_to_api(&peer).is_empty());
+    assert!(!state.observed_turn_active);
+}
+
 /// The daemon acking the in-flight message is the only signal that the agent
 /// took delivery, so it must surface as its own event rather than being
 /// swallowed as a bookkeeping ack. A client that shows "sent" until the first
@@ -769,16 +815,15 @@ fn acking_the_pending_message_reports_acceptance() {
     let out = state.api_request_to_legacy(
         &json!({"req": "send_message", "id": 2, "session_id": "s1", "content": "hi"}),
     );
-    let Outbound::Legacy(message) = &out[0] else {
-        panic!("expected legacy outbound");
-    };
-    let legacy_id = message["id"].as_u64().unwrap();
-
+    // Neither sending nor acknowledging a local prompt should echo it as a peer message.
+    let legacy_id = legacy_out(&out)["id"].as_u64().unwrap();
     let accepted = state.legacy_event_to_api(&json!({"type": "ack", "id": legacy_id}));
-    assert!(matches!(
-        &accepted[0].event,
-        ApiEvent::MessageAccepted { session_id } if session_id == "s1"
-    ));
+    assert_eq!(
+        accepted,
+        [ServerFrame::event(ApiEvent::MessageAccepted {
+            session_id: "s1".into(),
+        })]
+    );
     // The turn must still end normally: the acceptance event must not consume
     // the pending id the `done` boundary depends on.
     let done = state.legacy_event_to_api(&json!({"type": "done", "id": legacy_id}));
