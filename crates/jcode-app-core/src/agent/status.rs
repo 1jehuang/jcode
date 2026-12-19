@@ -97,11 +97,23 @@ impl Agent {
         })
     }
 
-    /// Build a transcript string for memory extraction
-    /// This is a independent method so it can be called before spawning async tasks
+    /// A failed login or first prompt has no conversation to extract. The
+    /// synthetic session context alone can exceed the sidecar's length gate.
+    /// Returning an empty transcript also covers the disconnect and stop paths.
     pub fn build_transcript_for_extraction(&self) -> String {
+        let messages = self.session.visible_conversation_messages();
+        if !messages.iter().any(|msg| {
+            msg.role == Role::Assistant
+                && msg.content.iter().any(|block| match block {
+                    ContentBlock::Text { text, .. } => !text.trim().is_empty(),
+                    ContentBlock::ToolUse { .. } => true,
+                    _ => false,
+                })
+        }) {
+            return String::new();
+        }
         let mut transcript = String::new();
-        for msg in &self.session.messages {
+        for msg in messages {
             let role = match msg.role {
                 Role::User => "User",
                 Role::Assistant => "Assistant",
