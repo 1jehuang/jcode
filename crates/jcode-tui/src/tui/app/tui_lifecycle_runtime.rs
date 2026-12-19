@@ -419,6 +419,7 @@ impl App {
             // process restarts. The messages are restored, so Claude will get full context.
             self.provider_session_id = None;
             self.session = session;
+            self.restore_local_usage();
             crate::memory::sync_injected_memories(
                 &self.session.id,
                 &self.session.injected_memory_ids(),

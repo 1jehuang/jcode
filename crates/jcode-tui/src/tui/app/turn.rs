@@ -200,6 +200,7 @@ impl App {
                     .try_flatten(),
                 )
             };
+            let mut request_start = Instant::now();
             let mut stream = open_stream();
             let mut text_content = String::new();
             let mut tool_calls: Vec<ToolCall> = Vec::new();
@@ -478,6 +479,7 @@ impl App {
                                     }
                                 }
                             }
+                            StreamEvent::MeteredCost(nanos) => self.observe_local_receipt(nanos),
                             StreamEvent::CacheWriteTtls(ttls) => {
                                 self.cost.remote_call.cache_write_ttls = Some(ttls);
                             }
@@ -603,6 +605,7 @@ impl App {
                             }
                             StreamEvent::RetryRollback { attempt, max } => {
                                 self.settle_local_call(&call_usage);
+                                request_start = Instant::now();
                                 serving_auth = None;
                                 self.serving_route = None;
                                 self.upstream_provider = None;
@@ -934,6 +937,12 @@ impl App {
             // Record before the interleave early-continue: an interrupted call
             // still consumed whatever the provider reported.
             self.settle_local_call(&call_usage);
+            let stored_usage = crate::session::stored_token_usage(
+                &call_usage,
+                self.cost.remote_call.prompt_tokens,
+                request_start.elapsed(),
+                self.cost.remote_call.pricing,
+            );
             crate::telemetry::record_simple_completion_usage(
                 Some(&self.session.id),
                 &provider_name,
@@ -1007,7 +1016,12 @@ impl App {
                     timestamp: Some(chrono::Utc::now()),
                     tool_duration_ms: None,
                 });
-                let message_id = self.session.add_message(Role::Assistant, content_clone);
+                let message_id = self.session.add_message_ext(
+                    Role::Assistant,
+                    content_clone,
+                    None,
+                    stored_usage,
+                );
                 let _ = self.session.save();
                 Some(message_id)
             } else {

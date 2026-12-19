@@ -1,21 +1,20 @@
 use super::*;
 
+use crate::protocol::UsagePricingStatus;
 use crate::provider::pricing::UsagePricing;
 
 fn report_cost(
     pricing: UsagePricing,
     usage: &jcode_provider_core::SimpleCompletionUsage,
     ttls: Option<crate::message::CacheWriteTtls>,
-) -> Option<f32> {
-    pricing
-        .cost_for_report(
-            usage.input_tokens.unwrap_or(0),
-            usage.output_tokens.unwrap_or(0),
-            usage.cache_read_input_tokens.unwrap_or(0),
-            usage.cache_creation_input_tokens.unwrap_or(0),
-            ttls,
-        )
-        .map(|usd| usd as f32)
+) -> Option<f64> {
+    pricing.cost_for_report(
+        usage.input_tokens.unwrap_or(0),
+        usage.output_tokens.unwrap_or(0),
+        usage.cache_read_input_tokens.unwrap_or(0),
+        usage.cache_creation_input_tokens.unwrap_or(0),
+        ttls,
+    )
 }
 
 /// Usage is cumulative within an attempt. A missing counter (including a wire
@@ -28,19 +27,10 @@ pub(super) fn observe_call_usage(
     read: Option<u64>,
     write: Option<u64>,
 ) -> bool {
-    if input.unwrap_or(0) == 0 && output.unwrap_or(0) == 0 && read.is_none() && write.is_none() {
+    if input.is_none() && output.is_none() && read.is_none() && write.is_none() {
         return false;
     }
     usage.observe_cumulative(input, output, read, write)
-}
-
-impl CostState {
-    /// Display only. Each provider records actual attempts even if no client
-    /// is connected. A replay, second window or reconnect must not write again.
-    pub(super) fn settle_remote_call(&mut self) {
-        self.remote_call.closed = true;
-        self.incomplete |= self.remote_call.unpriced;
-    }
 }
 
 fn remote_provider_is_inherently_billed(provider_name: &str) -> bool {
@@ -141,9 +131,10 @@ impl App {
         self.accrue_api_cost(amount);
     }
 
-    fn accrue_api_cost(&mut self, amount: Option<f32>) {
+    fn accrue_api_cost(&mut self, amount: Option<f64>) {
         self.cost.incomplete |= amount.is_none();
-        self.cost.total_cost += amount.unwrap_or_default();
+        self.cost.priced |= amount.is_some();
+        self.cost.total_cost += amount.unwrap_or(0.0);
     }
 
     fn local_route_is_metered(&self, source: &str) -> bool {
@@ -226,103 +217,102 @@ impl App {
         self.streaming.response_output.output_price = pricing.map(|p| p.completion_price as f32);
     }
 
+    pub(super) fn observe_local_receipt(&mut self, nanos: Option<u64>) {
+        let call = &mut self.cost.remote_call;
+        call.pricing = Some(UsagePricingStatus::observe_receipt(call.pricing, nanos));
+        call.unpriced = call.receipt_usd().is_none();
+        self.streaming.response_output.pending_cost = call.receipt_usd().unwrap_or(0.0) as f32;
+        self.streaming.response_output.unreported_bytes = 0;
+    }
+
+    fn local_call_value(
+        &mut self,
+        usage: &jcode_provider_core::SimpleCompletionUsage,
+    ) -> Option<f64> {
+        if self.cost.remote_call.pricing.is_some() {
+            return self.cost.remote_call.receipt_usd();
+        }
+        let (source, model) = self.metered_route()?;
+        let model = usage.resolved_model.as_deref().unwrap_or(&model);
+        let price = self.token_pricing(&source, model)?;
+        report_cost(price, usage, self.cost.remote_call.cache_write_ttls)
+    }
+
     pub(super) fn preview_local_usage(
         &mut self,
         usage: &jcode_provider_core::SimpleCompletionUsage,
     ) {
-        let Some((source, model)) = self.metered_route() else {
-            self.streaming.response_output.pending_cost = 0.0;
-            return;
-        };
-        let model = usage.resolved_model.as_deref().unwrap_or(&model);
-        let amount = self
-            .token_pricing(&source, model)
-            .and_then(|p| report_cost(p, usage, self.cost.remote_call.cache_write_ttls));
+        let amount = self.local_call_value(usage);
         self.cost.remote_call.unpriced = amount.is_none();
-        self.streaming.response_output.pending_cost = amount.unwrap_or_default();
+        self.streaming.response_output.pending_cost = amount.unwrap_or(0.0) as f32;
     }
 
     /// Settle only reported counters, never rendered bytes or the last context.
     pub(super) fn settle_local_call(&mut self, usage: &jcode_provider_core::SimpleCompletionUsage) {
         self.streaming.response_output.unreported_bytes = 0;
         self.streaming.response_output.pending_cost = 0.0;
-        self.token_accounting.total_input_tokens += usage.input_tokens.unwrap_or(0);
-        self.token_accounting.total_output_tokens += usage.output_tokens.unwrap_or(0);
-        if !usage.is_empty()
-            && let Some((source, model)) = self.metered_route()
+        if usage.is_empty() && self.cost.remote_call.pricing.is_none() && !self.stream_message_ended
         {
-            let model = usage.resolved_model.as_deref().unwrap_or(&model);
-            let cost = self
-                .token_pricing(&source, model)
-                .and_then(|p| report_cost(p, usage, self.cost.remote_call.cache_write_ttls));
-            self.accrue_api_cost(cost);
-        }
-    }
-
-    fn current_usage_cost(&self, pricing: UsagePricing) -> Option<f32> {
-        pricing
-            .cost_for_report(
-                self.streaming.streaming_input_tokens,
-                self.streaming.streaming_output_tokens,
-                self.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                self.cost.remote_call.cache_write_ttls,
-            )
-            .map(|usd| usd as f32)
-    }
-
-    /// A late cache classification, final tier, or model substitution replaces
-    /// the preview, including when the final report cannot be priced.
-    pub(super) fn reprice_remote_call(&mut self) {
-        let Some((source, model)) = self.metered_route() else {
             return;
-        };
-        let amount = self.token_pricing(&source, &model).and_then(|p| {
-            report_cost(
-                p,
-                &self.cost.remote_call.usage,
-                self.cost.remote_call.cache_write_ttls,
+        }
+        self.add_live_tokens(
+            usage.input_tokens.unwrap_or(0),
+            usage.output_tokens.unwrap_or(0),
+        );
+        self.cost.remote_call.prompt_tokens = usage.input_tokens.and_then(|input| {
+            crate::compaction::checked_prompt_tokens(
+                self.provider.name(),
+                input,
+                usage.cache_read_input_tokens,
+                usage.cache_creation_input_tokens,
             )
         });
+        if self.cost.remote_call.prompt_tokens.is_none() || usage.output_tokens.is_none() {
+            self.cost.remote_call.pricing = Some(UsagePricingStatus::Partial);
+        }
+        // Retry and interleave paths can skip the footer. Record this request
+        // now, before a boundary can replace its cached prompt counters.
+        self.record_completed_stream_cache_usage();
+        let amount = self.local_call_value(usage);
+        self.cost.remote_call.unpriced = amount.is_none();
+        self.accrue_api_cost(amount);
+        self.cost.settle_remote_call();
+    }
+
+    fn current_usage_cost(&self, pricing: UsagePricing) -> Option<f64> {
+        pricing.cost_for_report(
+            self.streaming.streaming_input_tokens,
+            self.streaming.streaming_output_tokens,
+            self.streaming.streaming_cache_read_tokens.unwrap_or(0),
+            self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
+            self.cost.remote_call.cache_write_ttls,
+        )
+    }
+
+    /// New daemons send a correction for a late provider receipt. Older
+    /// daemons supply only counters: retain live previews, never price replay.
+    pub(super) fn reprice_remote_call(&mut self) {
+        let amount = if self.cost.remote_call.pricing.is_some() || self.is_replay {
+            self.cost.remote_call.receipt_usd()
+        } else if let Some((source, model)) = self.metered_route() {
+            self.token_pricing(&source, &model).and_then(|p| {
+                report_cost(
+                    p,
+                    &self.cost.remote_call.usage,
+                    self.cost.remote_call.cache_write_ttls,
+                )
+            })
+        } else {
+            // A subscription is not a free API key. Keep it out of the
+            // metered total even if the next call switches credentials.
+            self.cost.remote_call.unpriced = true;
+            return;
+        };
         let call = &mut self.cost.remote_call;
         let prior = *call.prior_total.get_or_insert(self.cost.total_cost);
         call.unpriced = amount.is_none();
-        call.amount = amount.unwrap_or_default();
-        self.cost.total_cost = prior + call.amount;
-    }
-
-    /// Legacy history has no per-request sizes. Estimate it once without a
-    /// context premium unless the counters are for a single response.
-    pub(super) fn seed_cost_from_history_totals(
-        &mut self,
-        totals: &crate::protocol::TokenUsageTotals,
-    ) {
-        if !self.is_remote
-            || (totals.input_tokens == 0
-                && totals.output_tokens == 0
-                && totals.cache_read_input_tokens == 0
-                && totals.cache_creation_input_tokens == 0)
-        {
-            return;
-        }
-        let Some((source, model)) = self.metered_route() else {
-            return;
-        };
-        let cost = self.token_pricing(&source, &model).and_then(|pricing| {
-            let pricing = if totals.messages_with_token_usage == 1 {
-                pricing
-            } else {
-                pricing.without_context_premium()
-            };
-            pricing.cost_for_usage(
-                totals.input_tokens,
-                totals.output_tokens,
-                totals.cache_read_input_tokens,
-                totals.cache_creation_input_tokens,
-            )
-        });
-        self.cost.incomplete = cost.is_none();
-        self.cost.total_cost = cost.unwrap_or_default() as f32;
+        self.cost.priced |= amount.is_some();
+        self.cost.total_cost = prior + amount.unwrap_or(0.0);
     }
 
     /// Resolve the transport's price table and the provider-reported model.
@@ -382,7 +372,7 @@ impl App {
                 self.provider.service_tier()
             }
         });
-        let key = format!("{source}|{model}|{}", tier.as_deref().unwrap_or_default());
+        let key = format!("{source}|{model}|{}", tier.as_deref().unwrap_or(""));
         if self.cost.cached_price_model.as_ref() != Some(&key) {
             let rates = UsagePricing::resolve(source, model, tier.as_deref());
             // Retry misses after background catalog refresh. No generic rates.
@@ -393,7 +383,11 @@ impl App {
     }
 
     /// Display-only API-rate equivalent, independent of the payment method.
-    pub(super) fn response_api_value(&mut self) -> Option<f32> {
+    pub(super) fn response_api_value(&mut self) -> Option<f64> {
+        let call = &self.cost.remote_call;
+        if self.is_replay || call.pricing.is_some() || call.missing {
+            return call.receipt_usd();
+        }
         let (source, model) = self.price_route()?;
         let pricing = self.token_pricing(&source, &model)?;
         self.current_usage_cost(pricing)

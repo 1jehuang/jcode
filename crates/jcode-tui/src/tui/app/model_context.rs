@@ -1038,16 +1038,10 @@ impl App {
         cache_read_input_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
     ) -> u64 {
-        let provider_name = if self.is_remote {
-            self.remote_provider_name.clone().unwrap_or_default()
-        } else {
-            self.provider.name().to_string()
-        };
-
         // Shared heuristic (jcode-compaction-core): keeps the sidebar figure
         // consistent with the compaction manager's observed-token feed.
         crate::compaction::effective_context_tokens_from_usage(
-            &provider_name,
+            &self.kv_cache_provider_name(),
             input_tokens,
             cache_read_input_tokens,
             cache_creation_input_tokens,
@@ -1055,20 +1049,14 @@ impl App {
     }
 
     pub(super) fn current_stream_context_tokens(&self) -> Option<u64> {
-        if self.streaming.streaming_input_tokens == 0 {
-            return None;
-        }
         // After a compaction event the last usage report describes the old,
         // pre-compaction message list; report "unknown" so the UI falls back
         // to the local estimate over the new active messages (issue #441).
         if self.streaming.streaming_context_stale {
             return None;
         }
-        Some(self.effective_context_tokens_from_usage(
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens,
-            self.streaming.streaming_cache_creation_tokens,
-        ))
+        let prompt = self.stream_prompt_tokens();
+        (prompt > 0).then_some(prompt)
     }
 
     /// Apply a provider usage report's input/cache counters to the streaming
@@ -1116,18 +1104,6 @@ impl App {
             self.streaming.streaming_context_stale = false;
         }
         usage_changed
-    }
-
-    /// Mark the start of a new provider API call for usage accounting: the
-    /// next usage report replaces (rather than merges into) the cache
-    /// counters. See [`Self::apply_stream_usage_input_report`].
-    pub(super) fn mark_stream_usage_call_boundary(&mut self) {
-        // Server usage events update this snapshot regardless of client mode.
-        // Reset it with the per-call output watermark, not on compaction.
-        self.cost.settle_remote_call();
-        self.cost.remote_call = RemoteCallCost::default();
-        self.kv_cache.current_api_usage_recorded = false;
-        self.streaming.streaming_usage_call_reset_pending = true;
     }
 
     pub(super) fn update_compaction_usage_from_stream(&mut self) {

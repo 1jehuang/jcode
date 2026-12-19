@@ -97,6 +97,8 @@ mod jarvis_listen;
 mod jarvis_status;
 mod local;
 mod misc_ui;
+mod session_usage;
+use session_usage::CostState;
 mod model_context;
 mod navigation;
 pub(crate) mod oauth_telemetry;
@@ -939,39 +941,6 @@ struct StreamingProgress {
     streaming_tps_observed_output_tokens: u64,
     /// Streaming-only elapsed time corresponding to streaming_tps_observed_output_tokens.
     streaming_tps_observed_elapsed: Duration,
-}
-
-/// A provider request can outlive both the render buffer and the KV cache
-/// baseline. Only a real request boundary resets these cumulative counters.
-#[derive(Debug, Default)]
-struct RemoteCallCost {
-    usage: jcode_provider_core::SimpleCompletionUsage,
-    /// Fixed before the first priced report, so even very small increments
-    /// are rounded once, not on every update to a large session total.
-    prior_total: Option<f32>,
-    /// Already included in `total_cost`, but still subject to correction.
-    amount: f32,
-    /// Granted service tier for this call only, not the next request's preference.
-    tier: Option<String>,
-    cache_write_ttls: Option<crate::message::CacheWriteTtls>,
-    unpriced: bool,
-    closed: bool,
-}
-
-/// Accumulated session cost and cached per-model pricing.
-///
-/// Grouped out of [`App`]. `total_cost` accrues across the session; the cached
-/// price fields memoize the active model's pricing so they are re-resolved only
-/// when `cached_price_model` no longer matches the current model.
-#[derive(Debug, Default)]
-struct CostState {
-    // Total cost in USD (for API-key providers)
-    total_cost: f32,
-    remote_call: RemoteCallCost,
-    // A missing price must not leave the widget claiming a complete total.
-    incomplete: bool,
-    cached_rates: Option<crate::provider::pricing::UsagePricing>,
-    cached_price_model: Option<String>,
 }
 
 /// State for an in-progress OAuth/API-key login flow triggered by `/login`.
@@ -2249,18 +2218,8 @@ impl App {
         let optimal_input_tokens = self.token_accounting.cache_next_optimal_input_tokens;
         // Context size includes the uncached tail, but the next cache-read
         // expectation must stop at the boundary actually read or written.
-        let effective_prompt_tokens = crate::tui::info_widget::effective_prompt_tokens(
-            &self.kv_cache_provider_name(),
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        );
-        let reusable_tokens = crate::compaction::reusable_cache_tokens_from_usage(
-            &self.kv_cache_provider_name(),
-            self.streaming.streaming_input_tokens,
-            self.streaming.streaming_cache_read_tokens,
-            self.streaming.streaming_cache_creation_tokens,
-        );
+        let effective_prompt_tokens = self.stream_prompt_tokens();
+        let reusable_tokens = self.stream_reusable_tokens();
         self.token_accounting.cache_next_optimal_input_tokens = Some(reusable_tokens);
 
         let request = self

@@ -1199,7 +1199,7 @@ fn test_info_widget_remote_opencode_shows_cost_based_usage() {
         usage.provider,
         crate::tui::info_widget::UsageProvider::CostBased
     );
-    assert!(usage.available);
+    assert!(!usage.available, "tokens alone are not a price");
     assert_eq!(usage.input_tokens, 12_000);
     assert_eq!(usage.output_tokens, 3_400);
 }
@@ -1352,6 +1352,10 @@ fn test_anthropic_api_cost_accounts_for_split_cache_tokens() {
     app.streaming.streaming_cache_read_tokens = Some(40_000); // served from cache
     app.streaming.streaming_cache_creation_tokens = Some(100_000); // written to cache (premium)
     app.streaming.streaming_output_tokens = 2_000;
+    app.cost.remote_call.cache_write_ttls = Some(crate::message::CacheWriteTtls {
+        five_minutes: 0,
+        one_hour: 100_000,
+    });
     app.update_cost_impl();
 
     // Expected:
@@ -1396,8 +1400,12 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     // One completed call with split-accounting cache telemetry.
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            prompt_tokens: None,
             pricing: None,
-            cache_write_ttls: None,
+            cache_write_ttls: Some(crate::message::CacheWriteTtls {
+                five_minutes: 0,
+                one_hour: 100_000,
+            }),
             effective_budget: None,
             input: 1_000,
             output: 2_000,
@@ -1427,6 +1435,7 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
     oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
     oauth_app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
@@ -1443,56 +1452,40 @@ fn test_remote_anthropic_api_key_accrues_cost_from_token_usage() {
 
 #[test]
 fn test_resumed_session_seeds_cost_from_history_token_totals() {
-    // Reopening an older session restores token totals from history but never
-    // ran the live per-call cost path, so the cost widget showed $0. The resume
-    // path must price the restored totals once to seed total_cost.
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let _guard = rt.enter();
-
     let mut app = create_test_app();
     app.is_remote = true;
-    app.remote_provider_name = Some("Claude".to_string());
-    app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
+    app.remote_provider_name = Some("Claude".into());
+    app.remote_provider_model = Some("claude-sonnet-4-6".into());
     app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::ApiKey);
-    crate::provider::anthropic::set_cache_ttl_1h(true);
-
-    let totals = crate::protocol::TokenUsageTotals {
+    let mut totals = crate::protocol::TokenUsageTotals {
         cache_prompt_tokens: Some(141_000),
         messages_with_token_usage: 3,
-        metered_cost_nanos: None,
-        partial: false,
         input_tokens: 1_000,
         output_tokens: 2_000,
         cache_reported_input_tokens: 1_000,
         cache_read_input_tokens: 40_000,
         cache_creation_input_tokens: 100_000,
+        ..Default::default()
     };
     app.seed_cost_from_history_totals(&totals);
-
-    // Same split-accounting math as the live-call test above.
-    let expected = 0.003 + 0.030 + 0.012 + 0.600;
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "resumed session cost should be seeded to ~${expected:.4}, got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // Idempotent: a repeated history snapshot must not double the cost.
+    assert!(app.cost.incomplete, "no repricing of legacy aggregates");
+    totals.metered_cost_nanos = Some(153_000_000);
+    for credential in [
+        jcode_provider_core::ResolvedCredential::ApiKey,
+        jcode_provider_core::ResolvedCredential::Oauth,
+    ] {
+        app.remote_resolved_credential = Some(credential);
+        app.seed_cost_from_history_totals(&totals);
+        assert_eq!(
+            app.cost.total_cost, 0.153,
+            "a route switch cannot rewrite the past"
+        );
+        assert!(!app.cost.incomplete);
+    }
+    totals.metered_cost_nanos = Some(0);
     app.seed_cost_from_history_totals(&totals);
-    assert!(
-        (app.cost.total_cost - expected).abs() < 1e-4,
-        "re-seeding must overwrite (not accrue), got ${:.4}",
-        app.cost.total_cost
-    );
-
-    // OAuth subscription sessions are not metered per token; cost stays $0.
-    let mut oauth_app = create_test_app();
-    oauth_app.is_remote = true;
-    oauth_app.remote_provider_name = Some("Claude".to_string());
-    oauth_app.remote_provider_model = Some("claude-sonnet-4-6".to_string());
-    oauth_app.remote_resolved_credential = Some(jcode_provider_core::ResolvedCredential::Oauth);
-    oauth_app.seed_cost_from_history_totals(&totals);
-    assert_eq!(oauth_app.cost.total_cost, 0.0);
+    assert!(app.cost.priced && !app.cost.incomplete);
+    assert_eq!(app.cost.total_cost, 0.0);
 }
 
 #[test]
@@ -1516,6 +1509,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
@@ -1537,6 +1531,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     app.mark_stream_usage_call_boundary();
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
             effective_budget: None,
@@ -1559,6 +1554,7 @@ fn test_remote_fast_mode_tier_bills_premium_rates_and_reprices_on_toggle() {
     let before = app.cost.total_cost;
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            prompt_tokens: None,
             pricing: None,
             cache_write_ttls: None,
             effective_budget: None,

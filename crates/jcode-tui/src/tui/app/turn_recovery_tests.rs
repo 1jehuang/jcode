@@ -151,6 +151,93 @@ fn rollback() -> StreamEvent {
     StreamEvent::RetryRollback { attempt: 2, max: 3 }
 }
 
+#[tokio::test]
+async fn receipt_history_inline_round_uses_only_its_own_counters_and_price() {
+    let _sandbox = crate::auth::test_sandbox::AuthTestSandbox::new().unwrap();
+    let tokens = |input_tokens, output_tokens| StreamEvent::TokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_input_tokens: None,
+        cache_creation_input_tokens: None,
+    };
+    for (events, expected, partial, missing) in [
+        (
+            vec![StreamEvent::MeteredCost(Some(0)), tokens(Some(0), Some(0))],
+            Some(0),
+            false,
+            false,
+        ),
+        (
+            vec![
+                tokens(Some(20), None),
+                tokens(None, Some(15)),
+                StreamEvent::MeteredCost(Some(125_000_000)),
+            ],
+            Some(125_000_000),
+            false,
+            false,
+        ),
+        (
+            vec![
+                tokens(Some(50), Some(80)),
+                StreamEvent::MeteredCost(Some(7)),
+                rollback(),
+                tokens(Some(20), Some(15)),
+                StreamEvent::MeteredCost(Some(6)),
+            ],
+            Some(6),
+            false,
+            false,
+        ),
+        (
+            vec![tokens(Some(20), Some(15)), StreamEvent::MeteredCost(None)],
+            None,
+            false,
+            false,
+        ),
+        (
+            vec![tokens(Some(20), None), StreamEvent::MeteredCost(Some(4))],
+            None,
+            true,
+            false,
+        ),
+        (
+            vec![
+                tokens(Some(20), Some(15)),
+                StreamEvent::MeteredCost(Some(4)),
+                StreamEvent::MeteredCost(Some(3)),
+            ],
+            None,
+            true,
+            false,
+        ),
+        (vec![StreamEvent::MeteredCost(None)], None, true, true),
+    ] {
+        let mut events = events;
+        events.extend([StreamEvent::TextDelta("answer".into()), end()]);
+        let (mut app, result) = run(&Script::new(Mode::Raw, events), 0, 1).await;
+        result.unwrap();
+        let session = Session::load(&app.session.id).unwrap();
+        let totals = session.token_usage_totals();
+        assert_eq!(totals.metered_cost_nanos, expected);
+        assert_eq!(totals.partial, partial);
+        assert_eq!(totals.messages_with_token_usage, usize::from(!missing));
+        if !missing && expected != Some(0) {
+            assert_eq!(totals.input_tokens, 20);
+        }
+        app.session = session;
+        app.restore_local_usage();
+        assert_eq!(app.cost.priced, expected.is_some());
+        assert_eq!(app.cost.tokens_partial(), partial);
+        assert_eq!(app.cost.total_cost, expected.unwrap_or(0) as f64 / 1e9);
+        assert_eq!(app.cost.incomplete, expected.is_none());
+        assert_eq!(
+            app.observed_session_tokens(),
+            (totals.input_tokens, totals.output_tokens)
+        );
+    }
+}
+
 #[test]
 fn connect_stream_errors_and_eof_have_one_recovery_policy() {
     let mut inference = recovery::Attempt::new(&Script::new(Mode::Raw, vec![]), 0);

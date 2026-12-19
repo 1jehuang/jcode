@@ -583,6 +583,7 @@ impl App {
             .filter_map(display_message_from_stored_message)
             .collect();
         self.session = latest_session;
+        self.restore_local_usage();
         if appended.is_empty() {
             return false;
         }

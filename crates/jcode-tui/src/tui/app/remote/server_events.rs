@@ -357,9 +357,11 @@ fn handle_server_event_inner(
         ServerEvent::TokenUsage {
             input,
             output,
+            prompt_tokens,
             cache_read_input,
             cache_creation_input,
             cache_write_ttls,
+            pricing,
             ..
         } => {
             let was_recorded = app.kv_cache.current_api_usage_recorded;
@@ -370,6 +372,10 @@ fn handle_server_event_inner(
             let previous_cache_read = previous.cache_read_input_tokens;
             let previous_cache_creation = previous.cache_creation_input_tokens;
             if call.closed
+                // Old servers could send an empty placeholder after a real
+                // report. A priced zero, however, is a valid correction.
+                || (pricing.is_none() && input == 0 && output == 0 && cache_read_input.is_none()
+                    && cache_creation_input.is_none() && !call.usage.is_empty())
                 || !app_mod::misc_ui::observe_call_usage(
                     &mut call.usage,
                     Some(input),
@@ -380,11 +386,20 @@ fn handle_server_event_inner(
             {
                 return false;
             }
+            call.missing = false;
+            call.pricing = pricing;
+            call.prompt_tokens = prompt_tokens;
             call.cache_write_ttls = cache_write_ttls.or(call.cache_write_ttls);
             let input = call.usage.input_tokens.unwrap_or(0);
             let output = call.usage.output_tokens.unwrap_or(0);
             let cache_read_input = call.usage.cache_read_input_tokens;
             let cache_creation_input = call.usage.cache_creation_input_tokens;
+            if app.is_replay
+                && prompt_tokens.is_none()
+                && (cache_read_input.is_some() || cache_creation_input.is_some())
+            {
+                app.cost.tokens_partial = true;
+            }
             app.accumulate_streaming_output_tokens(output, call_output_tokens_seen);
             // Compaction invalidates context, not the request. Supply all
             // fields even if the latest report omitted its cache counters.
@@ -398,23 +413,9 @@ fn handle_server_event_inner(
             // even if the provider hasn't supplied any input count yet.
             let input_delta = input.saturating_sub(previous_input);
             let output_delta = output.saturating_sub(previous_output);
-            app.token_accounting.total_input_tokens = app
-                .token_accounting
-                .total_input_tokens
-                .saturating_add(input_delta);
-            app.token_accounting.total_output_tokens = app
-                .token_accounting
-                .total_output_tokens
-                .saturating_add(output_delta);
+            app.add_live_tokens(input_delta, output_delta);
             app.reprice_remote_call();
-            let effective_prompt = |app: &App| {
-                crate::tui::info_widget::effective_prompt_tokens(
-                    &app.kv_cache_provider_name(),
-                    input,
-                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                )
-            };
+            let prompt = app.stream_prompt_tokens();
             if app.record_completed_stream_cache_usage() {
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
@@ -422,15 +423,13 @@ fn handle_server_event_inner(
                 // Effective prompt (input + read + creation), matching the
                 // local push_turn_footer path: this feeds the cache
                 // countdown/cold indicators as "what gets resent".
-                let effective = effective_prompt(app);
-                app.last_turn_input_tokens = (effective > 0).then_some(effective);
+                app.last_turn_input_tokens = (prompt > 0).then_some(prompt);
             } else if was_recorded && app.kv_cache.current_api_usage_recorded {
                 let had_cache_telemetry =
                     previous_cache_read.is_some() || previous_cache_creation.is_some();
                 let has_cache_telemetry = app.streaming.streaming_cache_read_tokens.is_some()
                     || app.streaming.streaming_cache_creation_tokens.is_some();
                 if has_cache_telemetry {
-                    let prompt = effective_prompt(app);
                     let previous_prompt = if had_cache_telemetry {
                         app.token_accounting.last_cache_prompt_tokens.unwrap_or(0)
                     } else {
@@ -468,18 +467,7 @@ fn handle_server_event_inner(
                         app.streaming.streaming_cache_creation_tokens;
                 }
 
-                let effective_prompt_tokens = crate::tui::info_widget::effective_prompt_tokens(
-                    &app.kv_cache_provider_name(),
-                    input,
-                    app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-                    app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-                );
-                let reusable_tokens = crate::compaction::reusable_cache_tokens_from_usage(
-                    &app.kv_cache_provider_name(),
-                    input,
-                    app.streaming.streaming_cache_read_tokens,
-                    app.streaming.streaming_cache_creation_tokens,
-                );
+                let reusable_tokens = app.stream_reusable_tokens();
                 if let Some(baseline) = app.kv_cache.kv_cache_baseline.as_mut()
                     && baseline.cache_generation == app.kv_cache.cache_generation
                 {
@@ -492,8 +480,7 @@ fn handle_server_event_inner(
                 app.last_api_completed = Some(Instant::now());
                 app.last_api_completed_provider = Some(<App as TuiState>::provider_name(app));
                 app.last_api_completed_model = Some(<App as TuiState>::provider_model(app));
-                app.last_turn_input_tokens =
-                    (effective_prompt_tokens > 0).then_some(effective_prompt_tokens);
+                app.last_turn_input_tokens = (prompt > 0).then_some(prompt);
             }
             eager_stream_redraw && matches!(app.status, ProcessingStatus::Streaming)
         }
@@ -631,6 +618,9 @@ fn handle_server_event_inner(
         }
         ServerEvent::TextDone => false,
         ServerEvent::MessageEnd { stop_reason } => {
+            // Some providers send their final counters *after* MessageEnd.
+            // Until then, never display yesterday's context as this call.
+            app.cost.remote_call.missing = app.cost.remote_call.usage.is_empty();
             app.streaming.response_output.finish(stop_reason.as_deref());
             app.pause_streaming_tps(true);
             app.stream_message_ended = true;
@@ -1741,24 +1731,7 @@ fn handle_server_event_inner(
                 app.thought_line_inserted = false;
                 app.thinking_prefix_emitted = false;
                 app.thinking_buffer.clear();
-                app.clear_live_usage_state();
-                app.token_accounting.total_cache_reported_input_tokens = 0;
-                app.token_accounting.total_cache_prompt_tokens = 0;
-                app.token_accounting.total_cache_read_tokens = 0;
-                app.token_accounting.total_cache_creation_tokens = 0;
-                app.token_accounting.total_cache_optimal_input_tokens = 0;
-                app.token_accounting.last_cache_reported_input_tokens = None;
-                app.token_accounting.last_cache_prompt_tokens = None;
-                app.token_accounting.last_cache_read_tokens = None;
-                app.token_accounting.last_cache_creation_tokens = None;
-                app.token_accounting.last_cache_optimal_input_tokens = None;
-                app.token_accounting.cache_next_optimal_input_tokens = None;
-                app.kv_cache.kv_cache_baseline = None;
-                app.kv_cache.pending_kv_cache_request = None;
-                app.kv_cache.kv_cache_turn_number = None;
-                app.kv_cache.kv_cache_turn_call_index = 0;
-                app.kv_cache.kv_cache_miss_samples.clear();
-                app.kv_cache.kv_cache_tail.reset();
+                app.reset_session_usage();
                 if !preserve_startup_send {
                     app.processing_started = None;
                     app.clear_visible_turn_started();
@@ -1781,8 +1754,6 @@ fn handle_server_event_inner(
                     app.interleave_images.clear();
                     app.clear_pending_soft_interrupt_tracking();
                 }
-                app.remote_total_tokens = None;
-                app.remote_token_usage_totals = None;
                 app.remote_side_pane_images.clear();
                 app.invalidate_side_pane_images_signature();
                 app.remote_swarm_members.clear();
@@ -1910,39 +1881,12 @@ fn handle_server_event_inner(
                 app.remote_server_icon = server_icon.clone();
                 app.remote_server_has_update = server_has_update;
             }
-            // A watchdog or reconnect can redeliver the same stored history
-            // during inference. It predates this request: resetting the live
-            // counters would lose its already-observed tokens and price.
-            let token_usage_totals = token_usage_totals.filter(|totals| {
-                session_changed
-                    || app.pending_remote_rewind_notice.is_some()
-                    || app.remote_token_usage_totals.as_ref() != Some(totals)
-                    || (app.token_accounting.total_input_tokens == 0
-                        && app.token_accounting.total_output_tokens == 0)
-            });
-            let history_total_tokens = total_tokens.or_else(|| {
-                token_usage_totals.map(|totals| (totals.input_tokens, totals.output_tokens))
-            });
-            if session_changed || history_total_tokens.is_some() {
-                app.remote_total_tokens = history_total_tokens;
-            }
-            if session_changed || token_usage_totals.is_some() {
-                app.remote_token_usage_totals = token_usage_totals;
-            }
-            if let Some(totals) = token_usage_totals {
-                app.token_accounting.total_input_tokens = 0;
-                app.token_accounting.total_output_tokens = 0;
-                app.token_accounting.total_cache_reported_input_tokens = 0;
-                app.token_accounting.total_cache_prompt_tokens = 0;
-                app.token_accounting.total_cache_read_tokens = 0;
-                app.token_accounting.total_cache_creation_tokens = 0;
-                app.token_accounting.total_cache_optimal_input_tokens = 0;
-                // Token totals are restored from history above, but the dollar
-                // cost was never reconstructed, so resumed sessions showed `$0`
-                // in the cost widget until a new call happened. Price the
-                // restored totals once to seed the displayed cost.
-                app.seed_cost_from_history_totals(&totals);
-            }
+            app.apply_history_usage(
+                token_usage_totals,
+                total_tokens,
+                session_changed || app.pending_remote_rewind_notice.is_some(),
+                messages.iter().any(|m| m.role == "assistant"),
+            );
             if let Some(totals) = token_usage_totals {
                 crate::logging::info(&format!(
                     "Remote history token totals: session={} messages_with_usage={} input={} output={} cache_reported={} cache_read={} cache_write={}",

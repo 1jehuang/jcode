@@ -1810,6 +1810,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         let current_count = app.session.rewind_target_count();
         let restored = snapshot.visible_message_count.saturating_sub(current_count);
         app.session.replace_messages(snapshot.messages);
+        app.restore_local_usage();
         app.provider_session_id = snapshot.provider_session_id;
         app.session.provider_session_id = snapshot.session_provider_session_id;
         app.session.updated_at = chrono::Utc::now();
@@ -1817,9 +1818,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
         app.replace_provider_messages(provider_messages);
 
         app.clear_display_messages();
-        // Drop any streaming mermaid preview tied to the transcript being
-        // replaced (defensive: submit_input's commit already clears it on the
-        // slash-command path, but direct callers must not leak the slot).
+        // Also clear the preview when called outside the slash-command path.
         // ACTIVE_DIAGRAMS deliberately survives: undo RESTORES messages whose
         // diagrams are already registered, and the body-cache prefix reuse in
         // ui_prepare.rs means re-rendered-identical messages do not re-run the
@@ -1891,6 +1890,7 @@ pub(super) fn handle_session_command(app: &mut App, trimmed: &str) -> bool {
                     visible_message_count: visible_count,
                 });
                 app.session.truncate_messages(targets[n - 1] + 1);
+                app.restore_local_usage();
                 let provider_messages = app.session.messages_for_provider_uncached();
                 app.replace_provider_messages(provider_messages);
                 app.session.updated_at = chrono::Utc::now();

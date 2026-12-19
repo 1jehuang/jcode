@@ -856,8 +856,10 @@ impl App {
                 title: None,
                 tool_data: None,
             });
-            let _ = self.session.add_message(role, kept_blocks);
+            self.session
+                .add_message_ext(role, kept_blocks, msg.tool_duration_ms, msg.token_usage);
         }
+        self.restore_local_usage();
         let _ = self.session.save();
 
         self.push_display_message(DisplayMessage::system(format!(

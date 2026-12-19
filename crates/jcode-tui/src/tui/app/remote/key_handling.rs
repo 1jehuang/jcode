@@ -1163,7 +1163,7 @@ async fn dispatch_prepared(
             app.pending_images.clear();
             app.clear_inline_image_state();
             app.clear_streaming_render_state();
-            app.clear_live_usage_state();
+            app.reset_session_usage();
             // Full transcript discard: diagrams and side panel pages
             // are both orphaned (same rationale as
             // reset_current_session; side panel is #605).

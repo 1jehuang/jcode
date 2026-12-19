@@ -1088,7 +1088,8 @@ fn format_cache_stats(app: &App) -> String {
         (false, true) => "client_observed_api_calls",
         (false, false) => "none_yet",
     };
-    let live_cache_telemetry = !app.kv_cache.current_api_usage_recorded
+    let live_cache_telemetry = !app.streaming.streaming_usage_call_reset_pending
+        && !app.kv_cache.current_api_usage_recorded
         && (app.streaming.streaming_cache_read_tokens.is_some()
             || app.streaming.streaming_cache_creation_tokens.is_some());
     let live_reported = if live_cache_telemetry {
@@ -1108,12 +1109,7 @@ fn format_cache_stats(app: &App) -> String {
         0
     });
     let live_prompt = if live_cache_telemetry {
-        crate::tui::info_widget::effective_prompt_tokens(
-            &app.kv_cache_provider_name(),
-            live_reported,
-            app.streaming.streaming_cache_read_tokens.unwrap_or(0),
-            app.streaming.streaming_cache_creation_tokens.unwrap_or(0),
-        )
+        app.stream_prompt_tokens()
     } else {
         0
     };
@@ -1140,111 +1136,41 @@ fn format_cache_stats(app: &App) -> String {
         app.provider.model()
     };
 
-    let local_persisted_usage = app
-        .session
-        .messages
-        .iter()
-        .filter_map(|message| message.token_usage.as_ref())
-        .fold(
-            (0_u64, 0_u64, 0_u64, 0_u64, 0_u64, 0_usize),
-            |acc, usage| {
-                (
-                    acc.0.saturating_add(usage.input_tokens),
-                    acc.1.saturating_add(usage.output_tokens),
-                    acc.2.saturating_add(
-                        if usage.cache_read_input_tokens.is_some()
-                            || usage.cache_creation_input_tokens.is_some()
-                        {
-                            usage.input_tokens
-                        } else {
-                            0
-                        },
-                    ),
-                    acc.3
-                        .saturating_add(usage.cache_read_input_tokens.unwrap_or(0)),
-                    acc.4
-                        .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0)),
-                    acc.5.saturating_add(1),
-                )
-            },
-        );
-
-    let (
-        persisted_source,
-        persisted_messages_len,
-        persisted_messages_with_usage,
-        persisted_input_tokens,
-        persisted_output_tokens,
-        persisted_cache_reported_input_tokens,
-        persisted_cache_read_input_tokens,
-        persisted_cache_creation_input_tokens,
-    ) = if let Some(usage) = remote_usage {
-        (
-            "remote_history",
-            None,
-            usage.messages_with_token_usage,
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.cache_reported_input_tokens,
-            usage.cache_read_input_tokens,
-            usage.cache_creation_input_tokens,
-        )
-    } else {
-        (
+    let (persisted_source, persisted_messages_len, persisted) = match remote_usage {
+        Some(usage) if app.is_remote => ("remote_history", None, usage),
+        _ => (
             "local_client_session",
             Some(app.session.messages.len()),
-            local_persisted_usage.5,
-            local_persisted_usage.0,
-            local_persisted_usage.1,
-            local_persisted_usage.2,
-            local_persisted_usage.3,
-            local_persisted_usage.4,
-        )
+            app.session.token_usage_totals(),
+        ),
     };
-
-    let remote_history_tokens = app
-        .remote_total_tokens
-        .or_else(|| remote_usage.map(|usage| (usage.input_tokens, usage.output_tokens)));
-    let (history_input_tokens, history_output_tokens, totals_source) = if app.is_remote {
-        if let Some((input, output)) = remote_history_tokens {
-            (
-                input.saturating_add(app.token_accounting.total_input_tokens),
-                output.saturating_add(app.token_accounting.total_output_tokens),
-                if app.token_accounting.total_input_tokens > 0
-                    || app.token_accounting.total_output_tokens > 0
-                {
-                    "remote_history+client_observed_api_calls"
-                } else {
-                    "remote_history"
-                },
-            )
-        } else {
-            (
-                app.token_accounting.total_input_tokens,
-                app.token_accounting.total_output_tokens,
-                "client_observed_api_calls",
-            )
-        }
+    let (history_input_tokens, history_output_tokens) = app.observed_session_tokens();
+    let totals_source = if !app.is_remote {
+        "local_completed_turns"
+    } else if app.remote_total_tokens.is_none() && remote_usage.is_none() {
+        "client_observed_api_calls"
+    } else if app.token_accounting.total_input_tokens > 0
+        || app.token_accounting.total_output_tokens > 0
+    {
+        "remote_history+client_observed_api_calls"
     } else {
-        (
-            app.token_accounting.total_input_tokens,
-            app.token_accounting.total_output_tokens,
-            "local_completed_turns",
-        )
+        "remote_history"
     };
-    let live_unrecorded_input_tokens =
-        if app.streaming.streaming_input_tokens > 0 && !app.kv_cache.current_api_usage_recorded {
-            app.streaming.streaming_input_tokens
-        } else {
-            0
-        };
-    // Remote output is included on every report, even without a cache sample.
-    let live_unrecorded_output_tokens =
-        if !app.is_remote && app.is_processing && !app.kv_cache.current_api_usage_recorded {
-            app.streaming.streaming_output_tokens
-        } else {
-            0
-        };
+    // Remote snapshots are already counted, as are settled inline calls.
+    let pending = !app.is_remote
+        && app.is_processing
+        && !app.cost.remote_call.closed
+        && !app.streaming.streaming_usage_call_reset_pending;
+    let live_unrecorded_input_tokens = if pending {
+        app.current_stream_context_tokens().unwrap_or(0)
+    } else {
+        0
+    };
+    let live_unrecorded_output_tokens = if pending {
+        app.streaming.streaming_output_tokens
+    } else {
+        0
+    };
 
     let mut lines = Vec::new();
     lines.push("KV cache stats".to_string());
@@ -1332,7 +1258,16 @@ fn format_cache_stats(app: &App) -> String {
         "- client_observed_completed_output_tokens: {}",
         bold_count(app.token_accounting.total_output_tokens)
     ));
-    lines.push(format!("- total_cost_usd: {:.6}", app.cost.total_cost));
+    lines.push(format!(
+        "- token_totals_partial: {}",
+        app.cost.tokens_partial()
+    ));
+    let price = if app.cost.priced && app.cost.price_available() {
+        format!("{:.9} (API estimate)", app.cost.total_cost)
+    } else {
+        "unknown".to_string()
+    };
+    lines.push(format!("- total_cost_usd: {price}"));
     lines.push(format!(
         "- cached_prompt_price_per_1m: {}",
         app.cost
@@ -1573,27 +1508,27 @@ fn format_cache_stats(app: &App) -> String {
     ));
     lines.push(format!(
         "- messages_with_token_usage: {}",
-        persisted_messages_with_usage
+        persisted.messages_with_token_usage
     ));
     lines.push(format!(
         "- persisted_input_tokens: {}",
-        bold_count(persisted_input_tokens)
+        bold_count(persisted.input_tokens)
     ));
     lines.push(format!(
         "- persisted_output_tokens: {}",
-        bold_count(persisted_output_tokens)
+        bold_count(persisted.output_tokens)
     ));
     lines.push(format!(
         "- persisted_cache_reported_input_tokens: {}",
-        bold_count(persisted_cache_reported_input_tokens)
+        bold_count(persisted.cache_reported_input_tokens)
     ));
     lines.push(format!(
         "- persisted_cache_read_input_tokens: {}",
-        bold_count(persisted_cache_read_input_tokens)
+        bold_count(persisted.cache_read_input_tokens)
     ));
     lines.push(format!(
         "- persisted_cache_creation_input_tokens: {}",
-        bold_count(persisted_cache_creation_input_tokens)
+        bold_count(persisted.cache_creation_input_tokens)
     ));
     lines.push(String::new());
 
@@ -1812,10 +1747,12 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
             "Duration: {} ({} turns)\n",
             duration_str, turn_count
         ));
-        info.push_str(&format!(
-            "Tokens: ↑{} ↓{}\n",
-            app.token_accounting.total_input_tokens, app.token_accounting.total_output_tokens
-        ));
+        let (prompt, output) = app.observed_session_tokens();
+        if app.cost.tokens_partial() {
+            info.push_str("Tokens: partial usage\n");
+        } else {
+            info.push_str(&format!("Tokens: ↑{prompt} ↓{output}\n"));
+        }
         info.push_str(&format!("Terminal: {}\n", terminal_size));
         info.push_str(&format!("CWD: {}\n", cwd));
         info.push_str(&format!(
@@ -1885,7 +1822,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                     app.remote_reasoning_effort.clone(),
                     app.remote_service_tier.clone(),
                     app.remote_transport.clone(),
-                    app.remote_total_tokens,
+                    app.total_session_tokens(),
                 )
             } else {
                 (
@@ -1894,10 +1831,7 @@ pub(super) fn handle_info_command(app: &mut App, trimmed: &str) -> bool {
                     app.provider.reasoning_effort(),
                     app.provider.service_tier(),
                     app.provider.transport(),
-                    Some((
-                        app.token_accounting.total_input_tokens,
-                        app.token_accounting.total_output_tokens,
-                    )),
+                    app.total_session_tokens(),
                 )
             };
 
