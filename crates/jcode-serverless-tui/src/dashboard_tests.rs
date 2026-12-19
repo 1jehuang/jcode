@@ -4,8 +4,8 @@ use crate::session_columns::closed_status_color;
 #[test]
 fn only_a_visible_foreground_spinner_requests_fast_ticks() {
     let snap = Snapshot::prepare(demo_snapshot());
-    let table = |page, width, cursor| {
-        session_columns::render_session_rows(&snap, width, 1, cursor, true, 100, page, None).1
+    let table = |page: session_columns::SessionPage, width, cursor| {
+        session_columns::render_session_rows(&snap, width, 1, page.view(cursor, true, 100), None).1
     };
     use session_columns::SessionPage::*;
     assert!(table(Activity, 120, 0));
@@ -594,10 +594,7 @@ fn environment_page_distinguishes_client_os_from_selected_executor_at_narrow_wid
         &Snapshot::prepare(snap),
         58,
         20,
-        0,
-        true,
-        now_unix_s(),
-        session_columns::SessionPage::Environments,
+        session_columns::SessionPage::Environments.view(0, true, now_unix_s()),
         None,
     );
     assert!(rows[0].to_string().contains("EXEC ENV"));
@@ -621,10 +618,7 @@ fn execution_env_tags_follow_reported_locality_not_the_worker_name() {
             &Snapshot::prepare(snap.clone()),
             130,
             20,
-            0,
-            true,
-            now_unix_s(),
-            session_columns::SessionPage::Environments,
+            session_columns::SessionPage::Environments.view(0, true, now_unix_s()),
             None,
         );
         assert!(

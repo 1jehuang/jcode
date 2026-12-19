@@ -19,10 +19,7 @@ impl Viewport {
         buf: &mut Buffer,
         area: Rect,
         snap: &Arc<Snapshot>,
-        cursor: usize,
-        focused: bool,
-        now: u64,
-        page: SessionPage,
+        view: TableView,
         host: Option<&AwsHostStatus>,
     ) -> bool {
         if area.is_empty() {
@@ -30,14 +27,15 @@ impl Viewport {
         }
         let width = usize::from(area.width);
         let height = usize::from(area.height - 1);
-        let table = Table::new(snap, width, height, cursor, focused, now, page);
+        let table = Table::new(snap, width, height, view);
+        let TableView { page, now, .. } = view;
         let size = Rect::new(0, 0, area.width, area.height);
         let new_layout = self.cells.area != size || self.page != Some(page);
         if new_layout {
             self.cells = Buffer::empty(size);
             self.keys = vec![None; height];
             self.page = Some(page);
-            Paragraph::new(table.heading()).render(Rect::new(0, 0, area.width, 1), &mut self.cells);
+            self.cells.set_line(0, 0, &table.heading(), area.width);
         }
         // The weak handle prevents address reuse without keeping telemetry alive.
         let generation = Arc::downgrade(snap);
@@ -57,16 +55,16 @@ impl Viewport {
         let mut animated = false;
         for key in table.rows(host) {
             // Adjacent viewports keep their overlapping rows in the same slots.
-            // Row zero holds the heading. Selection belongs to the row key so
-            // Paragraph still handles padding and wide glyph continuations.
+            // Row zero holds the heading. These lines are already clipped, so
+            // paint their spans without a Paragraph's temporary grapheme list.
             let slot = key.index % height;
             let offset = (slot + 1) * width;
             if self.keys[slot] != Some(key) {
                 if !new_layout {
                     self.cells.content[offset..offset + width].fill(Cell::EMPTY);
                 }
-                let row = Rect::new(0, slot as u16 + 1, area.width, 1);
-                Paragraph::new(table.row(key)).render(row, &mut self.cells);
+                self.cells
+                    .set_line(0, slot as u16 + 1, &table.row(key), area.width);
                 self.keys[slot] = Some(key);
             }
             let start = buf.index_of(area.x, y);
@@ -98,10 +96,7 @@ mod tests {
         cache: &mut Viewport,
         snap: &Arc<Snapshot>,
         area: Rect,
-        cursor: usize,
-        focused: bool,
-        now: u64,
-        page: SessionPage,
+        view: TableView,
         host: Option<&AwsHostStatus>,
     ) {
         let mut expected = Buffer::empty(Rect::new(0, 0, area.right() + 1, area.bottom() + 1));
@@ -110,17 +105,11 @@ mod tests {
             snap,
             area.width.into(),
             area.height.saturating_sub(1).into(),
-            cursor,
-            focused,
-            now,
-            page,
+            view,
             host,
         );
         Paragraph::new(lines).render(area, &mut expected);
-        assert_eq!(
-            cache.render(&mut actual, area, snap, cursor, focused, now, page, host),
-            animated
-        );
+        assert_eq!(cache.render(&mut actual, area, snap, view, host), animated);
         assert_eq!(actual, expected);
     }
 
@@ -129,7 +118,7 @@ mod tests {
         let mut raw = demo_snapshot();
         raw.working_sessions = Some(vec![]);
         raw.vault[0].email = Some("界e\u{301}@example.com".into());
-        raw.session_usage[0].last_prompt = Some("🦀 move 界\tand clip".into());
+        raw.session_usage[0].last_prompt = Some("🧑‍🚀 move 界\tand clip".into());
         raw.onboarding[0].feedback = Some(jcode_serverless::gateway::ExperienceFeedback {
             rating: Some(4),
             comment: "界\nfeedback".into(),
@@ -155,11 +144,29 @@ mod tests {
         ] {
             let area = Rect::new(2, 3, width, height);
             for cursor in [0, 0, 1, 4, 5, 6, 7, 6, usize::MAX, 0] {
-                check(&mut cache, &snap, area, cursor, true, now, page, None);
+                check(&mut cache, &snap, area, page.view(cursor, true, now), None);
             }
-            check(&mut cache, &snap, area, 0, false, now, page, None);
+            check(&mut cache, &snap, area, page.view(0, false, now), None);
         }
         assert_eq!(cache.keys.len(), 5);
+    }
+
+    #[test]
+    fn clipped_rows_match_paragraph_across_column_breakpoints() {
+        let mut raw = demo_snapshot();
+        raw.working_sessions = Some(vec![]);
+        raw.vault[0].email = Some("e\u{301}界🧑‍🚀@example.org".into());
+        raw.session_usage[0].last_prompt = Some("界\t🧑‍🚀 move\n🇩🇪 ⬅️".repeat(4));
+        raw.session_usage[0].execution_env = Some("🧑‍🚀界".into());
+        let snap = Snapshot::prepare(raw);
+        let mut cache = Viewport::default();
+        let now = now_unix_s();
+        for page in [Activity, Accounts, Environments] {
+            for width in 1..=300 {
+                let area = Rect::new(1, 1, width, 4);
+                check(&mut cache, &snap, area, page.view(0, true, now), None);
+            }
+        }
     }
 
     #[test]
@@ -183,33 +190,32 @@ mod tests {
         let area = Rect::new(0, 0, 160, 6);
         let snap = Snapshot::prepare(raw.clone());
         let now = now_unix_s();
-        check(&mut cache, &snap, area, 0, true, now, Accounts, None);
-        check(&mut cache, &snap, area, 0, true, now, Accounts, Some(&host));
+        let accounts = Accounts.view(0, true, now);
+        check(&mut cache, &snap, area, accounts, None);
+        check(&mut cache, &snap, area, accounts, Some(&host));
         host.state = "stopped".into();
-        check(&mut cache, &snap, area, 0, true, now, Accounts, Some(&host));
-        check(&mut cache, &snap, area, 0, true, now, Activity, None);
-        check(&mut cache, &snap, area, 0, true, now + 60, Activity, None);
+        check(&mut cache, &snap, area, accounts, Some(&host));
+        check(&mut cache, &snap, area, Activity.view(0, true, now), None);
+        let later = Activity.view(0, true, now + 60);
+        check(&mut cache, &snap, area, later, None);
         drop(snap);
         assert!(cache.generation.upgrade().is_none());
         raw.vault[0].email = Some("replacement@example.com".into());
         raw.session_usage[0].last_error = None;
         let next = Snapshot::prepare(raw.clone());
-        check(&mut cache, &next, area, 0, true, now + 60, Activity, None);
+        check(&mut cache, &next, area, later, None);
         raw.active_workers.clear();
         raw.connected_clients.clear();
         raw.recent_turns.clear();
         raw.closed_sessions.clear();
         let empty = Snapshot::prepare(raw);
         assert!(empty.rows.is_empty());
-        check(&mut cache, &empty, area, 0, true, now + 60, Activity, None);
+        check(&mut cache, &empty, area, later, None);
         check(
             &mut cache,
             &empty,
             Rect::new(0, 0, 160, 1),
-            0,
-            true,
-            now,
-            Activity,
+            Activity.view(0, true, now),
             None,
         );
     }
@@ -222,7 +228,7 @@ mod tests {
             let area = Rect::new(0, 0, width, 2);
             let mut frame = Buffer::empty(area);
             assert_eq!(
-                cache.render(&mut frame, area, &snap, 0, true, 100, Activity, None),
+                cache.render(&mut frame, area, &snap, Activity.view(0, true, 100), None),
                 width > 1
             );
             if width > 1 {
@@ -231,7 +237,7 @@ mod tests {
             }
             frame.reset();
             assert_eq!(
-                cache.render(&mut frame, area, &snap, 0, true, 100, Activity, None),
+                cache.render(&mut frame, area, &snap, Activity.view(0, true, 100), None),
                 width > 1
             );
             if width == 1 {
@@ -248,10 +254,7 @@ mod tests {
                 &mut frame,
                 area,
                 &snap,
-                usize::MAX,
-                true,
-                100,
-                Activity,
+                Activity.view(usize::MAX, true, 100),
                 None
             ));
         }

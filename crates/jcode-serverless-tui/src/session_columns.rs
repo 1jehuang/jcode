@@ -107,6 +107,31 @@ const ROUTE_SEP: char = '\u{1f}';
 
 struct Columns([usize; 21]);
 
+struct RowColors {
+    status: ratatui::style::Color,
+    route: ratatui::style::Color,
+    hours: ratatui::style::Color,
+    versions: [ratatui::style::Color; 2],
+}
+
+impl RowColors {
+    const HEADER: Self = Self {
+        status: HEADER,
+        route: MUTED,
+        hours: MUTED,
+        versions: [MUTED; 2],
+    };
+}
+
+// Most spaces in a row are separators and short runs of column padding.
+fn gap(width: usize) -> ratatui::text::Span<'static> {
+    const SPACES: &str = "                                                                ";
+    match SPACES.get(..width) {
+        Some(text) => ratatui::text::Span::styled(text, Style::default().fg(MUTED)),
+        None => s(" ".repeat(width), MUTED),
+    }
+}
+
 /// Display order: the runtime kind sits right after session status and the
 /// client build provenance, main-branch and auto-update flags right after versions.
 const ORDER: [usize; 21] = [
@@ -238,11 +263,8 @@ impl Columns {
         cells: [&str; 21],
         width: usize,
         heading: bool,
-        color: ratatui::style::Color,
-        route_color: ratatui::style::Color,
-        hours_color: ratatui::style::Color,
+        colors: RowColors,
         prompt_count: Option<u64>,
-        version_colors: [ratatui::style::Color; 2],
     ) -> Line<'static> {
         let mut spans = Vec::with_capacity(48);
         let show_age = self.0[1] >= 19;
@@ -252,7 +274,7 @@ impl Columns {
                 continue;
             }
             if !spans.is_empty() {
-                spans.push(s(" ", MUTED));
+                spans.push(gap(1));
             }
             if !heading
                 && i == 6
@@ -275,9 +297,9 @@ impl Columns {
                         clip_str(value, remaining - 1)
                     };
                     let pad = remaining - 1 - preview.width();
-                    spans.push(s(" ", MUTED));
+                    spans.push(gap(1));
                     spans.push(s(preview, INK));
-                    spans.push(s(" ".repeat(pad), MUTED));
+                    spans.push(gap(pad));
                 }
                 continue;
             }
@@ -296,7 +318,7 @@ impl Columns {
                         if w == 0 {
                             break;
                         }
-                        spans.push(s(" ", MUTED));
+                        spans.push(gap(1));
                     }
                     let text = clip_str(text, w);
                     let pad = w.saturating_sub(text.width());
@@ -304,11 +326,11 @@ impl Columns {
                         (true, _) => HEADER,
                         _ if text == "-" => MUTED,
                         (false, 0) => model_color(model),
-                        _ => route_color,
+                        _ => colors.route,
                     };
                     spans.push(if heading { bold(text, fg) } else { s(text, fg) });
                     if pad != 0 {
-                        spans.push(s(" ".repeat(pad), MUTED));
+                        spans.push(gap(pad));
                     }
                 }
                 continue;
@@ -326,16 +348,16 @@ impl Columns {
                     },
                 )),
                 (false, 2) if let Some((runtime, client)) = text.split_once('/') => {
-                    spans.push(s(runtime, version_colors[0]));
+                    spans.push(s(runtime, colors.versions[0]));
                     spans.push(s("/", MUTED));
-                    spans.push(s(client, version_colors[1]));
+                    spans.push(s(client, colors.versions[1]));
                 }
                 (false, 3)
                     if let Some((input, output)) = text.split_once(' ')
                         && input.ends_with('↑') =>
                 {
                     spans.push(s(input, token_volume_color(input, INPUT_STEPS)));
-                    spans.push(s(" ", MUTED));
+                    spans.push(gap(1));
                     spans.push(s(output, token_volume_color(output, OUTPUT_STEPS)));
                 }
                 (false, _) => {
@@ -343,18 +365,18 @@ impl Columns {
                         MUTED
                     } else {
                         match i {
-                            0 => color,
+                            0 => colors.status,
                             1 => age_color(age),
                             3 => token_volume_color(value, INPUT_STEPS),
                             4 => cost_volume_color(value),
                             13 => COST_COLOR,
                             16 => build_color(value),
                             17 | 18 => flag_color(value),
-                            5 => route_color,
+                            5 => colors.route,
                             7 | 12 => ACCENT,
                             8 => INPUT_COLOR,
                             9 => HEADER,
-                            10 => hours_color,
+                            10 => colors.hours,
                             11 => match value {
                                 "free" => WARN,
                                 "plus" | "pro" | "max" | "ultra" | "flagship" => GOOD,
@@ -370,7 +392,7 @@ impl Columns {
                 }
             }
             if pad != 0 {
-                spans.push(s(" ".repeat(pad), MUTED));
+                spans.push(gap(pad));
             }
             if i == 1 && show_age {
                 let cell = format!(" {:<4}", clip_str(age, 4));
@@ -503,11 +525,11 @@ fn accounting_values_use_distinct_colors_and_unknowns_stay_neutral() {
             ],
             120,
             false,
-            GOOD,
-            MUTED,
-            MUTED,
+            RowColors {
+                status: GOOD,
+                ..RowColors::HEADER
+            },
             None,
-            [MUTED; 2],
         )
     };
     let line = draw("12K↑ 840↓", "$0.083");
@@ -539,7 +561,7 @@ fn compact_tokens(n: u64) -> String {
         let whole = (n + scale / 2) / scale;
         if whole < 1000 {
             let tenths = (n * 10 + scale / 2) / scale;
-            return if tenths < 1000 && tenths % 10 != 0 {
+            return if tenths < 1000 && !tenths.is_multiple_of(10) {
                 format!("{}.{}{suffix}", tenths / 10, tenths % 10)
             } else {
                 format!("{whole}{suffix}")
@@ -659,7 +681,7 @@ fn quota_hours(seconds: u64) -> String {
         return "<0.1h".into();
     }
     let tenths = seconds / 360;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{}h", tenths / 10)
     } else {
         format!("{}.{}h", tenths / 10, tenths % 10)
@@ -672,6 +694,26 @@ pub(super) enum SessionPage {
     Accounts,
     Environments,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct TableView {
+    page: SessionPage,
+    cursor: usize,
+    focused: bool,
+    now: u64,
+}
+
+impl SessionPage {
+    pub(super) fn view(self, cursor: usize, focused: bool, now: u64) -> TableView {
+        TableView {
+            page: self,
+            cursor,
+            focused,
+            now,
+        }
+    }
+}
+
 #[cfg(test)]
 pub(super) fn session_lines(
     snap: &GatewayStatusSnapshot,
@@ -685,10 +727,7 @@ pub(super) fn session_lines(
         &Snapshot::prepare(snap.clone()),
         width,
         height,
-        cursor,
-        focused,
-        now,
-        SessionPage::Activity,
+        SessionPage::Activity.view(cursor, focused, now),
         None,
     )
     .0
@@ -707,10 +746,7 @@ pub(super) fn account_lines(
         &Snapshot::prepare(snap.clone()),
         width,
         height,
-        cursor,
-        focused,
-        now,
-        SessionPage::Accounts,
+        SessionPage::Accounts.view(cursor, focused, now),
         None,
     )
     .0
@@ -728,13 +764,10 @@ pub(super) fn render_session_rows(
     snap: &Snapshot,
     width: usize,
     height: usize,
-    cursor: usize,
-    focused: bool,
-    now: u64,
-    page: SessionPage,
+    view: TableView,
     host: Option<&AwsHostStatus>,
 ) -> (Vec<Line<'static>>, bool) {
-    let table = Table::new(snap, width, height, cursor, focused, now, page);
+    let table = Table::new(snap, width, height, view);
     let mut lines = vec![table.heading()];
     let mut animated = false;
     for key in table.rows(host) {
@@ -767,15 +800,13 @@ struct RowKey {
 }
 
 impl<'a> Table<'a> {
-    fn new(
-        snap: &'a Snapshot,
-        width: usize,
-        height: usize,
-        cursor: usize,
-        focused: bool,
-        now: u64,
-        page: SessionPage,
-    ) -> Self {
+    fn new(snap: &'a Snapshot, width: usize, height: usize, view: TableView) -> Self {
+        let TableView {
+            page,
+            cursor,
+            focused,
+            now,
+        } = view;
         let columns = match page {
             SessionPage::Activity => Columns::new(width),
             SessionPage::Accounts => Columns::accounts(width),
@@ -850,11 +881,8 @@ impl<'a> Table<'a> {
             ],
             width,
             true,
-            HEADER,
-            MUTED,
-            MUTED,
+            RowColors::HEADER,
             None,
-            [MUTED; 2],
         )
     }
 
@@ -1003,23 +1031,25 @@ impl<'a> Table<'a> {
             ],
             width,
             false,
-            color,
-            provider.map_or(MUTED, provider_color),
-            entitlement
-                .and_then(|e| {
-                    let (left, total) = (e.remaining_seconds?, e.limit_seconds?);
-                    if total == 0 {
-                        return Some(if left == 0 { BAD } else { MUTED });
-                    }
-                    Some(health_color(
-                        (100 * u128::from(left.min(total))).div_ceil(u128::from(total)) as u8,
-                    ))
-                })
-                .unwrap_or(MUTED),
+            RowColors {
+                status: color,
+                route: provider.map_or(MUTED, provider_color),
+                versions: version_colors,
+                hours: entitlement
+                    .and_then(|e| {
+                        let (left, total) = (e.remaining_seconds?, e.limit_seconds?);
+                        if total == 0 {
+                            return Some(if left == 0 { BAD } else { MUTED });
+                        }
+                        Some(health_color(
+                            (100 * u128::from(left.min(total))).div_ceil(u128::from(total)) as u8,
+                        ))
+                    })
+                    .unwrap_or(MUTED),
+            },
             usage
                 .filter(|_| !row.background)
                 .and_then(|u| u.prompt_count),
-            version_colors,
         );
         if key.selected {
             line.style(Style::default().bg(SELECTION))

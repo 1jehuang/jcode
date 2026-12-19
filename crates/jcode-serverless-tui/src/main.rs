@@ -576,10 +576,7 @@ fn render_workers(
             frame.buffer_mut(),
             inner,
             snap,
-            cursor,
-            focused,
-            now_unix_s(),
-            page,
+            page.view(cursor, focused, now_unix_s()),
             state.aws_host.as_ref(),
         );
     } else if tab == 1 {
