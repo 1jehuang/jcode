@@ -932,6 +932,7 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
         frames[1].event,
         ApiEvent::SoftInterruptInjected {
             session_id: "s1".into(),
+            content: Some("first\n\nsecond".into()),
             client_ids: vec!["f1".into(), "f2".into()],
             point: "D".into(),
             tools_skipped: None,
@@ -949,8 +950,41 @@ fn soft_interrupt_injected_closes_open_text_and_carries_ids() {
     assert!(matches!(
         &frames[..],
         [frame] if matches!(&frame.event, ApiEvent::SoftInterruptInjected {
-            client_ids, display_role: Some(role), point, ..
+            client_ids, display_role: Some(role), content: None, point, ..
         } if client_ids.is_empty() && role == "background_task" && point == "B")
+    ));
+}
+
+#[test]
+fn only_confirmed_human_injections_expose_steering_text() {
+    let prompt = json!({"type":"soft_interrupt_injected", "point":"D", "content":"again"});
+    let mut state = ids_state();
+    let mut delivered = |value: &Value| {
+        let frames = state.legacy_event_to_api(value);
+        let ApiEvent::SoftInterruptInjected { content, .. } = &frames.last().unwrap().event else {
+            panic!()
+        };
+        content.clone()
+    };
+    assert_eq!(delivered(&prompt).as_deref(), Some("again"));
+    assert_eq!(
+        delivered(
+            &json!({"type":"soft_interrupt_injected", "content":"<system-reminder>hidden</system-reminder>"})
+        ),
+        None
+    );
+    for role in ["system", "background_task", "file_activity", "unknown"] {
+        assert_eq!(
+            delivered(
+                &json!({"type":"soft_interrupt_injected", "content":"hidden", "client_ids":["tui-10"], "display_role":role})
+            ),
+            None
+        );
+    }
+    state.api_request_to_legacy(&json!({"req":"attach_session", "id":4, "session_id":"other"}));
+    assert!(matches!(
+        &state.legacy_event_to_api(&prompt)[0].event,
+        ApiEvent::SoftInterruptInjected { content: None, .. }
     ));
 }
 

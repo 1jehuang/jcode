@@ -184,14 +184,17 @@ fn soft_interrupt_ids_requests_and_events_wire_shape() {
 
     let injected = ServerFrame::event(ApiEvent::SoftInterruptInjected {
         session_id: "s1".into(),
+        content: None,
         client_ids: vec!["f1".into(), "f2".into()],
         point: "D".into(),
         tools_skipped: None,
         display_role: None,
     });
+    let legacy = r#"{"v":1,"ev":"soft_interrupt_injected","session_id":"s1","client_ids":["f1","f2"],"point":"D"}"#;
+    assert_eq!(serde_json::to_string(&injected).unwrap(), legacy);
     assert_eq!(
-        serde_json::to_string(&injected).unwrap(),
-        r#"{"v":1,"ev":"soft_interrupt_injected","session_id":"s1","client_ids":["f1","f2"],"point":"D"}"#
+        serde_json::from_str::<ServerFrame>(legacy).unwrap(),
+        injected
     );
 
     let cancelled = ServerFrame::reply(

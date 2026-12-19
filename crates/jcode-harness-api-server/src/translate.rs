@@ -2663,8 +2663,22 @@ impl BridgeState {
                             );
                             (role != "user").then(|| role.to_owned())
                         });
+                // A context injection is a boundary too, but its model-only
+                // payload must never be rendered as a peer's prompt.
+                let content = event["content"]
+                    .as_str()
+                    .filter(|text| {
+                        !text.trim().is_empty()
+                            && self.pending_attach_id.is_none()
+                            && self.session_id.as_deref().is_some_and(|id| !id.is_empty())
+                            && jcode_harness_api::transcript::confirms_input(
+                                display_role.as_deref(),
+                            )
+                    })
+                    .map(str::to_owned);
                 frames.push(ServerFrame::event(ApiEvent::SoftInterruptInjected {
                     session_id: session(self),
+                    content,
                     client_ids,
                     point: event["point"].as_str().unwrap_or("").to_string(),
                     tools_skipped: event["tools_skipped"].as_u64().map(|n| n as u32),
