@@ -47,7 +47,7 @@ The dashboard reads the selected tenant and session's admin-only `/v1/admin/sess
 
 ## Sandbox dashboard
 
-Run `scripts/update_serverless_dashboard.sh` to install the shared binary, `jcode-sandbox-tui` symlink and **Jcode Sandbox Dashboard** desktop entry. The desktop launcher uses Kitty and needs `jcode-sandbox-tui` and `aws` on `PATH`. The default install uses `~/.local/bin` and the XDG applications directory. A custom `JCODE_DASHBOARD_BIN_DIR` stages only binaries unless `JCODE_DASHBOARD_APPLICATIONS_DIR` is also set.
+Run `scripts/update_serverless_dashboard.sh` to install the shared binary, `jcode-sandbox-tui` symlink and **Jcode Sandbox Dashboard** desktop entry. The installer writes the symlink's absolute path into `TryExec` and `Exec` so launchers can find it even with a minimal `PATH`. Kitty (`/usr/bin/kitty`) prepends `~/.local/bin` to the dashboard's inherited `PATH` for `aws`. The default install uses `~/.local/bin` and the XDG applications directory. A custom `JCODE_DASHBOARD_BIN_DIR` stages only binaries unless `JCODE_DASHBOARD_APPLICATIONS_DIR` is also set.
 
 ```sh
 jcode-sandbox-tui                       # live, read-only

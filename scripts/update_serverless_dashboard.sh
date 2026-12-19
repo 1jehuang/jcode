@@ -22,7 +22,20 @@ if [[ "$bin_dir" == "$HOME/.local/bin" || -n ${JCODE_DASHBOARD_APPLICATIONS_DIR:
     desktop=jcode-sandbox-dashboard.desktop
     mkdir -p -- "$apps"
     desktop_stage=$(mktemp "$apps/.$desktop.XXXXXXXX")
-    install -m 644 -- "crates/jcode-serverless-tui/$desktop" "$desktop_stage"
+    # Resolve only the directory: the symlink name selects the sandbox view.
+    launcher="$(realpath -- "$bin_dir")/jcode-sandbox-tui"
+    # Exec also parses quoted arguments and % field codes after desktop escapes.
+    desktop_string() {
+        sed -z 's/\\/\\\\/g; s/\n/\\n/g; s/\r/\\r/g; s/\t/\\t/g'
+    }
+    try_exec=$(printf '%s' "$launcher" | desktop_string)
+    exec_arg=$(printf '%s' "$launcher" | sed 's/["`$\\]/\\&/g; s/%/%%/g' | desktop_string)
+    while IFS= read -r line; do
+        path=$try_exec
+        if [[ $line == Exec=* ]]; then path=$exec_arg; fi
+        printf '%s\n' "${line/@SANDBOX_TUI@/"$path"}"
+    done < "crates/jcode-serverless-tui/$desktop" > "$desktop_stage"
+    chmod 644 -- "$desktop_stage"
     mv -fT -- "$desktop_stage" "$apps/$desktop"
     printf 'Updated %s/%s\n' "$apps" "$desktop"
 fi
