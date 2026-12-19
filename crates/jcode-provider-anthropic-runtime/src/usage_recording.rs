@@ -73,6 +73,13 @@ pub(super) async fn send_final_usage(
                 state.cache_read_input_tokens, state.cache_creation_input_tokens
             ));
         }
+        if state.cache_creation_5m.is_some() || state.cache_creation_1h.is_some() {
+            let ttls = jcode_message_types::CacheWriteTtls {
+                five_minutes: state.cache_creation_5m.unwrap_or(0),
+                one_hour: state.cache_creation_1h.unwrap_or(0),
+            };
+            let _ = tx.send(Ok(StreamEvent::CacheWriteTtls(ttls))).await;
+        }
         if tx
             .send(Ok(StreamEvent::TokenUsage {
                 input_tokens: state.input_tokens,
@@ -330,9 +337,15 @@ mod tests {
                     result.unwrap();
                 }
                 let mut usage_events = 0;
+                let mut ttls = None;
                 while let Some(event) = rx.recv().await {
-                    if matches!(event.unwrap(), StreamEvent::TokenUsage { .. }) {
-                        usage_events += 1;
+                    match event.unwrap() {
+                        StreamEvent::CacheWriteTtls(value) => ttls = Some(value),
+                        StreamEvent::TokenUsage { .. } => {
+                            assert_eq!(ttls.map(|t| (t.five_minutes, t.one_hour)), Some((10, 20)));
+                            usage_events += 1;
+                        }
+                        _ => {}
                     }
                 }
                 assert_eq!(usage_events, if limited { 0 } else { 1 });

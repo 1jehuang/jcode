@@ -143,6 +143,7 @@ pub(super) fn render(app: &mut App, history: Vec<(u64, ReplayEvent)>) {
                 output: progress.output_tokens.unwrap_or(0),
                 cache_read_input: None,
                 cache_creation_input: None,
+                cache_write_ttls: None,
                 effective_budget: None,
             }),
         );

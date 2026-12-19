@@ -9,6 +9,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 10,
@@ -19,6 +20,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -29,6 +31,7 @@ fn test_handle_server_event_token_usage_uses_per_call_deltas() {
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -80,6 +83,7 @@ fn test_handle_server_event_tool_exec_pauses_tps_but_collects_final_tool_usage()
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 25,
@@ -114,6 +118,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 40,
@@ -154,6 +159,7 @@ fn test_handle_server_event_kv_cache_request_resets_tps_output_watermark_for_nex
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 120,
             output: 15,
@@ -335,6 +341,7 @@ fn test_handle_server_event_tps_message_end_counts_late_usage_without_timer_runn
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 20,
@@ -367,6 +374,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
 
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 10,
@@ -381,6 +389,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -391,6 +400,7 @@ fn test_handle_server_event_tps_redundant_late_usage_after_message_end_does_not_
     );
     app.handle_server_event(
         crate::protocol::ServerEvent::TokenUsage {
+            cache_write_ttls: None,
             effective_budget: None,
             input: 100,
             output: 30,
@@ -420,7 +430,7 @@ fn test_remote_tool_exec_after_turn_step_detail_shows_running_tool() {
         E::ToolInput { id: Some("t1".into()), delta: r#"{"action":"wait","intent":"wait deploy"}"#.into() },
         E::MessageEnd { stop_reason: Some("tool_use".into()) },
         E::StatusDetail { detail: crate::protocol::turn_step_detail("waiting for provider to close stream") },
-        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None },
+        E::TokenUsage { effective_budget: None, input: 1, output: 2, cache_read_input: None, cache_creation_input: None, cache_write_ttls: None },
         E::StatusDetail { detail: crate::protocol::turn_step_detail("saving response, preparing tools") },
         E::ToolExec { id: "t1".into(), name: "bg".into() },
     ] {

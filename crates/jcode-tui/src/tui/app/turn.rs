@@ -478,6 +478,9 @@ impl App {
                                     }
                                 }
                             }
+                            StreamEvent::CacheWriteTtls(ttls) => {
+                                self.cost.remote_call.cache_write_ttls = Some(ttls);
+                            }
                             StreamEvent::TokenUsage {
                                 input_tokens,
                                 output_tokens,

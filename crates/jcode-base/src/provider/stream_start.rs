@@ -45,6 +45,7 @@ async fn await_stream_start(mut stream: EventStream) -> Result<EventStream> {
                 ConnectionPhase::WaitingForResponse | ConnectionPhase::Streaming
             ),
             StreamEvent::CacheObservation(_)
+            | StreamEvent::CacheWriteTtls(_)
             | StreamEvent::ConnectionType { .. }
             | StreamEvent::StatusDetail { .. }
             | StreamEvent::ServiceTier { .. }

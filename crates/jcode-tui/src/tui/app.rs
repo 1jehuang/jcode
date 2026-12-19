@@ -953,6 +953,7 @@ struct RemoteCallCost {
     amount: f32,
     /// Granted service tier for this call only, not the next request's preference.
     tier: Option<String>,
+    cache_write_ttls: Option<crate::message::CacheWriteTtls>,
     unpriced: bool,
     /// Only transports without their own terminal ledger recorder use this key.
     spend_key: Option<String>,

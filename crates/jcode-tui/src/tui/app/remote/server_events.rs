@@ -359,6 +359,7 @@ fn handle_server_event_inner(
             output,
             cache_read_input,
             cache_creation_input,
+            cache_write_ttls,
             ..
         } => {
             let was_recorded = app.kv_cache.current_api_usage_recorded;
@@ -379,6 +380,7 @@ fn handle_server_event_inner(
             {
                 return false;
             }
+            call.cache_write_ttls = cache_write_ttls.or(call.cache_write_ttls);
             let input = call.usage.input_tokens.unwrap_or(0);
             let output = call.usage.output_tokens.unwrap_or(0);
             let cache_read_input = call.usage.cache_read_input_tokens;

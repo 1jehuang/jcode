@@ -46,8 +46,26 @@ impl UsagePricing {
         self
     }
 
-    /// Estimate one provider-native report. Only the UI and legacy callers
-    /// lack the TTL breakdown and need the configured Anthropic TTL estimate.
+    /// Price reported usage, never substituting this machine's configured
+    /// retention for a response which may have run on another host.
+    pub fn cost_for_report(
+        self,
+        input: u64,
+        output: u64,
+        read: u64,
+        write: u64,
+        ttls: Option<crate::message::CacheWriteTtls>,
+    ) -> Option<f64> {
+        if !self.anthropic {
+            return self.cost_for_usage(input, output, read, write);
+        }
+        let ttls = ttls.unwrap_or_default();
+        let (usd, complete) =
+            self.anthropic_cost(input, output, read, write, ttls.five_minutes, ttls.one_hour)?;
+        complete.then_some(usd)
+    }
+
+    /// Legacy estimate for callers without a per-response TTL breakdown.
     pub fn cost_for_usage(self, input: u64, output: u64, read: u64, write: u64) -> Option<f64> {
         let writes = if write == 0 {
             0.0

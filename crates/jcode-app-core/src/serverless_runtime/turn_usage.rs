@@ -21,10 +21,12 @@ struct Attempt {
     model: String,
     served_model: Option<String>,
     served_account: Option<String>,
+    tier: Option<String>,
     input: Option<u64>,
     output: Option<u64>,
     read: Option<u64>,
     write: Option<u64>,
+    ttls: Option<crate::message::CacheWriteTtls>,
     /// Streamed text/reasoning bytes, for a live output estimate before the
     /// provider reports its final output count. Never used for billing.
     streamed_bytes: u64,
@@ -65,7 +67,7 @@ pub(super) fn observe(
     let requested = requested.to_owned();
     let account = route.map(|r| r.account_key.clone());
     let open = move |served_model: Option<String>| Attempt {
-        model: requested.clone(),
+        model: served_model.clone().unwrap_or_else(|| requested.clone()),
         served_model,
         served_account: account.clone(),
         ..Default::default()
@@ -114,6 +116,8 @@ pub(super) fn observe(
         if !matches!(
             event,
             StreamEvent::ResolvedModel { .. }
+                | StreamEvent::ServiceTier { .. }
+                | StreamEvent::CacheWriteTtls(_)
                 | StreamEvent::TokenUsage { .. }
                 | StreamEvent::RetryRollback { .. }
         ) {
@@ -140,6 +144,12 @@ pub(super) fn observe(
                         }
                     }
                 }
+                StreamEvent::ServiceTier { tier, .. }
+                    if !tier.trim().is_empty() && tier != "auto" =>
+                {
+                    attempt.tier = Some(tier.clone());
+                }
+                StreamEvent::CacheWriteTtls(ttls) => attempt.ttls = Some(*ttls),
                 StreamEvent::TokenUsage {
                     input_tokens,
                     output_tokens,
@@ -196,13 +206,17 @@ fn summarize(provider: &str, model: &str, attempts: &[Attempt]) -> TurnUsage {
         cost = cost.and_then(|total| {
             Some(
                 total
-                    + crate::provider::pricing::metered_usage_cost_usd(
+                    + crate::provider::pricing::UsagePricing::resolve(
                         source?,
                         &a.model,
+                        a.tier.as_deref(),
+                    )?
+                    .cost_for_report(
                         a.input?,
                         a.output?,
                         a.read.unwrap_or(0),
                         a.write.unwrap_or(0),
+                        a.ttls,
                     )?,
             )
         });
@@ -329,6 +343,69 @@ mod tests {
         assert_eq!(totals.tokens, Some(133));
         assert!((totals.api_cost_usd.unwrap() - 0.000417).abs() < 1e-12);
     }
+    #[tokio::test]
+    async fn actual_write_ttls_count_once_and_missing_breakdown_is_not_free() {
+        for (five_minutes, known) in [(Some(10), true), (Some(3), false), (None, false)] {
+            let (_, totals, _) = capture("anthropic", "alias", async {
+                let mut events = Vec::new();
+                if let Some(five_minutes) = five_minutes {
+                    events.push(StreamEvent::CacheWriteTtls(
+                        crate::message::CacheWriteTtls {
+                            five_minutes,
+                            one_hour: 20,
+                        },
+                    ));
+                }
+                events.push(StreamEvent::TokenUsage {
+                    input_tokens: Some(100),
+                    output_tokens: Some(5),
+                    cache_read_input_tokens: Some(20),
+                    cache_creation_input_tokens: Some(30),
+                });
+                request("claude-sonnet-4-5", events).await;
+            })
+            .await;
+            assert_eq!(totals.tokens, Some(155));
+            if known {
+                assert!((totals.api_cost_usd.unwrap() - 0.0005385).abs() < 1e-12);
+            } else {
+                assert_eq!(totals.api_cost_usd, None);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn accepted_model_and_granted_speed_are_priced_per_request() {
+        let (_, totals, _) = capture("openai", "unpriced-alias", async {
+            let events = vec![
+                StreamEvent::ServiceTier {
+                    tier: "priority".into(),
+                    requested: None,
+                },
+                StreamEvent::TokenUsage {
+                    input_tokens: Some(272_001),
+                    output_tokens: Some(1_000),
+                    cache_read_input_tokens: Some(250_000),
+                    cache_creation_input_tokens: Some(20_000),
+                },
+            ];
+            let _ = observe(
+                "alias",
+                None,
+                Accepted {
+                    model: "gpt-6.3-astra".into(),
+                    stream: Box::pin(futures::stream::iter(events.into_iter().map(Ok))),
+                },
+            )
+            .collect::<Vec<_>>()
+            .await;
+            request("gpt-6.3-astra", vec![usage(Some(100_000), Some(0), None)]).await;
+        })
+        .await;
+        assert_eq!(totals.tokens, Some(373_001));
+        assert!((totals.api_cost_usd.unwrap() - 2.184032).abs() < 1e-10);
+    }
+
     #[tokio::test]
     async fn missing_usage_is_not_free_and_openai_cache_is_not_double_counted() {
         let (_, known, _) = capture(

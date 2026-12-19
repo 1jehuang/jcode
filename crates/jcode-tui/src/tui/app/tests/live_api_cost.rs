@@ -68,6 +68,37 @@ fn live_api_cost_uses_served_model_granted_speed_and_request_size() {
 }
 
 #[test]
+fn live_api_cost_charges_only_the_current_messages_write_mix() {
+    with_temp_jcode_home(|| {
+        let mut app = cache_accounting_openai_app();
+        app.remote_provider_name = Some("anthropic".into());
+        app.remote_provider_model = Some("claude-sonnet-4-5".into());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        let mut wire = serde_json::json!({
+            "type":"tokens", "input":100, "output":5, "cache_read_input":20,
+            "cache_creation_input":30, "cache_write_ttls":{"five_minutes":10,"one_hour":20}
+        });
+        app.handle_server_event(serde_json::from_value(wire.clone()).unwrap(), &mut remote);
+        assert!(
+            (app.cost.total_cost - 0.0005385).abs() < 1e-9,
+            "{:?}",
+            app.cost
+        );
+        assert!((app.response_api_value().unwrap() - 0.0005385).abs() < 1e-9);
+        app.mark_stream_usage_call_boundary();
+        wire.as_object_mut().unwrap().remove("cache_write_ttls");
+        app.handle_server_event(serde_json::from_value(wire).unwrap(), &mut remote);
+        assert!(app.cost.remote_call.unpriced);
+        assert!(app.response_api_value().is_none());
+    });
+}
+
+#[test]
 fn live_api_cost_never_prices_unknown_ids_at_the_previous_or_a_generic_rate() {
     with_temp_jcode_home(|| {
         let mut app = cache_accounting_openai_app();
@@ -130,6 +161,7 @@ fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
                 output,
                 cache_read_input: None,
                 cache_creation_input: None,
+                cache_write_ttls: None,
                 effective_budget: None,
             })
         };
@@ -204,6 +236,7 @@ fn direct_live_api_cost_drops_drafts_and_keeps_reported_calls() {
             output: 1_000,
             cache_read_input: None,
             cache_creation_input: None,
+            cache_write_ttls: None,
             effective_budget: None,
         };
         app.handle_server_event(report(), &mut remote);
@@ -297,6 +330,7 @@ fn live_cost_report(
         output,
         cache_read_input: read,
         cache_creation_input: write,
+        cache_write_ttls: None,
         effective_budget: None,
     }
 }

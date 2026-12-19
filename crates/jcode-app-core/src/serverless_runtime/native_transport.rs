@@ -153,6 +153,8 @@ pub(super) fn is_setup(event: &StreamEvent) -> bool {
         event,
         StreamEvent::ConnectionPhase { .. }
             | StreamEvent::CacheObservation(_)
+            | StreamEvent::CacheWriteTtls(_)
+            | StreamEvent::ServiceTier { .. }
             | StreamEvent::ServingRoute { .. }
             | StreamEvent::ConnectionType { .. }
             | StreamEvent::StatusDetail { .. }

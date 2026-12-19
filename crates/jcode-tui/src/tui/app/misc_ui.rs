@@ -5,13 +5,15 @@ use crate::provider::pricing::UsagePricing;
 fn report_cost(
     pricing: UsagePricing,
     usage: &jcode_provider_core::SimpleCompletionUsage,
+    ttls: Option<crate::message::CacheWriteTtls>,
 ) -> Option<f32> {
     pricing
-        .cost_for_usage(
+        .cost_for_report(
             usage.input_tokens.unwrap_or(0),
             usage.output_tokens.unwrap_or(0),
             usage.cache_read_input_tokens.unwrap_or(0),
             usage.cache_creation_input_tokens.unwrap_or(0),
+            ttls,
         )
         .map(|usd| usd as f32)
 }
@@ -291,7 +293,7 @@ impl App {
         let model = usage.resolved_model.as_deref().unwrap_or(&model);
         let amount = self
             .token_pricing(&source, model)
-            .and_then(|p| report_cost(p, usage));
+            .and_then(|p| report_cost(p, usage, self.cost.remote_call.cache_write_ttls));
         self.cost.remote_call.unpriced = amount.is_none();
         self.streaming.response_output.pending_cost = amount.unwrap_or_default();
     }
@@ -308,18 +310,19 @@ impl App {
             let model = usage.resolved_model.as_deref().unwrap_or(&model);
             let cost = self
                 .token_pricing(&source, model)
-                .and_then(|p| report_cost(p, usage));
+                .and_then(|p| report_cost(p, usage, self.cost.remote_call.cache_write_ttls));
             self.accrue_api_cost(&source, cost);
         }
     }
 
     fn current_usage_cost(&self, pricing: UsagePricing) -> Option<f32> {
         pricing
-            .cost_for_usage(
+            .cost_for_report(
                 self.streaming.streaming_input_tokens,
                 self.streaming.streaming_output_tokens,
                 self.streaming.streaming_cache_read_tokens.unwrap_or(0),
                 self.streaming.streaming_cache_creation_tokens.unwrap_or(0),
+                self.cost.remote_call.cache_write_ttls,
             )
             .map(|usd| usd as f32)
     }
@@ -330,9 +333,13 @@ impl App {
         let Some((source, model)) = self.metered_route() else {
             return;
         };
-        let amount = self
-            .token_pricing(&source, &model)
-            .and_then(|p| report_cost(p, &self.cost.remote_call.usage));
+        let amount = self.token_pricing(&source, &model).and_then(|p| {
+            report_cost(
+                p,
+                &self.cost.remote_call.usage,
+                self.cost.remote_call.cache_write_ttls,
+            )
+        });
         if self.cost.remote_call.prior_total.is_none() {
             self.cost.remote_call.spend_key = self.api_key_spend_key(&source);
         }

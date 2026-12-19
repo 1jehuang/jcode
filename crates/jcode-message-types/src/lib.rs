@@ -839,6 +839,13 @@ pub enum ServingAuth {
     Unknown,
 }
 
+/// Provider-reported parts of cache creation, not additional prompt tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CacheWriteTtls {
+    pub five_minutes: u64,
+    pub one_hour: u64,
+}
+
 /// Streaming event from provider.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum StreamEvent {
@@ -913,6 +920,8 @@ pub enum StreamEvent {
     /// duplicating. Only uncommitted drafts may roll back. Generated files,
     /// native actions and tool receipts cannot be discarded or replayed.
     RetryRollback { attempt: u32, max: u32 },
+    /// Messages emits this immediately before its final TokenUsage, when known.
+    CacheWriteTtls(CacheWriteTtls),
     /// Token usage update
     TokenUsage {
         input_tokens: Option<u64>,

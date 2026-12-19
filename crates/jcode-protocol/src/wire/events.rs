@@ -287,6 +287,9 @@ pub enum ServerEvent {
         cache_read_input: Option<u64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_creation_input: Option<u64>,
+        /// Breakdown of `cache_creation_input`, never added to that total.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_write_ttls: Option<jcode_message_types::CacheWriteTtls>,
         /// Authoritative session context budget after applying its override.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effective_budget: Option<usize>,
