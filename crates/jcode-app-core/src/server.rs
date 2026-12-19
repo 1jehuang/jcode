@@ -112,6 +112,7 @@ use self::swarm_persistence::{
     swarm_operation_lock,
 };
 use self::util::get_shared_mcp_pool;
+use crate::agent::Agent;
 use crate::ambient_runner::AmbientRunnerHandle;
 use crate::bus::{Bus, BusEvent};
 use crate::protocol::{NotificationType, ServerEvent};
@@ -131,7 +132,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{OnceCell, RwLock, broadcast, mpsc};
+use tokio::sync::{Mutex, OnceCell, RwLock, broadcast, mpsc};
 
 mod session_manager;
 pub(crate) use session_manager::another_daemon_owns_session;
