@@ -216,6 +216,12 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
 
+    // After same-model retries, a temporary verification failure can still
+    // carry HTTP 403 Forbidden. Do not cool down or switch the selected route.
+    let forbidden = (lower.contains("forbidden")
+        || contains_independent_status_code(&lower, "403"))
+        && !jcode_tool_types::recovery::model_access_check_failed_lowercase(&lower);
+
     let auth_or_access = [
         // Some backends omit HTTP status codes for disabled accounts.
         "account_deactivated",
@@ -248,13 +254,12 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
         "refresh token was previously rejected",
         "authentication failed",
         "unauthorized",
-        "forbidden",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
         || crate::transport::has_rejected_oauth_grant(&lower)
         || contains_independent_status_code(&lower, "401")
-        || contains_independent_status_code(&lower, "403");
+        || forbidden;
     if auth_or_access {
         return FailoverDecision::RetryAndMarkUnavailable;
     }
@@ -265,6 +270,31 @@ pub fn classify_failover_error_message(message: &str) -> FailoverDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_model_access_check_does_not_rotate_or_cool_down_the_account() {
+        for message in [
+            r#"OpenAI API error 403 Forbidden: {"error":{"message":"Unable to verify model access right now. Please retry."}}"#,
+            "turn failed: HTTP 403: Could not verify model access. Try again later.",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::None
+            );
+        }
+        for message in [
+            "OpenAI API error 403 Forbidden: Your account does not have access to this model",
+            "403 Forbidden: unable to verify credentials, please retry",
+            "401 Unauthorized: could not verify model access",
+            "403 Forbidden: account suspended, unable to verify model access",
+            "429 Too Many Requests: unable to verify model access",
+        ] {
+            assert_eq!(
+                classify_failover_error_message(message),
+                FailoverDecision::RetryAndMarkUnavailable
+            );
+        }
+    }
 
     #[test]
     fn disabled_accounts_trigger_rotation_without_http_status() {

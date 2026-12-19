@@ -76,6 +76,31 @@ fn deterministic_failures_are_never_retried() {
 }
 
 #[test]
+fn temporary_model_access_check_is_retryable_without_overriding_stops() {
+    let check = "Unable to verify model access right now. Please retry.";
+    let failure = format!("OpenAI API error 403 Forbidden: {check}");
+    assert_eq!(classify_failure(check, None), FailureKind::Transient);
+    assert_eq!(classify_failure(&failure, None), FailureKind::Transient);
+    for message in [
+        format!("hosted turn not replayable: {failure}"),
+        format!("[jcode-provider-failover]{failure}"),
+        format!("401 Unauthorized: {check}"),
+        format!("Interrupted by user: {failure}"),
+        "403 Forbidden: model access denied. Please try again.".into(),
+    ] {
+        assert_eq!(
+            classify_failure(&message, None),
+            FailureKind::Permanent,
+            "{message}"
+        );
+    }
+    assert!(matches!(
+        classify_failure(&format!("HTTP 429: {check}"), None),
+        FailureKind::RateLimited { .. }
+    ));
+}
+
+#[test]
 fn credential_markers_win_over_transient_ones() {
     assert_eq!(
         classify_failure("401 Unauthorized, then connection closed", None),

@@ -27,6 +27,7 @@
 use std::time::{Duration, Instant};
 
 use jcode_harness_api::{ApiEvent, ErrorCode, TurnStopReason};
+pub use jcode_tool_types::recovery::model_access_check_failed_lowercase;
 use jcode_tool_types::recovery::{turn_stop, turn_stop_lowercase};
 
 /// Hidden instruction sent to resume a turn after a transient failure.
@@ -60,9 +61,13 @@ pub fn classify_failure(message: &str, retry_after: Option<Duration>) -> Failure
     {
         return FailureKind::Permanent;
     }
-    if PERMANENT_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
+    // The access check itself can fail with 403. Only exempt that status,
+    // never a separate credential, policy, cancellation or billing failure.
+    let access_check_failed = model_access_check_failed_lowercase(&lower);
+    if (lower.contains("403 forbidden") && !access_check_failed)
+        || PERMANENT_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
     {
         return FailureKind::Permanent;
     }
@@ -78,9 +83,10 @@ pub fn classify_failure(message: &str, retry_after: Option<Duration>) -> Failure
             retry_after: retry_after.or_else(|| parse_retry_after(&lower)),
         };
     }
-    if TRANSIENT_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
+    if access_check_failed
+        || TRANSIENT_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
         || TRANSIENT_CODES
             .iter()
             .any(|code| contains_code(&lower, code))
@@ -97,7 +103,6 @@ const PERMANENT_MARKERS: &[&str] = &[
     "unauthorized",
     "status 401",
     "error 401",
-    "403 forbidden",
     "permission_denied",
     "authentication_error",
     "invalid api key",

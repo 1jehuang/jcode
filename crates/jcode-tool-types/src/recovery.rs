@@ -9,6 +9,19 @@ pub const INFERENCE_NO_REPLAY: &str = "inference already performed work";
 pub const HOSTED_UNKNOWN: &str = "hosted turn outcome unknown:";
 pub const CANCELLED: &str = "hosted turn explicitly cancelled";
 
+/// The provider could not check access, not a verdict that access was denied.
+/// Match the specific check, not generic retry wording on real auth errors.
+pub fn model_access_check_failed_lowercase(lower: &str) -> bool {
+    [
+        "unable to verify model access",
+        "could not verify model access",
+        "couldn't verify model access",
+        "failed to verify model access",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnStop {
     Unknown,
