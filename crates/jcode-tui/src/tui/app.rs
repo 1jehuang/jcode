@@ -951,7 +951,10 @@ struct RemoteCallCost {
     prior_total: Option<f32>,
     /// Already included in `total_cost`, but still subject to correction.
     amount: f32,
-    /// Captured at pricing time. Hosted, OAuth and replay never have a key.
+    /// Granted service tier for this call only, not the next request's preference.
+    tier: Option<String>,
+    unpriced: bool,
+    /// Only transports without their own terminal ledger recorder use this key.
     spend_key: Option<String>,
     closed: bool,
 }
@@ -967,12 +970,9 @@ struct CostState {
     total_cost: f32,
     remote_call: RemoteCallCost,
     spend_writes: Vec<std::thread::JoinHandle<()>>,
-    // Cached pricing (input $/1M tokens, output $/1M tokens)
-    cached_prompt_price: Option<f32>,
-    cached_completion_price: Option<f32>,
-    // Cached cache-read pricing ($/1M tokens), when known for the active model.
-    cached_cache_read_price: Option<f32>,
-    // Model the cached_*_price values were resolved for, so we re-resolve on switch.
+    // A missing price must not leave the widget claiming a complete total.
+    incomplete: bool,
+    cached_rates: Option<crate::provider::pricing::UsagePricing>,
     cached_price_model: Option<String>,
 }
 

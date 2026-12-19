@@ -20,6 +20,12 @@ pub(super) fn update_usage(state: &mut SseStreamState, usage: UsageInfo) {
         }
         state.service_tier = Some(tier);
     }
+    if let Some(speed) = usage
+        .speed
+        .filter(|speed| matches!(speed.as_str(), "standard" | "fast"))
+    {
+        state.speed = Some(speed);
+    }
     if let Some(creation) = usage.cache_creation {
         state.cache_creation_5m = creation
             .ephemeral_5m_input_tokens
@@ -30,11 +36,37 @@ pub(super) fn update_usage(state: &mut SseStreamState, usage: UsageInfo) {
     }
 }
 
+fn creation_tokens(state: &SseStreamState) -> Option<u64> {
+    state.cache_creation_input_tokens.or_else(|| {
+        (state.cache_creation_5m.is_some() || state.cache_creation_1h.is_some()).then_some(())?;
+        state
+            .cache_creation_5m
+            .unwrap_or(0)
+            .checked_add(state.cache_creation_1h.unwrap_or(0))
+    })
+}
+
 pub(super) async fn send_final_usage(
     tx: &mpsc::Sender<Result<StreamEvent>>,
     state: &SseStreamState,
 ) {
-    if state.input_tokens.is_some() || state.output_tokens.is_some() {
+    if let Some(speed) = &state.speed {
+        let _ = tx
+            .send(Ok(StreamEvent::ServiceTier {
+                tier: speed.clone(),
+                requested: None,
+            }))
+            .await;
+    }
+    if [
+        state.input_tokens,
+        state.output_tokens,
+        state.cache_read_input_tokens,
+        creation_tokens(state),
+    ]
+    .iter()
+    .any(Option::is_some)
+    {
         if state.cache_read_input_tokens.is_some() || state.cache_creation_input_tokens.is_some() {
             jcode_base::logging::info(&format!(
                 "Prompt cache: read={:?} created={:?}",
@@ -46,7 +78,7 @@ pub(super) async fn send_final_usage(
                 input_tokens: state.input_tokens,
                 output_tokens: state.output_tokens,
                 cache_read_input_tokens: state.cache_read_input_tokens,
-                cache_creation_input_tokens: state.cache_creation_input_tokens,
+                cache_creation_input_tokens: creation_tokens(state),
             }))
             .await
             .is_err()
@@ -91,9 +123,16 @@ pub(super) fn credential_label(is_oauth: bool, token: &str) -> Option<String> {
     label
 }
 
-pub(super) async fn record(label: Option<&str>, requested_model: &str, state: &SseStreamState) {
-    let Some(label) = label else { return };
-    let label = label.to_string();
+pub(super) async fn record(
+    is_oauth: bool,
+    label: Option<&str>,
+    requested_model: &str,
+    state: &SseStreamState,
+) {
+    if is_oauth && label.is_none() {
+        return;
+    }
+    let label = label.map(str::to_owned);
     let model = state
         .served_model
         .as_deref()
@@ -103,24 +142,48 @@ pub(super) async fn record(label: Option<&str>, requested_model: &str, state: &S
         state.input_tokens,
         state.output_tokens,
         state.cache_read_input_tokens,
-        state.cache_creation_input_tokens,
+        creation_tokens(state),
     );
-    let tier = state.service_tier.clone();
+    if [input, output, read, created].iter().all(Option::is_none) {
+        return;
+    }
+    // Messages reports priority access separately from paid fast inference.
+    let tier = state.speed.clone();
     let (cache_5m, cache_1h) = (state.cache_creation_5m, state.cache_creation_1h);
     // Complete the durable write before forwarding terminal usage, independently
     // of the TUI consumer. Never charge incremental message_start/delta twice.
     if let Err(error) = tokio::task::spawn_blocking(move || {
-        jcode_base::provider_activity::record_anthropic_oauth_usage(
-            &label,
-            &model,
-            input,
-            output,
-            read,
-            created,
-            tier.as_deref(),
-            cache_5m,
-            cache_1h,
-        );
+        use jcode_base::provider_activity as activity;
+        if let Some(label) = label {
+            activity::record_anthropic_oauth_usage(
+                &label,
+                &model,
+                input,
+                output,
+                read,
+                created,
+                tier.as_deref(),
+                cache_5m,
+                cache_1h,
+            );
+        } else {
+            const KEY: &str = "claude:api-key";
+            let cost = input.zip(output).and_then(|(i, o)| {
+                jcode_base::provider::pricing::UsagePricing::resolve(KEY, &model, tier.as_deref())?
+                    .anthropic_cost(
+                        i,
+                        o,
+                        read.unwrap_or(0),
+                        created.unwrap_or(0),
+                        cache_5m.unwrap_or(0),
+                        cache_1h.unwrap_or(0),
+                    )
+            });
+            match cost {
+                Some((usd, true)) => activity::record_spend(KEY, usd),
+                _ => activity::record_unpriced_spend(KEY),
+            }
+        }
     })
     .await
     {
@@ -145,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_http_stream_records_once_and_only_for_oauth() {
+    fn terminal_http_stream_records_once_in_the_matching_ledger() {
         use std::io::{Read, Write};
         let _lock = jcode_base::storage::lock_test_env();
         let home = tempfile::tempdir().unwrap();
@@ -315,7 +378,9 @@ mod tests {
                 .1
                 .contains("No recorded usage")
         );
-        assert!(!home.path().join("provider_activity.json").exists());
+        let spend = jcode_base::provider_activity::spend_snapshot("claude:api-key").unwrap();
+        // 100 fresh, 40 reads, 10 short and 20 long writes, 20 output.
+        assert!((spend.all_time_usd - 0.0007695).abs() < 1e-12, "{spend:?}");
         assert!(!home.path().join("openai_oauth_usage.json").exists());
         let limits: serde_json::Value = serde_json::from_slice(
             &std::fs::read(home.path().join("anthropic_usage_cache.json")).unwrap(),
@@ -326,6 +391,17 @@ mod tests {
             3,
             "API-key responses must not record subscription quotas"
         );
+    }
+
+    #[test]
+    fn reported_speed_not_queue_priority_determines_price() {
+        let mut state = SseStreamState::default();
+        for speed in ["standard", "fast"] {
+            let usage = serde_json::from_value(serde_json::json!({"service_tier":"priority","speed":speed,"cache_creation":{"ephemeral_1h_input_tokens":400}})).unwrap();
+            update_usage(&mut state, usage);
+            assert_eq!(state.speed.as_deref(), Some(speed));
+            assert_eq!(creation_tokens(&state), Some(400));
+        }
     }
 
     #[test]

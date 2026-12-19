@@ -180,7 +180,7 @@ impl App {
             cache_write_tokens: self.streaming.streaming_cache_creation_tokens,
             output_tps,
             limit_reached: false,
-            available: true,
+            available: !self.cost.incomplete && !self.cost.remote_call.unpriced,
             account_hint: None,
         };
 

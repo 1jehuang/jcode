@@ -39,10 +39,17 @@ impl OpenAIProvider {
             );
         }
 
+        let requested_model = self.model.read().await.clone();
+        let model = self.model_id().await;
         let access_token =
             openai_access_token(self.refresh_account_label(), &self.credentials).await?;
         let creds = self.credentials.read().await;
+        anyhow::ensure!(
+            access_token == creds.access_token,
+            "OpenAI credentials changed before compaction"
+        );
         let is_chatgpt_mode = Self::is_chatgpt_mode(&creds);
+        let mut recorder = openai_stream_runtime::UsageRecorder::new(&creds, model.clone(), None);
         let account_id = creds.account_id.clone();
         let url = Self::responses_compact_url(&creds);
         drop(creds);
@@ -90,14 +97,8 @@ impl OpenAIProvider {
             }
         }
 
-        // Preserve the caller's configured alias before model_id can select a fallback.
-        let requested_model = self.model.read().await.clone();
         let response = builder
-            .json(&serde_json::json!({
-                "model": self.model_id().await,
-                "input": input,
-                "store": false,
-            }))
+            .json(&serde_json::json!({"model":model, "input":input, "store":false}))
             .send()
             .await
             .context("Failed to send OpenAI compact request")?;
@@ -112,6 +113,7 @@ impl OpenAIProvider {
             .json()
             .await
             .context("Failed to parse OpenAI compact response")?;
+        recorder.observe_response(&body).await;
         let mut result = parse_compaction_response(&body)?;
         if let Some(usage) = result.usage.as_mut() {
             usage.requested_model = Some(requested_model);

@@ -571,6 +571,9 @@ impl App {
                                 }
                             }
                             StreamEvent::ServiceTier { tier, requested } => {
+                                if tier != "auto" {
+                                    self.cost.remote_call.tier = Some(tier.clone());
+                                }
                                 self.remote_reported_service_tier = Some((requested, tier.clone()));
                                 self.status_detail = Some(format!("Provider tier: {tier}"));
                             }

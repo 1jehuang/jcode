@@ -1,4 +1,92 @@
 #[test]
+fn usage_card_keeps_recorded_value_when_quota_check_fails() {
+    with_temp_jcode_home(|| {
+        crate::provider_activity::record_openai_oauth_usage_with_writes(
+            "capture",
+            "gpt-6.3-astra",
+            None,
+            Some(100_000),
+            Some(2_000),
+            Some(80_000),
+            Some(15_000),
+        );
+        let mut report = crate::usage::ProviderUsage {
+            provider_name: "OpenAI".into(),
+            error: Some("Quota unavailable".into()),
+            extra_info: crate::provider_activity::openai_oauth_usage_summary("capture"),
+            ..Default::default()
+        };
+        report.extra_info.push(("Balance".into(), "stale".into()));
+        let card = App::format_usage_provider_card(&report);
+        assert!(card.contains("! Quota unavailable"));
+        assert!(card.contains(": Today\t100,000 in"));
+        assert!(card.contains(": Lifetime\t100,000 in"));
+        assert_eq!(card.matches("$0.30 est.").count(), 2);
+        assert!(!card.contains("stale"));
+    });
+}
+
+#[test]
+fn live_api_cost_uses_served_model_granted_speed_and_request_size() {
+    with_temp_jcode_home(|| {
+        let mut app = cache_accounting_openai_app();
+        app.remote_provider_model = Some("alias".into());
+        app.remote_service_tier = Some("priority".into());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let mut remote = crate::tui::backend::RemoteConnection::dummy();
+        app.observe_serving_route("openai".into(), "gpt-6.3-astra", None);
+        app.handle_server_event(
+            crate::protocol::ServerEvent::ServiceTierReported {
+                requested: Some("priority".into()),
+                tier: "default".into(),
+            },
+            &mut remote,
+        );
+        app.handle_server_event(
+            live_cost_report(272_001, 1_000, Some(250_000), Some(20_000)),
+            &mut remote,
+        );
+        assert!(
+            (app.cost.total_cost - 0.692016).abs() < 1e-6,
+            "{:?}",
+            app.cost
+        );
+        assert!((app.response_api_value().unwrap() - 0.692016).abs() < 1e-6);
+        app.mark_stream_usage_call_boundary();
+        app.handle_server_event(
+            live_cost_report(272_001, 1_000, Some(250_000), Some(20_000)),
+            &mut remote,
+        );
+        assert!((app.cost.total_cost - 2.076048).abs() < 1e-6);
+        drop(app);
+        assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
+    });
+}
+
+#[test]
+fn live_api_cost_never_prices_unknown_ids_at_the_previous_or_a_generic_rate() {
+    with_temp_jcode_home(|| {
+        let mut app = cache_accounting_openai_app();
+        app.remote_provider_model = Some("gpt-6.3-astra".into());
+        app.cost
+            .remote_call
+            .usage
+            .observe(Some(100_000), Some(1_000), None, None);
+        app.reprice_remote_call();
+        assert!((app.cost.total_cost - 0.84).abs() < 1e-6);
+        app.remote_provider_model = Some("unpriced-future-model".into());
+        app.reprice_remote_call();
+        assert_eq!(app.cost.total_cost, 0.0);
+        assert!(app.response_api_value().is_none());
+        assert!(!app.info_widget_data().usage_info.unwrap().available);
+    });
+}
+
+#[test]
 fn serverless_live_api_cost_tracks_served_model_in_streaming_footer() {
     use crate::protocol::{ServerEvent, TurnIdentity};
 
@@ -282,8 +370,8 @@ fn live_api_cost_reprices_late_cache_and_settles_only_at_request_boundaries() {
         assert!(app.cost.remote_call.closed);
         assert!((app.cost.total_cost - 0.07825).abs() < 1e-6);
         drop(app);
-        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
-        assert!((spend.all_time_usd - 0.07825).abs() < 1e-6, "{spend:?}");
+        // The native transport owns this charge, not an attached client.
+        assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }
 
@@ -337,13 +425,13 @@ fn live_api_cost_keeps_history_and_rounds_only_the_latest_report() {
         assert_eq!(app.token_accounting.total_input_tokens, 10_000);
         assert_eq!(app.token_accounting.total_output_tokens, 3_000);
         drop(app);
-        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
-        assert!((spend.all_time_usd - 0.052).abs() < 1e-6, "{spend:?}");
+        // The native transport owns this charge, not an attached client.
+        assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }
 
 #[test]
-fn live_api_cost_ignores_stale_turns_and_settles_unfinished_request_on_exit() {
+fn live_api_cost_ignores_stale_turns_and_never_rebills_on_exit() {
     use crate::protocol::{ServerEvent, TurnIdentity};
     with_temp_jcode_home(|| {
         let mut app = cache_accounting_openai_app();
@@ -391,8 +479,8 @@ fn live_api_cost_ignores_stale_turns_and_settles_unfinished_request_on_exit() {
         app.note_output_for_cost(&"word".repeat(100));
         assert!((app.cost.total_cost - 0.055).abs() < 1e-6);
         drop(app);
-        let spend = crate::provider_activity::spend_snapshot("openai:api-key").unwrap();
-        assert!((spend.all_time_usd - 0.055).abs() < 1e-6, "{spend:?}");
+        // The native transport owns this charge, not an attached client.
+        assert!(crate::provider_activity::spend_snapshot("openai:api-key").is_none());
     });
 }
 

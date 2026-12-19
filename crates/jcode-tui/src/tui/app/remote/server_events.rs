@@ -586,6 +586,12 @@ fn handle_server_event_inner(
             if tier == "auto" {
                 return false;
             }
+            if !app.cost.remote_call.closed {
+                app.cost.remote_call.tier = Some(tier.clone());
+                if app.cost.remote_call.prior_total.is_some() {
+                    app.reprice_remote_call();
+                }
+            }
             // An older in-flight response must not confirm a newly requested tier.
             if app_mod::service_tier_display_label(requested.as_deref().unwrap_or("default"))
                 != app_mod::service_tier_display_label(

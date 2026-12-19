@@ -2,22 +2,26 @@
 use super::*;
 use jcode_base::auth::codex::OpenAiAccount;
 
-pub(super) struct OAuthUsageRecorder {
-    label: Option<String>,
+enum Destination {
+    OAuth(String),
+    ApiKey,
+}
+
+pub(crate) struct UsageRecorder {
+    destination: Option<Destination>,
     model: String,
     tier: Option<String>,
-    recorded: bool,
 }
 
 // Match the actual request credential, not the mutable active-account setting.
 // Prefer token identity over account_id because multiple logins may share an ID.
 fn credential_label(creds: &CodexCredentials, accounts: &[OpenAiAccount]) -> Option<String> {
-    for account in accounts {
-        if (!creds.refresh_token.is_empty() && account.refresh_token == creds.refresh_token)
+    let mut exact = accounts.iter().filter(|account| {
+        (!creds.refresh_token.is_empty() && account.refresh_token == creds.refresh_token)
             || (!creds.access_token.is_empty() && account.access_token == creds.access_token)
-        {
-            return Some(account.label.clone());
-        }
+    });
+    if let Some(account) = exact.next() {
+        return exact.next().is_none().then(|| account.label.clone());
     }
     let mut matches = accounts
         .iter()
@@ -29,34 +33,68 @@ fn credential_label(creds: &CodexCredentials, accounts: &[OpenAiAccount]) -> Opt
     accounts.is_empty().then(|| "default".to_string())
 }
 
-impl OAuthUsageRecorder {
-    pub(super) fn capture(creds: &CodexCredentials, request: &Value) -> Self {
-        let label = if OpenAIProvider::is_chatgpt_mode(creds) {
-            jcode_base::auth::codex::list_accounts()
-                .ok()
-                .and_then(|accounts| credential_label(creds, &accounts))
-        } else {
-            None
-        };
-        if label.is_none() && OpenAIProvider::is_chatgpt_mode(creds) {
-            jcode_base::logging::warn(
-                "ChatGPT usage not recorded: request credential could not be attributed to a unique account",
-            );
-        }
-        Self {
-            label,
-            model: openai_request_model(request),
-            tier: request
+impl UsageRecorder {
+    pub(crate) fn capture(creds: &CodexCredentials, request: &Value) -> Self {
+        Self::new(
+            creds,
+            openai_request_model(request),
+            request
                 .get("service_tier")
                 .and_then(Value::as_str)
-                .map(str::to_string),
-            recorded: false,
+                .map(str::to_owned),
+        )
+    }
+
+    pub(crate) fn new(creds: &CodexCredentials, model: String, tier: Option<String>) -> Self {
+        let destination = if OpenAIProvider::is_chatgpt_mode(creds) {
+            let label = jcode_base::auth::codex::list_accounts()
+                .ok()
+                .and_then(|accounts| credential_label(creds, &accounts));
+            if label.is_none() {
+                jcode_base::logging::warn(
+                    "ChatGPT usage not recorded: ambiguous request credential",
+                );
+            }
+            label.map(Destination::OAuth)
+        } else {
+            Some(Destination::ApiKey)
+        };
+        Self {
+            destination,
+            model,
+            tier,
         }
     }
 
-    pub(super) async fn observe(&mut self, event: &StreamEvent) {
-        if self.recorded {
+    pub(crate) async fn observe_response(&mut self, body: &Value) {
+        if let Some(model) = body["model"].as_str().filter(|s| !s.trim().is_empty()) {
+            self.model = model.to_owned();
+        }
+        if let Some(tier) = body["service_tier"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        {
+            self.tier = Some(tier.to_owned());
+        }
+        if let Some(usage) = jcode_provider_openai::stream::extract_usage_from_response(body) {
+            self.observe(&usage).await;
+        }
+    }
+
+    pub(crate) async fn observe(&mut self, event: &StreamEvent) {
+        if self.destination.is_none() {
             return;
+        }
+        // Both WebSocket and HTTP parsers queue actual metadata before usage.
+        // A downgraded speed or a substituted model overrides the request.
+        match event {
+            StreamEvent::ResolvedModel { model } if !model.trim().is_empty() => {
+                self.model.clone_from(model)
+            }
+            StreamEvent::ServiceTier { tier, .. } if !tier.trim().is_empty() && tier != "auto" => {
+                self.tier = Some(tier.clone())
+            }
+            _ => {}
         }
         // The Responses parser emits TokenUsage only from terminal
         // response.completed / response.incomplete, not incremental deltas.
@@ -64,33 +102,57 @@ impl OAuthUsageRecorder {
             input_tokens,
             output_tokens,
             cache_read_input_tokens,
-            ..
+            cache_creation_input_tokens,
         } = event
         else {
             return;
         };
-        let Some(label) = self.label.clone() else {
+        let Some(destination) = self.destination.take() else {
             return;
         };
-        self.recorded = true;
         let model = self.model.clone();
         let tier = self.tier.clone();
         let (input, output, cached) = (*input_tokens, *output_tokens, *cache_read_input_tokens);
+        let created = *cache_creation_input_tokens;
         // Wait for durability before forwarding terminal usage. Blocking file IO
         // runs outside the async executor and survives a disconnected TUI.
         if let Err(error) = tokio::task::spawn_blocking(move || {
-            jcode_base::provider_activity::record_openai_oauth_usage(
-                &label,
-                &model,
-                tier.as_deref(),
-                input,
-                output,
-                cached,
-            );
+            use jcode_base::provider_activity as activity;
+            match destination {
+                Destination::OAuth(label) => activity::record_openai_oauth_usage_with_writes(
+                    &label,
+                    &model,
+                    tier.as_deref(),
+                    input,
+                    output,
+                    cached,
+                    created,
+                ),
+                Destination::ApiKey => {
+                    const KEY: &str = "openai:api-key";
+                    let cost = input.zip(output).and_then(|(i, o)| {
+                        jcode_base::provider::pricing::UsagePricing::resolve(
+                            KEY,
+                            &model,
+                            tier.as_deref(),
+                        )?
+                        .cost_for_usage(
+                            i,
+                            o,
+                            cached.unwrap_or(0),
+                            created.unwrap_or(0),
+                        )
+                    });
+                    match cost {
+                        Some(usd) => activity::record_spend(KEY, usd),
+                        None => activity::record_unpriced_spend(KEY),
+                    }
+                }
+            }
         })
         .await
         {
-            jcode_base::logging::warn(&format!("ChatGPT usage recorder task failed: {error}"));
+            jcode_base::logging::warn(&format!("OpenAI usage recorder task failed: {error}"));
         }
     }
 }
@@ -138,21 +200,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn api_credentials_do_not_record() {
-        let mut recorder = OAuthUsageRecorder::capture(
+    async fn api_credentials_record_only_spend_and_use_served_metadata_once() {
+        let _lock = jcode_base::storage::lock_test_env();
+        let temp = tempfile::tempdir().unwrap();
+        let old = jcode_env::var_os("JCODE_HOME");
+        jcode_base::env::set_var("JCODE_HOME", temp.path());
+        let mut recorder = UsageRecorder::capture(
             &creds("api-key", ""),
-            &serde_json::json!({"model": "gpt-5.5"}),
+            &serde_json::json!({"model":"alias","service_tier":"priority"}),
         );
-        assert!(recorder.label.is_none());
-        recorder
-            .observe(&StreamEvent::TokenUsage {
-                input_tokens: Some(10),
-                output_tokens: Some(2),
-                cache_read_input_tokens: None,
-                cache_creation_input_tokens: None,
-            })
-            .await;
-        assert!(!recorder.recorded);
+        observe_frame(&mut recorder).await;
+        let spend = jcode_base::provider_activity::spend_snapshot("openai:api-key").unwrap();
+        assert!((spend.all_time_usd - 0.302).abs() < 1e-10);
+        assert!(!temp.path().join("openai_oauth_usage.json").exists());
+        match old {
+            Some(old) => jcode_base::env::set_var("JCODE_HOME", old),
+            None => jcode_base::env::remove_var("JCODE_HOME"),
+        }
+    }
+
+    async fn observe_frame(recorder: &mut UsageRecorder) {
+        let frame = r#"{"type":"response.incomplete","response":{"model":"gpt-6.3-astra-2026-12-01","service_tier":"default","usage":{"input_tokens":100000,"output_tokens":2000,"input_tokens_details":{"cached_tokens":80000,"cache_write_tokens":15000},"output_tokens_details":{"reasoning_tokens":1000}}}}"#;
+        let mut pending = VecDeque::new();
+        let first = parse_openai_response_event(
+            frame,
+            &mut false,
+            &mut false,
+            &mut HashMap::new(),
+            &mut HashSet::new(),
+            &mut pending,
+        )
+        .unwrap();
+        for event in std::iter::once(first).chain(pending) {
+            recorder.observe(&event).await;
+            recorder.observe(&event).await;
+        }
     }
 
     #[tokio::test]
@@ -161,35 +243,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let old = jcode_env::var_os("JCODE_HOME");
         jcode_base::env::set_var("JCODE_HOME", temp.path());
-        let mut recorder = OAuthUsageRecorder {
-            label: Some("captured".into()),
-            model: "gpt-5.5".into(),
-            tier: None,
-            recorded: false,
+        let mut recorder = UsageRecorder {
+            destination: Some(Destination::OAuth("captured".into())),
+            model: "alias".into(),
+            tier: Some("priority".into()),
         };
-        let frame = r#"{"type":"response.completed","response":{"usage":{"input_tokens":100,"output_tokens":20,"input_tokens_details":{"cached_tokens":40}}}}"#;
-        let mut text = false;
-        let mut thinking = false;
-        let mut tools = HashMap::new();
-        let mut completed = HashSet::new();
-        let mut pending = VecDeque::new();
-        let event = parse_openai_response_event(
-            frame,
-            &mut text,
-            &mut thinking,
-            &mut tools,
-            &mut completed,
-            &mut pending,
-        )
-        .unwrap();
-        recorder.observe(&event).await;
-        recorder.observe(&event).await;
-        for event in pending {
-            recorder.observe(&event).await;
-        }
+        observe_frame(&mut recorder).await;
         let rows = jcode_base::provider_activity::openai_oauth_usage_summary("captured");
         assert!(
-            rows[1].1.contains("100 in · 20 out · 40 cached"),
+            rows[1].1.contains(
+                "100,000 in · 2,000 out · 80,000 cached · 15,000 cache creation · $0.30 est."
+            ),
             "{rows:?}"
         );
         assert!(!temp.path().join("provider_activity.json").exists());

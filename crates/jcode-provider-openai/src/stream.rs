@@ -585,6 +585,9 @@ fn parse_openai_response_event_inner(
             }
         }
         "response.incomplete" => {
+            if let Some(tier) = event.response.as_ref().and_then(extract_service_tier) {
+                pending.push_back(tier);
+            }
             let stop_reason = event
                 .response
                 .as_ref()

@@ -200,7 +200,7 @@ fn bind_requested_service_tier(event: &mut StreamEvent, request_tier: &Option<St
 
 #[path = "openai_usage_recording.rs"]
 mod openai_usage_recording;
-use openai_usage_recording::OAuthUsageRecorder;
+pub(crate) use openai_usage_recording::UsageRecorder;
 
 #[path = "openai_rate_limit_format.rs"]
 mod openai_rate_limit_format;
@@ -1057,7 +1057,7 @@ async fn continue_persistent_ws_locked(
         *guard = None;
         return reset_socket(tx, WebSocketReset::IdentityChanged).await;
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&send_credentials, request);
+    let mut usage_recorder = UsageRecorder::capture(&send_credentials, request);
     let ws_send_timeout = effective_https_idle_timeout(&continuation_request);
     if let Err(e) = send_websocket_frame(
         &mut state.ws_stream,
@@ -1482,7 +1482,7 @@ async fn stream_response_websocket_authenticated(
             "OpenAI credentials changed before request, retrying"
         )));
     }
-    let mut usage_recorder = OAuthUsageRecorder::capture(&creds, request);
+    let mut usage_recorder = UsageRecorder::capture(&creds, request);
     let catalog_scope = OpenAIProvider::catalog_scope_for(&creds);
     let ws_request = openai_websocket_prewarm::websocket_request(
         &creds,
