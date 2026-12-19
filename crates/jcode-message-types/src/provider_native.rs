@@ -86,23 +86,51 @@ fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-fn openai_search_query(action: &Value) -> String {
-    str_field(action, "query")
-        .map(str::to_string)
-        .or_else(|| {
-            action
-                .get("queries")
-                .and_then(Value::as_array)
-                .map(|queries| {
-                    queries
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                })
-        })
-        .or_else(|| str_field(action, "url").map(str::to_string))
-        .unwrap_or_default()
+fn search_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    str_field(value, key)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Only project displayable arguments. In particular, a timing-only snapshot
+/// has no input, and the provider's sources and opaque state are not arguments.
+fn openai_search_input(item: &Value) -> Option<Value> {
+    let action = &item["action"];
+    let mut input = Value::Null;
+    let queries: Vec<_> = action["queries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let url = search_field(action, "url");
+    let pattern = search_field(action, "pattern");
+    // Keep the single query summary for clients that only read that field.
+    if let Some(query) = search_field(action, "query") {
+        input["query"] = query.into();
+    } else if !queries.is_empty() {
+        input["query"] = queries.join(", ").into();
+    } else if let Some(page) = url.or(pattern) {
+        input["query"] = page.into();
+    }
+    if !queries.is_empty() {
+        input["queries"] = queries.into();
+    }
+    if let Some(url) = url {
+        input["url"] = url.into();
+    }
+    if let Some(pattern) = pattern {
+        input["pattern"] = pattern.into();
+    }
+    if let Some(intent) = search_field(action, "intent")
+        .or_else(|| search_field(&item["input"], "intent"))
+        .or_else(|| search_field(item, "intent"))
+    {
+        input["intent"] = intent.into();
+    }
+    (!input.is_null()).then_some(input)
 }
 
 /// Describe a provider-native item for display. Returns `None` for items that
@@ -138,7 +166,11 @@ pub fn provider_native_display(provider: &str, item: &Value) -> Option<ProviderN
         }
         (PROVIDER_NATIVE_OPENAI, "web_search_call") => {
             let action = item.get("action").unwrap_or(&Value::Null);
-            let query = openai_search_query(action);
+            let input = openai_search_input(item);
+            let query = input
+                .as_ref()
+                .and_then(|input| str_field(input, "query"))
+                .unwrap_or_default();
             let status = str_field(item, "status").unwrap_or("completed");
             let is_error = status == "failed";
             let mut output = if is_error {
@@ -159,7 +191,7 @@ pub fn provider_native_display(provider: &str, item: &Value) -> Option<ProviderN
             Some(ProviderNativeDisplay {
                 id: str_field(item, "id").unwrap_or_default().to_string(),
                 name: PROVIDER_NATIVE_WEB_SEARCH_TOOL.to_string(),
-                input: Some(serde_json::json!({ "query": query })),
+                input,
                 output: (!matches!(status, "in_progress" | "searching")).then_some(output),
                 is_error,
             })
@@ -230,38 +262,55 @@ pub enum ProviderNativeToolEvent {
 /// render one tool row per call, the same way they render local tools.
 #[derive(Debug, Default)]
 pub struct ProviderNativeTracker {
-    started: std::collections::HashMap<String, (String, Value)>,
+    started: std::collections::HashMap<String, (String, Option<Value>)>,
 }
 
 impl ProviderNativeTracker {
     /// Observe one item and describe what happened, if anything.
     pub fn observe(&mut self, provider: &str, item: &Value) -> Option<ProviderNativeToolEvent> {
-        let display = provider_native_display(provider, item)?;
-        match display.output {
-            None => {
-                let input = display.input.unwrap_or(Value::Null);
-                self.started
-                    .insert(display.id.clone(), (display.name.clone(), input.clone()));
-                Some(ProviderNativeToolEvent::Started {
-                    id: display.id,
-                    name: display.name,
-                    input,
-                })
-            }
-            Some(output) => {
-                let (name, started_input) = self
-                    .started
-                    .remove(&display.id)
-                    .unwrap_or_else(|| (display.name.clone(), Value::Null));
-                Some(ProviderNativeToolEvent::Completed {
-                    id: display.id,
-                    name,
-                    input: display.input.unwrap_or(started_input),
-                    output,
-                    is_error: display.is_error,
-                })
-            }
+        let display = self.track_display(provider_native_display(provider, item)?);
+        let input = display.input.unwrap_or(Value::Null);
+        Some(match display.output {
+            None => ProviderNativeToolEvent::Started {
+                id: display.id,
+                name: display.name,
+                input,
+            },
+            Some(output) => ProviderNativeToolEvent::Completed {
+                id: display.id,
+                name: display.name,
+                input,
+                output,
+                is_error: display.is_error,
+            },
+        })
+    }
+
+    /// Resolve an already decoded snapshot against its own in-flight call.
+    pub fn track_display(&mut self, mut display: ProviderNativeDisplay) -> ProviderNativeDisplay {
+        if let Some((name, prior)) = self.started.remove(&display.id) {
+            display.name = name;
+            // The final action wins, but it may not repeat a supplied intent.
+            // Never let an empty timing snapshot erase earlier metadata.
+            display.input = match (prior, display.input) {
+                (prior, None) => prior,
+                (Some(Value::Object(mut prior)), Some(Value::Object(next))) => {
+                    if next.contains_key("query") {
+                        prior.retain(|key, _| key == "intent");
+                    }
+                    prior.extend(next);
+                    Some(Value::Object(prior))
+                }
+                (_, next) => next,
+            };
         }
+        if display.output.is_none() {
+            self.started.insert(
+                display.id.clone(),
+                (display.name.clone(), display.input.clone()),
+            );
+        }
+        display
     }
 
     /// True when `id` was started but has not completed yet.
@@ -387,9 +436,7 @@ impl ProviderNativeItems {
                                 Some("in_progress" | "searching")
                             ) =>
                     {
-                        let action = item.get("action").unwrap_or(&Value::Null);
-                        let query = openai_search_query(action);
-                        Some(serde_json::json!({ "query": query }))
+                        Some(openai_search_input(item).unwrap_or(Value::Null))
                     }
                     _ => None,
                 }
@@ -560,6 +607,46 @@ mod tests {
         assert_eq!(display.id, "ws_1");
         assert_eq!(display.input, Some(json!({"query": "jcode"})));
         assert_eq!(display.output.as_deref(), Some("Searched: jcode"));
+    }
+
+    #[test]
+    fn hosted_search_projects_only_real_arguments_and_explicit_intent() {
+        for (item, expected) in [
+            (json!({"status":"in_progress"}), None),
+            (
+                json!({"status":"failed", "action":{"query":"  ", "queries":[], "intent":" "}}),
+                None,
+            ),
+            (
+                json!({"action":{"query":" ", "queries":["one", "", 7, "two"],
+                    "intent":" Check releases ", "sources":[{"url":"https://a.test"}]}}),
+                Some(
+                    json!({"query":"one, two", "queries":["one","two"], "intent":"Check releases"}),
+                ),
+            ),
+            (
+                json!({"action":{"type":"open_page", "url":"https://a.test"}, "intent":"Read docs"}),
+                Some(
+                    json!({"query":"https://a.test", "url":"https://a.test", "intent":"Read docs"}),
+                ),
+            ),
+            (
+                json!({"action":{"type":"find_in_page", "url":"https://a.test", "pattern":"versions"}}),
+                Some(
+                    json!({"query":"https://a.test", "url":"https://a.test", "pattern":"versions"}),
+                ),
+            ),
+            (
+                json!({"action":{"type":"find", "pattern":"versions"}, "input":{"intent":"Check dates"}}),
+                Some(json!({"query":"versions", "pattern":"versions", "intent":"Check dates"})),
+            ),
+        ] {
+            let mut item = item;
+            item["type"] = "web_search_call".into();
+            item["id"] = "ws_test".into();
+            let display = provider_native_display("openai", &item).unwrap();
+            assert_eq!(display.input, expected, "{item}");
+        }
     }
 
     #[test]

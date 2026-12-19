@@ -700,73 +700,52 @@ impl Agent {
                                 duration_secs: None,
                             });
                         }
-                        // Render as a regular tool row: start, input, exec, done.
-                        use jcode_message_types::provider_native::ProviderNativeToolEvent;
-                        let already_open =
-                            jcode_message_types::provider_native::provider_native_display(
-                                &provider, &item,
-                            )
-                            .is_some_and(|display| provider_native_tracker.is_started(&display.id));
-                        match provider_native_tracker.observe(&provider, &item) {
-                            Some(ProviderNativeToolEvent::Started { id, name, input }) => {
+                        use jcode_message_types::provider_native::{
+                            PROVIDER_NATIVE_OPENAI, provider_native_display,
+                        };
+                        if let Some(display) = provider_native_display(&provider, &item) {
+                            let already_open = provider_native_tracker.is_started(&display.id);
+                            let display = provider_native_tracker.track_display(display);
+                            if !already_open {
                                 let _ = event_tx.send(ServerEvent::ToolStart {
-                                    id: id.clone(),
-                                    name: name.clone(),
+                                    id: display.id.clone(),
+                                    name: display.name.clone(),
                                 });
-                                let _ = event_tx.send(ServerEvent::ToolInput {
-                                    id: Some(id.clone()),
-                                    delta: input.to_string(),
-                                });
-                                let _ = event_tx.send(ServerEvent::ToolExec { id, name });
+                                tool_id_to_name.insert(display.id.clone(), display.name.clone());
                             }
-                            Some(ProviderNativeToolEvent::Completed {
-                                id,
-                                name,
-                                input,
-                                output,
-                                is_error,
-                            }) => {
-                                if already_open
-                                    && provider == jcode_message_types::provider_native::PROVIDER_NATIVE_OPENAI
+                            // ToolInput is append-only and ToolExec closes the argument
+                            // stream. OpenAI's added snapshot is a timing signal, not
+                            // the authoritative input. Anthropic sends input at start.
+                            let input_ready = if provider == PROVIDER_NATIVE_OPENAI {
+                                display.output.is_some()
+                            } else {
+                                !already_open
+                            };
+                            if input_ready {
+                                if let Some(input) = display.input
+                                    && !input.is_null()
+                                    && !input.as_object().is_some_and(|o| o.is_empty())
                                 {
-                                    // OpenAI only supplies action/query metadata in
-                                    // the final snapshot, after execution started.
                                     let _ = event_tx.send(ServerEvent::ToolInput {
-                                        id: Some(id.clone()),
+                                        id: Some(display.id.clone()),
                                         delta: input.to_string(),
                                     });
                                 }
-                                if !already_open {
-                                    // Result without a start (e.g. OpenAI items
-                                    // arrive whole): open the row first.
-                                    let _ = event_tx.send(ServerEvent::ToolStart {
-                                        id: id.clone(),
-                                        name: name.clone(),
-                                    });
-                                    let _ = event_tx.send(ServerEvent::ToolInput {
-                                        id: Some(id.clone()),
-                                        delta: input.to_string(),
-                                    });
-                                    let _ = event_tx.send(ServerEvent::ToolExec {
-                                        id: id.clone(),
-                                        name: name.clone(),
-                                    });
-                                }
-                                let _ = event_tx.send(ServerEvent::ToolDone {
-                                    id,
-                                    name,
-                                    output,
-                                    error: is_error.then(|| "Provider tool error".to_string()),
+                                let _ = event_tx.send(ServerEvent::ToolExec {
+                                    id: display.id.clone(),
+                                    name: display.name.clone(),
                                 });
                             }
-                            None => {}
-                        }
-                        if let Some(display) =
-                            jcode_message_types::provider_native::provider_native_display(
-                                &provider, &item,
-                            )
-                        {
-                            tool_id_to_name.insert(display.id, display.name);
+                            if let Some(output) = display.output {
+                                let _ = event_tx.send(ServerEvent::ToolDone {
+                                    id: display.id,
+                                    name: display.name,
+                                    output,
+                                    error: display
+                                        .is_error
+                                        .then(|| "Provider tool error".to_string()),
+                                });
+                            }
                         }
                         provider_native_items.push(text_content.len(), provider, item);
                     }
